@@ -1,0 +1,11 @@
+{
+  "name": "localvault-desktop",
+  "private": true,
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "^2",
+    "typescript": "5.9.3"
+  }
+}

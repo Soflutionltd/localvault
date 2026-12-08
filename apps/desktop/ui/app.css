@@ -1,0 +1,71 @@
+:root {
+  color: #1c1915;
+  background: #f3efe6;
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+  line-height: 1.4;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; }
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button, .primary {
+  background: #0f6e56;
+  color: white;
+  border: 0;
+  border-radius: 8px;
+  padding: 0.55rem 0.9rem;
+  cursor: pointer;
+}
+
+button.quiet {
+  background: transparent;
+  color: #1c1915;
+  border: 1px solid #d5cfc3;
+}
+
+main { min-height: 100vh; }
+
+.gate, .shell { padding: 2rem; }
+
+.gate { max-width: 28rem; margin: 8vh auto; }
+
+.card, .panel {
+  background: white;
+  border-radius: 16px;
+  padding: 1.2rem;
+  box-shadow: 0 10px 30px rgb(28 25 21 / 6%);
+}
+
+label { display: block; margin: 0.8rem 0 0.3rem; font-size: 0.9rem; }
+
+input, select, textarea {
+  width: 100%;
+  border: 1px solid #d5cfc3;
+  border-radius: 8px;
+  padding: 0.55rem 0.7rem;
+  background: white;
+}
+
+textarea { min-height: 6rem; }
+
+.row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+
+.shell { display: grid; grid-template-columns: 16rem 1fr 22rem; gap: 1rem; }
+
+.list button { display: block; width: 100%; text-align: left; margin-bottom: 0.4rem; background: #efeae1; color: #1c1915; }
+
+.list button.active { background: #0f6e56; color: white; }
+
+.muted { color: #6d675e; font-size: 0.9rem; }
+
+.error { color: #9b2335; }
+
+.totp { font-variant-numeric: tabular-nums; font-size: 1.6rem; letter-spacing: 0.12em; }
+
+.qr svg { width: 220px; height: 220px; }

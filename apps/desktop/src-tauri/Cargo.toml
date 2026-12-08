@@ -1,0 +1,36 @@
+[package]
+name = "vault-desktop"
+version = "0.1.0"
+description = "Application macOS LocalVault"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "vault_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "vault-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+arboard = "3"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+security-framework = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+vault-core = { path = "../../../crates/vault-core" }
+vault-native-host = { path = "../../../crates/vault-native-host" }
+vault-sync = { path = "../../../crates/vault-sync" }
+zeroize = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

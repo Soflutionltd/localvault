@@ -1,0 +1,26 @@
+{
+  "productName": "LocalVault",
+  "version": "0.1.0",
+  "identifier": "com.localvault.desktop",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "LocalVault",
+        "width": 1080,
+        "height": 740,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self'; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

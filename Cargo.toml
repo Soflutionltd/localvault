@@ -4,6 +4,8 @@ members = [
     "crates/vault-core",
     "crates/vault-cli",
     "crates/vault-sync",
+    "crates/vault-native-host",
+    "apps/desktop/src-tauri",
 ]
 exclude = []
 

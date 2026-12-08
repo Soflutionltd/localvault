@@ -1,0 +1,36 @@
+[package]
+name = "vault-native-host"
+version = "0.1.0"
+description = "Hôte Chrome Native Messaging de LocalVault"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "vault_native_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vault-native-host"
+path = "src/main.rs"
+
+[dependencies]
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+hex = "0.4"
+hkdf = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "io-std", "net"] }
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "io-std", "net"] }
+
+[lints]
+workspace = true
