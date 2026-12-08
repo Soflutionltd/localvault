@@ -1,0 +1,32 @@
+[package]
+name = "vault-ffi"
+version = "0.1.0"
+description = "Interface Swift du coffre local"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "vault_ffi"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+aes-gcm = "0.10"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+uniffi = { version = "0.33", features = ["cli"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+vault-core = { path = "../vault-core" }
+vault-sync = { path = "../vault-sync" }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+vault-core = { path = "../vault-core", features = ["test-utils"] }
+
+[lints]
+workspace = true

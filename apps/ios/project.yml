@@ -1,0 +1,47 @@
+name: LocalVault
+options:
+  bundleIdPrefix: com.localvault
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  CODE_SIGNING_ALLOWED: NO
+  CODE_SIGNING_REQUIRED: NO
+targets:
+  LocalVault:
+    type: application
+    platform: iOS
+    sources:
+      - path: LocalVault
+      - path: Shared
+      - path: Generated
+        optional: true
+        excludes:
+          - "vault_ffiFFI.h"
+          - "vault_ffiFFI.modulemap"
+          - "include/**"
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.localvault.app
+      INFOPLIST_FILE: LocalVault/Info.plist
+      CODE_SIGN_ENTITLEMENTS: LocalVault/LocalVault.entitlements
+      GENERATE_INFOPLIST_FILE: NO
+      TARGETED_DEVICE_FAMILY: "1,2"
+      OTHER_LDFLAGS: "$(inherited) -lresolv -liconv -framework Network -framework Foundation -framework Security -framework SystemConfiguration -framework CoreFoundation"
+    dependencies:
+      - target: LocalVaultAutofill
+        embed: true
+        codeSign: false
+      - framework: LocalVaultCore.xcframework
+        embed: false
+  LocalVaultAutofill:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LocalVaultAutofill
+      - path: Shared
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.localvault.app.autofill
+      INFOPLIST_FILE: LocalVaultAutofill/Info.plist
+      CODE_SIGN_ENTITLEMENTS: LocalVaultAutofill/LocalVaultAutofill.entitlements
+      GENERATE_INFOPLIST_FILE: NO
+      TARGETED_DEVICE_FAMILY: "1,2"

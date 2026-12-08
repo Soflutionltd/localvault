@@ -1,0 +1,480 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		18A8BEF4141C50F5946DFDAD /* LocalVaultCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 094B4F37DDF6B7334BC88DE4 /* LocalVaultCore.xcframework */; };
+		387116CFBC0AF76DD51022CB /* AutofillIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = B41BF68AE54CE3025962604B /* AutofillIndex.swift */; };
+		4E1BB9022C28B658A5ED73E9 /* AutofillIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = B41BF68AE54CE3025962604B /* AutofillIndex.swift */; };
+		4FAFDFACBF493B469BFF3328 /* VaultStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47E9B890446ECCEB043BF58A /* VaultStore.swift */; };
+		5915DACC2CCD49548F8273DF /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F437BB79A7F5422EDC71B5E2 /* ContentView.swift */; };
+		894B4F7AC4E7D2AA7E2786AB /* vault_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C300653B0E21A3A0AD4528 /* vault_ffi.swift */; };
+		ABC4F2618F35C26D101DA571 /* CredentialProviderViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9BEE7C04D91B7880C034E78 /* CredentialProviderViewController.swift */; };
+		F6F203808FB13D93BF485262 /* LocalVaultAutofill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CF659ECD74FA062371FBF1CA /* LocalVaultAutofill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F8C83CEF8200892545514427 /* LocalVaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8C6376D788EECC51B68F9ED /* LocalVaultApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		84D8D599A5D03C7136FC45F8 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 597E56CF2499E83235DE9B7C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A15F6176A65E1CA2A7C220A2;
+			remoteInfo = LocalVaultAutofill;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		7A6123714BFB686F93047104 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				F6F203808FB13D93BF485262 /* LocalVaultAutofill.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		094B4F37DDF6B7334BC88DE4 /* LocalVaultCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = LocalVaultCore.xcframework; sourceTree = "<group>"; };
+		4208F7B82CF50C993A79DC35 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		43879FDB8BCCEB22271ADD54 /* LocalVaultAutofill.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocalVaultAutofill.entitlements; sourceTree = "<group>"; };
+		47E9B890446ECCEB043BF58A /* VaultStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultStore.swift; sourceTree = "<group>"; };
+		6422821C3833831AABCF183C /* LocalVault.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LocalVault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A9BEE7C04D91B7880C034E78 /* CredentialProviderViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialProviderViewController.swift; sourceTree = "<group>"; };
+		B41BF68AE54CE3025962604B /* AutofillIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutofillIndex.swift; sourceTree = "<group>"; };
+		BA77BB956B078AFA8E1B6BE1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		C27D617BB61D3BD3162CC5C4 /* LocalVault.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocalVault.entitlements; sourceTree = "<group>"; };
+		C8C6376D788EECC51B68F9ED /* LocalVaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalVaultApp.swift; sourceTree = "<group>"; };
+		CF659ECD74FA062371FBF1CA /* LocalVaultAutofill.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = LocalVaultAutofill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F1C300653B0E21A3A0AD4528 /* vault_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = vault_ffi.swift; sourceTree = "<group>"; };
+		F437BB79A7F5422EDC71B5E2 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2880DE14FAFEDEBE3EA44D91 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				18A8BEF4141C50F5946DFDAD /* LocalVaultCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		15B941ACA5AB8201230F7CB8 /* LocalVault */ = {
+			isa = PBXGroup;
+			children = (
+				F437BB79A7F5422EDC71B5E2 /* ContentView.swift */,
+				BA77BB956B078AFA8E1B6BE1 /* Info.plist */,
+				C27D617BB61D3BD3162CC5C4 /* LocalVault.entitlements */,
+				C8C6376D788EECC51B68F9ED /* LocalVaultApp.swift */,
+				47E9B890446ECCEB043BF58A /* VaultStore.swift */,
+			);
+			path = LocalVault;
+			sourceTree = "<group>";
+		};
+		41ABF67241F718E088D21B07 = {
+			isa = PBXGroup;
+			children = (
+				877AD9BAC79E4C24864C99F1 /* Generated */,
+				15B941ACA5AB8201230F7CB8 /* LocalVault */,
+				F89125F85FBED43CA06A8613 /* LocalVaultAutofill */,
+				5DF080EF86CA62F92043801E /* Shared */,
+				56CA8ED2F8C79CE26BB16036 /* Frameworks */,
+				A285145FFFDB82BA423F9968 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		56CA8ED2F8C79CE26BB16036 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				094B4F37DDF6B7334BC88DE4 /* LocalVaultCore.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		5DF080EF86CA62F92043801E /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				B41BF68AE54CE3025962604B /* AutofillIndex.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		877AD9BAC79E4C24864C99F1 /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				F1C300653B0E21A3A0AD4528 /* vault_ffi.swift */,
+			);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+		A285145FFFDB82BA423F9968 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6422821C3833831AABCF183C /* LocalVault.app */,
+				CF659ECD74FA062371FBF1CA /* LocalVaultAutofill.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F89125F85FBED43CA06A8613 /* LocalVaultAutofill */ = {
+			isa = PBXGroup;
+			children = (
+				A9BEE7C04D91B7880C034E78 /* CredentialProviderViewController.swift */,
+				4208F7B82CF50C993A79DC35 /* Info.plist */,
+				43879FDB8BCCEB22271ADD54 /* LocalVaultAutofill.entitlements */,
+			);
+			path = LocalVaultAutofill;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4556A9020D598C5B1C43A6BA /* LocalVault */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3CE0AEDB110D6259D7A80081 /* Build configuration list for PBXNativeTarget "LocalVault" */;
+			buildPhases = (
+				E6928B9D4A62B94D07595876 /* Sources */,
+				2880DE14FAFEDEBE3EA44D91 /* Frameworks */,
+				7A6123714BFB686F93047104 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C67038280B6936F088ADD9F0 /* PBXTargetDependency */,
+			);
+			name = LocalVault;
+			packageProductDependencies = (
+			);
+			productName = LocalVault;
+			productReference = 6422821C3833831AABCF183C /* LocalVault.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A15F6176A65E1CA2A7C220A2 /* LocalVaultAutofill */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DFDC3EDDD2E36F82265BA6C0 /* Build configuration list for PBXNativeTarget "LocalVaultAutofill" */;
+			buildPhases = (
+				6188A6304BD43E250E0FFE5E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LocalVaultAutofill;
+			packageProductDependencies = (
+			);
+			productName = LocalVaultAutofill;
+			productReference = CF659ECD74FA062371FBF1CA /* LocalVaultAutofill.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		597E56CF2499E83235DE9B7C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 2F93A79ACC3602B1DF7D0F7F /* Build configuration list for PBXProject "LocalVault" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 41ABF67241F718E088D21B07;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A285145FFFDB82BA423F9968 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4556A9020D598C5B1C43A6BA /* LocalVault */,
+				A15F6176A65E1CA2A7C220A2 /* LocalVaultAutofill */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		6188A6304BD43E250E0FFE5E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4E1BB9022C28B658A5ED73E9 /* AutofillIndex.swift in Sources */,
+				ABC4F2618F35C26D101DA571 /* CredentialProviderViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E6928B9D4A62B94D07595876 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				387116CFBC0AF76DD51022CB /* AutofillIndex.swift in Sources */,
+				5915DACC2CCD49548F8273DF /* ContentView.swift in Sources */,
+				F8C83CEF8200892545514427 /* LocalVaultApp.swift in Sources */,
+				4FAFDFACBF493B469BFF3328 /* VaultStore.swift in Sources */,
+				894B4F7AC4E7D2AA7E2786AB /* vault_ffi.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C67038280B6936F088ADD9F0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A15F6176A65E1CA2A7C220A2 /* LocalVaultAutofill */;
+			targetProxy = 84D8D599A5D03C7136FC45F8 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0408F49C02840A250644D33F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LocalVaultAutofill/LocalVaultAutofill.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LocalVaultAutofill/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.localvault.app.autofill;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		2182EBF2DABDCBD1870A2166 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LocalVaultAutofill/LocalVaultAutofill.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LocalVaultAutofill/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.localvault.app.autofill;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		ADCBB4EF04A97338849A94E3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = LocalVault/LocalVault.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LocalVault/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = "$(inherited) -lresolv -liconv -framework Network -framework Foundation -framework Security -framework SystemConfiguration -framework CoreFoundation";
+				PRODUCT_BUNDLE_IDENTIFIER = com.localvault.app;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		AF3A241E7966CCCEAB4F395A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = LocalVault/LocalVault.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LocalVault/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = "$(inherited) -lresolv -liconv -framework Network -framework Foundation -framework Security -framework SystemConfiguration -framework CoreFoundation";
+				PRODUCT_BUNDLE_IDENTIFIER = com.localvault.app;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		EECC3F1955973A995A296B99 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		F9AEC93DCDE2C84CF515E43D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		2F93A79ACC3602B1DF7D0F7F /* Build configuration list for PBXProject "LocalVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F9AEC93DCDE2C84CF515E43D /* Debug */,
+				EECC3F1955973A995A296B99 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		3CE0AEDB110D6259D7A80081 /* Build configuration list for PBXNativeTarget "LocalVault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AF3A241E7966CCCEAB4F395A /* Debug */,
+				ADCBB4EF04A97338849A94E3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DFDC3EDDD2E36F82265BA6C0 /* Build configuration list for PBXNativeTarget "LocalVaultAutofill" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				2182EBF2DABDCBD1870A2166 /* Debug */,
+				0408F49C02840A250644D33F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 597E56CF2499E83235DE9B7C /* Project object */;
+}
