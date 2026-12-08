@@ -1,0 +1,84 @@
+use crate::error::{Error, Result};
+use crate::model::{CustomField, ItemDraft, ItemKind};
+use zeroize::Zeroizing;
+
+pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .trim(csv::Trim::All)
+        .from_reader(text.as_bytes());
+    let headers = reader
+        .headers()
+        .map_err(|err| Error::Csv(err.to_string()))?
+        .iter()
+        .map(|header| header.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    if headers.is_empty() {
+        return Err(Error::Csv("en-tête manquant".into()));
+    }
+    let title_col = column(&headers, &["title", "name"])?;
+    let url_col = optional_column(&headers, &["url", "website", "urls"]);
+    let user_col = optional_column(&headers, &["username", "email", "login"]);
+    let password_col = optional_column(&headers, &["password"]);
+    let notes_col = optional_column(&headers, &["notes", "note"]);
+    let otp_col = optional_column(&headers, &["otpauth", "otp", "totp"]);
+    let type_col = optional_column(&headers, &["type", "category"]);
+
+    let mut items = Vec::new();
+    for record in reader.records() {
+        let record = record.map_err(|err| Error::Csv(err.to_string()))?;
+        let title = field(&record, Some(title_col)).unwrap_or_default();
+        if title.is_empty()
+            && field(&record, user_col).unwrap_or_default().is_empty()
+            && field(&record, password_col).unwrap_or_default().is_empty()
+        {
+            continue;
+        }
+        let url = field(&record, url_col).unwrap_or_default();
+        let otp = field(&record, otp_col).unwrap_or_default();
+        items.push(ItemDraft {
+            id: None,
+            kind: parse_kind(&field(&record, type_col).unwrap_or_default()),
+            title: if title.is_empty() {
+                "Sans titre".into()
+            } else {
+                title
+            },
+            urls: if url.is_empty() { Vec::new() } else { vec![url] },
+            username: field(&record, user_col).unwrap_or_default(),
+            password: Zeroizing::new(field(&record, password_col).unwrap_or_default()),
+            totp_uri: if otp.is_empty() {
+                None
+            } else {
+                Some(Zeroizing::new(otp))
+            },
+            notes: Zeroizing::new(field(&record, notes_col).unwrap_or_default()),
+            custom_fields: Vec::<CustomField>::new(),
+        });
+    }
+    Ok(items)
+}
+
+fn column(headers: &[String], names: &[&str]) -> Result<usize> {
+    optional_column(headers, names).ok_or_else(|| Error::Csv(format!("colonne manquante : {names:?}")))
+}
+
+fn optional_column(headers: &[String], names: &[&str]) -> Option<usize> {
+    headers.iter().position(|header| names.contains(&header.as_str()))
+}
+
+fn field(record: &csv::StringRecord, index: Option<usize>) -> Option<String> {
+    index.and_then(|index| record.get(index)).map(str::trim).map(str::to_string)
+}
+
+fn parse_kind(value: &str) -> ItemKind {
+    let value = value.to_ascii_lowercase();
+    if value.contains("note") {
+        ItemKind::SecureNote
+    } else if value.contains("card") || value.contains("credit") {
+        ItemKind::Card
+    } else {
+        ItemKind::Login
+    }
+}

@@ -1,0 +1,227 @@
+use crate::{
+    generate_password, totp_now, Error, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role,
+    Store, VaultKind,
+};
+use zeroize::Zeroizing;
+
+fn fresh(name: &str) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::create(
+        &dir.path().join(name),
+        "correct-horse",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    (dir, store)
+}
+
+fn sync(left: &mut Store, right: &mut Store) {
+    let left_ids = left.vault_ids().unwrap();
+    let right_ids = right.vault_ids().unwrap();
+    let mut ids = left_ids.clone();
+    for id in right_ids {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let left_marks = left.watermarks().unwrap();
+    let right_marks = right.watermarks().unwrap();
+    let from_left = left.export_ops_since(&ids, &right_marks).unwrap();
+    let from_right = right.export_ops_since(&ids, &left_marks).unwrap();
+    left.apply_remote_ops(&from_right).unwrap();
+    right.apply_remote_ops(&from_left).unwrap();
+}
+
+fn login(title: &str, url: &str, password: &str) -> ItemDraft {
+    ItemDraft {
+        id: None,
+        kind: ItemKind::Login,
+        title: title.into(),
+        urls: vec![url.into()],
+        username: format!("{title}@example"),
+        password: Zeroizing::new(password.into()),
+        totp_uri: None,
+        notes: Zeroizing::new(String::new()),
+        custom_fields: Vec::new(),
+    }
+}
+
+#[test]
+fn rejects_wrong_password_and_tampered_payload() {
+    let (dir, mut store) = fresh("vault.db");
+    let vault = store.create_vault("Personnel", VaultKind::Personal).unwrap();
+    let item = store
+        .put_item(vault, login("Mail", "https://mail.example", "secret"))
+        .unwrap();
+    drop(store);
+    let err = Store::open(&dir.path().join("vault.db"), "wrong-password").unwrap_err();
+    assert!(matches!(err, Error::BadPassword));
+    let store = Store::open(&dir.path().join("vault.db"), "correct-horse").unwrap();
+    store.testing_flip_payload(item.id).unwrap();
+    assert!(matches!(store.get_item(item.id).unwrap_err(), Error::Corrupt));
+}
+
+#[test]
+fn share_then_revoke_hides_new_items() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Famille", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    let old = alice
+        .put_item(vault, login("Banque", "https://bank.example", "ancien"))
+        .unwrap();
+    sync(&mut alice, &mut bob);
+    assert_eq!(bob.get_item(old.id).unwrap().password.as_str(), "ancien");
+
+    alice.revoke(vault, &bob_id.ed25519).unwrap();
+    let new = alice
+        .put_item(vault, login("Banque 2", "https://bank.example/new", "nouveau"))
+        .unwrap();
+    sync(&mut alice, &mut bob);
+
+    assert_eq!(alice.get_item(new.id).unwrap().password.as_str(), "nouveau");
+    assert!(matches!(bob.get_item(new.id).unwrap_err(), Error::NoVaultKey));
+    assert!(bob.list_vaults().unwrap().is_empty());
+}
+
+#[test]
+fn offline_edits_merge_to_the_same_state() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    alice.set_time_ms(1_000);
+    bob.set_time_ms(1_000);
+    let vault = alice.create_vault("Équipe", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    sync(&mut alice, &mut bob);
+
+    alice.set_time_ms(2_000);
+    let alpha = alice
+        .put_item(vault, login("Alpha", "https://alpha.example", "a"))
+        .unwrap();
+    bob.set_time_ms(2_000);
+    let beta = bob
+        .put_item(vault, login("Beta", "https://beta.example", "b"))
+        .unwrap();
+    sync(&mut alice, &mut bob);
+
+    alice.set_time_ms(3_000);
+    let mut alpha_edit = login("Alpha", "https://alpha.example", "a1");
+    alpha_edit.id = Some(alpha.id);
+    alice.put_item(vault, alpha_edit).unwrap();
+    bob.set_time_ms(4_000);
+    let mut alpha_edit = login("Alpha Bob", "https://alpha.example", "a2");
+    alpha_edit.id = Some(alpha.id);
+    bob.put_item(vault, alpha_edit).unwrap();
+    let report = {
+        let marks = alice.watermarks().unwrap();
+        let bundle = bob.export_ops_since(&[vault], &marks).unwrap();
+        alice.apply_remote_ops(&bundle).unwrap()
+    };
+    sync(&mut alice, &mut bob);
+
+    assert!(!report.conflicts.is_empty());
+    let alice_items = alice.list_items(vault).unwrap();
+    let bob_items = bob.list_items(vault).unwrap();
+    assert_eq!(alice_items.len(), 2);
+    assert_eq!(bob_items.len(), 2);
+    let alice_alpha = alice.get_item(alpha.id).unwrap();
+    let bob_alpha = bob.get_item(alpha.id).unwrap();
+    assert_eq!(alice_alpha.title, "Alpha Bob");
+    assert_eq!(bob_alpha.title, "Alpha Bob");
+    assert_eq!(alice_alpha.password.as_str(), bob_alpha.password.as_str());
+    assert_eq!(alice.get_item(beta.id).unwrap().title, "Beta");
+    let again = alice
+        .apply_remote_ops(&bob.export_ops_since(&[vault], &alice.watermarks().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(again.applied_ops, 0);
+    assert!(again.conflicts.is_empty());
+}
+
+#[test]
+fn imports_1password_csv_and_searches_domain() {
+    let (_dir, mut store) = fresh("vault.db");
+    let vault = store.create_vault("Personnel", VaultKind::Personal).unwrap();
+    let csv = "\
+Title,Url,Username,Password,Notes,OTPAuth,Type
+GitHub,https://www.github.com/login,alice,s3cret,note,otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=GitHub,Login
+";
+    assert_eq!(store.import_1password_csv(vault, csv).unwrap(), 1);
+    let found = store.search_by_domain("https://gist.github.com").unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].username, "alice");
+    let code = totp_now(found[0].totp_uri.as_ref().unwrap()).unwrap();
+    assert_eq!(code.code.len(), 6);
+    assert!(code.seconds_remaining <= 30);
+}
+
+#[test]
+fn backup_roundtrip_uses_the_master_password() {
+    let (dir, mut store) = fresh("vault.db");
+    let vault = store.create_vault("Personnel", VaultKind::Personal).unwrap();
+    store
+        .put_item(vault, login("Mail", "https://mail.example", "secret"))
+        .unwrap();
+    let backup = store.export_backup("backup-phrase").unwrap();
+    assert!(Store::restore_backup(&dir.path().join("other.db"), "nope-nope", &backup).is_err());
+    Store::restore_backup(&dir.path().join("other.db"), "backup-phrase", &backup).unwrap();
+    let restored = Store::open(&dir.path().join("other.db"), "correct-horse").unwrap();
+    assert_eq!(restored.list_items(vault).unwrap()[0].password.as_str(), "secret");
+}
+
+#[test]
+fn password_generator_covers_requested_classes() {
+    let password = generate_password(PasswordOptions {
+        length: 24,
+        lower: true,
+        upper: true,
+        digits: true,
+        symbols: true,
+    })
+    .unwrap();
+    assert_eq!(password.len(), 24);
+    assert!(password.chars().any(|char| char.is_ascii_lowercase()));
+    assert!(password.chars().any(|char| char.is_ascii_uppercase()));
+    assert!(password.chars().any(|char| char.is_ascii_digit()));
+    assert!(password.chars().any(|char| "!@#$%^&*-_=+?".contains(char)));
+}
+
+#[test]
+fn readonly_cannot_write_and_last_owner_stays() {
+    let (_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, bob) = fresh("bob.db");
+    let vault = alice.create_vault("Famille", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::ReadOnly).unwrap();
+    let bundle = alice.export_ops_since(&[vault], &[]).unwrap();
+    let mut bob = bob;
+    bob.apply_remote_ops(&bundle).unwrap();
+    assert!(matches!(
+        bob.put_item(vault, login("X", "https://x.example", "no")).unwrap_err(),
+        Error::AccessDenied
+    ));
+    assert!(matches!(
+        bob.invite(vault, &alice.identity().unwrap(), Role::Editor).unwrap_err(),
+        Error::AccessDenied
+    ));
+    assert!(matches!(
+        alice.revoke(vault, &alice.identity().unwrap().ed25519).unwrap_err(),
+        Error::LastOwner
+    ));
+}
+
+#[test]
+fn default_kdf_matches_the_spec() {
+    let params = KdfParams::default();
+    assert_eq!(params.memory_kib, 64 * 1024);
+    assert_eq!(params.iterations, 3);
+    assert_eq!(params.parallelism, 4);
+    params.validate().unwrap();
+}
+
+#[test]
+fn rfc6238_sha1_vector() {
+    let code = crate::totp::totp_at("12345678901234567890", 8, 59).unwrap();
+    assert_eq!(code, "94287082");
+}

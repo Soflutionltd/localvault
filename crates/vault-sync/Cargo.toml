@@ -1,0 +1,30 @@
+[package]
+name = "vault-sync"
+version = "0.1.0"
+description = "Synchro Wi-Fi locale de LocalVault"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom = "0.3"
+# libc 0.2.190 masque les constantes net/route.h hors macOS. getifs 0.6, tiré par iroh, en a besoin sur iOS.
+libc = "=0.2.189"
+iroh = "1"
+iroh-mdns-peer-lookup = "0.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "sync"] }
+vault-core = { path = "../vault-core" }
+
+[dev-dependencies]
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "serde"] }
+vault-core = { path = "../vault-core", features = ["test-utils"] }
+zeroize = "1"
+
+[lints]
+workspace = true

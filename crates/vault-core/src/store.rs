@@ -1,0 +1,1590 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::codec::random_uuid;
+use crate::crypto::{
+    aead_decrypt, aead_encrypt, ed25519_public, generate_identity, item_aad, random_bytes, sign,
+    unwrap_dek, verify, wrap_dek, x25519_public, WrappedDek,
+};
+use crate::error::{Error, Result};
+use crate::hlc::Hlc;
+use crate::import_csv::parse_1password_csv;
+use crate::kdf::{zeroize_key, KdfParams};
+use crate::model::{
+    hosts_match, member_message, op_message, vault_message, wrap_message, ApplyReport, Conflict,
+    IdentityPublic, Item, ItemDraft, MemberRecord, Role, SignedOp, SyncBundle, VaultInfo,
+    VaultKind, VaultRecord, Watermark, WrappedKeyRecord,
+};
+
+const SCHEMA: &str = "
+CREATE TABLE meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  salt BLOB NOT NULL,
+  memory_kib INTEGER NOT NULL,
+  iterations INTEGER NOT NULL,
+  parallelism INTEGER NOT NULL,
+  identity_nonce BLOB NOT NULL,
+  identity_ct BLOB NOT NULL,
+  ed25519_pub BLOB NOT NULL,
+  x25519_pub BLOB NOT NULL,
+  hlc_ts INTEGER NOT NULL,
+  hlc_counter INTEGER NOT NULL
+);
+CREATE TABLE vaults (
+  id BLOB PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  key_version INTEGER NOT NULL,
+  creator_ed25519 BLOB NOT NULL,
+  signer_ed25519 BLOB NOT NULL,
+  signature BLOB NOT NULL
+);
+CREATE TABLE members (
+  vault_id BLOB NOT NULL,
+  x25519_pub BLOB NOT NULL,
+  ed25519_pub BLOB NOT NULL,
+  role TEXT NOT NULL,
+  removed INTEGER NOT NULL,
+  removal_ts INTEGER NOT NULL,
+  removal_counter INTEGER NOT NULL,
+  signer_ed25519 BLOB NOT NULL,
+  signature BLOB NOT NULL,
+  PRIMARY KEY (vault_id, ed25519_pub),
+  FOREIGN KEY (vault_id) REFERENCES vaults(id)
+);
+CREATE TABLE wrapped_keys (
+  vault_id BLOB NOT NULL,
+  key_version INTEGER NOT NULL,
+  member_x25519 BLOB NOT NULL,
+  ephemeral_pub BLOB NOT NULL,
+  nonce BLOB NOT NULL,
+  ciphertext BLOB NOT NULL,
+  signer_ed25519 BLOB NOT NULL,
+  signature BLOB NOT NULL,
+  PRIMARY KEY (vault_id, key_version, member_x25519),
+  FOREIGN KEY (vault_id) REFERENCES vaults(id)
+);
+CREATE TABLE ops_log (
+  op_id BLOB PRIMARY KEY,
+  vault_id BLOB NOT NULL,
+  item_id BLOB NOT NULL,
+  actor_ed25519 BLOB NOT NULL,
+  hlc_ts INTEGER NOT NULL,
+  hlc_counter INTEGER NOT NULL,
+  key_version INTEGER NOT NULL,
+  deleted INTEGER NOT NULL,
+  payload BLOB NOT NULL,
+  signature BLOB NOT NULL,
+  FOREIGN KEY (vault_id) REFERENCES vaults(id)
+);
+CREATE TABLE items (
+  item_id BLOB PRIMARY KEY,
+  vault_id BLOB NOT NULL,
+  key_version INTEGER NOT NULL,
+  payload BLOB NOT NULL,
+  hlc_ts INTEGER NOT NULL,
+  hlc_counter INTEGER NOT NULL,
+  actor_ed25519 BLOB NOT NULL,
+  deleted INTEGER NOT NULL,
+  FOREIGN KEY (vault_id) REFERENCES vaults(id)
+);
+CREATE INDEX idx_ops_vault_actor ON ops_log(vault_id, actor_ed25519, hlc_ts, hlc_counter);
+CREATE INDEX idx_items_vault ON items(vault_id);
+";
+
+struct Unlocked {
+    signing_seed: Zeroizing<[u8; 32]>,
+    exchange_seed: Zeroizing<[u8; 32]>,
+    actor: [u8; 32],
+    x25519: [u8; 32],
+    deks: HashMap<(uuid::Uuid, u32), Zeroizing<[u8; 32]>>,
+}
+
+pub struct Store {
+    conn: Connection,
+    unlocked: Option<Unlocked>,
+    kdf: KdfParams,
+    time_override: Option<u64>,
+    hlc_ts: u64,
+    hlc_counter: u32,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("unlocked", &self.is_unlocked())
+            .finish()
+    }
+}
+
+impl Store {
+    pub fn create(path: &Path, master_password: &str, params: &KdfParams) -> Result<Self> {
+        if path.exists() {
+            return Err(Error::AlreadyExists);
+        }
+        let params = params.validate()?;
+        let mut salt = random_bytes::<16>()?;
+        let mut kek = params.derive(master_password, &salt)?;
+        let (signing, exchange) = generate_identity()?;
+        let actor = ed25519_public(&signing);
+        let x25519 = x25519_public(&exchange);
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&signing.to_bytes());
+        identity[32..].copy_from_slice(&exchange.to_bytes());
+        let nonce = random_bytes::<24>()?;
+        let identity_ct = aead_encrypt(&kek, &nonce, b"localvault-identity-v1", &identity)?;
+        identity.zeroize();
+        zeroize_key(&mut kek);
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::Db(err.to_string()))?;
+        }
+        let conn = open_conn(path, true)?;
+        conn.execute_batch(SCHEMA)?;
+        conn.execute(
+            "INSERT INTO meta (id, salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, ed25519_pub, x25519_pub, hlc_ts, hlc_counter)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)",
+            params![
+                salt.as_slice(),
+                params.memory_kib,
+                params.iterations,
+                params.parallelism,
+                nonce.as_slice(),
+                identity_ct,
+                actor.as_slice(),
+                x25519.as_slice(),
+            ],
+        )?;
+        salt.zeroize();
+        let signing_seed = Zeroizing::new(signing.to_bytes());
+        let exchange_seed = Zeroizing::new(exchange.to_bytes());
+        Ok(Self {
+            conn,
+            unlocked: Some(Unlocked {
+                signing_seed,
+                exchange_seed,
+                actor,
+                x25519,
+                deks: HashMap::new(),
+            }),
+            kdf: params,
+            time_override: None,
+            hlc_ts: 0,
+            hlc_counter: 0,
+        })
+    }
+
+    pub fn open(path: &Path, master_password: &str) -> Result<Self> {
+        let conn = open_conn(path, false)?;
+        let (salt, kdf, nonce, identity_ct, hlc_ts, hlc_counter): (
+            Vec<u8>,
+            KdfParams,
+            Vec<u8>,
+            Vec<u8>,
+            u64,
+            u32,
+        ) = conn.query_row(
+            "SELECT salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, hlc_ts, hlc_counter FROM meta WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    KdfParams {
+                        memory_kib: row.get(1)?,
+                        iterations: row.get(2)?,
+                        parallelism: row.get(3)?,
+                    },
+                    row.get(4)?,
+                    row.get(5)?,
+                    get_u64(row, 6)?,
+                    row.get(7)?,
+                ))
+            },
+        )?;
+        let mut kek = kdf.derive(master_password, &salt)?;
+        let nonce_bytes = as_array::<24>(nonce)?;
+        let plain = aead_decrypt(&kek, &nonce_bytes, b"localvault-identity-v1", &identity_ct).map_err(|_| Error::BadPassword);
+        zeroize_key(&mut kek);
+        let plain = plain?;
+        if plain.len() != 64 {
+            return Err(Error::Corrupt);
+        }
+        let mut signing_seed = [0u8; 32];
+        let mut exchange_seed = [0u8; 32];
+        signing_seed.copy_from_slice(&plain[..32]);
+        exchange_seed.copy_from_slice(&plain[32..]);
+        let signing = ed25519_dalek::SigningKey::from_bytes(&signing_seed);
+        let exchange = x25519_dalek::StaticSecret::from(exchange_seed);
+        let actor = ed25519_public(&signing);
+        let x25519 = x25519_public(&exchange);
+        let mut store = Self {
+            conn,
+            unlocked: Some(Unlocked {
+                signing_seed: Zeroizing::new(signing_seed),
+                exchange_seed: Zeroizing::new(exchange.to_bytes()),
+                actor,
+                x25519,
+                deks: HashMap::new(),
+            }),
+            kdf,
+            time_override: None,
+            hlc_ts,
+            hlc_counter,
+        };
+        exchange_seed.zeroize();
+        store.observe_own_history()?;
+        store.refresh_deks()?;
+        Ok(store)
+    }
+
+    pub fn lock(&mut self) {
+        self.unlocked = None;
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.unlocked.is_some()
+    }
+
+    pub fn identity(&self) -> Result<IdentityPublic> {
+        let unlocked = self.unlocked()?;
+        Ok(IdentityPublic {
+            ed25519: unlocked.actor,
+            x25519: unlocked.x25519,
+        })
+    }
+
+    pub fn create_vault(&mut self, name: &str, kind: VaultKind) -> Result<uuid::Uuid> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Message("nom de coffre vide".into()));
+        }
+        let actor = self.actor()?;
+        let x25519 = self.x25519()?;
+        let id = random_uuid();
+        let dek = random_bytes::<32>()?;
+        let version = 1u32;
+        let record = self.sign_vault(VaultRecord {
+            id,
+            kind,
+            name: name.to_string(),
+            key_version: version,
+            creator_ed25519: actor,
+            signer_ed25519: actor,
+            signature: [0; 64],
+        })?;
+        let member = self.sign_member(MemberRecord {
+            vault_id: id,
+            x25519,
+            ed25519: actor,
+            role: Role::Owner,
+            removed: false,
+            removal_ts: 0,
+            removal_counter: 0,
+            signer_ed25519: actor,
+            signature: [0; 64],
+        })?;
+        let wrapped = self.sign_wrap(id, version, x25519, &dek)?;
+        let tx = self.conn.transaction()?;
+        insert_vault(&tx, &record)?;
+        insert_member(&tx, &member)?;
+        insert_wrap(&tx, &wrapped)?;
+        tx.commit()?;
+        self.cache_dek(id, version, dek);
+        Ok(id)
+    }
+
+    pub fn list_vaults(&self) -> Result<Vec<VaultInfo>> {
+        let actor = self.actor()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT v.id, v.kind, v.name, v.key_version, m.role
+             FROM vaults v
+             JOIN members m ON m.vault_id = v.id
+             WHERE m.ed25519_pub = ?1 AND m.removed = 0
+             ORDER BY v.name",
+        )?;
+        let rows = stmt.query_map(params![actor.as_slice()], |row| {
+            Ok((
+                uuid_of(row.get(0)?).map_err(sql_err)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, u32>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut vaults = Vec::new();
+        for row in rows {
+            let (id, kind, name, key_version, role) = row?;
+            vaults.push(VaultInfo {
+                id,
+                kind: VaultKind::parse(&kind).ok_or(Error::Corrupt)?,
+                name,
+                key_version,
+                role: Role::parse(&role).ok_or(Error::Corrupt)?,
+            });
+        }
+        Ok(vaults)
+    }
+
+    pub fn vault_ids(&self) -> Result<Vec<uuid::Uuid>> {
+        Ok(self.list_vaults()?.into_iter().map(|vault| vault.id).collect())
+    }
+
+    pub fn vaults_for_member(&self, x25519: &[u8; 32]) -> Result<Vec<uuid::Uuid>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vault_id FROM members WHERE x25519_pub = ?1 AND removed = 0",
+        )?;
+        let rows = stmt.query_map(params![x25519.as_slice()], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(uuid_of(row?)?);
+        }
+        Ok(ids)
+    }
+
+    pub fn invite(&mut self, vault_id: uuid::Uuid, member: &IdentityPublic, role: Role) -> Result<()> {
+        self.require_owner(vault_id)?;
+        if member.ed25519 == self.actor()? {
+            return Err(Error::AlreadyMember);
+        }
+        let existing = self.member_record(vault_id, &member.ed25519)?;
+        if existing.as_ref().is_some_and(|record| !record.removed) {
+            return Err(Error::AlreadyMember);
+        }
+        let version = self.vault_version(vault_id)?;
+        let dek = self.copy_dek(vault_id, version)?;
+        let record = self.sign_member(MemberRecord {
+            vault_id,
+            x25519: member.x25519,
+            ed25519: member.ed25519,
+            role,
+            removed: false,
+            removal_ts: 0,
+            removal_counter: 0,
+            signer_ed25519: self.actor()?,
+            signature: [0; 64],
+        })?;
+        let wrapped = self.sign_wrap(vault_id, version, member.x25519, &dek)?;
+        let tx = self.conn.transaction()?;
+        insert_member(&tx, &record)?;
+        insert_wrap(&tx, &wrapped)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
+        self.require_owner(vault_id)?;
+        let member = self
+            .member_record(vault_id, member_ed25519)?
+            .ok_or(Error::MemberNotFound)?;
+        if member.removed {
+            return Err(Error::MemberNotFound);
+        }
+        let owners = self.owner_count(vault_id)?;
+        if member.role == Role::Owner && owners <= 1 {
+            return Err(Error::LastOwner);
+        }
+        let items = self.raw_items(vault_id)?;
+        let mut plaintext = Vec::with_capacity(items.len());
+        for row in &items {
+            plaintext.push(self.decrypt_row(row)?);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        let actor = self.actor()?;
+        let removal = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+        let mut removed = member;
+        removed.removed = true;
+        removed.removal_ts = removal.ts;
+        removed.removal_counter = removal.counter;
+        removed.signer_ed25519 = actor;
+        let removed = self.sign_member(removed)?;
+        let new_version = self.vault_version(vault_id)? + 1;
+        let new_dek = random_bytes::<32>()?;
+        let mut vault = self.vault_record(vault_id)?;
+        vault.key_version = new_version;
+        vault.signer_ed25519 = actor;
+        let vault = self.sign_vault(vault)?;
+        let active = self.active_members(vault_id)?;
+        let mut wraps = Vec::new();
+        for person in active.iter().filter(|person| person.ed25519 != *member_ed25519) {
+            wraps.push(self.sign_wrap(vault_id, new_version, person.x25519, &new_dek)?);
+        }
+        let mut ops = Vec::new();
+        for mut item in plaintext {
+            item.key_version = new_version;
+            item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+            let payload = seal_item(&new_dek, &item)?;
+            ops.push(self.sign_op(&item, payload)?);
+        }
+        let tx = self.conn.transaction()?;
+        insert_member(&tx, &removed)?;
+        insert_vault(&tx, &vault)?;
+        for wrapped in &wraps {
+            insert_wrap(&tx, wrapped)?;
+        }
+        for op in &ops {
+            insert_op(&tx, op)?;
+            force_item(&tx, op)?;
+        }
+        write_clock(&tx, ts, counter)?;
+        tx.commit()?;
+        self.hlc_ts = ts;
+        self.hlc_counter = counter;
+        self.cache_dek(vault_id, new_version, new_dek);
+        Ok(())
+    }
+
+    pub fn put_item(&mut self, vault_id: uuid::Uuid, draft: ItemDraft) -> Result<Item> {
+        let role = self.role_of(vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let id = draft.id.unwrap_or_else(random_uuid);
+        if let Some(existing) = self.find_item_row(id)?
+            && existing.vault_id != vault_id
+        {
+            return Err(Error::Message("entrée rattachée à un autre coffre".into()));
+        }
+        let version = self.vault_version(vault_id)?;
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        let updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        let item = Item {
+            id,
+            vault_id,
+            kind: draft.kind,
+            title: draft.title,
+            urls: draft.urls,
+            username: draft.username,
+            password: draft.password,
+            totp_uri: draft.totp_uri,
+            notes: draft.notes,
+            custom_fields: draft.custom_fields,
+            deleted: false,
+            updated,
+            key_version: version,
+        };
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn delete_item(&mut self, item_id: uuid::Uuid) -> Result<()> {
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.deleted = true;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
+        self.commit_item(&item, ts, counter)
+    }
+
+    pub fn get_item(&self, item_id: uuid::Uuid) -> Result<Item> {
+        let row = self.find_item_row(item_id)?.ok_or(Error::ItemNotFound)?;
+        if row.deleted {
+            return Err(Error::ItemNotFound);
+        }
+        self.decrypt_row(&row)
+    }
+
+    pub fn list_items(&self, vault_id: uuid::Uuid) -> Result<Vec<Item>> {
+        let _role = self.role_of(vault_id)?;
+        let mut items = Vec::new();
+        for row in self.raw_items(vault_id)? {
+            if row.deleted {
+                continue;
+            }
+            items.push(self.decrypt_row(&row)?);
+        }
+        items.sort_by(|left, right| left.title.cmp(&right.title).then(left.id.cmp(&right.id)));
+        Ok(items)
+    }
+
+    pub fn search_by_domain(&self, query: &str) -> Result<Vec<Item>> {
+        let mut found = Vec::new();
+        for vault in self.list_vaults()? {
+            for item in self.list_items(vault.id)? {
+                if item.urls.iter().any(|url| hosts_match(url, query)) {
+                    found.push(item);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn import_1password_csv(&mut self, vault_id: uuid::Uuid, csv_text: &str) -> Result<u64> {
+        let drafts = parse_1password_csv(csv_text)?;
+        let mut count = 0u64;
+        for draft in drafts {
+            self.put_item(vault_id, draft)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    pub fn watermarks(&self) -> Result<Vec<Watermark>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vault_id, actor_ed25519, hlc_ts, hlc_counter FROM ops_log",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                get_u64(row, 2)?,
+                row.get::<_, u32>(3)?,
+            ))
+        })?;
+        let mut best: HashMap<(uuid::Uuid, [u8; 32]), (u64, u32)> = HashMap::new();
+        for row in rows {
+            let (vault, actor, ts, counter) = row?;
+            let vault_id = uuid_of(vault)?;
+            let actor = as_array::<32>(actor)?;
+            let slot = best.entry((vault_id, actor)).or_insert((0, 0));
+            if (ts, counter) > *slot {
+                *slot = (ts, counter);
+            }
+        }
+        Ok(best
+            .into_iter()
+            .map(|((vault_id, actor), (ts, counter))| Watermark {
+                vault_id,
+                actor,
+                ts,
+                counter,
+            })
+            .collect())
+    }
+
+    pub fn export_ops_since(&self, vault_ids: &[uuid::Uuid], watermarks: &[Watermark]) -> Result<SyncBundle> {
+        let mut bundle = SyncBundle::default();
+        let marks: HashMap<(uuid::Uuid, [u8; 32]), (u64, u32)> = watermarks
+            .iter()
+            .map(|mark| ((mark.vault_id, mark.actor), (mark.ts, mark.counter)))
+            .collect();
+        for vault_id in vault_ids {
+            match self.vault_record(*vault_id) {
+                Ok(vault) => bundle.vaults.push(vault),
+                Err(Error::VaultNotFound) => continue,
+                Err(err) => return Err(err),
+            }
+            bundle.members.extend(self.all_members(*vault_id)?);
+            bundle.wrapped_keys.extend(self.all_wraps(*vault_id)?);
+            for op in self.all_ops(*vault_id)? {
+                let after = match marks.get(&(op.vault_id, op.actor)) {
+                    Some((ts, counter)) => op.hlc.ts > *ts || (op.hlc.ts == *ts && op.hlc.counter > *counter),
+                    None => true,
+                };
+                if after {
+                    bundle.ops.push(op);
+                }
+            }
+        }
+        Ok(bundle)
+    }
+
+    pub fn apply_remote_ops(&mut self, bundle: &SyncBundle) -> Result<ApplyReport> {
+        self.actor()?;
+        let tx = self.conn.transaction()?;
+        let mut report = ApplyReport::default();
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        let mut trusted: HashMap<uuid::Uuid, HashSet<[u8; 32]>> = HashMap::new();
+        let vault_ids = bundle_vault_ids(bundle);
+        for vault_id in &vault_ids {
+            let mut signers = db_owners(&tx, *vault_id)?;
+            if signers.is_empty()
+                && let Some(vault) = bundle.vaults.iter().find(|vault| vault.id == *vault_id)
+            {
+                trust_bootstrap(bundle, vault)?;
+                signers.insert(vault.creator_ed25519);
+            }
+            trusted.insert(*vault_id, signers);
+        }
+        for vault in &bundle.vaults {
+            verify(vault.signer_ed25519_ok(), &vault_message(vault), &vault.signature)?;
+            let signers = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
+            if !signers.contains(&vault.signer_ed25519) {
+                return Err(Error::AccessDenied);
+            }
+            if let Some(existing) = load_vault(&tx, vault.id)? {
+                if existing.creator_ed25519 != vault.creator_ed25519 {
+                    return Err(Error::Corrupt);
+                }
+                if vault.key_version < existing.key_version {
+                    continue;
+                }
+            }
+            if !bundle.wrapped_keys.iter().any(|key| {
+                key.vault_id == vault.id && key.key_version == vault.key_version && key.signer_ed25519 == vault.signer_ed25519
+            }) {
+                return Err(Error::Corrupt);
+            }
+            insert_vault(&tx, vault)?;
+        }
+        for member in &bundle.members {
+            verify(&member.signer_ed25519, &member_message(member), &member.signature)?;
+            let signers = trusted.get(&member.vault_id).ok_or(Error::AccessDenied)?;
+            if !signers.contains(&member.signer_ed25519) {
+                return Err(Error::AccessDenied);
+            }
+            insert_member(&tx, member)?;
+        }
+        for wrapped in &bundle.wrapped_keys {
+            verify(&wrapped.signer_ed25519, &wrap_message(wrapped), &wrapped.signature)?;
+            let signers = trusted.get(&wrapped.vault_id).ok_or(Error::AccessDenied)?;
+            if !signers.contains(&wrapped.signer_ed25519) {
+                return Err(Error::AccessDenied);
+            }
+            insert_wrap(&tx, wrapped)?;
+        }
+        for op in &bundle.ops {
+            verify(&op.actor, &op_message(op), &op.signature)?;
+            let member = load_member(&tx, op.vault_id, &op.actor)?.ok_or(Error::AccessDenied)?;
+            if !member.role.can_write() {
+                return Err(Error::AccessDenied);
+            }
+            if member.removed {
+                let removal = (member.removal_ts, member.removal_counter);
+                let op_clock = (op.hlc.ts, op.hlc.counter);
+                if op_clock > removal {
+                    return Err(Error::AccessDenied);
+                }
+            }
+            if let Some(existing) = load_op(&tx, op.op_id)? {
+                if existing.payload != op.payload || existing.signature != op.signature {
+                    return Err(Error::Corrupt);
+                }
+                continue;
+            }
+            if let Some(current) = load_item(&tx, op.item_id)? {
+                if current.hlc == op.hlc && current.payload != op.payload {
+                    return Err(Error::Clock);
+                }
+                if current.hlc != op.hlc && current.payload != op.payload {
+                    let (winner, loser) = if op.hlc.sort_key() >= current.hlc.sort_key() {
+                        (op.hlc, current.hlc)
+                    } else {
+                        (current.hlc, op.hlc)
+                    };
+                    report.conflicts.push(Conflict {
+                        item_id: op.item_id,
+                        winner,
+                        loser,
+                    });
+                }
+                insert_op(&tx, op)?;
+                if op.hlc.sort_key() >= current.hlc.sort_key() {
+                    force_item(&tx, op)?;
+                }
+            } else {
+                insert_op(&tx, op)?;
+                force_item(&tx, op)?;
+            }
+            if op.hlc.ts > ts || (op.hlc.ts == ts && op.hlc.counter > counter) {
+                ts = op.hlc.ts;
+                counter = op.hlc.counter;
+            }
+            report.applied_ops += 1;
+        }
+        write_clock(&tx, ts, counter)?;
+        tx.commit()?;
+        self.hlc_ts = ts;
+        self.hlc_counter = counter;
+        self.refresh_deks()?;
+        Ok(report)
+    }
+
+    pub fn export_backup(&self, passphrase: &str) -> Result<Vec<u8>> {
+        let snapshot = self.snapshot()?;
+        let mut json = serde_json::to_vec(&snapshot).map_err(|err| Error::Message(err.to_string()))?;
+        let salt = random_bytes::<16>()?;
+        let mut kek = self.kdf.derive(passphrase, &salt)?;
+        let nonce = random_bytes::<24>()?;
+        let cipher = aead_encrypt(&kek, &nonce, b"localvault-backup-v1", &json)?;
+        json.zeroize();
+        zeroize_key(&mut kek);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"LVBK");
+        out.push(1);
+        out.extend_from_slice(&self.kdf.memory_kib.to_le_bytes());
+        out.extend_from_slice(&self.kdf.iterations.to_le_bytes());
+        out.extend_from_slice(&self.kdf.parallelism.to_le_bytes());
+        out.extend_from_slice(&salt);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&cipher);
+        Ok(out)
+    }
+
+    pub fn restore_backup(path: &Path, passphrase: &str, bytes: &[u8]) -> Result<()> {
+        if path.exists() {
+            return Err(Error::AlreadyExists);
+        }
+        if bytes.len() < 4 + 1 + 12 + 16 + 24 || &bytes[..4] != b"LVBK" || bytes[4] != 1 {
+            return Err(Error::BadBackup);
+        }
+        let memory_kib = u32::from_le_bytes(bytes[5..9].try_into().map_err(|_| Error::BadBackup)?);
+        let iterations = u32::from_le_bytes(bytes[9..13].try_into().map_err(|_| Error::BadBackup)?);
+        let parallelism = u32::from_le_bytes(bytes[13..17].try_into().map_err(|_| Error::BadBackup)?);
+        let kdf = KdfParams {
+            memory_kib,
+            iterations,
+            parallelism,
+        };
+        let salt = &bytes[17..33];
+        let nonce = as_array::<24>(bytes[33..57].to_vec())?;
+        let mut kek = kdf.derive(passphrase, salt).map_err(|_| Error::BadBackup)?;
+        let plain = aead_decrypt(&kek, &nonce, b"localvault-backup-v1", &bytes[57..]);
+        zeroize_key(&mut kek);
+        let plain = plain.map_err(|_| Error::BadBackup)?;
+        let snapshot: Snapshot = serde_json::from_slice(&plain).map_err(|_| Error::BadBackup)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| Error::Db(err.to_string()))?;
+        }
+        let mut conn = open_conn(path, true)?;
+        conn.execute_batch(SCHEMA)?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO meta (id, salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, ed25519_pub, x25519_pub, hlc_ts, hlc_counter)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                snapshot.salt.as_slice(),
+                snapshot.memory_kib,
+                snapshot.iterations,
+                snapshot.parallelism,
+                snapshot.identity_nonce.as_slice(),
+                snapshot.identity_ct,
+                snapshot.ed25519_pub.as_slice(),
+                snapshot.x25519_pub.as_slice(),
+                sql_i64(snapshot.hlc_ts),
+                snapshot.hlc_counter,
+            ],
+        )?;
+        for vault in &snapshot.vaults {
+            insert_vault(&tx, vault)?;
+        }
+        for member in &snapshot.members {
+            insert_member(&tx, member)?;
+        }
+        for wrapped in &snapshot.wrapped_keys {
+            insert_wrap(&tx, wrapped)?;
+        }
+        for op in &snapshot.ops {
+            insert_op(&tx, op)?;
+        }
+        for item in &snapshot.items {
+            force_item(&tx, item)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn set_time_ms(&mut self, millis: u64) {
+        self.time_override = Some(millis);
+    }
+
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn testing_flip_payload(&self, item_id: uuid::Uuid) -> Result<()> {
+        let row = self.find_item_row(item_id)?.ok_or(Error::ItemNotFound)?;
+        let mut payload = row.payload;
+        let last = payload.last_mut().ok_or(Error::Corrupt)?;
+        *last ^= 0x01;
+        self.conn.execute(
+            "UPDATE items SET payload = ?1 WHERE item_id = ?2",
+            params![payload, item_id.as_bytes().as_slice()],
+        )?;
+        Ok(())
+    }
+
+    fn commit_item(&mut self, item: &Item, ts: u64, counter: u32) -> Result<()> {
+        let dek = self.copy_dek(item.vault_id, item.key_version)?;
+        let payload = seal_item(&dek, item)?;
+        let op = self.sign_op(item, payload)?;
+        let tx = self.conn.transaction()?;
+        insert_op(&tx, &op)?;
+        force_item(&tx, &op)?;
+        write_clock(&tx, ts, counter)?;
+        tx.commit()?;
+        self.hlc_ts = ts;
+        self.hlc_counter = counter;
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Result<Snapshot> {
+        let meta = self.conn.query_row(
+            "SELECT salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, ed25519_pub, x25519_pub, hlc_ts, hlc_counter FROM meta WHERE id = 1",
+            [],
+            |row| {
+                Ok(Snapshot {
+                    salt: row.get(0)?,
+                    memory_kib: row.get(1)?,
+                    iterations: row.get(2)?,
+                    parallelism: row.get(3)?,
+                    identity_nonce: row.get(4)?,
+                    identity_ct: row.get(5)?,
+                    ed25519_pub: as_array::<32>(row.get(6)?).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
+                    x25519_pub: as_array::<32>(row.get(7)?).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?,
+                    hlc_ts: get_u64(row, 8)?,
+                    hlc_counter: row.get(9)?,
+                    vaults: Vec::new(),
+                    members: Vec::new(),
+                    wrapped_keys: Vec::new(),
+                    ops: Vec::new(),
+                    items: Vec::new(),
+                })
+            },
+        )?;
+        let mut snapshot = meta;
+        snapshot.vaults = self.every_vault()?;
+        snapshot.members = self.every_member()?;
+        snapshot.wrapped_keys = self.every_wrap()?;
+        snapshot.ops = self.every_op()?;
+        snapshot.items = self.every_item_op()?;
+        Ok(snapshot)
+    }
+
+    fn every_vault(&self) -> Result<Vec<VaultRecord>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM vaults")?;
+        let ids = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        let mut vaults = Vec::new();
+        for id in ids {
+            vaults.push(self.vault_record(uuid_of(id?)?)?);
+        }
+        Ok(vaults)
+    }
+
+    fn every_member(&self) -> Result<Vec<MemberRecord>> {
+        let vaults = self.every_vault()?;
+        let mut members = Vec::new();
+        for vault in vaults {
+            members.extend(self.all_members(vault.id)?);
+        }
+        Ok(members)
+    }
+
+    fn every_wrap(&self) -> Result<Vec<WrappedKeyRecord>> {
+        let vaults = self.every_vault()?;
+        let mut wraps = Vec::new();
+        for vault in vaults {
+            wraps.extend(self.all_wraps(vault.id)?);
+        }
+        Ok(wraps)
+    }
+
+    fn every_op(&self) -> Result<Vec<SignedOp>> {
+        let vaults = self.every_vault()?;
+        let mut ops = Vec::new();
+        for vault in vaults {
+            ops.extend(self.all_ops(vault.id)?);
+        }
+        Ok(ops)
+    }
+
+    fn every_item_op(&self) -> Result<Vec<SignedOp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, vault_id, key_version, payload, hlc_ts, hlc_counter, actor_ed25519, deleted FROM items",
+        )?;
+        let rows = stmt.query_map([], row_to_stored)?;
+        let mut ops = Vec::new();
+        for row in rows {
+            let stored = row?;
+            ops.push(stored_as_op(stored));
+        }
+        Ok(ops)
+    }
+
+    fn sign_vault(&self, mut record: VaultRecord) -> Result<VaultRecord> {
+        record.signature = [0; 64];
+        record.signature = self.sign_bytes(&vault_message(&record))?;
+        Ok(record)
+    }
+
+    fn sign_member(&self, mut record: MemberRecord) -> Result<MemberRecord> {
+        record.signature = [0; 64];
+        record.signature = self.sign_bytes(&member_message(&record))?;
+        Ok(record)
+    }
+
+    fn sign_wrap(
+        &self,
+        vault_id: uuid::Uuid,
+        key_version: u32,
+        member_x25519: [u8; 32],
+        dek: &[u8; 32],
+    ) -> Result<WrappedKeyRecord> {
+        let wrapped = wrap_dek(dek, &member_x25519, vault_id.as_bytes(), key_version)?;
+        let mut record = WrappedKeyRecord {
+            vault_id,
+            key_version,
+            member_x25519,
+            ephemeral_pub: wrapped.ephemeral_pub,
+            nonce: wrapped.nonce,
+            ciphertext: wrapped.ciphertext,
+            signer_ed25519: self.actor()?,
+            signature: [0; 64],
+        };
+        record.signature = self.sign_bytes(&wrap_message(&record))?;
+        Ok(record)
+    }
+
+    fn sign_op(&self, item: &Item, payload: Vec<u8>) -> Result<SignedOp> {
+        let mut op = SignedOp {
+            op_id: random_uuid(),
+            vault_id: item.vault_id,
+            item_id: item.id,
+            actor: item.updated.actor,
+            hlc: item.updated,
+            key_version: item.key_version,
+            deleted: item.deleted,
+            payload,
+            signature: [0; 64],
+        };
+        op.signature = self.sign_bytes(&op_message(&op))?;
+        Ok(op)
+    }
+
+    fn sign_bytes(&self, message: &[u8]) -> Result<[u8; 64]> {
+        let unlocked = self.unlocked()?;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&unlocked.signing_seed);
+        Ok(sign(&signing, message))
+    }
+
+    fn cache_dek(&mut self, vault_id: uuid::Uuid, version: u32, dek: [u8; 32]) {
+        if let Some(unlocked) = self.unlocked.as_mut() {
+            unlocked.deks.insert((vault_id, version), Zeroizing::new(dek));
+        }
+    }
+
+    fn copy_dek(&self, vault_id: uuid::Uuid, version: u32) -> Result<[u8; 32]> {
+        self.unlocked()?
+            .deks
+            .get(&(vault_id, version))
+            .map(|dek| {
+                let mut out = [0u8; 32];
+                out.copy_from_slice(&dek[..]);
+                out
+            })
+            .ok_or(Error::NoVaultKey)
+    }
+
+    fn decrypt_row(&self, row: &StoredItem) -> Result<Item> {
+        let dek = self.copy_dek(row.vault_id, row.key_version)?;
+        let (nonce, cipher) = split_payload(&row.payload)?;
+        let aad = item_aad(row.vault_id.as_bytes(), row.item_id.as_bytes(), row.key_version);
+        let mut plain = aead_decrypt(&dek, &nonce, &aad, cipher)?;
+        let item: Item = serde_json::from_slice(&plain).map_err(|_| Error::Corrupt)?;
+        plain.zeroize();
+        if item.id != row.item_id || item.vault_id != row.vault_id {
+            return Err(Error::Corrupt);
+        }
+        Ok(Item {
+            updated: row.hlc,
+            key_version: row.key_version,
+            deleted: row.deleted,
+            ..item
+        })
+    }
+
+    fn refresh_deks(&mut self) -> Result<()> {
+        let x25519 = self.x25519()?;
+        let wraps = self.all_wraps_for(&x25519)?;
+        let mut opened = Vec::new();
+        {
+            let mut seed = [0u8; 32];
+            seed.copy_from_slice(&self.unlocked()?.exchange_seed[..]);
+            let secret = x25519_dalek::StaticSecret::from(seed);
+            for wrapped in &wraps {
+                verify(&wrapped.signer_ed25519, &wrap_message(wrapped), &wrapped.signature)?;
+                let dek = unwrap_dek(
+                    &secret,
+                    &WrappedDek {
+                        ephemeral_pub: wrapped.ephemeral_pub,
+                        nonce: wrapped.nonce,
+                        ciphertext: wrapped.ciphertext.clone(),
+                    },
+                    wrapped.vault_id.as_bytes(),
+                    wrapped.key_version,
+                )?;
+                opened.push((wrapped.vault_id, wrapped.key_version, dek));
+            }
+        }
+        let cache = &mut self
+            .unlocked
+            .as_mut()
+            .ok_or(Error::Locked)?
+            .deks;
+        for (vault_id, version, dek) in opened {
+            cache.insert((vault_id, version), Zeroizing::new(dek));
+        }
+        Ok(())
+    }
+
+    fn observe_own_history(&mut self) -> Result<()> {
+        let actor = self.actor()?;
+        let row = self
+            .conn
+            .query_row(
+                "SELECT hlc_ts, hlc_counter FROM ops_log WHERE actor_ed25519 = ?1 ORDER BY hlc_ts DESC, hlc_counter DESC LIMIT 1",
+                params![actor.as_slice()],
+                |row| Ok((get_u64(row, 0)?, row.get::<_, u32>(1)?)),
+            )
+            .optional()?;
+        if let Some((ts, counter)) = row {
+            Hlc::observe(
+                &mut self.hlc_ts,
+                &mut self.hlc_counter,
+                &Hlc {
+                    ts,
+                    counter,
+                    actor,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn now(&self) -> u64 {
+        if let Some(millis) = self.time_override {
+            return millis;
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    fn unlocked(&self) -> Result<&Unlocked> {
+        self.unlocked.as_ref().ok_or(Error::Locked)
+    }
+
+    fn actor(&self) -> Result<[u8; 32]> {
+        Ok(self.unlocked()?.actor)
+    }
+
+    fn x25519(&self) -> Result<[u8; 32]> {
+        Ok(self.unlocked()?.x25519)
+    }
+
+    fn require_owner(&self, vault_id: uuid::Uuid) -> Result<()> {
+        if self.role_of(vault_id)? != Role::Owner {
+            return Err(Error::AccessDenied);
+        }
+        Ok(())
+    }
+
+    fn role_of(&self, vault_id: uuid::Uuid) -> Result<Role> {
+        let actor = self.actor()?;
+        let role = self
+            .conn
+            .query_row(
+                "SELECT role FROM members WHERE vault_id = ?1 AND ed25519_pub = ?2 AND removed = 0",
+                params![vault_id.as_bytes().as_slice(), actor.as_slice()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or(Error::AccessDenied)?;
+        Role::parse(&role).ok_or(Error::Corrupt)
+    }
+
+    fn vault_version(&self, vault_id: uuid::Uuid) -> Result<u32> {
+        self.conn
+            .query_row(
+                "SELECT key_version FROM vaults WHERE id = ?1",
+                params![vault_id.as_bytes().as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Error::VaultNotFound)
+    }
+
+    fn vault_record(&self, vault_id: uuid::Uuid) -> Result<VaultRecord> {
+        load_vault(&self.conn, vault_id)?.ok_or(Error::VaultNotFound)
+    }
+
+    fn member_record(&self, vault_id: uuid::Uuid, ed25519: &[u8; 32]) -> Result<Option<MemberRecord>> {
+        load_member(&self.conn, vault_id, ed25519)
+    }
+
+    fn owner_count(&self, vault_id: uuid::Uuid) -> Result<i64> {
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM members WHERE vault_id = ?1 AND role = 'owner' AND removed = 0",
+            params![vault_id.as_bytes().as_slice()],
+            |row| row.get(0),
+        ).map_err(Error::from)
+    }
+
+    fn active_members(&self, vault_id: uuid::Uuid) -> Result<Vec<MemberRecord>> {
+        Ok(self
+            .all_members(vault_id)?
+            .into_iter()
+            .filter(|member| !member.removed)
+            .collect())
+    }
+
+    fn all_members(&self, vault_id: uuid::Uuid) -> Result<Vec<MemberRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vault_id, x25519_pub, ed25519_pub, role, removed, removal_ts, removal_counter, signer_ed25519, signature
+             FROM members WHERE vault_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], member_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
+    fn all_wraps(&self, vault_id: uuid::Uuid) -> Result<Vec<WrappedKeyRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vault_id, key_version, member_x25519, ephemeral_pub, nonce, ciphertext, signer_ed25519, signature
+             FROM wrapped_keys WHERE vault_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], wrap_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
+    fn all_wraps_for(&self, x25519: &[u8; 32]) -> Result<Vec<WrappedKeyRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vault_id, key_version, member_x25519, ephemeral_pub, nonce, ciphertext, signer_ed25519, signature
+             FROM wrapped_keys WHERE member_x25519 = ?1",
+        )?;
+        let rows = stmt.query_map(params![x25519.as_slice()], wrap_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
+    fn all_ops(&self, vault_id: uuid::Uuid) -> Result<Vec<SignedOp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT op_id, vault_id, item_id, actor_ed25519, hlc_ts, hlc_counter, key_version, deleted, payload, signature
+             FROM ops_log WHERE vault_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], op_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
+    fn raw_items(&self, vault_id: uuid::Uuid) -> Result<Vec<StoredItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, vault_id, key_version, payload, hlc_ts, hlc_counter, actor_ed25519, deleted
+             FROM items WHERE vault_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], row_to_stored)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Error::from)
+    }
+
+    fn find_item_row(&self, item_id: uuid::Uuid) -> Result<Option<StoredItem>> {
+        self.conn
+            .query_row(
+                "SELECT item_id, vault_id, key_version, payload, hlc_ts, hlc_counter, actor_ed25519, deleted FROM items WHERE item_id = ?1",
+                params![item_id.as_bytes().as_slice()],
+                row_to_stored,
+            )
+            .optional()
+            .map_err(Error::from)
+    }
+}
+
+fn seal_item(dek: &[u8; 32], item: &Item) -> Result<Vec<u8>> {
+    let mut json = serde_json::to_vec(item).map_err(|err| Error::Message(err.to_string()))?;
+    let nonce = random_bytes::<24>()?;
+    let aad = item_aad(item.vault_id.as_bytes(), item.id.as_bytes(), item.key_version);
+    let cipher = aead_encrypt(dek, &nonce, &aad, &json)?;
+    json.zeroize();
+    let mut payload = nonce.to_vec();
+    payload.extend(cipher);
+    Ok(payload)
+}
+
+fn split_payload(payload: &[u8]) -> Result<([u8; 24], &[u8])> {
+    if payload.len() < 24 {
+        return Err(Error::Corrupt);
+    }
+    Ok((as_array::<24>(payload[..24].to_vec())?, &payload[24..]))
+}
+
+struct StoredItem {
+    item_id: uuid::Uuid,
+    vault_id: uuid::Uuid,
+    key_version: u32,
+    payload: Vec<u8>,
+    hlc: Hlc,
+    deleted: bool,
+}
+
+fn row_to_stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredItem> {
+    let actor = as_array::<32>(row.get(6)?).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let item_id = uuid_of(row.get(0)?).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    let vault_id = uuid_of(row.get(1)?).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+    Ok(StoredItem {
+        item_id,
+        vault_id,
+        key_version: row.get(2)?,
+        payload: row.get(3)?,
+        hlc: Hlc {
+            ts: get_u64(row, 4)?,
+            counter: row.get(5)?,
+            actor,
+        },
+        deleted: row.get::<_, i64>(7)? != 0,
+    })
+}
+
+fn stored_as_op(stored: StoredItem) -> SignedOp {
+    SignedOp {
+        op_id: stored.item_id,
+        vault_id: stored.vault_id,
+        item_id: stored.item_id,
+        actor: stored.hlc.actor,
+        hlc: stored.hlc,
+        key_version: stored.key_version,
+        deleted: stored.deleted,
+        payload: stored.payload,
+        signature: [0; 64],
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Snapshot {
+    salt: Vec<u8>,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    identity_nonce: Vec<u8>,
+    identity_ct: Vec<u8>,
+    ed25519_pub: [u8; 32],
+    x25519_pub: [u8; 32],
+    hlc_ts: u64,
+    hlc_counter: u32,
+    vaults: Vec<VaultRecord>,
+    members: Vec<MemberRecord>,
+    wrapped_keys: Vec<WrappedKeyRecord>,
+    ops: Vec<SignedOp>,
+    items: Vec<SignedOp>,
+}
+
+trait SignerOk {
+    fn signer_ed25519_ok(&self) -> &[u8; 32];
+}
+
+impl SignerOk for VaultRecord {
+    fn signer_ed25519_ok(&self) -> &[u8; 32] {
+        &self.signer_ed25519
+    }
+}
+
+fn open_conn(path: &Path, create: bool) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if create {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+fn write_clock(tx: &Transaction<'_>, ts: u64, counter: u32) -> Result<()> {
+    tx.execute(
+        "UPDATE meta SET hlc_ts = ?1, hlc_counter = ?2 WHERE id = 1",
+        params![sql_i64(ts), counter],
+    )?;
+    Ok(())
+}
+
+fn insert_vault(tx: &Transaction<'_>, vault: &VaultRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO vaults (id, kind, name, key_version, creator_ed25519, signer_ed25519, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           kind = excluded.kind,
+           key_version = excluded.key_version,
+           signer_ed25519 = excluded.signer_ed25519,
+           signature = excluded.signature",
+        params![
+            vault.id.as_bytes().as_slice(),
+            vault.kind.as_str(),
+            vault.name,
+            vault.key_version,
+            vault.creator_ed25519.as_slice(),
+            vault.signer_ed25519.as_slice(),
+            vault.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_member(tx: &Transaction<'_>, member: &MemberRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO members (vault_id, x25519_pub, ed25519_pub, role, removed, removal_ts, removal_counter, signer_ed25519, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(vault_id, ed25519_pub) DO UPDATE SET
+           x25519_pub = excluded.x25519_pub,
+           role = excluded.role,
+           removed = excluded.removed,
+           removal_ts = excluded.removal_ts,
+           removal_counter = excluded.removal_counter,
+           signer_ed25519 = excluded.signer_ed25519,
+           signature = excluded.signature",
+        params![
+            member.vault_id.as_bytes().as_slice(),
+            member.x25519.as_slice(),
+            member.ed25519.as_slice(),
+            member.role.as_str(),
+            i64::from(member.removed),
+            sql_i64(member.removal_ts),
+            member.removal_counter,
+            member.signer_ed25519.as_slice(),
+            member.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_wrap(tx: &Transaction<'_>, wrapped: &WrappedKeyRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO wrapped_keys (vault_id, key_version, member_x25519, ephemeral_pub, nonce, ciphertext, signer_ed25519, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(vault_id, key_version, member_x25519) DO UPDATE SET
+           ephemeral_pub = excluded.ephemeral_pub,
+           nonce = excluded.nonce,
+           ciphertext = excluded.ciphertext,
+           signer_ed25519 = excluded.signer_ed25519,
+           signature = excluded.signature",
+        params![
+            wrapped.vault_id.as_bytes().as_slice(),
+            wrapped.key_version,
+            wrapped.member_x25519.as_slice(),
+            wrapped.ephemeral_pub.as_slice(),
+            wrapped.nonce.as_slice(),
+            wrapped.ciphertext,
+            wrapped.signer_ed25519.as_slice(),
+            wrapped.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_op(tx: &Transaction<'_>, op: &SignedOp) -> Result<()> {
+    tx.execute(
+        "INSERT INTO ops_log (op_id, vault_id, item_id, actor_ed25519, hlc_ts, hlc_counter, key_version, deleted, payload, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            op.op_id.as_bytes().as_slice(),
+            op.vault_id.as_bytes().as_slice(),
+            op.item_id.as_bytes().as_slice(),
+            op.actor.as_slice(),
+            sql_i64(op.hlc.ts),
+            op.hlc.counter,
+            op.key_version,
+            i64::from(op.deleted),
+            op.payload,
+            op.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn force_item(tx: &Transaction<'_>, op: &SignedOp) -> Result<()> {
+    tx.execute(
+        "INSERT INTO items (item_id, vault_id, key_version, payload, hlc_ts, hlc_counter, actor_ed25519, deleted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(item_id) DO UPDATE SET
+           vault_id = excluded.vault_id,
+           key_version = excluded.key_version,
+           payload = excluded.payload,
+           hlc_ts = excluded.hlc_ts,
+           hlc_counter = excluded.hlc_counter,
+           actor_ed25519 = excluded.actor_ed25519,
+           deleted = excluded.deleted",
+        params![
+            op.item_id.as_bytes().as_slice(),
+            op.vault_id.as_bytes().as_slice(),
+            op.key_version,
+            op.payload,
+            sql_i64(op.hlc.ts),
+            op.hlc.counter,
+            op.actor.as_slice(),
+            i64::from(op.deleted),
+        ],
+    )?;
+    Ok(())
+}
+
+fn load_vault(conn: &Connection, id: uuid::Uuid) -> Result<Option<VaultRecord>> {
+    conn.query_row(
+        "SELECT id, kind, name, key_version, creator_ed25519, signer_ed25519, signature FROM vaults WHERE id = ?1",
+        params![id.as_bytes().as_slice()],
+        |row| {
+            Ok(VaultRecord {
+                id: uuid_of(row.get(0)?).map_err(sql_err)?,
+                kind: VaultKind::parse(&row.get::<_, String>(1)?).ok_or_else(|| sql_err(Error::Corrupt))?,
+                name: row.get(2)?,
+                key_version: row.get(3)?,
+                creator_ed25519: as_array::<32>(row.get(4)?).map_err(sql_err)?,
+                signer_ed25519: as_array::<32>(row.get(5)?).map_err(sql_err)?,
+                signature: as_array::<64>(row.get(6)?).map_err(sql_err)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn load_member(conn: &Connection, vault_id: uuid::Uuid, ed25519: &[u8; 32]) -> Result<Option<MemberRecord>> {
+    conn.query_row(
+        "SELECT vault_id, x25519_pub, ed25519_pub, role, removed, removal_ts, removal_counter, signer_ed25519, signature
+         FROM members WHERE vault_id = ?1 AND ed25519_pub = ?2",
+        params![vault_id.as_bytes().as_slice(), ed25519.as_slice()],
+        member_from_row,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn load_item(conn: &Connection, item_id: uuid::Uuid) -> Result<Option<StoredItem>> {
+    conn.query_row(
+        "SELECT item_id, vault_id, key_version, payload, hlc_ts, hlc_counter, actor_ed25519, deleted FROM items WHERE item_id = ?1",
+        params![item_id.as_bytes().as_slice()],
+        row_to_stored,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn load_op(conn: &Connection, op_id: uuid::Uuid) -> Result<Option<SignedOp>> {
+    conn.query_row(
+        "SELECT op_id, vault_id, item_id, actor_ed25519, hlc_ts, hlc_counter, key_version, deleted, payload, signature
+         FROM ops_log WHERE op_id = ?1",
+        params![op_id.as_bytes().as_slice()],
+        op_from_row,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn member_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberRecord> {
+    Ok(MemberRecord {
+        vault_id: uuid_of(row.get(0)?).map_err(sql_err)?,
+        x25519: as_array::<32>(row.get(1)?).map_err(sql_err)?,
+        ed25519: as_array::<32>(row.get(2)?).map_err(sql_err)?,
+        role: Role::parse(&row.get::<_, String>(3)?).ok_or_else(|| sql_err(Error::Corrupt))?,
+        removed: row.get::<_, i64>(4)? != 0,
+        removal_ts: get_u64(row, 5)?,
+        removal_counter: row.get(6)?,
+        signer_ed25519: as_array::<32>(row.get(7)?).map_err(sql_err)?,
+        signature: as_array::<64>(row.get(8)?).map_err(sql_err)?,
+    })
+}
+
+fn wrap_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WrappedKeyRecord> {
+    Ok(WrappedKeyRecord {
+        vault_id: uuid_of(row.get(0)?).map_err(sql_err)?,
+        key_version: row.get(1)?,
+        member_x25519: as_array::<32>(row.get(2)?).map_err(sql_err)?,
+        ephemeral_pub: as_array::<32>(row.get(3)?).map_err(sql_err)?,
+        nonce: as_array::<24>(row.get(4)?).map_err(sql_err)?,
+        ciphertext: row.get(5)?,
+        signer_ed25519: as_array::<32>(row.get(6)?).map_err(sql_err)?,
+        signature: as_array::<64>(row.get(7)?).map_err(sql_err)?,
+    })
+}
+
+fn op_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedOp> {
+    let actor = as_array::<32>(row.get(3)?).map_err(sql_err)?;
+    Ok(SignedOp {
+        op_id: uuid_of(row.get(0)?).map_err(sql_err)?,
+        vault_id: uuid_of(row.get(1)?).map_err(sql_err)?,
+        item_id: uuid_of(row.get(2)?).map_err(sql_err)?,
+        actor,
+        hlc: Hlc {
+            ts: get_u64(row, 4)?,
+            counter: row.get(5)?,
+            actor,
+        },
+        key_version: row.get(6)?,
+        deleted: row.get::<_, i64>(7)? != 0,
+        payload: row.get(8)?,
+        signature: as_array::<64>(row.get(9)?).map_err(sql_err)?,
+    })
+}
+
+fn db_owners(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]>> {
+    let mut stmt = conn.prepare(
+        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role = 'owner' AND removed = 0",
+    )?;
+    let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], |row| row.get::<_, Vec<u8>>(0))?;
+    let mut owners = HashSet::new();
+    for row in rows {
+        owners.insert(as_array::<32>(row?)?);
+    }
+    Ok(owners)
+}
+
+fn trust_bootstrap(bundle: &SyncBundle, vault: &VaultRecord) -> Result<()> {
+    verify(&vault.signer_ed25519, &vault_message(vault), &vault.signature)?;
+    if vault.signer_ed25519 != vault.creator_ed25519 {
+        return Err(Error::BadSignature);
+    }
+    let member = bundle
+        .members
+        .iter()
+        .find(|member| {
+            member.vault_id == vault.id
+                && member.ed25519 == vault.creator_ed25519
+                && member.role == Role::Owner
+                && !member.removed
+                && member.signer_ed25519 == vault.creator_ed25519
+        })
+        .ok_or(Error::BadSignature)?;
+    verify(&member.signer_ed25519, &member_message(member), &member.signature)?;
+    Ok(())
+}
+
+fn bundle_vault_ids(bundle: &SyncBundle) -> Vec<uuid::Uuid> {
+    let mut ids = Vec::new();
+    for id in bundle
+        .vaults
+        .iter()
+        .map(|vault| vault.id)
+        .chain(bundle.members.iter().map(|member| member.vault_id))
+        .chain(bundle.wrapped_keys.iter().map(|key| key.vault_id))
+        .chain(bundle.ops.iter().map(|op| op.vault_id))
+    {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn uuid_of(bytes: Vec<u8>) -> Result<uuid::Uuid> {
+    let bytes = as_array::<16>(bytes)?;
+    Ok(uuid::Uuid::from_bytes(bytes))
+}
+
+fn as_array<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N]> {
+    bytes.try_into().map_err(|_| Error::Corrupt)
+}
+
+fn get_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| {
+        rusqlite::Error::InvalidColumnType(
+            index,
+            "entier".into(),
+            rusqlite::types::Type::Integer,
+        )
+    })
+}
+
+fn sql_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn sql_err(err: Error) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+}

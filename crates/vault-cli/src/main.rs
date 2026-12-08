@@ -1,0 +1,290 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use vault_core::{
+    decode_public_key, encode_public_key, generate_password, totp_now, IdentityPublic, ItemDraft,
+    ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
+};
+use zeroize::Zeroizing;
+
+#[derive(Parser)]
+#[command(name = "localvault", about = "Gestionnaire de mots de passe local")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Crée un fichier de coffre
+    Init {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Affiche la clé publique de cet appareil
+    Pubkey {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// Crée un coffre personnel ou partagé
+    CreateVault {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        name: String,
+        #[arg(long, value_parser = ["personal", "shared"])]
+        kind: String,
+    },
+    /// Invite un membre par ses clés publiques hexadécimales
+    Invite {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        vault: String,
+        #[arg(long)]
+        ed25519: String,
+        #[arg(long)]
+        x25519: String,
+        #[arg(long, value_parser = ["owner", "editor", "readonly"])]
+        role: String,
+    },
+    /// Ajoute une entrée
+    AddItem {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        vault: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        username: Option<String>,
+        #[arg(long)]
+        secret: Option<String>,
+        #[arg(long)]
+        totp: Option<String>,
+    },
+    /// Liste les entrées d'un coffre
+    List {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        vault: String,
+    },
+    /// Calcule le code 2FA courant d'une URI otpauth
+    Totp {
+        #[arg(long)]
+        uri: String,
+    },
+    /// Génère un mot de passe
+    GenPassword {
+        #[arg(long, default_value_t = 20)]
+        length: usize,
+    },
+    /// Importe un CSV 1Password
+    ImportCsv {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        vault: String,
+        #[arg(long)]
+        csv: PathBuf,
+    },
+    /// Exporte une sauvegarde chiffrée
+    ExportBackup {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        passphrase: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Restaure une sauvegarde chiffrée
+    ImportBackup {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        passphrase: String,
+        #[arg(long)]
+        input: PathBuf,
+    },
+}
+
+fn main() {
+    if let Err(err) = run() {
+        eprintln!("erreur : {err}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> vault_core::Result<()> {
+    match Cli::parse().command {
+        Command::Init { path, password } => {
+            Store::create(&path, &master(password)?, &KdfParams::default())?;
+            println!("coffre créé");
+        }
+        Command::Pubkey { path, password } => {
+            let store = Store::open(&path, &master(password)?)?;
+            let identity = store.identity()?;
+            println!("ed25519 {}", encode_public_key(&identity.ed25519));
+            println!("x25519 {}", encode_public_key(&identity.x25519));
+        }
+        Command::CreateVault {
+            path,
+            password,
+            name,
+            kind,
+        } => {
+            let mut store = Store::open(&path, &master(password)?)?;
+            let kind = if kind == "shared" {
+                VaultKind::Shared
+            } else {
+                VaultKind::Personal
+            };
+            let id = store.create_vault(&name, kind)?;
+            println!("{id}");
+        }
+        Command::Invite {
+            path,
+            password,
+            vault,
+            ed25519,
+            x25519,
+            role,
+        } => {
+            let mut store = Store::open(&path, &master(password)?)?;
+            let vault_id = find_vault(&store, &vault)?;
+            let role = Role::parse(&role).ok_or(vault_core::Error::BadRole)?;
+            store.invite(
+                vault_id,
+                &IdentityPublic {
+                    ed25519: decode_public_key(&ed25519)?,
+                    x25519: decode_public_key(&x25519)?,
+                },
+                role,
+            )?;
+            println!("membre invité");
+        }
+        Command::AddItem {
+            path,
+            password,
+            vault,
+            title,
+            url,
+            username,
+            secret,
+            totp,
+        } => {
+            let mut store = Store::open(&path, &master(password)?)?;
+            let vault_id = find_vault(&store, &vault)?;
+            let item = store.put_item(
+                vault_id,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title,
+                    urls: url.into_iter().collect(),
+                    username: username.unwrap_or_default(),
+                    password: Zeroizing::new(secret.unwrap_or_default()),
+                    totp_uri: totp.map(Zeroizing::new),
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: Vec::new(),
+                },
+            )?;
+            println!("{}", item.id);
+        }
+        Command::List {
+            path,
+            password,
+            vault,
+        } => {
+            let store = Store::open(&path, &master(password)?)?;
+            let vault_id = find_vault(&store, &vault)?;
+            for item in store.list_items(vault_id)? {
+                println!("{}\t{}\t{}", item.title, item.username, item.urls.join(","));
+            }
+        }
+        Command::Totp { uri } => {
+            let code = totp_now(&uri)?;
+            println!("{}", code.code);
+        }
+        Command::GenPassword { length } => {
+            let options = PasswordOptions {
+                length,
+                ..PasswordOptions::default()
+            };
+            println!("{}", generate_password(options)?);
+        }
+        Command::ImportCsv {
+            path,
+            password,
+            vault,
+            csv,
+        } => {
+            let mut store = Store::open(&path, &master(password)?)?;
+            let vault_id = find_vault(&store, &vault)?;
+            let text = std::fs::read_to_string(&csv).map_err(|err| vault_core::Error::Csv(err.to_string()))?;
+            let count = store.import_1password_csv(vault_id, &text)?;
+            println!("{count}");
+        }
+        Command::ExportBackup {
+            path,
+            password,
+            passphrase,
+            output,
+        } => {
+            let store = Store::open(&path, &master(password)?)?;
+            let bytes = store.export_backup(&passphrase)?;
+            std::fs::write(&output, bytes).map_err(|err| vault_core::Error::Db(err.to_string()))?;
+            println!("sauvegarde écrite");
+        }
+        Command::ImportBackup {
+            path,
+            passphrase,
+            input,
+        } => {
+            let bytes = std::fs::read(&input).map_err(|err| vault_core::Error::Db(err.to_string()))?;
+            Store::restore_backup(&path, &passphrase, &bytes)?;
+            println!("sauvegarde restaurée");
+        }
+    }
+    Ok(())
+}
+
+fn master(password: Option<String>) -> vault_core::Result<String> {
+    if let Some(password) = password {
+        return Ok(password);
+    }
+    std::env::var("LOCALVAULT_PASSWORD").map_err(|_| {
+        vault_core::Error::Message("mot de passe manquant : --password ou LOCALVAULT_PASSWORD".into())
+    })
+}
+
+fn find_vault(store: &Store, name_or_id: &str) -> vault_core::Result<uuid::Uuid> {
+    if let Ok(id) = uuid::Uuid::parse_str(name_or_id) {
+        return Ok(id);
+    }
+    store
+        .list_vaults()?
+        .into_iter()
+        .find(|vault| vault.name == name_or_id)
+        .map(|vault| vault.id)
+        .ok_or(vault_core::Error::VaultNotFound)
+}

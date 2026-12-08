@@ -1,0 +1,151 @@
+use std::path::Path;
+
+use vault_core::{Item, ItemDraft, ItemKind, KdfParams, Role, Store, VaultKind};
+use vault_sync::{Node, NodeOptions};
+use zeroize::Zeroizing;
+
+const PASSWORD: &str = "correct-horse";
+const TOTP: &str =
+    "otpauth://totp/Bank:bob@example?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Bank";
+
+#[tokio::test]
+async fn two_nodes_pair_sync_and_converge() {
+    let alice_dir = tempfile::tempdir().unwrap();
+    let bob_dir = tempfile::tempdir().unwrap();
+    let alice = bind_node(alice_dir.path(), "alice.db", "Alice").await;
+    let bob = bind_node(bob_dir.path(), "bob.db", "Bob").await;
+
+    let qr = alice.pairing_payload().unwrap();
+    bob.accept_pairing(&qr).unwrap();
+
+    let bob_id = {
+        let guard = bob.store().lock().unwrap();
+        guard.identity().unwrap()
+    };
+    let vault_id = {
+        let mut guard = alice.store().lock().unwrap();
+        let vault_id = guard.create_vault("Famille", VaultKind::Shared).unwrap();
+        guard.invite(vault_id, &bob_id, Role::Editor).unwrap();
+        let mut mail = login("Mail", "https://mail.example", "mail-secret");
+        mail.urls = vec!["https://mail.example/login".into()];
+        guard.put_item(vault_id, mail).unwrap();
+        let mut bank = login("Bank", "https://bank.example", "bank-secret");
+        bank.totp_uri = Some(Zeroizing::new(TOTP.into()));
+        guard.put_item(vault_id, bank).unwrap();
+        vault_id
+    };
+
+    alice.sync_with(bob.endpoint_addr()).await.unwrap();
+    assert_eq!(
+        titles(&bob, vault_id),
+        vec!["Bank".to_string(), "Mail".to_string()]
+    );
+    assert!(
+        items(&bob, vault_id)
+            .iter()
+            .any(|item| item.totp_uri.is_some())
+    );
+    assert_eq!(alice.trusted_peers().unwrap().len(), 1);
+
+    let mail = items(&alice, vault_id)
+        .into_iter()
+        .find(|item| item.title == "Mail")
+        .unwrap();
+    let mut mail_draft = draft_of(&mail);
+    mail_draft.title = "Mail Alice".into();
+    {
+        let mut guard = alice.store().lock().unwrap();
+        guard.set_time_ms(9_000_000_000_000);
+        guard.put_item(vault_id, mail_draft).unwrap();
+    }
+    let current = items(&bob, vault_id);
+    let mail = current.iter().find(|item| item.title == "Mail").unwrap();
+    let mut mail_draft = draft_of(mail);
+    mail_draft.title = "Mail Bob".into();
+    let bank = current.iter().find(|item| item.title == "Bank").unwrap();
+    let mut bank_draft = draft_of(bank);
+    bank_draft.title = "Bank Bob".into();
+    {
+        let mut guard = bob.store().lock().unwrap();
+        guard.set_time_ms(9_000_000_000_100);
+        guard.put_item(vault_id, mail_draft).unwrap();
+        guard.set_time_ms(9_000_000_000_200);
+        guard.put_item(vault_id, bank_draft).unwrap();
+    }
+
+    alice.sync_with(bob.endpoint_addr()).await.unwrap();
+    let alice_titles = titles(&alice, vault_id);
+    let bob_titles = titles(&bob, vault_id);
+    assert_eq!(alice_titles, bob_titles);
+    assert_eq!(
+        alice_titles,
+        vec!["Bank Bob".to_string(), "Mail Bob".to_string()]
+    );
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_endpoint_is_refused() {
+    let alice_dir = tempfile::tempdir().unwrap();
+    let carol_dir = tempfile::tempdir().unwrap();
+    let alice = bind_node(alice_dir.path(), "alice.db", "Alice").await;
+    let carol = bind_node(carol_dir.path(), "carol.db", "Carol").await;
+    let err = carol.sync_with(alice.endpoint_addr()).await.unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("inconnu") || message.contains("jeton") || message.contains("réseau"),
+        "{message}"
+    );
+    alice.shutdown().await;
+    carol.shutdown().await;
+}
+
+async fn bind_node(dir: &Path, file: &str, name: &str) -> Node {
+    let store = Store::create(&dir.join(file), PASSWORD, &KdfParams::testing()).unwrap();
+    let mut opts = NodeOptions::new(name, dir.join("peers.db"));
+    opts.auto_sync = false;
+    Node::bind(store, opts).await.unwrap()
+}
+
+fn login(title: &str, url: &str, password: &str) -> ItemDraft {
+    ItemDraft {
+        id: None,
+        kind: ItemKind::Login,
+        title: title.into(),
+        urls: vec![url.into()],
+        username: format!("{title}@example"),
+        password: Zeroizing::new(password.into()),
+        totp_uri: None,
+        notes: Zeroizing::new(String::new()),
+        custom_fields: Vec::new(),
+    }
+}
+
+fn items(node: &Node, vault_id: uuid::Uuid) -> Vec<Item> {
+    node.store().lock().unwrap().list_items(vault_id).unwrap()
+}
+
+fn titles(node: &Node, vault_id: uuid::Uuid) -> Vec<String> {
+    let mut titles: Vec<_> = items(node, vault_id)
+        .into_iter()
+        .map(|item| item.title)
+        .collect();
+    titles.sort();
+    titles
+}
+
+fn draft_of(item: &Item) -> ItemDraft {
+    ItemDraft {
+        id: Some(item.id),
+        kind: item.kind,
+        title: item.title.clone(),
+        urls: item.urls.clone(),
+        username: item.username.clone(),
+        password: item.password.clone(),
+        totp_uri: item.totp_uri.clone(),
+        notes: item.notes.clone(),
+        custom_fields: item.custom_fields.clone(),
+    }
+}

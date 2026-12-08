@@ -1,0 +1,38 @@
+[package]
+name = "vault-core"
+version = "0.1.0"
+description = "Cœur local du gestionnaire de mots de passe LocalVault"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+test-utils = []
+
+[dependencies]
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+csv = "1"
+ed25519-dalek = { version = "2", features = ["zeroize"] }
+getrandom = "0.3"
+hex = "0.4"
+hkdf = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "zeroize"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,340 @@
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::hlc::Hlc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultKind {
+    Personal,
+    Shared,
+}
+
+impl VaultKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Shared => "shared",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "personal" => Some(Self::Personal),
+            "shared" => Some(Self::Shared),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Owner,
+    Editor,
+    ReadOnly,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Editor => "editor",
+            Self::ReadOnly => "readonly",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "owner" => Some(Self::Owner),
+            "editor" => Some(Self::Editor),
+            "readonly" => Some(Self::ReadOnly),
+            _ => None,
+        }
+    }
+
+    pub fn can_write(self) -> bool {
+        matches!(self, Self::Owner | Self::Editor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Login,
+    SecureNote,
+    Card,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomField {
+    pub name: String,
+    #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub value: Zeroizing<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityPublic {
+    pub ed25519: [u8; 32],
+    pub x25519: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemDraft {
+    pub id: Option<Uuid>,
+    pub kind: ItemKind,
+    pub title: String,
+    pub urls: Vec<String>,
+    pub username: String,
+    #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub password: Zeroizing<String>,
+    #[serde(serialize_with = "ser_opt_secret", deserialize_with = "de_opt_secret")]
+    pub totp_uri: Option<Zeroizing<String>>,
+    #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub notes: Zeroizing<String>,
+    pub custom_fields: Vec<CustomField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: Uuid,
+    pub vault_id: Uuid,
+    pub kind: ItemKind,
+    pub title: String,
+    pub urls: Vec<String>,
+    pub username: String,
+    #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub password: Zeroizing<String>,
+    #[serde(serialize_with = "ser_opt_secret", deserialize_with = "de_opt_secret")]
+    pub totp_uri: Option<Zeroizing<String>>,
+    #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub notes: Zeroizing<String>,
+    pub custom_fields: Vec<CustomField>,
+    pub deleted: bool,
+    pub updated: Hlc,
+    pub key_version: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultInfo {
+    pub id: Uuid,
+    pub kind: VaultKind,
+    pub name: String,
+    pub key_version: u32,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Watermark {
+    pub vault_id: Uuid,
+    pub actor: [u8; 32],
+    pub ts: u64,
+    pub counter: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRecord {
+    pub id: Uuid,
+    pub kind: VaultKind,
+    pub name: String,
+    pub key_version: u32,
+    pub creator_ed25519: [u8; 32],
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+pub fn vault_message(record: &VaultRecord) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-vault-v1");
+    msg.extend_from_slice(record.id.as_bytes());
+    msg.extend_from_slice(record.kind.as_str().as_bytes());
+    msg.extend_from_slice(&(record.name.len() as u32).to_be_bytes());
+    msg.extend_from_slice(record.name.as_bytes());
+    msg.extend_from_slice(&record.key_version.to_be_bytes());
+    msg.extend_from_slice(&record.creator_ed25519);
+    msg
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRecord {
+    pub vault_id: Uuid,
+    pub x25519: [u8; 32],
+    pub ed25519: [u8; 32],
+    pub role: Role,
+    pub removed: bool,
+    pub removal_ts: u64,
+    pub removal_counter: u32,
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrappedKeyRecord {
+    pub vault_id: Uuid,
+    pub key_version: u32,
+    pub member_x25519: [u8; 32],
+    pub ephemeral_pub: [u8; 32],
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedOp {
+    pub op_id: Uuid,
+    pub vault_id: Uuid,
+    pub item_id: Uuid,
+    pub actor: [u8; 32],
+    pub hlc: Hlc,
+    pub key_version: u32,
+    pub deleted: bool,
+    pub payload: Vec<u8>,
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncBundle {
+    pub vaults: Vec<VaultRecord>,
+    pub members: Vec<MemberRecord>,
+    pub wrapped_keys: Vec<WrappedKeyRecord>,
+    pub ops: Vec<SignedOp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub item_id: Uuid,
+    pub winner: Hlc,
+    pub loser: Hlc,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyReport {
+    pub applied_ops: u64,
+    pub conflicts: Vec<Conflict>,
+}
+
+pub fn member_message(record: &MemberRecord) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-member-v1");
+    msg.extend_from_slice(record.vault_id.as_bytes());
+    msg.extend_from_slice(&record.x25519);
+    msg.extend_from_slice(&record.ed25519);
+    msg.extend_from_slice(record.role.as_str().as_bytes());
+    msg.push(u8::from(record.removed));
+    msg.extend_from_slice(&record.removal_ts.to_be_bytes());
+    msg.extend_from_slice(&record.removal_counter.to_be_bytes());
+    msg
+}
+
+pub fn wrap_message(record: &WrappedKeyRecord) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-wrap-v1");
+    msg.extend_from_slice(record.vault_id.as_bytes());
+    msg.extend_from_slice(&record.key_version.to_be_bytes());
+    msg.extend_from_slice(&record.member_x25519);
+    msg.extend_from_slice(&record.ephemeral_pub);
+    msg.extend_from_slice(&record.nonce);
+    msg.extend_from_slice(&record.ciphertext);
+    msg
+}
+
+pub fn op_message(op: &SignedOp) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-op-v1");
+    msg.extend_from_slice(op.op_id.as_bytes());
+    msg.extend_from_slice(op.vault_id.as_bytes());
+    msg.extend_from_slice(op.item_id.as_bytes());
+    msg.extend_from_slice(&op.actor);
+    msg.extend_from_slice(&op.hlc.ts.to_be_bytes());
+    msg.extend_from_slice(&op.hlc.counter.to_be_bytes());
+    msg.extend_from_slice(&op.hlc.actor);
+    msg.extend_from_slice(&op.key_version.to_be_bytes());
+    msg.push(u8::from(op.deleted));
+    msg.extend_from_slice(&op.payload);
+    msg
+}
+
+pub fn normalize_host(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let url = Url::parse(&with_scheme).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+pub fn hosts_match(stored_url: &str, query: &str) -> bool {
+    let Some(stored) = normalize_host(stored_url) else {
+        return false;
+    };
+    let Some(page) = normalize_host(query) else {
+        return false;
+    };
+    stored == page
+        || page.ends_with(&format!(".{stored}"))
+        || stored.ends_with(&format!(".{page}"))
+}
+
+mod bytes64 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &[u8; 64], serializer: S) -> Result<S::Ok, S::Error> {
+        value.to_vec().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 64], D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        bytes
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("signature de 64 octets attendue"))
+    }
+}
+
+fn ser_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(value)
+}
+
+fn de_secret<'de, D>(deserializer: D) -> Result<Zeroizing<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Zeroizing::new)
+}
+
+fn ser_opt_secret<S>(value: &Option<Zeroizing<String>>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match value {
+        Some(secret) => serializer.serialize_some(secret.as_str()),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn de_opt_secret<'de, D>(deserializer: D) -> Result<Option<Zeroizing<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.map(Zeroizing::new))
+}

@@ -1,0 +1,15 @@
+/target
+**/*.db
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+.DS_Store
+node_modules
+dist
+.svelte-kit
+/apps/ios/build
+/apps/ios/DerivedData
+*.xcframework
+/apps/ios/LocalVaultCore.xcframework
+.env
+*.log
