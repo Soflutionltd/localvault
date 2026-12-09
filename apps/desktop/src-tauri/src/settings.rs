@@ -158,7 +158,7 @@ pub struct Settings {
     pub check_password_health: bool,
     pub privacy_mask_subtitles: bool,
 
-    /* Autofill */
+    /* Autofill & Browser restriction */
     #[serde(default = "default_true")]
     pub autofill_suggest_inline: bool,
     #[serde(default = "default_true")]
@@ -166,6 +166,11 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub autofill_copy_totp: bool,
     pub autofill_auto_submit: bool,
+    pub browser_restricted_mode: bool,
+    pub browser_allowed_vault_ids: Vec<String>,
+    pub browser_autofill_only: bool,
+    #[serde(default = "default_true")]
+    pub browser_hide_page_eye: bool,
 
     /* Developer */
     #[serde(default = "default_true")]
@@ -231,6 +236,10 @@ impl Default for Settings {
             autofill_prompt_save: true,
             autofill_copy_totp: true,
             autofill_auto_submit: false,
+            browser_restricted_mode: false,
+            browser_allowed_vault_ids: Vec::new(),
+            browser_autofill_only: false,
+            browser_hide_page_eye: true,
             show_developer: true,
             mcp_enabled: false,
             labs_qr_2fa_detect: true,
@@ -368,6 +377,13 @@ impl Settings {
         } else {
             self.clipboard_clear_seconds = self.clipboard_clear_seconds.clamp(10, 300);
         }
+        self.browser_allowed_vault_ids
+            .retain(|id| !id.trim().is_empty());
+        for id in &mut self.browser_allowed_vault_ids {
+            *id = id.trim().to_string();
+        }
+        self.browser_allowed_vault_ids.sort();
+        self.browser_allowed_vault_ids.dedup();
         self
     }
 

@@ -263,6 +263,13 @@ enum Command {
     SaveSettings {
         settings: Settings,
     },
+    SetBrowserRestriction {
+        password: String,
+        restricted_mode: bool,
+        allowed_vault_ids: Vec<String>,
+        autofill_only: bool,
+        hide_page_eye: bool,
+    },
     AddAccount {
         name: String,
         #[serde(default)]
@@ -501,12 +508,23 @@ async fn api(
             Ok(json!(current))
         }
         Command::SaveSettings { settings } => {
-            let normalized = settings.normalized();
-            let prev_launch = state
-                .settings
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .launch_at_login;
+            let mut normalized = settings.normalized();
+            let (prev_launch, prev_restricted, prev_allowed, prev_autofill_only, prev_hide_eye) = {
+                let current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                (
+                    current.launch_at_login,
+                    current.browser_restricted_mode,
+                    current.browser_allowed_vault_ids.clone(),
+                    current.browser_autofill_only,
+                    current.browser_hide_page_eye,
+                )
+            };
+            if prev_restricted {
+                normalized.browser_restricted_mode = prev_restricted;
+                normalized.browser_allowed_vault_ids = prev_allowed;
+                normalized.browser_autofill_only = prev_autofill_only;
+                normalized.browser_hide_page_eye = prev_hide_eye;
+            }
             if normalized.launch_at_login != prev_launch {
                 apply_launch_at_login(normalized.launch_at_login)?;
             }
@@ -516,6 +534,35 @@ async fn api(
                 let _ = tray.set_show_menu_on_left_click(normalized.menu_bar_click_action == "menu");
             }
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
+            Ok(json!(normalized))
+        }
+        Command::SetBrowserRestriction {
+            password,
+            restricted_mode,
+            allowed_vault_ids,
+            autofill_only,
+            hide_page_eye,
+        } => {
+            let password = Zeroizing::new(password);
+            let acc_id = resolve_account_id(&state, Some(PRIMARY_ACCOUNT_ID));
+            let verified = with_account_store(&state, &acc_id, |store| {
+                let ok = ui(store.verify_master_password(&password))?;
+                Ok(json!(ok))
+            })?;
+            if verified != json!(true) {
+                return Err("mot de passe maître incorrect".into());
+            }
+            let normalized = {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.browser_restricted_mode = restricted_mode;
+                current.browser_allowed_vault_ids = allowed_vault_ids;
+                current.browser_autofill_only = autofill_only;
+                current.browser_hide_page_eye = hide_page_eye;
+                let next = current.clone().normalized();
+                next.save()?;
+                *current = next.clone();
+                next
+            };
             Ok(json!(normalized))
         }
         Command::AddAccount {
@@ -911,12 +958,20 @@ async fn api(
         }
         Command::GetItem { item_id } => {
             let id = parse_uuid(&item_id)?;
-            let (acc_id, item) = with_item_store(&state, id, |acc_id, store| {
+            let (acc_id, item, autofill_only) = with_item_store(&state, id, |acc_id, store| {
                 let found = ui(store.get_item_any(id))?;
-                Ok((acc_id.to_string(), found))
+                let can_reveal = store
+                    .vault_role(found.vault_id)
+                    .map(|role| role.can_reveal_secret())
+                    .unwrap_or(false);
+                Ok((acc_id.to_string(), found, !can_reveal))
             })?;
             let (acc_name, acc_color) = account_meta(&state, &acc_id);
-            item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+            if autofill_only {
+                item_redacted_for(&item, &acc_id, &acc_name, &acc_color)
+            } else {
+                item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+            }
         }
         Command::PutItem { vault_id, item } => {
             let vid = parse_uuid(&vault_id)?;
@@ -937,6 +992,13 @@ async fn api(
             let source_id = parse_uuid(&item_id)?;
             let (_, source_item) = with_item_store(&state, source_id, |acc_id, store| {
                 let found = ui(store.get_item_any(source_id))?;
+                let role = ui(store.vault_role(found.vault_id))?;
+                if !role.can_reveal_secret() {
+                    return Err(
+                        "impossible de copier un élément issu d'un coffre en mode Remplissage seul"
+                            .into(),
+                    );
+                }
                 Ok((acc_id.to_string(), found))
             })?;
             let mut seen = HashSet::new();
@@ -1216,6 +1278,15 @@ async fn api(
         } => {
             let acc_id = resolve_account_id(&state, account_id.as_deref());
             with_account_store(&state, &acc_id, |store| {
+                if ui(store.list_vaults())?
+                    .iter()
+                    .any(|vault| !vault.role.can_reveal_secret())
+                {
+                    return Err(
+                        "export refusé : ce compte contient un coffre en mode Remplissage seul"
+                            .into(),
+                    );
+                }
                 if passphrase.len() < 8 {
                     return Err(
                         "la phrase secrète de sauvegarde doit faire au moins 8 caractères".into(),
@@ -1438,27 +1509,42 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         );
     }
 
-    let vault_ids = parse_vault_ids(&request);
+    let requested_vault_ids = parse_vault_ids(&request);
+    let current_settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let restricted_browser = !is_mcp && current_settings.browser_restricted_mode;
+    let force_autofill_only = restricted_browser && current_settings.browser_autofill_only;
+    let hide_page_eye = current_settings.browser_hide_page_eye;
+    let vault_ids = effective_browser_vault_ids(
+        restricted_browser,
+        &current_settings.browser_allowed_vault_ids,
+        requested_vault_ids,
+    );
 
-    let result = match cmd {
+    let result: Result<Value, String> = (|| match cmd {
         "status" => {
-            let settings = state
-                .settings
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone();
+            let any_autofill_role = any_unlocked_autofill_only_vault(state, vault_ids.as_ref());
+            let all_autofill_role = all_unlocked_vaults_autofill_only(state, vault_ids.as_ref());
             Ok(json!({
                 "unlocked": true,
+                "browser_restricted": restricted_browser,
+                "browser_autofill_only": force_autofill_only || all_autofill_role,
+                "has_autofill_only_vaults": force_autofill_only || any_autofill_role,
+                "browser_hide_page_eye": hide_page_eye,
+                "browser_allowed_vault_ids": current_settings.browser_allowed_vault_ids,
                 "autofill": {
-                    "suggest_inline": settings.autofill_suggest_inline,
-                    "prompt_save": settings.autofill_prompt_save,
-                    "copy_totp": settings.autofill_copy_totp,
-                    "auto_submit": settings.autofill_auto_submit,
+                    "suggest_inline": current_settings.autofill_suggest_inline,
+                    "prompt_save": if force_autofill_only { false } else { current_settings.autofill_prompt_save },
+                    "copy_totp": current_settings.autofill_copy_totp,
+                    "auto_submit": current_settings.autofill_auto_submit,
                 },
                 "labs": {
-                    "qr_2fa_detect": settings.labs_qr_2fa_detect,
-                    "recovery_codes_detect": settings.labs_recovery_codes_detect,
-                    "lan_auto_sync": settings.labs_lan_auto_sync,
+                    "qr_2fa_detect": current_settings.labs_qr_2fa_detect,
+                    "recovery_codes_detect": current_settings.labs_recovery_codes_detect,
+                    "lan_auto_sync": current_settings.labs_lan_auto_sync,
                 },
             }))
         }
@@ -1467,13 +1553,32 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             for acc_id in ordered_unlocked_account_ids(state) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let vaults = with_account_store(state, &acc_id, |store| {
-                    vaults_json_for(store, &acc_id, &acc_name, &acc_color)
+                    let list = store.list_vaults().map_err(|err| err.to_string())?;
+                    Ok(list
+                        .into_iter()
+                        .filter(|v| vault_allowed(v.id, vault_ids.as_ref()))
+                        .map(|vault| {
+                            json!({
+                                "id": vault.id,
+                                "name": vault.name,
+                                "kind": vault.kind.as_str(),
+                                "role": vault.role.as_str(),
+                                "autofill_only": force_autofill_only || !vault.role.can_reveal_secret(),
+                                "account_id": acc_id,
+                                "account_name": acc_name,
+                                "account_color": acc_color,
+                            })
+                        })
+                        .collect::<Vec<_>>())
                 })?;
                 all.extend(vaults);
             }
             Ok(json!({ "vaults": all }))
         }
         "list_items" => {
+            if force_autofill_only {
+                return Ok(json!({ "items": [] }));
+            }
             let vault_id = request
                 .get("vault_id")
                 .and_then(Value::as_str)
@@ -1489,8 +1594,12 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             let mut all_out = Vec::new();
             if let Some(raw) = vault_id.as_deref().filter(|value| !value.is_empty()) {
                 let vid = parse_uuid(raw)?;
-                let (acc_id, items) = with_vault_store(state, vid, |acc_id, store| {
-                    Ok((acc_id.to_string(), ui(store.list_items(vid))?))
+                if !vault_allowed(vid, vault_ids.as_ref()) {
+                    return Ok(json!({ "items": [] }));
+                }
+                let (acc_id, items, autofill_vaults) = with_vault_store(state, vid, |acc_id, store| {
+                    let af = autofill_only_vault_set(store);
+                    Ok((acc_id.to_string(), ui(store.list_items(vid))?, af))
                 })?;
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let filtered: Vec<Item> = items
@@ -1503,11 +1612,21 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         _ => true,
                     })
                     .collect();
-                all_out.extend(items_public_for(&filtered, &acc_id, &acc_name, &acc_color));
+                all_out.extend(items_public_with_policy(
+                    &filtered,
+                    &acc_id,
+                    &acc_name,
+                    &acc_color,
+                    force_autofill_only,
+                    &autofill_vaults,
+                ));
             } else {
                 for acc_id in ordered_unlocked_account_ids(state) {
                     let (acc_name, acc_color) = account_meta(state, &acc_id);
-                    let items = with_account_store(state, &acc_id, |store| ui(store.list_all_items()))?;
+                    let (items, autofill_vaults) =
+                        with_account_store(state, &acc_id, |store| {
+                            Ok((ui(store.list_all_items())?, autofill_only_vault_set(store)))
+                        })?;
                     let filtered: Vec<Item> = items
                         .into_iter()
                         .filter(|item| vault_allowed(item.vault_id, vault_ids.as_ref()))
@@ -1518,21 +1637,41 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                             _ => true,
                         })
                         .collect();
-                    all_out.extend(items_public_for(&filtered, &acc_id, &acc_name, &acc_color));
+                    all_out.extend(items_public_with_policy(
+                        &filtered,
+                        &acc_id,
+                        &acc_name,
+                        &acc_color,
+                        force_autofill_only,
+                        &autofill_vaults,
+                    ));
                 }
             }
             Ok(json!({ "items": all_out }))
         }
         "autofill_profiles" => {
+            if force_autofill_only {
+                return Ok(json!({ "identities": [], "cards": [] }));
+            }
             let mut all_items = Vec::new();
             for acc_id in ordered_unlocked_account_ids(state) {
-                if let Ok(items) = with_account_store(state, &acc_id, |store| ui(store.list_all_items())) {
+                if let Ok(items) = with_account_store(state, &acc_id, |store| {
+                    let af = autofill_only_vault_set(store);
+                    let list = ui(store.list_all_items())?;
+                    Ok(list
+                        .into_iter()
+                        .filter(|item| !af.contains(&item.vault_id))
+                        .collect::<Vec<_>>())
+                }) {
                     all_items.extend(items);
                 }
             }
             Ok(autofill_profiles_json(&all_items, vault_ids.as_ref()))
         }
         "search" => {
+            if force_autofill_only {
+                return Ok(json!({ "items": [] }));
+            }
             let query = request
                 .get("query")
                 .and_then(Value::as_str)
@@ -1542,13 +1681,18 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             for acc_id in ordered_unlocked_account_ids(state) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let items = with_account_store(state, &acc_id, |store| {
-                    search_items_filtered_for(
+                    let af = autofill_only_vault_set(store);
+                    search_items_with_policy(
                         store,
                         &query,
-                        vault_ids.as_ref(),
-                        &acc_id,
-                        &acc_name,
-                        &acc_color,
+                        &SearchPolicy {
+                            allowed_vaults: vault_ids.as_ref(),
+                            account_id: &acc_id,
+                            account_name: &acc_name,
+                            account_color: &acc_color,
+                            force_autofill_only,
+                            autofill_vaults: &af,
+                        },
                     )
                 })?;
                 all.extend(items);
@@ -1565,24 +1709,78 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             for acc_id in ordered_unlocked_account_ids(state) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let matches = with_account_store(state, &acc_id, |store| {
-                    search_items_filtered_for(
+                    let af = autofill_only_vault_set(store);
+                    search_items_with_policy(
                         store,
                         &url,
-                        vault_ids.as_ref(),
-                        &acc_id,
-                        &acc_name,
-                        &acc_color,
+                        &SearchPolicy {
+                            allowed_vaults: vault_ids.as_ref(),
+                            account_id: &acc_id,
+                            account_name: &acc_name,
+                            account_color: &acc_color,
+                            force_autofill_only,
+                            autofill_vaults: &af,
+                        },
                     )
                 })?;
                 all.extend(matches);
             }
             Ok(json!({ "matches": all }))
         }
+        "autofill_fill" => {
+            let item_id = request.get("item_id").and_then(Value::as_str).unwrap_or("");
+            let tab_url = request
+                .get("tab_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if tab_url.is_empty() {
+                return Err("URL d'onglet requise pour le remplissage sécurisé".into());
+            }
+            let item_uuid = parse_uuid(item_id)?;
+            let (_, item, is_af_only) = with_item_store(state, item_uuid, |acc_id, store| {
+                let found = ui(store.get_item(item_uuid))?;
+                if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
+                    return Err("accès refusé : coffre non autorisé pour ce navigateur".into());
+                }
+                let domain_hits = ui(store.search_by_domain(tab_url))?;
+                if !domain_hits.iter().any(|hit| hit.id == found.id) {
+                    return Err(
+                        "remplissage refusé : cet identifiant ne correspond pas au domaine actif"
+                            .into(),
+                    );
+                }
+                let role_af = store
+                    .vault_role(found.vault_id)
+                    .map(|role| !role.can_reveal_secret())
+                    .unwrap_or(true);
+                Ok((acc_id.to_string(), found, force_autofill_only || role_af))
+            })?;
+            let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
+            Ok(json!({
+                "item_id": item.id,
+                "title": item.title,
+                "username": item.username,
+                "password": item.password.as_str(),
+                "totp": totp.as_ref().map(|code| code.code.clone()),
+                "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
+                "autofill_only": is_af_only,
+                "hide_page_eye": is_af_only && hide_page_eye,
+            }))
+        }
         "reveal" | "totp" => {
             let item_id = request.get("item_id").and_then(Value::as_str).unwrap_or("");
             let id = parse_uuid(item_id)?;
-            let (acc_id, item) = with_item_store(state, id, |acc_id, store| {
-                Ok((acc_id.to_string(), ui(store.get_item(id))?))
+            let (acc_id, item, is_af_only) = with_item_store(state, id, |acc_id, store| {
+                let found = ui(store.get_item(id))?;
+                if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
+                    return Err("accès refusé : coffre non autorisé pour ce navigateur".into());
+                }
+                let role_af = store
+                    .vault_role(found.vault_id)
+                    .map(|role| !role.can_reveal_secret())
+                    .unwrap_or(true);
+                Ok((acc_id.to_string(), found, force_autofill_only || role_af))
             })?;
             if cmd == "totp" {
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
@@ -1590,10 +1788,17 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 Ok(json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }))
             } else {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
-                item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+                if is_af_only {
+                    item_redacted_for(&item, &acc_id, &acc_name, &acc_color)
+                } else {
+                    item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+                }
             }
         }
         "save" => {
+            if force_autofill_only {
+                return Err("enregistrement désactivé en mode Remplissage seul".into());
+            }
             let existing_item_id = request
                 .get("item_id")
                 .and_then(Value::as_str)
@@ -1606,6 +1811,11 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .filter(|raw| !raw.is_empty())
                 .map(parse_uuid)
                 .transpose()?;
+            if let Some(vid) = requested_vault_id
+                && !vault_allowed(vid, vault_ids.as_ref())
+            {
+                return Err("coffre non autorisé pour ce navigateur".into());
+            }
             let target_acc_id = if let Some(item_uuid) = existing_item_id {
                 find_account_for_item(state, item_uuid)?
             } else if let Some(vid) = requested_vault_id {
@@ -1615,7 +1825,13 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             };
             with_account_store_mut(state, &target_acc_id, |store| {
                 let existing = match existing_item_id {
-                    Some(item_uuid) => Some(ui(store.get_item(item_uuid))?),
+                    Some(item_uuid) => {
+                        let found = ui(store.get_item(item_uuid))?;
+                        if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
+                            return Err("coffre non autorisé pour ce navigateur".into());
+                        }
+                        Some(found)
+                    }
                     None => None,
                 };
                 let vault_id = match requested_vault_id {
@@ -1625,6 +1841,9 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         None => ui(store.ensure_personal_vault())?,
                     },
                 };
+                if !vault_allowed(vault_id, vault_ids.as_ref()) {
+                    return Err("coffre non autorisé pour ce navigateur".into());
+                }
                 let kind = request
                     .get("kind")
                     .and_then(Value::as_str)
@@ -1795,6 +2014,9 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             })
         }
         "set_favorite" => {
+            if force_autofill_only {
+                return Err("modification désactivée en mode Remplissage seul".into());
+            }
             let item_id = parse_uuid(
                 request
                     .get("item_id")
@@ -1806,11 +2028,18 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "paramètre favorite manquant".to_string())?;
             with_item_store_mut(state, item_id, |store| {
+                let existing = ui(store.get_item(item_id))?;
+                if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
+                    return Err("coffre non autorisé pour ce navigateur".into());
+                }
                 let item = ui(store.set_favorite(item_id, favorite))?;
                 Ok(json!({ "item_id": item.id, "favorite": item.favorite }))
             })
         }
         "archive_item" => {
+            if force_autofill_only {
+                return Err("modification désactivée en mode Remplissage seul".into());
+            }
             let item_id = parse_uuid(
                 request
                     .get("item_id")
@@ -1822,11 +2051,18 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             with_item_store_mut(state, item_id, |store| {
+                let existing = ui(store.get_item(item_id))?;
+                if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
+                    return Err("coffre non autorisé pour ce navigateur".into());
+                }
                 let item = ui(store.archive_item(item_id, archived))?;
                 Ok(json!({ "item_id": item.id, "archived": item.archived }))
             })
         }
         "delete_item" => {
+            if force_autofill_only {
+                return Err("suppression désactivée en mode Remplissage seul".into());
+            }
             let item_id = parse_uuid(
                 request
                     .get("item_id")
@@ -1834,12 +2070,16 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .unwrap_or_default(),
             )?;
             with_item_store_mut(state, item_id, |store| {
+                let existing = ui(store.get_item(item_id))?;
+                if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
+                    return Err("coffre non autorisé pour ce navigateur".into());
+                }
                 ui(store.delete_item(item_id))?;
                 Ok(json!({ "item_id": item_id, "deleted": true }))
             })
         }
         _ => Err("commande inconnue".to_string()),
-    };
+    })();
     match result {
         Ok(mut value) => {
             if let Some(object) = value.as_object_mut() {
@@ -2581,6 +2821,244 @@ fn encode_uri_component(input: &str) -> String {
         }
     }
     out
+}
+
+fn effective_browser_vault_ids(
+    restricted: bool,
+    allowed_raw: &[String],
+    requested: Option<HashSet<Uuid>>,
+) -> Option<HashSet<Uuid>> {
+    if !restricted {
+        return requested;
+    }
+    let allowed: HashSet<Uuid> = allowed_raw
+        .iter()
+        .filter_map(|raw| Uuid::parse_str(raw).ok())
+        .collect();
+    match requested {
+        Some(req) => Some(allowed.intersection(&req).copied().collect()),
+        None => Some(allowed),
+    }
+}
+
+fn autofill_only_vault_set(store: &Store) -> HashSet<Uuid> {
+    store
+        .list_vaults()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| !v.role.can_reveal_secret())
+        .map(|v| v.id)
+        .collect()
+}
+
+fn any_unlocked_autofill_only_vault(state: &AppState, allowed: Option<&HashSet<Uuid>>) -> bool {
+    for acc_id in ordered_unlocked_account_ids(state) {
+        if let Ok(found) = with_account_store(state, &acc_id, |store| {
+            let list = store.list_vaults().map_err(|err| err.to_string())?;
+            Ok(list
+                .into_iter()
+                .filter(|v| vault_allowed(v.id, allowed))
+                .any(|v| !v.role.can_reveal_secret()))
+        }) && found
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn all_unlocked_vaults_autofill_only(state: &AppState, allowed: Option<&HashSet<Uuid>>) -> bool {
+    let mut total = 0usize;
+    let mut restricted = 0usize;
+    for acc_id in ordered_unlocked_account_ids(state) {
+        if let Ok(counts) = with_account_store(state, &acc_id, |store| {
+            let list = store.list_vaults().map_err(|err| err.to_string())?;
+            let mut t = 0usize;
+            let mut r = 0usize;
+            for v in list {
+                if vault_allowed(v.id, allowed) {
+                    t += 1;
+                    if !v.role.can_reveal_secret() {
+                        r += 1;
+                    }
+                }
+            }
+            Ok((t, r))
+        }) {
+            total += counts.0;
+            restricted += counts.1;
+        }
+    }
+    total > 0 && total == restricted
+}
+
+fn items_public_with_policy(
+    items: &[Item],
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
+    force_autofill_only: bool,
+    autofill_vaults: &HashSet<Uuid>,
+) -> Vec<Value> {
+    items
+        .iter()
+        .map(|item| {
+            json!({
+                "id": item.id,
+                "vault_id": item.vault_id,
+                "account_id": account_id,
+                "account_name": account_name,
+                "account_color": account_color,
+                "kind": item.kind.as_str(),
+                "title": item.title,
+                "username": item.username,
+                "urls": item.urls,
+                "tags": item.tags,
+                "favorite": item.favorite,
+                "archived": item.archived,
+                "deleted": item.deleted,
+                "deleted_at": item.deleted_at,
+                "has_password": !item.password.is_empty(),
+                "has_totp": item.totp_uri.is_some(),
+                "autofill_only": force_autofill_only || autofill_vaults.contains(&item.vault_id),
+            })
+        })
+        .collect()
+}
+
+fn item_redacted_for(
+    item: &Item,
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
+) -> Result<Value, String> {
+    let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
+    let custom_fields: Vec<Value> = item
+        .custom_fields
+        .iter()
+        .filter(|field| {
+            let kind = field.kind.to_ascii_lowercase();
+            let name = field.name.to_ascii_lowercase();
+            kind != "password"
+                && kind != "concealed"
+                && kind != "recovery_codes"
+                && kind != "card_number"
+                && !name.contains("secret")
+                && !name.contains("password")
+                && !name.contains("mot de passe")
+                && !name.contains("cvv")
+                && !name.contains("cvc")
+                && !name.contains("pin")
+                && !name.contains("iban")
+                && !(item.kind == ItemKind::Card
+                    && (name.contains("num") || name.contains("card") || name.contains("carte")))
+        })
+        .map(|field| {
+            json!({
+                "name": field.name,
+                "value": field.value.as_str(),
+                "kind": field.kind,
+                "section": field.section,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "id": item.id,
+        "item_id": item.id,
+        "vault_id": item.vault_id,
+        "account_id": account_id,
+        "account_name": account_name,
+        "account_color": account_color,
+        "kind": item.kind.as_str(),
+        "title": item.title,
+        "username": item.username,
+        "password": "",
+        "has_password": !item.password.is_empty(),
+        "urls": item.urls,
+        "notes": "",
+        "custom_fields": custom_fields,
+        "tags": item.tags,
+        "favorite": item.favorite,
+        "archived": item.archived,
+        "deleted": item.deleted,
+        "deleted_at": item.deleted_at,
+        "totp_uri": Value::Null,
+        "has_totp": item.totp_uri.is_some(),
+        "totp": totp.as_ref().map(|code| code.code.clone()),
+        "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
+        "totp_period": totp.as_ref().map(|code| code.period),
+        "autofill_only": true,
+    }))
+}
+
+struct SearchPolicy<'a> {
+    allowed_vaults: Option<&'a HashSet<Uuid>>,
+    account_id: &'a str,
+    account_name: &'a str,
+    account_color: &'a str,
+    force_autofill_only: bool,
+    autofill_vaults: &'a HashSet<Uuid>,
+}
+
+fn search_items_with_policy(
+    store: &Store,
+    query: &str,
+    policy: &SearchPolicy<'_>,
+) -> Result<Vec<Value>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    if query.contains('.') || query.contains("://") {
+        let domain_matches: Vec<Item> = store
+            .search_by_domain(query)
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .filter(|item| vault_allowed(item.vault_id, policy.allowed_vaults))
+            .collect();
+        if !domain_matches.is_empty() {
+            return Ok(items_public_with_policy(
+                &domain_matches,
+                policy.account_id,
+                policy.account_name,
+                policy.account_color,
+                policy.force_autofill_only,
+                policy.autofill_vaults,
+            ));
+        }
+    }
+    let needle = query.to_lowercase();
+    let mut found = Vec::new();
+    for item in store.list_all_items().map_err(|err| err.to_string())? {
+        if !vault_allowed(item.vault_id, policy.allowed_vaults) {
+            continue;
+        }
+        if item.title.to_lowercase().contains(&needle)
+            || item.username.to_lowercase().contains(&needle)
+            || item
+                .urls
+                .iter()
+                .any(|url| url.to_lowercase().contains(&needle))
+            || item
+                .tags
+                .iter()
+                .any(|tag| tag.to_lowercase().contains(&needle))
+            || item
+                .custom_fields
+                .iter()
+                .any(|field| field.name.to_lowercase().contains(&needle))
+        {
+            found.push(item);
+        }
+    }
+    Ok(items_public_with_policy(
+        &found,
+        policy.account_id,
+        policy.account_name,
+        policy.account_color,
+        policy.force_autofill_only,
+        policy.autofill_vaults,
+    ))
 }
 
 fn parse_vault_ids(request: &Value) -> Option<HashSet<Uuid>> {
@@ -3400,6 +3878,154 @@ mod tests {
             serde_json::from_value::<Command>(payload.clone())
                 .unwrap_or_else(|err| panic!("échec désérialisation {payload}: {err}"));
         }
+
+        lock_account(&state, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ipc_browser_restriction_and_autofill_fill_enforce_domain_and_hide_secrets() {
+        let dir = std::env::temp_dir().join(format!("lv-restrict-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+        let peers = dir.join("peers.db");
+
+        let mut store = Store::create(&db, "master-pass-1234", &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let team_vault = store.create_vault("Poste Équipe", VaultKind::Shared).unwrap();
+
+        let personal_item = store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "Banque Privée".into(),
+                    urls: vec!["https://banque.example.com".into()],
+                    username: "owner@example.com".into(),
+                    password: Zeroizing::new("secret-banque".into()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: Vec::new(),
+                    tags: Vec::new(),
+                    favorite: false,
+                },
+            )
+            .unwrap();
+
+        let team_item = store
+            .put_item(
+                team_vault,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "Portail Réservations".into(),
+                    urls: vec!["https://resa.example.com/login".into()],
+                    username: "equipe@example.com".into(),
+                    password: Zeroizing::new("secret-equipe".into()),
+                    totp_uri: None,
+                    notes: Zeroizing::new("Confidentiel".into()),
+                    custom_fields: Vec::new(),
+                    tags: Vec::new(),
+                    favorite: false,
+                },
+            )
+            .unwrap();
+
+        let mut opts = NodeOptions::new("mac-test", peers);
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+
+        let settings = Settings {
+            browser_restricted_mode: true,
+            browser_allowed_vault_ids: vec![team_vault.to_string()],
+            browser_autofill_only: true,
+            browser_hide_page_eye: true,
+            ..Settings::default()
+        };
+        let state = test_state(settings);
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.into(),
+            Session {
+                node,
+                path: db.clone(),
+            },
+        );
+
+        // Vaults list only exposes allowed vault even if extension requests personal
+        let vaults = handle_ipc(
+            &state,
+            json!({ "id": 1, "cmd": "vaults", "vault_ids": [personal.to_string(), team_vault.to_string()] }),
+        )
+        .unwrap();
+        assert_eq!(vaults["vaults"].as_array().unwrap().len(), 1);
+        assert_eq!(vaults["vaults"][0]["id"], team_vault.to_string());
+
+        // list_items returns empty in autofill_only mode
+        let listed = handle_ipc(&state, json!({ "id": 2, "cmd": "list_items" })).unwrap();
+        assert!(listed["items"].as_array().unwrap().is_empty());
+
+        // matches returns only team_item for its domain, never personal_item
+        let matches_bank = handle_ipc(
+            &state,
+            json!({ "id": 3, "cmd": "matches", "url": "https://banque.example.com" }),
+        )
+        .unwrap();
+        assert!(matches_bank["matches"].as_array().unwrap().is_empty());
+
+        let matches_team = handle_ipc(
+            &state,
+            json!({ "id": 4, "cmd": "matches", "url": "https://resa.example.com/login" }),
+        )
+        .unwrap();
+        assert_eq!(matches_team["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(matches_team["matches"][0]["autofill_only"], true);
+
+        // reveal NEVER leaks password in autofill_only mode, and refuses unauthorized vault
+        let reveal_personal = handle_ipc(
+            &state,
+            json!({ "id": 5, "cmd": "reveal", "item_id": personal_item.id.to_string() }),
+        )
+        .unwrap();
+        assert_eq!(reveal_personal["ok"], false);
+
+        let reveal_team = handle_ipc(
+            &state,
+            json!({ "id": 6, "cmd": "reveal", "item_id": team_item.id.to_string() }),
+        )
+        .unwrap();
+        assert_eq!(reveal_team["ok"], true);
+        assert_eq!(reveal_team["password"], "");
+        assert_eq!(reveal_team["notes"], "");
+        assert_eq!(reveal_team["autofill_only"], true);
+
+        // autofill_fill refuses wrong domain and succeeds on matching domain
+        let fill_wrong = handle_ipc(
+            &state,
+            json!({
+                "id": 7,
+                "cmd": "autofill_fill",
+                "item_id": team_item.id.to_string(),
+                "tab_url": "https://evil.example.net/login",
+            }),
+        )
+        .unwrap();
+        assert_eq!(fill_wrong["ok"], false);
+
+        let fill_ok = handle_ipc(
+            &state,
+            json!({
+                "id": 8,
+                "cmd": "autofill_fill",
+                "item_id": team_item.id.to_string(),
+                "tab_url": "https://resa.example.com/login",
+            }),
+        )
+        .unwrap();
+        assert_eq!(fill_ok["ok"], true);
+        assert_eq!(fill_ok["password"], "secret-equipe");
+        assert_eq!(fill_ok["autofill_only"], true);
+        assert_eq!(fill_ok["hide_page_eye"], true);
 
         lock_account(&state, None).await;
         let _ = std::fs::remove_dir_all(&dir);

@@ -837,3 +837,34 @@ fn personal_vault_cannot_be_shared_externally() {
     let err = alice.invite(personal, &bob_id, Role::Editor).unwrap_err();
     assert!(matches!(err, Error::Message(_)));
 }
+
+#[test]
+fn autofill_role_is_non_writable_non_revealable_and_revocable() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Poste Équipe", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Autofill).unwrap();
+    let saved = alice
+        .put_item(vault, login("Portail", "https://portal.example", "s3cr3t"))
+        .unwrap();
+    sync(&mut alice, &mut bob);
+
+    let role = bob.vault_role(vault).unwrap();
+    assert_eq!(role, Role::Autofill);
+    assert!(!role.can_write());
+    assert!(!role.can_reveal_secret());
+    assert!(matches!(
+        bob.put_item(vault, login("Tentative", "https://x.example", "nope"))
+            .unwrap_err(),
+        Error::AccessDenied
+    ));
+
+    alice.revoke(vault, &bob_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    assert!(matches!(
+        bob.get_item(saved.id).unwrap_err(),
+        Error::NoVaultKey
+    ));
+    assert!(bob.list_vaults().unwrap().is_empty());
+}

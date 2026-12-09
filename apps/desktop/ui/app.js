@@ -3402,7 +3402,7 @@ async function drawItemView(inner, vaults, vaultMap) {
   identity.append(titleWrap);
 
   const actions = el("div", "", "actions-row");
-  if (!item.deleted && !item.archived) {
+  if (!item.deleted && !item.archived && !item.autofill_only) {
     const favBtn = el("button", "", `btn-icon${item.favorite ? " is-starred" : ""}`);
     favBtn.type = "button";
     favBtn.title = item.favorite ? "Retirer des favoris" : "Ajouter aux favoris";
@@ -3448,6 +3448,17 @@ async function drawItemView(inner, vaults, vaultMap) {
   }
   head.append(identity, actions);
   inner.append(head);
+
+  if (item.autofill_only) {
+    const afBanner = el("div", "", "item-status-banner");
+    afBanner.append(
+      el(
+        "span",
+        "Mode Remplissage seul · les mots de passe restent masqués ici et s'utilisent uniquement via le remplissage automatique dans le navigateur.",
+      ),
+    );
+    inner.append(afBanner);
+  }
 
   /**
    * @param {string} label
@@ -3524,7 +3535,16 @@ async function drawItemView(inner, vaults, vaultMap) {
     mainCard.append(makeDetailRow("Identifiant", item.username || ""));
   }
 
-  if (item.password || item.kind === "login") {
+  if (item.autofill_only && (item.has_password || item.kind === "login")) {
+    const row = el("div", "", "group-row");
+    const copyCol = el("div", "", "group-copy");
+    copyCol.append(
+      el("span", "Mot de passe", "group-label"),
+      el("span", "•••••••••••• (masqué · Remplissage seul)", "group-value group-value-mono"),
+    );
+    row.append(copyCol);
+    mainCard.append(row);
+  } else if (item.password || item.kind === "login") {
     mainCard.append(makeDetailRow("Mot de passe", item.password || "", { secret: true, primaryCopy: true }));
   }
 
@@ -4901,11 +4921,14 @@ async function drawShareView(inner, vaults) {
     edBtn.className = "active";
     const roBtn = el("button", "Lecture seule");
     roBtn.type = "button";
+    const afBtn = el("button", "Remplissage seul");
+    afBtn.type = "button";
     const owBtn = el("button", "Propriétaire");
     owBtn.type = "button";
     const roleBtns = [
       { btn: edBtn, role: "editor" },
       { btn: roBtn, role: "readonly" },
+      { btn: afBtn, role: "autofill" },
       { btn: owBtn, role: "owner" },
     ];
     for (const entry of roleBtns) {
@@ -5017,7 +5040,13 @@ async function drawShareView(inner, vaults) {
       const row = el("div", "", "member-row");
       const info = el("div", "", "member-info");
       const roleName =
-        member.role === "owner" ? "Propriétaire" : member.role === "editor" ? "Édition" : "Lecture seule";
+        member.role === "owner"
+          ? "Propriétaire"
+          : member.role === "editor"
+            ? "Édition"
+            : member.role === "autofill"
+              ? "Remplissage seul"
+              : "Lecture seule";
       info.append(
         el("span", member.label || "Cet appareil", "member-email"),
         el("span", roleName, "member-role"),
@@ -6494,7 +6523,127 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         "section-desc",
       ),
     );
-    pane.append(grp, authGrp);
+
+    const restrictGrp = el("div", "", "setting-group");
+    restrictGrp.append(
+      el("h3", "Restriction navigateur (poste partagé)"),
+      el(
+        "p",
+        "Limite strictement ce que l'extension Chrome peut voir et remplir sur ce Mac. Imposé côté application et protégé par votre mot de passe maître.",
+        "section-desc",
+      ),
+    );
+
+    let draftRestricted = Boolean(settings.browser_restricted_mode);
+    let draftAutofillOnly = Boolean(settings.browser_autofill_only);
+    let draftHideEye = settings.browser_hide_page_eye !== false;
+    const draftAllowed = new Set(
+      Array.isArray(settings.browser_allowed_vault_ids) ? settings.browser_allowed_vault_ids : [],
+    );
+
+    const restrictToggle = makeSettingCheckBlock(
+      "Activer la restriction navigateur",
+      "L'extension Chrome n'accédera qu'aux coffres cochés ci-dessous, même si quelqu'un ouvre les options de Chrome.",
+      draftRestricted,
+      (next) => {
+        draftRestricted = next;
+      },
+    );
+    const afOnlyToggle = makeSettingCheckBlock(
+      "Mode Remplissage seul (masquer les mots de passe dans Chrome)",
+      "Désactive l'affichage et la copie des mots de passe, la liste globale et la modification dans l'extension. Seules les suggestions et le remplissage du site ouvert restent actifs.",
+      draftAutofillOnly,
+      (next) => {
+        draftAutofillOnly = next;
+      },
+    );
+    const hideEyeToggle = makeSettingCheckBlock(
+      "Masquer le bouton « œil » sur les pages web après remplissage",
+      "Masque les boutons standards « afficher le mot de passe » à côté du champ rempli et bloque la copie du champ (atténuation anti-curiosité).",
+      draftHideEye,
+      (next) => {
+        draftHideEye = next;
+      },
+    );
+
+    const vaultsBox = el("div", "", "copy-vault-list");
+    for (const v of vaults) {
+      const opt = el("label", "", "copy-vault-option");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = draftAllowed.has(v.id);
+      cb.addEventListener("change", () => {
+        if (cb.checked) draftAllowed.add(v.id);
+        else draftAllowed.delete(v.id);
+      });
+      const meta = el("span", "", "copy-vault-meta");
+      meta.append(
+        el("strong", v.name),
+        el(
+          "span",
+          `${v.account_name || "LocalVault"} · ${v.kind === "personal" ? "Personnel" : "Partagé"}`,
+          "sec-note",
+        ),
+      );
+      opt.append(cb, meta);
+      vaultsBox.append(opt);
+    }
+
+    const masterInput = document.createElement("input");
+    masterInput.type = "password";
+    masterInput.className = "input";
+    masterInput.placeholder = "Mot de passe maître requis pour enregistrer la restriction";
+
+    const restrictErr = el("p", "", "gate-error");
+    restrictErr.hidden = true;
+    const saveRestrictBtn = el("button", "Enregistrer la restriction navigateur", "btn btn-primary");
+    saveRestrictBtn.type = "button";
+    saveRestrictBtn.addEventListener("click", async () => {
+      restrictErr.hidden = true;
+      if (!masterInput.value) {
+        restrictErr.textContent = "Saisissez votre mot de passe maître pour valider.";
+        restrictErr.hidden = false;
+        return;
+      }
+      saveRestrictBtn.disabled = true;
+      try {
+        const updated = await api({
+          cmd: "set_browser_restriction",
+          password: masterInput.value,
+          restricted_mode: draftRestricted,
+          allowed_vault_ids: [...draftAllowed],
+          autofill_only: draftAutofillOnly,
+          hide_page_eye: draftHideEye,
+        });
+        currentSettings = updated;
+        masterInput.value = "";
+        showToast(
+          draftRestricted
+            ? "Restriction navigateur activée et verrouillée."
+            : "Restriction navigateur désactivée.",
+        );
+        await draw();
+      } catch (error) {
+        restrictErr.textContent = errorMessage(error);
+        restrictErr.hidden = false;
+        saveRestrictBtn.disabled = false;
+      }
+    });
+    const restrictRow = el("div", "", "actions-row");
+    restrictRow.append(saveRestrictBtn);
+
+    restrictGrp.append(
+      restrictToggle.wrap,
+      afOnlyToggle.wrap,
+      hideEyeToggle.wrap,
+      el("label", "Coffres autorisés dans Chrome", "field-label"),
+      vaultsBox,
+      masterInput,
+      restrictErr,
+      restrictRow,
+    );
+
+    pane.append(grp, el("div", "", "sec-divider"), restrictGrp, el("div", "", "sec-divider"), authGrp);
     return;
   }
 

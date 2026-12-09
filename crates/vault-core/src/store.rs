@@ -1938,6 +1938,10 @@ impl Store {
         Ok(())
     }
 
+    pub fn vault_role(&self, vault_id: uuid::Uuid) -> Result<Role> {
+        self.role_of(vault_id)
+    }
+
     fn role_of(&self, vault_id: uuid::Uuid) -> Result<Role> {
         let actor = self.actor()?;
         let role = self

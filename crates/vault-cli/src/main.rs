@@ -53,7 +53,7 @@ enum Command {
         ed25519: String,
         #[arg(long)]
         x25519: String,
-        #[arg(long, value_parser = ["owner", "editor", "readonly"])]
+        #[arg(long, value_parser = ["owner", "editor", "readonly", "autofill"])]
         role: String,
     },
     /// Ajoute une entrée

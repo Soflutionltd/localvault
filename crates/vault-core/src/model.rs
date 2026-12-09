@@ -35,6 +35,7 @@ pub enum Role {
     Owner,
     Editor,
     ReadOnly,
+    Autofill,
 }
 
 impl Role {
@@ -43,6 +44,7 @@ impl Role {
             Self::Owner => "owner",
             Self::Editor => "editor",
             Self::ReadOnly => "readonly",
+            Self::Autofill => "autofill",
         }
     }
 
@@ -51,12 +53,17 @@ impl Role {
             "owner" => Some(Self::Owner),
             "editor" => Some(Self::Editor),
             "readonly" => Some(Self::ReadOnly),
+            "autofill" => Some(Self::Autofill),
             _ => None,
         }
     }
 
     pub fn can_write(self) -> bool {
         matches!(self, Self::Owner | Self::Editor)
+    }
+
+    pub fn can_reveal_secret(self) -> bool {
+        !matches!(self, Self::Autofill)
     }
 }
 
