@@ -1120,10 +1120,20 @@
     return clean;
   }
 
+  function compareItemsAlphabetically(a, b) {
+    const titleA = String(a?.title || "").trim();
+    const titleB = String(b?.title || "").trim();
+    const titleCmp = titleA.localeCompare(titleB, "fr", { sensitivity: "base" });
+    if (titleCmp !== 0) return titleCmp;
+    const userA = String(a?.username || "").trim();
+    const userB = String(b?.username || "").trim();
+    return userA.localeCompare(userB, "fr", { sensitivity: "base" });
+  }
+
   function rankLoginMatchesForQuery(matches, query) {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
-    if (!needle) return matches.slice();
+    if (!needle) return matches.slice().sort(compareItemsAlphabetically);
 
     const scored = [];
     for (let index = 0; index < matches.length; index += 1) {
@@ -1139,12 +1149,13 @@
       else if (title.includes(needle)) rank = 4;
       if (rank >= 0) scored.push({ item, rank, index });
     }
-    scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
+    scored.sort((a, b) => a.rank - b.rank || compareItemsAlphabetically(a.item, b.item));
     return scored.map((entry) => entry.item);
   }
 
   return {
     PENDING_MS,
+    compareItemsAlphabetically,
     classifyField,
     classifyDetailedField,
     isPaymentFieldKind,

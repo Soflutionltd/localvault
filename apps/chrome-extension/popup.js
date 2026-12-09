@@ -32,6 +32,16 @@ let identities = [];
 let cards = [];
 let searchResults = [];
 let pendingSave = null;
+function compareExtensionItemsAlpha(a, b) {
+  const titleCmp = String(a?.title || "")
+    .trim()
+    .localeCompare(String(b?.title || "").trim(), "fr", { sensitivity: "base" });
+  if (titleCmp !== 0) return titleCmp;
+  return String(a?.username || "")
+    .trim()
+    .localeCompare(String(b?.username || "").trim(), "fr", { sensitivity: "base" });
+}
+
 let allVaults = [];
 let allAccounts = [];
 let enabledVaultIds = [];
@@ -350,10 +360,22 @@ async function loadState() {
     if (activeVaultScopeId && (!allVaults.some((v) => v.id === activeVaultScopeId) || !isVaultEnabled(activeVaultScopeId))) {
       activeVaultScopeId = null;
     }
-    siteMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
-    allItems = itemsRes && Array.isArray(itemsRes.items) ? itemsRes.items : [];
-    identities = profilesRes && Array.isArray(profilesRes.identities) ? profilesRes.identities : [];
-    cards = profilesRes && Array.isArray(profilesRes.cards) ? profilesRes.cards : [];
+    siteMatches =
+      matchRes && Array.isArray(matchRes.matches)
+        ? matchRes.matches.slice().sort(compareExtensionItemsAlpha)
+        : [];
+    allItems =
+      itemsRes && Array.isArray(itemsRes.items)
+        ? itemsRes.items.slice().sort(compareExtensionItemsAlpha)
+        : [];
+    identities =
+      profilesRes && Array.isArray(profilesRes.identities)
+        ? profilesRes.identities.slice().sort(compareExtensionItemsAlpha)
+        : [];
+    cards =
+      profilesRes && Array.isArray(profilesRes.cards)
+        ? profilesRes.cards.slice().sort(compareExtensionItemsAlpha)
+        : [];
   } else {
     allVaults = [];
     allAccounts = [];

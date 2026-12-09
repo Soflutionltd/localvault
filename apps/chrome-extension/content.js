@@ -592,13 +592,14 @@ function isForeignFrame() {
   }
 
   function getFilteredPopupSuggestions() {
-    if (currentGroup !== "login") return suggestions;
+    if (currentGroup !== "login") {
+      return suggestions.slice().sort(detect.compareItemsAlphabetically);
+    }
     const activeQuery = popupSearchQuery.trim()
       ? popupSearchQuery
       : currentDetailedKind === "username" || currentDetailedKind === "email"
         ? fieldTypedQuery
         : "";
-    if (!activeQuery.trim()) return suggestions;
     return detect.rankLoginMatchesForQuery(suggestions, activeQuery);
   }
 
