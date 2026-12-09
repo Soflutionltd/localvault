@@ -51,6 +51,7 @@ struct AppState {
     copy_generation: Mutex<u64>,
     settings: Mutex<Settings>,
     master_unlocked_this_run: Mutex<HashSet<String>>,
+    ipc_unlock_failures: Mutex<Vec<Instant>>,
     keep_awake: Mutex<macos::KeepAwake>,
 }
 
@@ -70,6 +71,7 @@ pub fn run() {
         copy_generation: Mutex::new(0),
         settings: Mutex::new(initial_settings),
         master_unlocked_this_run: Mutex::new(HashSet::new()),
+        ipc_unlock_failures: Mutex::new(Vec::new()),
         keep_awake: Mutex::new(macos::KeepAwake::default()),
     });
     let ipc_state = state.clone();
@@ -88,11 +90,14 @@ pub fn run() {
                 &initial_menu_bar_click_action,
             )?;
             let handler_state = ipc_state.clone();
+            let ipc_handle = app.handle().clone();
             let server = ipc_state.server.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = server
-                    .serve(&socket_path(), move |request| {
-                        handle_ipc(&handler_state, request)
+                    .serve_async(&socket_path(), move |request| {
+                        let state = handler_state.clone();
+                        let handle = ipc_handle.clone();
+                        async move { handle_ipc_async(state, Some(handle), request).await }
                     })
                     .await;
             });
@@ -1453,6 +1458,183 @@ async fn api(
     }
 }
 
+const IPC_UNLOCK_MAX_ATTEMPTS: usize = 5;
+const IPC_UNLOCK_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+async fn handle_ipc_async(
+    state: Arc<AppState>,
+    app_handle: Option<AppHandle>,
+    request: Value,
+) -> std::result::Result<Value, String> {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
+    let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
+
+    match cmd {
+        "focus_desktop" => {
+            if is_mcp {
+                return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
+            }
+            if let Some(handle) = app_handle.as_ref() {
+                show_main_window(handle);
+            }
+            return Ok(json!({ "id": id, "ok": true }));
+        }
+        "unlock_touch_id" => {
+            if is_mcp {
+                return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
+            }
+            let already = !state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty();
+            if already {
+                return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
+            }
+            let primary_id = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .accounts
+                .first()
+                .map(|a| a.id.clone())
+                .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
+            let resolved_path = resolve_account_path(&state, &primary_id, None);
+            if !resolved_path.exists() {
+                return Ok(json!({
+                    "id": id,
+                    "ok": false,
+                    "unlocked": false,
+                    "error": "Aucun coffre configuré. Ouvrez LocalVault pour créer votre coffre."
+                }));
+            }
+            let policy = device_unlock_policy_for(&state, &primary_id);
+            if !policy.allowed {
+                return Ok(json!({
+                    "id": id,
+                    "ok": false,
+                    "unlocked": false,
+                    "error": policy.reason.unwrap_or_else(|| "Saisissez votre mot de passe maître pour déverrouiller.".into())
+                }));
+            }
+            let password = match touch::load_password_for(
+                &primary_id,
+                policy.allow_biometrics,
+                policy.allow_mac_password,
+            )
+            .await
+            {
+                Ok(pw) => pw,
+                Err(err) => {
+                    return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": err }));
+                }
+            };
+            match open_account_vault(&state, &primary_id, &resolved_path, &password, false, false, false).await {
+                Ok(_) => {
+                    state
+                        .ipc_unlock_failures
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .clear();
+                    if let Some(handle) = app_handle.as_ref() {
+                        let _ = handle.emit("vault-unlocked", ());
+                    }
+                    return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
+                }
+                Err(err) => {
+                    return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": err }));
+                }
+            }
+        }
+        "unlock_password" => {
+            if is_mcp {
+                return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
+            }
+            let already = !state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty();
+            if already {
+                return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
+            }
+            let now = Instant::now();
+            {
+                let mut failures = state
+                    .ipc_unlock_failures
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                failures.retain(|t| now.saturating_duration_since(*t) < IPC_UNLOCK_WINDOW);
+                if failures.len() >= IPC_UNLOCK_MAX_ATTEMPTS {
+                    return Ok(json!({
+                        "id": id,
+                        "ok": false,
+                        "unlocked": false,
+                        "error": "Trop de tentatives. Réessayez dans quelques minutes ou ouvrez LocalVault."
+                    }));
+                }
+            }
+            let password = Zeroizing::new(
+                request
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            if password.is_empty() {
+                return Ok(json!({
+                    "id": id,
+                    "ok": false,
+                    "unlocked": false,
+                    "error": "Saisissez votre mot de passe maître."
+                }));
+            }
+            let primary_id = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .accounts
+                .first()
+                .map(|a| a.id.clone())
+                .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
+            let resolved_path = resolve_account_path(&state, &primary_id, None);
+            if !resolved_path.exists() {
+                return Ok(json!({
+                    "id": id,
+                    "ok": false,
+                    "unlocked": false,
+                    "error": "Aucun coffre configuré. Ouvrez LocalVault pour créer votre coffre."
+                }));
+            }
+            match open_account_vault(&state, &primary_id, &resolved_path, &password, false, true, true).await {
+                Ok(_) => {
+                    state
+                        .ipc_unlock_failures
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .clear();
+                    if let Some(handle) = app_handle.as_ref() {
+                        let _ = handle.emit("vault-unlocked", ());
+                    }
+                    return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
+                }
+                Err(err) => {
+                    state
+                        .ipc_unlock_failures
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .push(Instant::now());
+                    return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": err }));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    handle_ipc(&state, request)
+}
+
 fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, String> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
@@ -1504,6 +1686,32 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         .unwrap_or_else(|err| err.into_inner())
         .is_empty()
     {
+        if cmd == "status" && !is_mcp {
+            let current_settings = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
+            let primary_id = current_settings
+                .accounts
+                .first()
+                .map(|a| a.id.clone())
+                .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
+            let resolved_path = resolve_account_path(state, &primary_id, None);
+            let policy = device_unlock_policy_for(state, &primary_id);
+            let restricted_browser = current_settings.browser_restricted_mode;
+            let force_autofill_only = restricted_browser && current_settings.browser_autofill_only;
+            return Ok(json!({
+                "id": id,
+                "ok": true,
+                "unlocked": false,
+                "exists": resolved_path.exists(),
+                "touch_id_available": policy.allowed,
+                "touch_id_reason": policy.reason,
+                "browser_restricted": restricted_browser,
+                "browser_autofill_only": force_autofill_only,
+            }));
+        }
         return Ok(
             json!({ "id": id, "ok": false, "unlocked": false, "error": "coffre verrouillé" }),
         );
@@ -3406,6 +3614,7 @@ mod tests {
             copy_generation: Mutex::new(0),
             settings: Mutex::new(settings.normalized()),
             master_unlocked_this_run: Mutex::new(HashSet::new()),
+            ipc_unlock_failures: Mutex::new(Vec::new()),
             keep_awake: Mutex::new(macos::KeepAwake::default()),
         }
     }
@@ -4026,6 +4235,83 @@ mod tests {
         assert_eq!(fill_ok["password"], "secret-equipe");
         assert_eq!(fill_ok["autofill_only"], true);
         assert_eq!(fill_ok["hide_page_eye"], true);
+
+        lock_account(&state, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ipc_unlock_password_and_rate_limit_work() {
+        let dir = std::env::temp_dir().join(format!("lv-ipc-unlock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("vault.db");
+
+        // Create vault then lock it
+        {
+            let mut store = Store::create(&db_path, "mon-mdp-maitre", &KdfParams::testing()).unwrap();
+            let _ = store.ensure_personal_vault().unwrap();
+        }
+
+        let mut settings = Settings::default();
+        settings.accounts = vec![settings::AccountRecord {
+            id: PRIMARY_ACCOUNT_ID.to_string(),
+            name: "Principal".to_string(),
+            email: String::new(),
+            color: "#1A6DFF".to_string(),
+            db_path: db_path.display().to_string(),
+        }];
+        let state = Arc::new(test_state(settings));
+
+        // Locked status exposes exists + touch_id_available without unlocking
+        let locked_status = handle_ipc_async(state.clone(), None, json!({ "id": 1, "cmd": "status" }))
+            .await
+            .unwrap();
+        assert_eq!(locked_status["ok"], true);
+        assert_eq!(locked_status["unlocked"], false);
+        assert_eq!(locked_status["exists"], true);
+
+        // MCP is refused for browser unlock commands
+        let mcp_try = handle_ipc_async(
+            state.clone(),
+            None,
+            json!({ "id": 2, "cmd": "unlock_password", "client": "mcp", "password": "mon-mdp-maitre" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mcp_try["ok"], false);
+
+        // Wrong password fails and hits rate limit after 5 attempts
+        for attempt in 0..IPC_UNLOCK_MAX_ATTEMPTS {
+            let bad = handle_ipc_async(
+                state.clone(),
+                None,
+                json!({ "id": 10 + attempt, "cmd": "unlock_password", "password": "mauvais" }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(bad["ok"], false);
+        }
+        let limited = handle_ipc_async(
+            state.clone(),
+            None,
+            json!({ "id": 20, "cmd": "unlock_password", "password": "mon-mdp-maitre" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(limited["ok"], false);
+        assert!(limited["error"].as_str().unwrap_or("").contains("Trop de tentatives"));
+
+        // Reset failure window and verify real unlock works
+        state.ipc_unlock_failures.lock().unwrap().clear();
+        let ok = handle_ipc_async(
+            state.clone(),
+            None,
+            json!({ "id": 21, "cmd": "unlock_password", "password": "mon-mdp-maitre" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["unlocked"], true);
 
         lock_account(&state, None).await;
         let _ = std::fs::remove_dir_all(&dir);

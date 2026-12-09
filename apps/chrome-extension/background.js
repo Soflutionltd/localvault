@@ -471,8 +471,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       custom_fields: message.customFields,
     };
     const response = await sendNative(command);
-    if (message.cmd === "save" && response && response.ok !== false && sender.tab?.id && sender.tab?.url) {
-      updateBadgeForTab(sender.tab.id, sender.tab.url).catch(() => {});
+    if (
+      (message.cmd === "save" || message.cmd === "unlock_touch_id" || message.cmd === "unlock_password") &&
+      response &&
+      response.ok !== false
+    ) {
+      if (sender.tab?.id && sender.tab?.url) {
+        updateBadgeForTab(sender.tab.id, sender.tab.url).catch(() => {});
+      } else {
+        chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+        });
+      }
     }
     sendResponse(response);
   })();

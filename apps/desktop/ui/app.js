@@ -7192,6 +7192,11 @@ if (tauriEvent?.listen) {
     draw().catch(() => {});
   });
 
+  tauriEvent.listen("vault-unlocked", () => {
+    initialViewApplied = false;
+    draw().catch(() => {});
+  });
+
   tauriEvent.listen("tauri://drag-enter", () => {
     if (activeView === "import" && !importState.dragActive) {
       importState.dragActive = true;

@@ -760,6 +760,59 @@ body {
   font-size: 16px;
 }
 
+.unlock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  margin-top: 4px;
+}
+
+.unlock-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.unlock-input-row .input {
+  flex: 1;
+}
+
+.unlock-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+  margin: 2px 0;
+}
+
+.unlock-divider::before,
+.unlock-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.unlock-error {
+  margin: 0;
+  color: #dc2626;
+  font-size: 12px;
+  text-align: left;
+}
+
+.unlock-footer-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.unlock-footer-actions .btn {
+  flex: 1;
+}
+
 .note {
   margin: 0;
   color: var(--muted);

@@ -2,6 +2,7 @@ mod error;
 mod proto;
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -72,6 +73,19 @@ impl IpcServer {
     where
         F: Fn(Value) -> std::result::Result<Value, String> + Send + Sync + 'static,
     {
+        let handler = Arc::new(handler);
+        self.serve_async(path, move |request| {
+            let handler = handler.clone();
+            async move { handler(request) }
+        })
+        .await
+    }
+
+    pub async fn serve_async<F, Fut>(&self, path: &Path, handler: F) -> Result<()>
+    where
+        F: Fn(Value) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<Value, String>> + Send + 'static,
+    {
         ensure_private_parent(path)?;
         if path.exists() {
             std::fs::remove_file(path)?;
@@ -89,9 +103,10 @@ impl IpcServer {
         }
     }
 
-    async fn handle_conn<F>(&self, mut stream: UnixStream, handler: Arc<F>) -> Result<()>
+    async fn handle_conn<F, Fut>(&self, mut stream: UnixStream, handler: Arc<F>) -> Result<()>
     where
-        F: Fn(Value) -> std::result::Result<Value, String>,
+        F: Fn(Value) -> Fut,
+        Fut: Future<Output = std::result::Result<Value, String>>,
     {
         let hello: Handshake = read_frame(&mut stream).await?;
         let Handshake::Hello {
@@ -137,6 +152,7 @@ impl IpcServer {
             };
             let request = open_sealed(&session, &frame)?;
             let response = handler(request)
+                .await
                 .unwrap_or_else(|message| serde_json::json!({ "ok": false, "error": message }));
             let sealed = seal(&session, &response)?;
             write_frame(&mut stream, &sealed).await?;

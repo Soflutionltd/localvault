@@ -9,10 +9,17 @@ let statusState = {
   pendingApproval: false,
   hostMissing: false,
   offline: false,
+  exists: true,
+  touchIdAvailable: false,
+  touchIdReason: "",
   error: "",
   browserRestricted: false,
   browserAutofillOnly: false,
 };
+let unlockBusy = false;
+let unlockBusyLabel = "";
+let unlockError = "";
+let unlockShowPassword = false;
 let pageInfo = { url: "", domain: "", title: "" };
 let siteMatches = [];
 let allItems = [];
@@ -150,10 +157,18 @@ async function loadState() {
     pendingApproval: false,
     hostMissing: Boolean(status && status.hostMissing),
     offline: Boolean(status && status.offline),
+    exists: status && typeof status.exists === "boolean" ? status.exists : true,
+    touchIdAvailable: Boolean(status && status.touch_id_available),
+    touchIdReason: status && status.touch_id_reason ? status.touch_id_reason : "",
     error: status && status.error ? status.error : "",
     browserRestricted: Boolean(status && status.browser_restricted),
     browserAutofillOnly: Boolean(status && status.browser_autofill_only),
   };
+  if (statusState.unlocked) {
+    unlockError = "";
+    unlockBusy = false;
+    unlockBusyLabel = "";
+  }
 
   if (statusState.browserAutofillOnly) {
     listFilter = "suggestions";
@@ -1547,28 +1562,168 @@ function renderOffline(container) {
     copyId.type = "button";
     copyId.addEventListener("click", () => copyText(ext.runtime.id, "Identifiant"));
     card.append(copyId);
-  } else {
+  } else if (statusState.offline) {
     card.append(
-      el("h2", statusState.offline ? "LocalVault n'est pas ouvert" : "LocalVault est verrouillé"),
+      el("h2", "LocalVault n'est pas ouvert"),
       el(
         "p",
-        statusState.offline
-          ? "Ouvrez LocalVault sur votre Mac pour connecter automatiquement cette extension."
-          : "Déverrouillez LocalVault avec Touch ID ou votre mot de passe maître sur votre Mac.",
+        "Ouvrez LocalVault sur votre Mac pour connecter automatiquement cette extension.",
         "note",
       ),
     );
+    const retry = el("button", "Actualiser", "btn btn-secondary");
+    retry.type = "button";
+    retry.addEventListener("click", async () => {
+      statusState.loading = true;
+      statusState.pendingApproval = false;
+      draw();
+      await loadState();
+      draw();
+    });
+    card.append(retry);
+  } else {
+    card.append(
+      el("h2", "Déverrouiller LocalVault"),
+      el(
+        "p",
+        statusState.exists
+          ? statusState.touchIdAvailable
+            ? "Utilisez Touch ID ou votre mot de passe maître."
+            : statusState.touchIdReason || "Saisissez votre mot de passe maître pour accéder à vos coffres."
+          : "Aucun coffre configuré sur ce Mac. Ouvrez LocalVault pour créer ou importer votre coffre.",
+        "note",
+      ),
+    );
+
+    if (statusState.exists && statusState.touchIdAvailable) {
+      const touchBtn = el(
+        "button",
+        unlockBusy && unlockBusyLabel === "touch"
+          ? "Posez votre doigt sur Touch ID…"
+          : "Déverrouiller avec Touch ID",
+        "btn",
+      );
+      touchBtn.type = "button";
+      touchBtn.disabled = unlockBusy;
+      touchBtn.addEventListener("click", async () => {
+        unlockBusy = true;
+        unlockBusyLabel = "touch";
+        unlockError = "";
+        draw();
+        const res = await send({ cmd: "unlock_touch_id" });
+        if (res && res.ok && res.unlocked) {
+          await loadState();
+          draw();
+        } else {
+          unlockBusy = false;
+          unlockBusyLabel = "";
+          unlockError = (res && res.error) || "Déverrouillage Touch ID annulé.";
+          draw();
+        }
+      });
+      card.append(touchBtn, el("div", "ou", "unlock-divider"));
+    }
+
+    if (statusState.exists) {
+      const form = document.createElement("form");
+      form.className = "unlock-form";
+
+      const row = el("div", "", "unlock-input-row");
+      const pwInput = document.createElement("input");
+      pwInput.type = unlockShowPassword ? "text" : "password";
+      pwInput.className = "input";
+      pwInput.placeholder = "Mot de passe maître";
+      pwInput.autocomplete = "current-password";
+      pwInput.disabled = unlockBusy;
+
+      const eyeBtn = el("button", unlockShowPassword ? "Masquer" : "Voir", "btn btn-secondary");
+      eyeBtn.type = "button";
+      eyeBtn.disabled = unlockBusy;
+      eyeBtn.addEventListener("click", () => {
+        unlockShowPassword = !unlockShowPassword;
+        pwInput.type = unlockShowPassword ? "text" : "password";
+        eyeBtn.textContent = unlockShowPassword ? "Masquer" : "Voir";
+        pwInput.focus();
+      });
+
+      row.append(pwInput, eyeBtn);
+      form.append(row);
+
+      if (unlockError) {
+        form.append(el("p", unlockError, "unlock-error"));
+      }
+
+      const submitBtn = el(
+        "button",
+        unlockBusy && unlockBusyLabel === "password" ? "Déverrouillage…" : "Déverrouiller",
+        statusState.touchIdAvailable ? "btn btn-secondary" : "btn",
+      );
+      submitBtn.type = "submit";
+      submitBtn.disabled = unlockBusy;
+      form.append(submitBtn);
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const password = pwInput.value;
+        if (!password) {
+          unlockError = "Saisissez votre mot de passe maître.";
+          draw();
+          return;
+        }
+        unlockBusy = true;
+        unlockBusyLabel = "password";
+        unlockError = "";
+        draw();
+        const res = await send({ cmd: "unlock_password", password });
+        if (res && res.ok && res.unlocked) {
+          await loadState();
+          draw();
+        } else {
+          unlockBusy = false;
+          unlockBusyLabel = "";
+          unlockError = (res && res.error) || "Mot de passe maître incorrect.";
+          draw();
+        }
+      });
+
+      card.append(form);
+      if (!statusState.touchIdAvailable && !unlockBusy) {
+        requestAnimationFrame(() => pwInput.focus());
+      }
+    }
+
+    const footerActions = el("div", "", "unlock-footer-actions");
+    const openAppBtn = el("button", "Ouvrir LocalVault", "btn btn-secondary");
+    openAppBtn.type = "button";
+    openAppBtn.addEventListener("click", async () => {
+      await send({ cmd: "focus_desktop" });
+    });
+    const retry = el("button", "Actualiser", "btn btn-secondary");
+    retry.type = "button";
+    retry.addEventListener("click", async () => {
+      statusState.loading = true;
+      statusState.pendingApproval = false;
+      unlockError = "";
+      draw();
+      await loadState();
+      draw();
+    });
+    footerActions.append(openAppBtn, retry);
+    card.append(footerActions);
   }
-  const retry = el("button", "Actualiser", "btn btn-secondary");
-  retry.type = "button";
-  retry.addEventListener("click", async () => {
-    statusState.loading = true;
-    statusState.pendingApproval = false;
-    draw();
-    await loadState();
-    draw();
-  });
-  card.append(retry);
+
+  if (statusState.loading || statusState.hostMissing) {
+    const retry = el("button", "Actualiser", "btn btn-secondary");
+    retry.type = "button";
+    retry.addEventListener("click", async () => {
+      statusState.loading = true;
+      statusState.pendingApproval = false;
+      draw();
+      await loadState();
+      draw();
+    });
+    card.append(retry);
+  }
   wrap.append(card);
   container.append(wrap);
 }
