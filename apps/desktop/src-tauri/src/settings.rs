@@ -1,14 +1,32 @@
+use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use vault_native_host::localvault_dir;
 
 const LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
 pub const PRIMARY_ACCOUNT_ID: &str = "primary";
+const MAX_PRE_UPDATE_SNAPSHOTS: usize = 5;
 
 pub fn primary_db_path() -> PathBuf {
     localvault_dir().join("vault.db")
+}
+
+pub fn is_temp_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let temp = std::env::temp_dir().display().to_string();
+    let temp_no_slash = temp.trim_end_matches('/');
+    trimmed.starts_with("/var/folders/")
+        || trimmed.starts_with("/private/var/folders/")
+        || trimmed.starts_with("/tmp/")
+        || trimmed.starts_with("/private/tmp/")
+        || (!temp_no_slash.is_empty() && trimmed.starts_with(temp_no_slash))
 }
 
 pub fn account_dir(account_id: &str) -> PathBuf {
@@ -287,6 +305,13 @@ impl Settings {
                 acc.color = default_profile_color();
             }
             acc.db_path = acc.db_path.trim().to_string();
+            if acc.id == PRIMARY_ACCOUNT_ID
+                && !cfg!(test)
+                && is_temp_path(&acc.db_path)
+                && primary_db_path().exists()
+            {
+                acc.db_path = primary_db_path().display().to_string();
+            }
             if acc.db_path.is_empty() {
                 if acc.id == PRIMARY_ACCOUNT_ID {
                     acc.db_path = primary_db_path().display().to_string();
@@ -389,27 +414,140 @@ impl Settings {
 
     pub fn load() -> Self {
         let path = settings_path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        serde_json::from_str::<Self>(&text)
-            .map(Self::normalized)
-            .unwrap_or_default()
+        if let Ok(text) = fs::read_to_string(&path)
+            && let Ok(parsed) = serde_json::from_str::<Self>(&text)
+        {
+            return parsed.normalized();
+        }
+        let backup_path = path.with_extension("json.bak");
+        if let Ok(text) = fs::read_to_string(&backup_path)
+            && let Ok(parsed) = serde_json::from_str::<Self>(&text)
+        {
+            return parsed.normalized();
+        }
+        Self::default()
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = settings_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        if cfg!(test) {
+            return Ok(());
         }
-        let text = serde_json::to_string_pretty(self).map_err(|err| err.to_string())?;
-        std::fs::write(&path, text).map_err(|err| err.to_string())?;
-        let mut perms = std::fs::metadata(&path)
-            .map_err(|err| err.to_string())?
-            .permissions();
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&path, perms).map_err(|err| err.to_string())?;
-        Ok(())
+        save_to_path(self, &settings_path())
+    }
+}
+
+fn save_to_path(settings: &Settings, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(settings).map_err(|err| err.to_string())?;
+    let tmp_path = path.with_extension("json.tmp");
+    {
+        let mut file = File::create(&tmp_path).map_err(|err| err.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
+        file.sync_all().map_err(|err| err.to_string())?;
+    }
+    let mut perms = fs::metadata(&tmp_path)
+        .map_err(|err| err.to_string())?
+        .permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(&tmp_path, perms).map_err(|err| err.to_string())?;
+
+    if path.exists() {
+        let backup_path = path.with_extension("json.bak");
+        if fs::copy(path, &backup_path).is_ok()
+            && let Ok(meta) = fs::metadata(&backup_path)
+        {
+            let mut bak_perms = meta.permissions();
+            bak_perms.set_mode(0o600);
+            let _ = fs::set_permissions(&backup_path, bak_perms);
+        }
+    }
+    fs::rename(&tmp_path, path).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Creates a local encrypted snapshot of `vault.db` files and `settings.json`
+/// before applying an in-app update, keeping the last `MAX_PRE_UPDATE_SNAPSHOTS`.
+pub fn snapshot_vault_data(version_tag: &str) -> Result<PathBuf, String> {
+    snapshot_vault_data_in(&localvault_dir(), version_tag)
+}
+
+fn snapshot_vault_data_in(base_dir: &Path, version_tag: &str) -> Result<PathBuf, String> {
+    let backups_root = base_dir.join("backups");
+    fs::create_dir_all(&backups_root).map_err(|err| err.to_string())?;
+    let safe_tag: String = version_tag
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let snap_dir = backups_root.join(format!("pre-update-v{safe_tag}-{stamp}"));
+    fs::create_dir_all(&snap_dir).map_err(|err| err.to_string())?;
+    if let Ok(meta) = fs::metadata(&snap_dir) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o700);
+        let _ = fs::set_permissions(&snap_dir, perms);
+    }
+
+    for filename in ["vault.db", "settings.json"] {
+        let src = base_dir.join(filename);
+        if src.is_file() {
+            let dst = snap_dir.join(filename);
+            fs::copy(&src, &dst).map_err(|err| err.to_string())?;
+            if let Ok(meta) = fs::metadata(&dst) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o600);
+                let _ = fs::set_permissions(&dst, perms);
+            }
+        }
+    }
+
+    let accounts_root = base_dir.join("accounts");
+    if let Ok(entries) = fs::read_dir(&accounts_root) {
+        for entry in entries.flatten() {
+            let src = entry.path().join("vault.db");
+            if src.is_file() {
+                let acc_name = entry.file_name();
+                let dst_dir = snap_dir.join("accounts").join(acc_name);
+                fs::create_dir_all(&dst_dir).map_err(|err| err.to_string())?;
+                let dst = dst_dir.join("vault.db");
+                fs::copy(&src, &dst).map_err(|err| err.to_string())?;
+                if let Ok(meta) = fs::metadata(&dst) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o600);
+                    let _ = fs::set_permissions(&dst, perms);
+                }
+            }
+        }
+    }
+
+    prune_old_snapshots(&backups_root, MAX_PRE_UPDATE_SNAPSHOTS);
+    Ok(snap_dir)
+}
+
+fn prune_old_snapshots(backups_root: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(backups_root) else {
+        return;
+    };
+    let mut dirs: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("pre-update-") && e.path().is_dir() {
+                Some((name, e.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    if dirs.len() > keep {
+        for (_, old_path) in &dirs[..dirs.len() - keep] {
+            let _ = fs::remove_dir_all(old_path);
+        }
     }
 }
 
@@ -519,5 +657,76 @@ mod tests {
         assert_eq!(normalized.ui_zoom, 130);
         assert_eq!(normalized.auto_lock_minutes, 1440);
         assert_eq!(normalized.clipboard_clear_seconds, 300);
+    }
+
+    #[test]
+    fn detects_temporary_paths_reliably() {
+        assert!(is_temp_path("/var/folders/2_/abc/T/lv-test/vault.db"));
+        assert!(is_temp_path("/private/var/folders/2_/abc/T/vault.db"));
+        assert!(is_temp_path("/tmp/localvault/vault.db"));
+        assert!(!is_temp_path("/Users/example/.localvault/vault.db"));
+        assert!(!is_temp_path(""));
+    }
+
+    #[test]
+    fn atomic_save_creates_backup_and_preserves_settings() {
+        let dir = std::env::temp_dir().join(format!("lv-settings-atomic-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("settings.json");
+
+        let first = Settings {
+            profile_name: "Initial".into(),
+            ..Settings::default()
+        };
+        save_to_path(&first, &target).unwrap();
+        assert!(target.is_file());
+        assert!(!target.with_extension("json.tmp").exists());
+
+        let second = Settings {
+            profile_name: "Updated".into(),
+            ..Settings::default()
+        };
+        save_to_path(&second, &target).unwrap();
+        let backup = target.with_extension("json.bak");
+        assert!(backup.is_file());
+
+        let loaded_now: Settings = serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        let loaded_bak: Settings = serde_json::from_str(&fs::read_to_string(&backup).unwrap()).unwrap();
+        assert_eq!(loaded_now.profile_name, "Updated");
+        assert_eq!(loaded_bak.profile_name, "Initial");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_update_snapshot_copies_vaults_and_prunes_old_ones() {
+        let dir = std::env::temp_dir().join(format!("lv-snap-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("accounts/work")).unwrap();
+        fs::write(dir.join("vault.db"), b"primary-vault").unwrap();
+        fs::write(dir.join("settings.json"), b"{\"theme\":\"dark\"}").unwrap();
+        fs::write(dir.join("accounts/work/vault.db"), b"work-vault").unwrap();
+
+        let mut created = Vec::new();
+        for i in 0..7 {
+            let snap = snapshot_vault_data_in(&dir, &format!("0.1.{i}")).unwrap();
+            assert_eq!(fs::read(snap.join("vault.db")).unwrap(), b"primary-vault");
+            assert_eq!(
+                fs::read(snap.join("accounts/work/vault.db")).unwrap(),
+                b"work-vault"
+            );
+            created.push(snap);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        let remaining: Vec<_> = fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("pre-update-"))
+            .collect();
+        assert_eq!(remaining.len(), MAX_PRE_UPDATE_SNAPSHOTS);
+        assert!(!created[0].exists());
+        assert!(created[6].exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
