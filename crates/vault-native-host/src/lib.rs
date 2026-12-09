@@ -47,6 +47,14 @@ impl IpcServer {
         lock(&self.trusted).insert(public_key);
     }
 
+    pub fn untrust(&self, public_key: &[u8; 32]) {
+        lock(&self.trusted).remove(public_key);
+    }
+
+    pub fn trusted_count(&self) -> usize {
+        lock(&self.trusted).len()
+    }
+
     pub fn pending_key(&self) -> Option<String> {
         lock(&self.pending)
             .as_ref()
@@ -186,6 +194,14 @@ pub fn socket_path() -> PathBuf {
 
 pub fn host_key_path() -> PathBuf {
     localvault_dir().join("host.key")
+}
+
+pub fn mcp_key_path() -> PathBuf {
+    localvault_dir().join("mcp.key")
+}
+
+pub fn public_key_of(secret: &StaticSecret) -> [u8; 32] {
+    static_public(secret)
 }
 
 pub fn trusted_hosts_path() -> PathBuf {

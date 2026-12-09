@@ -1,0 +1,25 @@
+[package]
+name = "vault-mcp"
+version = "0.1.0"
+description = "Local stdio MCP server for LocalVault"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "vault_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vault-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "sync"] }
+vault-native-host = { path = "../vault-native-host" }
+
+[lints]
+workspace = true

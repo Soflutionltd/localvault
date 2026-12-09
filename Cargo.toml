@@ -5,6 +5,7 @@ members = [
     "crates/vault-cli",
     "crates/vault-sync",
     "crates/vault-native-host",
+    "crates/vault-mcp",
     "crates/vault-ffi",
     "apps/desktop/src-tauri",
 ]

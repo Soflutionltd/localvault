@@ -7837,6 +7837,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vault-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "vault-native-host",
+]
+
+[[package]]
 name = "vault-native-host"
 version = "0.1.0"
 dependencies = [
