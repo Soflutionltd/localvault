@@ -350,6 +350,29 @@
       return "bday";
     }
 
+    // 7. Short generic "Code" 2FA/OTP fields (only after postal/card/promo/identity rules)
+    if (
+      tag !== "select" &&
+      type !== "email" &&
+      type !== "url" &&
+      (field.maxLength === undefined || field.maxLength <= 12) &&
+      !/(promo|coupon|postal|zip|pays|country|area|dial|tel|phone|card|carte|cvv|cvc|iban|bic|swift|bank|routing|sort|branch|product|sku|article|client|customer|company|org|invite|referral|gift|voucher|discount|captcha|color|colour|hex|source|embed|html|css|js|lang|currency|airport|iata|hs.?code|naf|ape|siret|siren|tva|vat|tax|ein)/.test(
+        blob,
+      )
+    ) {
+      const exactShort = [field.label, field.placeholder, field.ariaLabel, field.name, field.id]
+        .map((v) => norm(v))
+        .filter(Boolean);
+      const isShortCodeField =
+        exactShort.some((v) => v === "code" || v === "code 2fa" || v === "2fa code") ||
+        /(^|\b)(enter code|saisir le code|code de connexion|login code|sign.?in code|code recu|code sms|code email|code temporaire|code unique|authentication code)(\b|$)/.test(
+          blob,
+        );
+      if (isShortCodeField) {
+        return field.maxLength === 1 ? "totp-digit" : "totp";
+      }
+    }
+
     return "ignore";
   }
 

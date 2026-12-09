@@ -354,6 +354,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.cmd === "open-options") {
+    chrome.runtime.openOptionsPage();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.cmd === "open-report-issue") {
+    const safeHost = String(message.host || "")
+      .replace(/[^a-z0-9.-]/gi, "")
+      .slice(0, 120);
+    const title = encodeURIComponent(
+      safeHost ? `[Extension] Problème de remplissage sur ${safeHost}` : "[Extension] Problème de remplissage",
+    );
+    chrome.tabs.create({
+      url: `https://github.com/Soflutionltd/localvault/issues/new?title=${title}`,
+    });
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (message.cmd === "autofill_fill") {
     (async () => {
       const prefs = await getPrefs();

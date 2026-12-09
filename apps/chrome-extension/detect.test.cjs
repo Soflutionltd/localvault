@@ -58,6 +58,13 @@ test("detects split 6-digit OTP inputs, French 6-digit labels and new-password s
   assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "one-time-code", maxLength: 1 }), "totp-digit");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Code à 6 chiffres", placeholder: "0 0 0 0 0 0" }), "totp");
   assert.equal(detect.classifyDetailedField({ type: "text", placeholder: "000000" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code", name: "code" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", placeholder: "Code", maxLength: 6 }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code de connexion" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code postal", name: "zip" }), "postal-code");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code promo", name: "promo" }), "ignore");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code de sécurité", name: "cvv" }), "cc-csc");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code NAF", name: "naf_code" }), "ignore");
   assert.equal(detect.classifyDetailedField({ type: "password", autocomplete: "new-password" }), "new-password");
   assert.equal(detect.classifyDetailedField({ type: "password", label: "Nouveau mot de passe" }), "new-password");
 });

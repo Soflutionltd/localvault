@@ -59,6 +59,8 @@ function isForeignFrame() {
   let suggestions = [];
   let popupSearchQuery = "";
   let fieldTypedQuery = "";
+  let popupViewMode = "list";
+  let popupGeneratedPassword = "";
   let showGenerateOption = false;
   let pageExcluded = false;
 
@@ -73,7 +75,7 @@ function isForeignFrame() {
   let flowCheckTimer = null;
   const completedFlowSteps = new Set();
 
-  /** @type {Map<HTMLElement, { kind: string, group: string, btn: HTMLButtonElement }>} */
+  /** @type {Map<HTMLElement, { kind: string, group: string, btn: HTMLElement }>} */
   const trackedFields = new Map();
   let scanScheduled = false;
 
@@ -244,52 +246,107 @@ function isForeignFrame() {
   }
 
   function createInlineBadgeButton(inputEl, kind, group) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.title =
+    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const pill = document.createElement("div");
+    pill.dataset.lvPill = "1";
+    pill.style.cssText = [
+      "position: fixed",
+      "pointer-events: auto",
+      "height: 24px",
+      "width: 42px",
+      "padding: 0",
+      `border: 1px solid ${dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)"}`,
+      "border-radius: 7px",
+      `background: ${dark ? "rgba(36,36,40,0.92)" : "rgba(255,255,255,0.94)"}`,
+      "box-shadow: 0 1px 3px rgba(0,0,0,0.12)",
+      "display: flex",
+      "align-items: center",
+      "overflow: hidden",
+      "opacity: 0.92",
+      "transition: opacity 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease",
+      "box-sizing: border-box",
+    ].join(";");
+
+    const logoBtn = document.createElement("button");
+    logoBtn.type = "button";
+    logoBtn.title =
       group === "card"
         ? "Remplir avec une carte LocalVault"
         : group === "identity"
           ? "Remplir avec une identité LocalVault"
-          : "Remplir avec LocalVault";
-    btn.style.cssText = [
-      "position: fixed",
-      "pointer-events: auto",
-      "width: 22px",
-      "height: 22px",
-      "padding: 0",
+          : "Remplir rapidement avec LocalVault";
+    logoBtn.style.cssText = [
+      "flex: 1 1 auto",
+      "height: 100%",
+      "padding: 0 3px",
       "border: 0",
-      "border-radius: 6px",
       "background: transparent",
       "cursor: pointer",
       "display: flex",
       "align-items: center",
       "justify-content: center",
-      "opacity: 0.86",
-      "transition: opacity 0.14s ease, transform 0.14s ease",
     ].join(";");
 
     const img = document.createElement("img");
     img.src = ICON_URL;
     img.alt = "LocalVault";
-    img.style.cssText = "width:18px;height:18px;border-radius:4px;display:block;pointer-events:none;";
-    btn.append(img);
+    img.style.cssText = "width:16px;height:16px;border-radius:4px;display:block;pointer-events:none;";
+    logoBtn.append(img);
 
-    btn.addEventListener("mouseenter", () => {
-      btn.style.opacity = "1";
-      btn.style.transform = "scale(1.06)";
+    const divider = document.createElement("span");
+    divider.dataset.lvPillPart = "caret";
+    divider.style.cssText = `width:1px;height:14px;background:${dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.1)"};flex:0 0 auto;`;
+
+    const caretBtn = document.createElement("button");
+    caretBtn.type = "button";
+    caretBtn.dataset.lvPillPart = "caret";
+    caretBtn.title = "Afficher tous les comptes et outils LocalVault";
+    caretBtn.style.cssText = [
+      "width: 16px",
+      "height: 100%",
+      "padding: 0",
+      "border: 0",
+      "background: transparent",
+      `color: ${dark ? "#d1d1d6" : "#48484a"}`,
+      "cursor: pointer",
+      "display: flex",
+      "align-items: center",
+      "justify-content: center",
+      "flex: 0 0 auto",
+      "font-size: 9px",
+      "line-height: 1",
+    ].join(";");
+    caretBtn.innerHTML =
+      '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+    pill.append(logoBtn, divider, caretBtn);
+
+    pill.addEventListener("mouseenter", () => {
+      pill.style.opacity = "1";
+      pill.style.borderColor = ACCENT;
+      pill.style.boxShadow = "0 2px 8px rgba(26,109,255,0.18)";
     });
-    btn.addEventListener("mouseleave", () => {
-      btn.style.opacity = "0.86";
-      btn.style.transform = "scale(1)";
+    pill.addEventListener("mouseleave", () => {
+      pill.style.opacity = "0.92";
+      pill.style.borderColor = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)";
+      pill.style.boxShadow = "0 1px 3px rgba(0,0,0,0.12)";
     });
-    btn.addEventListener("mousedown", (event) => {
+
+    logoBtn.addEventListener("mousedown", (event) => {
       event.preventDefault();
       event.stopPropagation();
       inputEl.focus();
-      openSuggestionsForField(inputEl);
+      openSuggestionsForField(inputEl, { quickFillIfSingle: true });
     });
-    return btn;
+
+    caretBtn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      inputEl.focus();
+      openSuggestionsForField(inputEl, { quickFillIfSingle: false, forceOpen: true });
+    });
+
+    return pill;
   }
 
   function positionInlineBadge(inputEl, btn) {
@@ -305,10 +362,16 @@ function isForeignFrame() {
       btn.style.display = "none";
       return;
     }
+    const compact = rect.width < 126;
+    const pillWidth = compact ? 24 : 42;
+    btn.style.width = `${pillWidth}px`;
+    btn.querySelectorAll("[data-lv-pill-part='caret']").forEach((node) => {
+      if (node instanceof HTMLElement) node.style.display = compact ? "none" : "flex";
+    });
     btn.style.display = "flex";
-    const rightOffset = inputEl.type === "password" ? 32 : 8;
-    const left = Math.max(rect.left + 4, rect.right - 22 - rightOffset);
-    const top = rect.top + (rect.height - 22) / 2;
+    const rightOffset = inputEl.type === "password" ? 32 : 6;
+    const left = Math.max(rect.left + 4, rect.right - pillWidth - rightOffset);
+    const top = rect.top + (rect.height - 24) / 2;
     btn.style.left = `${left}px`;
     btn.style.top = `${top}px`;
   }
@@ -327,7 +390,7 @@ function isForeignFrame() {
     }
   }
 
-  function openSuggestionsForField(target) {
+  function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
     const { detailedKind, group } = getFieldContext(target);
     if (detailedKind === "ignore" || group === "ignore") return;
@@ -335,14 +398,19 @@ function isForeignFrame() {
     // Cross-origin frame policy: strictly payment fields only!
     if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(detailedKind))) return;
 
+    const quickFillIfSingle = Boolean(options.quickFillIfSingle);
+    const forceOpen = Boolean(options.forceOpen);
+
     currentField = target;
     currentDetailedKind = detailedKind;
     currentGroup = group;
     popupSearchQuery = "";
+    popupViewMode = "list";
+    popupGeneratedPassword = "";
     showGenerateOption =
       !foreign && !hostStatus.browser_autofill_only && isNewPasswordContext(target, detailedKind);
 
-    if (!foreign && group === "totp") {
+    if (!foreign && group === "totp" && !forceOpen) {
       const pending = detect.readRemembered(remembered, Date.now());
       if (pending) {
         revealAndFillLogin(pending, target, true);
@@ -355,7 +423,11 @@ function isForeignFrame() {
         const cards = response && Array.isArray(response.cards) ? response.cards : [];
         suggestions = cards.map((card) => ({ ...card, _type: "card" }));
         activeIndex = 0;
-        if (!suggestions.length) {
+        if (quickFillIfSingle && suggestions.length === 1) {
+          chooseSuggestion(suggestions[0]);
+          return;
+        }
+        if (!suggestions.length && !forceOpen) {
           closePopup();
           return;
         }
@@ -370,7 +442,11 @@ function isForeignFrame() {
         const ids = response && Array.isArray(response.identities) ? response.identities : [];
         suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
         activeIndex = 0;
-        if (!suggestions.length) {
+        if (quickFillIfSingle && suggestions.length === 1) {
+          chooseSuggestion(suggestions[0]);
+          return;
+        }
+        if (!suggestions.length && !forceOpen) {
           closePopup();
           return;
         }
@@ -382,15 +458,22 @@ function isForeignFrame() {
 
     // Login / TOTP group (same-origin only)
     fieldTypedQuery =
-      detailedKind === "username" && target instanceof HTMLInputElement ? target.value.trim() : "";
-    if (detailedKind === "username" && target instanceof HTMLInputElement) {
+      (detailedKind === "username" || detailedKind === "email") && target instanceof HTMLInputElement
+        ? target.value.trim()
+        : "";
+    if ((detailedKind === "username" || detailedKind === "email") && target instanceof HTMLInputElement) {
       quickTypedQuery = fieldTypedQuery;
     }
     ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
       suggestions = list.map((item) => ({ ...item, _type: "login" }));
       activeIndex = 0;
-      if (!suggestions.length && !showGenerateOption) {
+      const visible = getFilteredPopupSuggestions();
+      if (quickFillIfSingle && visible.length === 1) {
+        chooseSuggestion(visible[0]);
+        return;
+      }
+      if (!suggestions.length && !showGenerateOption && !forceOpen) {
         closePopup();
         return;
       }
@@ -402,6 +485,8 @@ function isForeignFrame() {
   function closePopup() {
     popupSearchQuery = "";
     fieldTypedQuery = "";
+    popupViewMode = "list";
+    popupGeneratedPassword = "";
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
   }
@@ -410,7 +495,7 @@ function isForeignFrame() {
     if (currentGroup !== "login") return suggestions;
     const activeQuery = popupSearchQuery.trim()
       ? popupSearchQuery
-      : currentDetailedKind === "username"
+      : currentDetailedKind === "username" || currentDetailedKind === "email"
         ? fieldTypedQuery
         : "";
     if (!activeQuery.trim()) return suggestions;
@@ -419,13 +504,20 @@ function isForeignFrame() {
 
   function placePopup(field) {
     const rect = field.getBoundingClientRect();
-    const width = Math.max(276, Math.min(350, rect.width));
+    const maxViewportW = Math.max(280, window.innerWidth - 16);
+    const width = Math.min(maxViewportW, Math.max(360, Math.min(440, Math.max(rect.width, 380))));
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-    const belowSpace = window.innerHeight - rect.bottom;
-    const top = belowSpace < 160 && rect.top > 200 ? Math.max(8, rect.top - 180) : rect.bottom + 6;
+    const belowSpace = window.innerHeight - rect.bottom - 12;
+    const aboveSpace = rect.top - 12;
+    const openAbove = belowSpace < 240 && aboveSpace > belowSpace;
     popupHost.style.left = `${left}px`;
-    popupHost.style.top = `${top}px`;
     popupHost.style.width = `${width}px`;
+    if (openAbove) {
+      const estHeight = Math.min(420, Math.max(200, aboveSpace));
+      popupHost.style.top = `${Math.max(8, rect.top - estHeight - 6)}px`;
+    } else {
+      popupHost.style.top = `${Math.min(window.innerHeight - 60, rect.bottom + 6)}px`;
+    }
     if (!popupHost.isConnected) document.documentElement.append(popupHost);
   }
 
@@ -435,6 +527,7 @@ function isForeignFrame() {
     const fg = dark ? "#f5f5f7" : "#1d1d1f";
     const sub = dark ? "#a1a1a6" : "#6e6e73";
     const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+    const subtleBg = dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.035)";
 
     const popup = document.createElement("div");
     popup.dataset.popup = "1";
@@ -442,40 +535,175 @@ function isForeignFrame() {
       `background:${bg}`,
       `color:${fg}`,
       `border:1px solid ${border}`,
-      "border-radius:12px",
-      "padding:6px",
+      "border-radius:13px",
       "font:13px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-      "box-shadow:0 16px 38px rgba(0,0,0,0.24)",
+      "box-shadow:0 18px 42px rgba(0,0,0,0.26)",
       "display:flex",
       "flex-direction:column",
-      "gap:2px",
-      "max-height:290px",
-      "overflow-y:auto",
+      "overflow:hidden",
     ].join(";");
 
     const header = document.createElement("div");
-    header.style.cssText = `display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:${sub};padding:3px 8px 5px;letter-spacing:0.02em;`;
+    header.style.cssText = `display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:600;color:${sub};padding:8px 11px 6px;letter-spacing:0.01em;border-bottom:1px solid ${border};flex:0 0 auto;`;
     const labelMap = {
       card: "LocalVault · Cartes bancaires",
       identity: "LocalVault · Identités",
       totp: "LocalVault · Code 2FA",
-      login: "LocalVault · Suggestions",
+      login: "LocalVault · Comptes",
     };
+
+    if (popupViewMode === "tools") {
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.textContent = "← Retour";
+      backBtn.style.cssText = `border:0;background:transparent;color:${ACCENT};font:600 12px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:pointer;padding:2px 0;`;
+      backBtn.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        popupViewMode = "list";
+        paintPopup();
+      });
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = "Outils LocalVault";
+      header.append(backBtn, titleSpan);
+      popup.append(header);
+
+      const toolsBody = document.createElement("div");
+      toolsBody.style.cssText = "padding:10px;display:flex;flex-direction:column;gap:8px;";
+
+      if (!popupGeneratedPassword) {
+        popupGeneratedPassword = detect.generateSmartPassword({
+          mode: "random",
+          length: 20,
+          digits: true,
+          symbols: true,
+        });
+      }
+
+      if (!hostStatus.browser_autofill_only) {
+        const genCard = document.createElement("div");
+        genCard.style.cssText = `border:1px solid ${border};border-radius:10px;padding:9px 10px;background:${subtleBg};display:flex;flex-direction:column;gap:7px;`;
+        const genHead = document.createElement("div");
+        genHead.style.cssText = "display:flex;align-items:center;justify-content:space-between;";
+        const genTitle = document.createElement("span");
+        genTitle.textContent = "Générateur de mot de passe";
+        genTitle.style.cssText = `font-size:12px;font-weight:600;color:${fg};`;
+        const regenBtn = document.createElement("button");
+        regenBtn.type = "button";
+        regenBtn.textContent = "↻ Nouveau";
+        regenBtn.style.cssText = `border:0;background:transparent;color:${ACCENT};font:600 11.5px/1 -apple-system,sans-serif;cursor:pointer;padding:2px 4px;`;
+        regenBtn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          popupGeneratedPassword = detect.generateSmartPassword({
+            mode: "random",
+            length: 20,
+            digits: true,
+            symbols: true,
+          });
+          paintPopup();
+        });
+        genHead.append(genTitle, regenBtn);
+
+        const pwdPreview = document.createElement("div");
+        pwdPreview.textContent = popupGeneratedPassword;
+        pwdPreview.style.cssText = `font:600 12.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;padding:6px 8px;border-radius:7px;background:${bg};border:1px solid ${border};color:${fg};word-break:break-all;`;
+
+        const genBtns = document.createElement("div");
+        genBtns.style.cssText = "display:flex;gap:6px;";
+
+        const useBtn = document.createElement("button");
+        useBtn.type = "button";
+        useBtn.textContent = "Remplir le champ";
+        useBtn.style.cssText = `flex:1;border:0;border-radius:8px;padding:6px 9px;background:${ACCENT};color:#fff;font:600 12px/1.2 -apple-system,sans-serif;cursor:pointer;`;
+        useBtn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          if (currentField) {
+            fillPasswordValue(currentField, popupGeneratedPassword);
+          }
+          closePopup();
+        });
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.textContent = "Copier";
+        copyBtn.style.cssText = `border:1px solid ${border};border-radius:8px;padding:6px 10px;background:${bg};color:${fg};font:600 12px/1.2 -apple-system,sans-serif;cursor:pointer;`;
+        copyBtn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          navigator.clipboard?.writeText(popupGeneratedPassword).catch(() => {});
+          copyBtn.textContent = "Copié ✓";
+          setTimeout(() => closePopup(), 450);
+        });
+
+        genBtns.append(useBtn, copyBtn);
+        genCard.append(genHead, pwdPreview, genBtns);
+        toolsBody.append(genCard);
+      }
+
+      const makeToolRow = (label, subtitle, onClick) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.style.cssText = `display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;text-align:left;border:1px solid ${border};border-radius:9px;padding:8px 10px;background:${bg};color:${fg};cursor:pointer;`;
+        const t = document.createElement("span");
+        t.textContent = label;
+        t.style.cssText = "font-weight:600;font-size:12.5px;";
+        const s = document.createElement("span");
+        s.textContent = subtitle;
+        s.style.cssText = `font-size:11px;color:${sub};`;
+        btn.append(t, s);
+        btn.addEventListener("mouseenter", () => {
+          btn.style.background = subtleBg;
+        });
+        btn.addEventListener("mouseleave", () => {
+          btn.style.background = bg;
+        });
+        btn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          onClick();
+        });
+        return btn;
+      };
+
+      toolsBody.append(
+        makeToolRow(
+          "Paramètres de l'extension",
+          "Coffres actifs, domaines exclus et remplissage automatique",
+          () => {
+            ext.runtime.sendMessage({ cmd: "open-options" });
+            closePopup();
+          },
+        ),
+        makeToolRow(
+          "Signaler un problème sur cette page",
+          `Ouvrir un ticket pour ${location.hostname || "ce site"}`,
+          () => {
+            ext.runtime.sendMessage({ cmd: "open-report-issue", host: location.hostname });
+            closePopup();
+          },
+        ),
+      );
+
+      popup.append(toolsBody);
+      popupShadow.replaceChildren(popup);
+      return;
+    }
+
     const headLeft = document.createElement("span");
     headLeft.textContent = labelMap[currentGroup] || "LocalVault";
-    header.append(headLeft);
+    const headCount = document.createElement("span");
+    headCount.style.cssText = `font-size:11px;font-weight:500;color:${sub};`;
+    headCount.textContent = suggestions.length ? `${suggestions.length}` : "";
+    header.append(headLeft, headCount);
     popup.append(header);
 
     const prevSearch = popupShadow.querySelector("input[data-lv-popup-search]");
     const keepSearchFocus = Boolean(prevSearch && popupShadow.activeElement === prevSearch);
 
-    if (currentGroup === "login" && suggestions.length >= 4) {
+    if (currentGroup === "login" && suggestions.length >= 3) {
       const searchWrap = document.createElement("div");
-      searchWrap.style.cssText = "padding:0 4px 4px;";
+      searchWrap.style.cssText = "padding:7px 8px 4px;flex:0 0 auto;";
       const searchInput = document.createElement("input");
       searchInput.type = "search";
       searchInput.dataset.lvPopupSearch = "1";
-      searchInput.placeholder = "Rechercher un compte…";
+      searchInput.placeholder = "Filtrer les comptes…";
       searchInput.value = popupSearchQuery;
       searchInput.style.cssText = [
         "width:100%",
@@ -484,7 +712,7 @@ function isForeignFrame() {
         `color:${fg}`,
         `border:1px solid ${border}`,
         "border-radius:8px",
-        "padding:6px 9px",
+        "padding:6px 10px",
         "font:12.5px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
         "outline:none",
       ].join(";");
@@ -515,19 +743,30 @@ function isForeignFrame() {
       popup.append(searchWrap);
     }
 
+    const listBody = document.createElement("div");
+    listBody.style.cssText = [
+      "padding:6px",
+      "display:flex",
+      "flex-direction:column",
+      "gap:2px",
+      "max-height:360px",
+      "overflow-y:auto",
+      "flex:1 1 auto",
+    ].join(";");
+
     const visibleSuggestions = getFilteredPopupSuggestions();
     if (activeIndex >= visibleSuggestions.length + (showGenerateOption ? 1 : 0)) {
       activeIndex = 0;
     }
 
-    if (
-      !visibleSuggestions.length &&
-      (popupSearchQuery.trim() || (currentGroup === "login" && currentDetailedKind === "username" && fieldTypedQuery.trim()))
-    ) {
+    if (!visibleSuggestions.length) {
       const empty = document.createElement("div");
-      empty.textContent = "Aucun identifiant correspondant.";
-      empty.style.cssText = `font-size:12px;color:${sub};padding:8px 9px;`;
-      popup.append(empty);
+      empty.textContent =
+        popupSearchQuery.trim() || fieldTypedQuery.trim()
+          ? "Aucun identifiant correspondant."
+          : "Aucun élément trouvé pour ce site.";
+      empty.style.cssText = `font-size:12px;color:${sub};padding:10px 9px;`;
+      listBody.append(empty);
     }
 
     visibleSuggestions.forEach((entry, index) => {
@@ -537,34 +776,43 @@ function isForeignFrame() {
       row.style.cssText = [
         "display:flex",
         "align-items:center",
-        "gap:9px",
+        "gap:10px",
         "width:100%",
         "text-align:left",
         "border:0",
-        "border-radius:8px",
-        "padding:7px 9px",
+        "border-radius:9px",
+        "padding:8px 10px",
         "cursor:pointer",
+        "flex:0 0 auto",
         `background:${isSelected ? ACCENT : "transparent"}`,
         `color:${isSelected ? "#ffffff" : fg}`,
       ].join(";");
 
-      const badge = document.createElement("span");
-      badge.textContent =
-        entry._type === "card" ? "💳" : entry._type === "identity" ? "🪪" : "🔑";
-      badge.style.cssText = [
-        "width:26px",
-        "height:26px",
-        "border-radius:7px",
-        "display:flex",
-        "align-items:center",
-        "justify-content:center",
-        "flex:0 0 auto",
-        "font-size:13px",
-        `background:${isSelected ? "rgba(255,255,255,0.2)" : dark ? "rgba(255,255,255,0.08)" : "rgba(26,109,255,0.09)"}`,
-      ].join(";");
+      let badge;
+      if (entry._type === "login") {
+        badge = buildQuickSiteIcon(dark, 28);
+        if (isSelected) {
+          badge.style.background = "rgba(255,255,255,0.22)";
+          badge.style.borderColor = "rgba(255,255,255,0.25)";
+        }
+      } else {
+        badge = document.createElement("span");
+        badge.textContent = entry._type === "card" ? "💳" : "🪪";
+        badge.style.cssText = [
+          "width:28px",
+          "height:28px",
+          "border-radius:8px",
+          "display:flex",
+          "align-items:center",
+          "justify-content:center",
+          "flex:0 0 auto",
+          "font-size:14px",
+          `background:${isSelected ? "rgba(255,255,255,0.2)" : dark ? "rgba(255,255,255,0.08)" : "rgba(26,109,255,0.09)"}`,
+        ].join(";");
+      }
 
       const meta = document.createElement("div");
-      meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
+      meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;";
 
       const title = document.createElement("span");
       title.textContent = entry.title || "Sans titre";
@@ -576,7 +824,7 @@ function isForeignFrame() {
         entry._type === "login"
           ? entry.username || "Sans identifiant"
           : entry.subtitle || (entry._type === "card" ? entry.brand || "Carte" : "Identité");
-      detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.86)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+      detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
       meta.append(title, detail);
       row.append(badge, meta);
@@ -584,7 +832,7 @@ function isForeignFrame() {
       if (entry.has_totp) {
         const otpTag = document.createElement("span");
         otpTag.textContent = "2FA";
-        otpTag.style.cssText = `font-size:10px;font-weight:700;padding:2px 5px;border-radius:5px;background:${isSelected ? "rgba(255,255,255,0.22)" : "rgba(26,109,255,0.12)"};color:${isSelected ? "#fff" : ACCENT};`;
+        otpTag.style.cssText = `font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;flex:0 0 auto;background:${isSelected ? "rgba(255,255,255,0.22)" : "rgba(26,109,255,0.12)"};color:${isSelected ? "#fff" : ACCENT};`;
         row.append(otpTag);
       }
 
@@ -598,7 +846,7 @@ function isForeignFrame() {
         event.preventDefault();
         chooseSuggestion(entry);
       });
-      popup.append(row);
+      listBody.append(row);
     });
 
     if (showGenerateOption) {
@@ -613,10 +861,11 @@ function isForeignFrame() {
         "border:0",
         `border-top:${visibleSuggestions.length ? `1px solid ${border}` : "0"}`,
         "border-radius:8px",
-        "padding:8px 9px",
-        "margin-top:2px",
+        "padding:8px 10px",
+        "margin-top:3px",
         "cursor:pointer",
         "font-weight:600",
+        "flex:0 0 auto",
         `background:${isSelected ? ACCENT : "transparent"}`,
         `color:${isSelected ? "#ffffff" : ACCENT}`,
       ].join(";");
@@ -624,8 +873,59 @@ function isForeignFrame() {
         event.preventDefault();
         fillGeneratedPassword();
       });
-      popup.append(genBtn);
+      listBody.append(genBtn);
     }
+
+    popup.append(listBody);
+
+    // Fixed footer bar (never overlaps last list item)
+    const footer = document.createElement("div");
+    footer.style.cssText = [
+      "display:flex",
+      "align-items:center",
+      "justify-content:space-between",
+      "padding:6px 10px",
+      `border-top:1px solid ${border}`,
+      `background:${subtleBg}`,
+      "flex:0 0 auto",
+    ].join(";");
+
+    const footLeft = document.createElement("div");
+    footLeft.style.cssText = "display:flex;align-items:center;gap:6px;";
+    const footIcon = document.createElement("img");
+    footIcon.src = ICON_URL;
+    footIcon.alt = "";
+    footIcon.style.cssText = "width:14px;height:14px;border-radius:3px;display:block;";
+    const footLabel = document.createElement("span");
+    footLabel.textContent = "LocalVault";
+    footLabel.style.cssText = `font-size:11px;font-weight:600;color:${sub};`;
+    footLeft.append(footIcon, footLabel);
+
+    const toolsBtn = document.createElement("button");
+    toolsBtn.type = "button";
+    toolsBtn.title = "Générateur, paramètres et outils LocalVault";
+    toolsBtn.style.cssText = [
+      "display:inline-flex",
+      "align-items:center",
+      "gap:5px",
+      `border:1px solid ${border}`,
+      "border-radius:7px",
+      "padding:4px 8px",
+      `background:${bg}`,
+      `color:${fg}`,
+      "font:600 11px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      "cursor:pointer",
+    ].join(";");
+    toolsBtn.innerHTML =
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg><span>Outils</span>';
+    toolsBtn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      popupViewMode = "tools";
+      paintPopup();
+    });
+
+    footer.append(footLeft, toolsBtn);
+    popup.append(footer);
 
     popupShadow.replaceChildren(popup);
     if (keepSearchFocus) {
