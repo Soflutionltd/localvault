@@ -5,21 +5,386 @@
   }
   root.LocalVaultDetect = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
-  const SUBMIT_LABELS = ["suivant", "next", "continuer", "continue", "connexion", "sign in", "log in", "se connecter"];
+  const SUBMIT_LABELS = [
+    "suivant",
+    "next",
+    "continuer",
+    "continue",
+    "connexion",
+    "sign in",
+    "log in",
+    "se connecter",
+  ];
   const PENDING_MS = 45000;
 
-  function classifyField(field) {
-    const type = (field.type || "").toLowerCase();
-    const auto = (field.autocomplete || "").toLowerCase();
-    const blob = [field.name, field.id, field.placeholder, field.label, field.autocomplete].join(" ").toLowerCase();
-    if (type === "hidden" || type === "submit" || type === "button") return "ignore";
-    if (type === "password" || auto.includes("password")) return "password";
-    if (auto === "one-time-code" || auto === "otp") return "totp";
-    if (/otp|totp|2fa|mfa|one-time|code de vérification|code de verification/.test(blob) && (field.maxLength === undefined || field.maxLength <= 8)) {
-      return "totp";
+  const IGNORED_TYPES = new Set([
+    "hidden",
+    "submit",
+    "button",
+    "reset",
+    "image",
+    "file",
+    "checkbox",
+    "radio",
+    "range",
+    "color",
+    "search",
+  ]);
+
+  const PAYMENT_KINDS = new Set([
+    "cc-name",
+    "cc-number",
+    "cc-exp",
+    "cc-exp-month",
+    "cc-exp-year",
+    "cc-csc",
+  ]);
+
+  const IDENTITY_KINDS = new Set([
+    "given-name",
+    "family-name",
+    "full-name",
+    "tel",
+    "organization",
+    "street-address",
+    "address-line2",
+    "postal-code",
+    "city",
+    "state",
+    "country",
+    "bday",
+  ]);
+
+  const MONTH_NAMES = [
+    ["01", "1", "jan", "janvier", "january"],
+    ["02", "2", "fev", "fév", "feb", "fevrier", "février", "february"],
+    ["03", "3", "mar", "mars", "march"],
+    ["04", "4", "avr", "apr", "avril", "april"],
+    ["05", "5", "mai", "may"],
+    ["06", "6", "juin", "jun", "june"],
+    ["07", "7", "juil", "jul", "juillet", "july"],
+    ["08", "8", "aou", "aoû", "aug", "aout", "août", "august"],
+    ["09", "9", "sep", "sept", "septembre", "september"],
+    ["10", "oct", "octobre", "october"],
+    ["11", "nov", "novembre", "november"],
+    ["12", "dec", "déc", "decembre", "décembre", "december"],
+  ];
+
+  const COUNTRY_ALIASES = {
+    FR: ["fr", "fra", "france"],
+    BE: ["be", "bel", "belgique", "belgium"],
+    CH: ["ch", "che", "suisse", "switzerland"],
+    LU: ["lu", "lux", "luxembourg"],
+    CA: ["ca", "can", "canada"],
+    GB: ["gb", "uk", "gbr", "royaume-uni", "royaume uni", "united kingdom", "great britain"],
+    US: ["us", "usa", "etats-unis", "états-unis", "united states", "united states of america"],
+    DE: ["de", "deu", "allemagne", "germany", "deutschland"],
+    ES: ["es", "esp", "espagne", "spain", "espana", "españa"],
+    IT: ["it", "ita", "italie", "italy", "italia"],
+    PT: ["pt", "prt", "portugal"],
+    NL: ["nl", "nld", "pays-bas", "pays bas", "netherlands"],
+    IE: ["ie", "irl", "irlande", "ireland"],
+    MC: ["mc", "mco", "monaco"],
+  };
+
+  const MEMORABLE_WORDS = [
+    "alpin", "ambre", "ancre", "atlas", "azur", "balise", "bambou", "barque",
+    "boussole", "brise", "cabane", "cactus", "calme", "canope", "cascade", "cedre",
+    "cercle", "chenal", "citron", "clarte", "colline", "comete", "corail", "cosmos",
+    "crique", "cristal", "dune", "eclipse", "ecume", "elan", "emeraude", "equinoxe",
+    "escale", "etoile", "falaise", "faucon", "fjord", "flamme", "flocon", "foret",
+    "galet", "glacier", "granit", "grive", "harpe", "horizon", "ilot", "iris",
+    "ivoire", "jade", "jasmin", "lagune", "lanterne", "laurier", "lavande", "lichen",
+    "lilas", "lotus", "lune", "lynx", "maquis", "maree", "melodie", "menthe",
+    "mistral", "mousse", "myrte", "nebula", "nectar", "nuage", "oasis", "ocean",
+    "olivier", "ombre", "opale", "orage", "orchidee", "orion", "palmier", "papillon",
+    "parfum", "perle", "phare", "pierre", "pin", "plaine", "plume", "polaire",
+    "prairie", "quartz", "radeau", "rayon", "recif", "reflet", "renard", "rivage",
+    "riviere", "roche", "rosace", "sable", "safran", "saphir", "saule", "seisme",
+    "sentier", "serene", "silex", "silhou", "soleil", "sommet", "source", "stella",
+    "tilleul", "torren", "trident", "tundra", "vallee", "vague", "velours", "verger",
+    "zephyr",
+  ];
+
+  function stripAccents(value) {
+    return String(value || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function norm(value) {
+    return stripAccents(value).toLowerCase().trim();
+  }
+
+  function buildBlob(field) {
+    return norm(
+      [
+        field.name,
+        field.id,
+        field.placeholder,
+        field.label,
+        field.ariaLabel,
+        field.autocomplete,
+        field.dataTestId,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  function parseAutocompleteTokens(autocomplete) {
+    return norm(autocomplete)
+      .split(/\s+/)
+      .filter((t) => t && !t.startsWith("section-") && t !== "shipping" && t !== "billing");
+  }
+
+  function classifyDetailedField(field) {
+    if (!field) return "ignore";
+    const tag = norm(field.tagName || "input");
+    const type = norm(field.type || (tag === "select" ? "select" : "text"));
+    if (tag !== "select" && IGNORED_TYPES.has(type)) return "ignore";
+
+    const tokens = parseAutocompleteTokens(field.autocomplete);
+    const autoToken = tokens[tokens.length - 1] || "";
+    const blob = buildBlob(field);
+
+    // Explicitly ignore search boxes, promo/coupon inputs, captcha inputs
+    if (
+      /(^|\b)(search|recherche|rechercher|coupon|promo|voucher|gift.?card|discount|referral|captcha|honeypot)(\b|$)/.test(
+        blob,
+      ) &&
+      !autoToken.startsWith("cc-") &&
+      type !== "password"
+    ) {
+      return "ignore";
     }
-    if (type === "email" || auto.includes("username") || auto.includes("email") || /user|email|login|identifiant|courriel/.test(blob)) {
+
+    // 1. Authoritative W3C/WHATWG autocomplete tokens
+    switch (autoToken) {
+      case "new-password":
+        return "new-password";
+      case "current-password":
+        return "password";
+      case "one-time-code":
+      case "otp":
+        return field.maxLength === 1 ? "totp-digit" : "totp";
+      case "username":
+        return "username";
+      case "email":
+        return "email";
+      case "cc-name":
+      case "cc-given-name":
+      case "cc-family-name":
+        return "cc-name";
+      case "cc-number":
+        return "cc-number";
+      case "cc-exp":
+        return "cc-exp";
+      case "cc-exp-month":
+        return "cc-exp-month";
+      case "cc-exp-year":
+        return "cc-exp-year";
+      case "cc-csc":
+        return "cc-csc";
+      case "given-name":
+        return "given-name";
+      case "family-name":
+        return "family-name";
+      case "name":
+        return "full-name";
+      case "tel":
+      case "tel-national":
+      case "tel-local":
+        return "tel";
+      case "organization":
+        return "organization";
+      case "street-address":
+      case "address-line1":
+        return "street-address";
+      case "address-line2":
+      case "address-line3":
+        return "address-line2";
+      case "postal-code":
+        return "postal-code";
+      case "address-level2":
+        return "city";
+      case "address-level1":
+        return "state";
+      case "country":
+      case "country-name":
+        return "country";
+      case "bday":
+        return "bday";
+      default:
+        break;
+    }
+
+    // 2. Password fields (must come before generic heuristics)
+    if (type === "password" || tokens.some((t) => t.includes("password"))) {
+      if (/(new|nouveau|confirm|repeat|create|creer|choisir|choose)/.test(blob)) {
+        return "new-password";
+      }
+      return "password";
+    }
+
+    // 3. One-time codes / 2FA / TOTP
+    if (
+      /(^|\b)(otp|totp|2fa|mfa|one.?time|passcode|auth.?code|verification.?code|code de verification|code 2fa|code a usage unique)(\b|$)/.test(
+        blob,
+      ) &&
+      (field.maxLength === undefined || field.maxLength <= 8)
+    ) {
+      return field.maxLength === 1 ? "totp-digit" : "totp";
+    }
+
+    // 4. Credit card fields (Stripe, Adyen, Braintree, PayPal, French & English checkouts)
+    if (
+      /(card.?num|cardnumber|cc.?num|ccnum|numero de carte|numero carte|pan\b|credit.?card.?number|debit.?card|0000\s*0000\s*0000|1234\s*1234\s*1234|4242)/.test(
+        blob,
+      )
+    ) {
+      return "cc-number";
+    }
+    if (/(^|\b)(cvv|cvc|csc|cvn|security.?code|code de securite|cryptogramme|card.?code)(\b|$)/.test(blob)) {
+      return "cc-csc";
+    }
+    if (
+      /(exp.?month|expir\w*.?month|mois d.?expir|mois expir|cc.?exp.?month|card.?month)/.test(blob)
+    ) {
+      return "cc-exp-month";
+    }
+    if (
+      /(exp.?year|expir\w*.?year|annee d.?expir|annee expir|cc.?exp.?year|card.?year)/.test(blob)
+    ) {
+      return "cc-exp-year";
+    }
+    if (
+      /(exp.?date|expir\w*|mm\s*\/\s*aa|mm\s*\/\s*yy|mm\s*\/\s*yyyy|valid.?thru|date d.?expiration|cc.?exp)/.test(
+        blob,
+      )
+    ) {
+      return "cc-exp";
+    }
+    if (
+      /(card.?holder|cardholder|name on card|nom sur la carte|titulaire de la carte|titulaire|cc.?name|card.?name)/.test(
+        blob,
+      )
+    ) {
+      return "cc-name";
+    }
+
+    // 5. Email & Username
+    if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
+      return "email";
+    }
+    if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo)(\b|$)/.test(blob)) {
       return "username";
+    }
+
+    // 6. Identity & address fields (careful ordering so "prenom" never matches "nom")
+    if (
+      /(^|\b)(first.?name|firstname|fname|given.?name|prenom|vorname|nombre)(\b|$)/.test(blob)
+    ) {
+      return "given-name";
+    }
+    if (
+      /(^|\b)(last.?name|lastname|lname|family.?name|surname|nom de famille|nachname|apellido)(\b|$)/.test(
+        blob,
+      ) ||
+      (/(^|\b)nom(\b|$)/.test(blob) &&
+        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|pays|domaine|reseau)/.test(
+          blob,
+        ))
+    ) {
+      return "family-name";
+    }
+    if (/(^|\b)(full.?name|fullname|nom complet|your name|votre nom|identite)(\b|$)/.test(blob)) {
+      return "full-name";
+    }
+    if (
+      type === "tel" ||
+      /(^|\b)(phone|tel|telephone|mobile|portable|gsm|cellphone|numero de telephone)(\b|$)/.test(
+        blob,
+      )
+    ) {
+      return "tel";
+    }
+    if (
+      /(^|\b)(company|organization|organisation|societe|entreprise|raison sociale|business.?name|employer)(\b|$)/.test(
+        blob,
+      )
+    ) {
+      return "organization";
+    }
+    if (
+      /(address.?2|address.?line.?2|addr2|complement d.?adresse|batiment|appartement|apt|suite|etage|floor)/.test(
+        blob,
+      )
+    ) {
+      return "address-line2";
+    }
+    if (
+      /(postal.?code|post.?code|postcode|zip.?code|zipcode|code postal|\bzip\b|\bcp\b)/.test(blob)
+    ) {
+      return "postal-code";
+    }
+    if (
+      /(street.?address|address.?line.?1|addr1|adresse postale|adresse de livraison|adresse de facturation|numero et rue|\baddress\b|\badresse\b|\bstreet\b|\brue\b)/.test(
+        blob,
+      )
+    ) {
+      return "street-address";
+    }
+    if (/(^|\b)(city|ville|town|commune|localite|locality|municipality)(\b|$)/.test(blob)) {
+      return "city";
+    }
+    if (/(^|\b)(state|province|region|departement|county|canton)(\b|$)/.test(blob)) {
+      return "state";
+    }
+    if (/(^|\b)(country|pays|nation)(\b|$)/.test(blob)) {
+      return "country";
+    }
+    if (/(birth.?date|date de naissance|birthday|dob\b)/.test(blob)) {
+      return "bday";
+    }
+
+    return "ignore";
+  }
+
+  // Backward-compatible classifier returning "username" | "password" | "totp" | "ignore"
+  function classifyField(field) {
+    const detailed = classifyDetailedField(field);
+    if (detailed === "password" || detailed === "new-password") return "password";
+    if (detailed === "totp" || detailed === "totp-digit") return "totp";
+    if (detailed === "username" || detailed === "email") return "username";
+    return "ignore";
+  }
+
+  function isPaymentFieldKind(kind) {
+    return PAYMENT_KINDS.has(kind);
+  }
+
+  function isIdentityFieldKind(kind) {
+    return IDENTITY_KINDS.has(kind);
+  }
+
+  function detectFieldGroup(detailedKind, allDetailedKinds) {
+    if (PAYMENT_KINDS.has(detailedKind)) return "card";
+    if (detailedKind === "totp" || detailedKind === "totp-digit") return "totp";
+    if (IDENTITY_KINDS.has(detailedKind)) return "identity";
+    if (detailedKind === "email") {
+      const list = Array.isArray(allDetailedKinds) ? allDetailedKinds : [];
+      const hasPassword = list.some((k) => k === "password" || k === "new-password");
+      const hasIdentity = list.some((k) => IDENTITY_KINDS.has(k));
+      if (hasIdentity && !hasPassword) return "identity";
+    }
+    if (
+      detailedKind === "username" ||
+      detailedKind === "email" ||
+      detailedKind === "password" ||
+      detailedKind === "new-password"
+    ) {
+      return "login";
     }
     return "ignore";
   }
@@ -31,6 +396,406 @@
       if (kind !== "ignore" && !chosen[kind]) chosen[kind] = field;
     }
     return chosen;
+  }
+
+  function pickStructuredFields(fields) {
+    const buckets = {
+      login: { username: null, email: null, password: null, newPasswords: [], totp: null, totpDigits: [] },
+      identity: {},
+      card: {},
+    };
+    for (const field of fields) {
+      const kind = classifyDetailedField(field);
+      if (kind === "ignore") continue;
+      if (kind === "username") {
+        if (!buckets.login.username) buckets.login.username = field;
+      } else if (kind === "email") {
+        if (!buckets.login.email) buckets.login.email = field;
+        if (!buckets.login.username) buckets.login.username = field;
+        if (!buckets.identity.email) buckets.identity.email = field;
+      } else if (kind === "password") {
+        if (!buckets.login.password) buckets.login.password = field;
+      } else if (kind === "new-password") {
+        buckets.login.newPasswords.push(field);
+        if (!buckets.login.password) buckets.login.password = field;
+      } else if (kind === "totp") {
+        if (!buckets.login.totp) buckets.login.totp = field;
+      } else if (kind === "totp-digit") {
+        buckets.login.totpDigits.push(field);
+      } else if (PAYMENT_KINDS.has(kind)) {
+        if (!buckets.card[kind]) buckets.card[kind] = field;
+      } else if (IDENTITY_KINDS.has(kind)) {
+        if (!buckets.identity[kind]) buckets.identity[kind] = field;
+      }
+    }
+    return buckets;
+  }
+
+  function findCustomField(fields, patterns, exclude) {
+    const list = Array.isArray(fields) ? fields : [];
+    const ex = Array.isArray(exclude) ? exclude : [];
+    const matchName = (name, exact) => {
+      if (ex.some((e) => name.includes(e))) return false;
+      return exact ? patterns.includes(name) : patterns.some((p) => name.includes(p));
+    };
+    const exact = list.find((f) => f && f.value && matchName(norm(f.name), true));
+    if (exact) return String(exact.value).trim();
+    const partial = list.find((f) => f && f.value && matchName(norm(f.name), false));
+    return partial ? String(partial.value).trim() : "";
+  }
+
+  function splitCombinedAddress(rawAddress) {
+    const cleaned = String(rawAddress || "").trim();
+    if (!cleaned) return { street: "", postalCode: "", city: "", country: "" };
+    const parts = cleaned
+      .split(/[\n,]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    let street = parts[0] || "";
+    let postalCode = "";
+    let city = "";
+    let country = "";
+
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      const frZipCity = part.match(/^(\d{4,5})\s+(.+)$/);
+      if (frZipCity && !postalCode) {
+        postalCode = frZipCity[1];
+        city = frZipCity[2].trim();
+        continue;
+      }
+      const usStateZip = part.match(/^([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/);
+      if (usStateZip && !postalCode) {
+        postalCode = usStateZip[2];
+        continue;
+      }
+      if (/^\d{4,6}$/.test(part) && !postalCode) {
+        postalCode = part;
+        continue;
+      }
+      if (i === parts.length - 1 && !country) {
+        const lower = norm(part);
+        const isKnownCountry = Object.values(COUNTRY_ALIASES).some((list) => list.includes(lower));
+        if (isKnownCountry) {
+          country = part;
+          continue;
+        }
+      }
+      if (!city) city = part;
+    }
+    return { street, postalCode, city, country };
+  }
+
+  function parseIdentityRecord(item) {
+    const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
+    let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
+    let lastName = findCustomField(
+      fields,
+      ["nom", "nom de famille", "last name", "family name", "surname", "lastname"],
+      ["prenom", "first", "utilisateur", "user", "titulaire", "complet", "full", "societe", "entreprise"],
+    );
+    let fullName = findCustomField(fields, ["nom complet", "full name", "fullname"], []);
+    if (!fullName && (firstName || lastName)) {
+      fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
+    } else if (fullName && (!firstName || !lastName)) {
+      const parts = fullName.split(/\s+/).filter(Boolean);
+      if (!firstName && parts.length) firstName = parts[0];
+      if (!lastName && parts.length > 1) lastName = parts.slice(1).join(" ");
+    }
+
+    const email =
+      findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []) ||
+      String(item?.username || "").trim();
+    const tel = findCustomField(fields, ["telephone", "phone", "mobile", "portable", "tel"], []);
+    const organization = findCustomField(
+      fields,
+      ["organisation", "organization", "societe", "entreprise", "company"],
+      [],
+    );
+    const rawAddress = findCustomField(
+      fields,
+      ["adresse", "address", "street", "rue", "adresse postale"],
+      ["e-mail", "email", "mail", "complement", "line 2", "line2"],
+    );
+    const addressLine2 = findCustomField(
+      fields,
+      ["complement", "adresse 2", "address line 2", "address2", "appartement", "apt", "batiment"],
+      [],
+    );
+    const parsedAddr = splitCombinedAddress(rawAddress);
+    const street = parsedAddr.street || rawAddress;
+    const postalCode =
+      findCustomField(fields, ["code postal", "postal code", "zip", "postcode", "cp"], []) ||
+      parsedAddr.postalCode;
+    const city =
+      findCustomField(fields, ["ville", "city", "commune", "town"], []) || parsedAddr.city;
+    const state = findCustomField(fields, ["region", "state", "province", "departement"], []);
+    const country =
+      findCustomField(fields, ["pays", "country"], []) || parsedAddr.country;
+    const bday = findCustomField(fields, ["date de naissance", "birth", "birthday"], []);
+
+    return {
+      "given-name": firstName,
+      "family-name": lastName,
+      "full-name": fullName,
+      email,
+      tel,
+      organization,
+      "street-address": street,
+      "address-line2": addressLine2,
+      "postal-code": postalCode,
+      city,
+      state,
+      country,
+      bday,
+    };
+  }
+
+  function parseExpiry(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!cleaned) return { month: "", year4: "", year2: "" };
+
+    // Format YYYYMM (1Password monthYear integer)
+    const yyyymm = cleaned.match(/^(\d{4})(\d{2})$/);
+    if (yyyymm) {
+      return { month: yyyymm[2], year4: yyyymm[1], year2: yyyymm[1].slice(-2) };
+    }
+    // Format YYYY-MM or YYYY/MM
+    const yyyyFirst = cleaned.match(/^(\d{4})\s*[-/]\s*(\d{1,2})$/);
+    if (yyyyFirst) {
+      const m = yyyyFirst[2].padStart(2, "0");
+      return { month: m, year4: yyyyFirst[1], year2: yyyyFirst[1].slice(-2) };
+    }
+    // Format MM/YY, MM / YY, MM/YYYY, MM-YYYY
+    const mmFirst = cleaned.match(/^(\d{1,2})\s*[-/]\s*(\d{2,4})$/);
+    if (mmFirst) {
+      const m = mmFirst[1].padStart(2, "0");
+      const y4 = mmFirst[2].length === 2 ? `20${mmFirst[2]}` : mmFirst[2];
+      return { month: m, year4: y4, year2: y4.slice(-2) };
+    }
+    return { month: "", year4: "", year2: "" };
+  }
+
+  function detectCardBrand(digits) {
+    if (digits.startsWith("4")) return "Visa";
+    if (/^3[47]/.test(digits)) return "Amex";
+    if (/^(5[1-5]|222[1-9]|22[3-9]\d|2[3-6]\d{2}|27[01]\d|2720)/.test(digits)) return "Mastercard";
+    if (/^(6011|65)/.test(digits)) return "Discover";
+    return "Carte";
+  }
+
+  function parseCardRecord(item) {
+    const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
+    const holder = findCustomField(
+      fields,
+      ["nom du titulaire", "titulaire", "cardholder", "name on card", "holder"],
+      [],
+    );
+    const rawNumber = findCustomField(
+      fields,
+      ["numero", "number", "ccnum", "card number"],
+      ["verification", "cvv", "cvc", "telephone", "phone", "pin"],
+    );
+    const digits = rawNumber.replace(/\D/g, "");
+    const formattedNumber = digits.replace(/(.{4})/g, "$1 ").trim();
+    const cvv = findCustomField(
+      fields,
+      ["verification", "cvv", "cvc", "csc", "cryptogramme", "code de securite"],
+      [],
+    );
+    const rawExp = findCustomField(
+      fields,
+      ["date d'expiration", "expiration", "expiry", "expire", "exp"],
+      ["valide a partir", "valid from"],
+    );
+    const exp = parseExpiry(rawExp);
+    const brand =
+      findCustomField(fields, ["type", "brand", "reseau", "network"], []) || detectCardBrand(digits);
+
+    return {
+      holder,
+      digits,
+      formattedNumber,
+      last4: digits.slice(-4),
+      brand,
+      cvv,
+      expMonth: exp.month,
+      expYear4: exp.year4,
+      expYear2: exp.year2,
+    };
+  }
+
+  function formatCardValueForField(field, card, kind) {
+    if (!card) return "";
+    switch (kind) {
+      case "cc-name":
+        return card.holder || "";
+      case "cc-number":
+        if (!card.digits) return "";
+        if (field && field.maxLength && field.maxLength <= card.digits.length) {
+          return card.digits;
+        }
+        return card.formattedNumber || card.digits;
+      case "cc-csc":
+        return card.cvv || "";
+      case "cc-exp-month":
+        return card.expMonth || "";
+      case "cc-exp-year":
+        if (field && field.maxLength === 2) return card.expYear2 || "";
+        return card.expYear4 || card.expYear2 || "";
+      case "cc-exp": {
+        if (!card.expMonth || !card.expYear2) return "";
+        const ph = norm(field?.placeholder || "");
+        const maxLen = field?.maxLength;
+        if (ph.includes("yyyy") || ph.includes("aaaa") || maxLen === 7 || maxLen === 9) {
+          return `${card.expMonth}/${card.expYear4}`;
+        }
+        if (ph.includes(" / ")) {
+          return `${card.expMonth} / ${card.expYear2}`;
+        }
+        if (maxLen === 4) {
+          return `${card.expMonth}${card.expYear2}`;
+        }
+        return `${card.expMonth}/${card.expYear2}`;
+      }
+      default:
+        return "";
+    }
+  }
+
+  function matchSelectOption(options, rawValue, fieldKind) {
+    if (!Array.isArray(options) || !rawValue) return null;
+    const target = norm(rawValue);
+    if (!target) return null;
+
+    // 1. Exact value or text match
+    for (const opt of options) {
+      if (norm(opt.value) === target || norm(opt.text) === target) return opt.value;
+    }
+
+    // 2. Month select matching ("08" -> "8", "08 - Août", "August", etc.)
+    if (fieldKind === "cc-exp-month") {
+      const monthIdx = parseInt(target, 10) - 1;
+      if (monthIdx >= 0 && monthIdx < 12) {
+        const aliases = MONTH_NAMES[monthIdx];
+        for (const opt of options) {
+          const v = norm(opt.value);
+          const t = norm(opt.text);
+          if (aliases.includes(v) || aliases.includes(t)) return opt.value;
+          const leadingNum = t.match(/^0?(\d{1,2})\b/);
+          if (leadingNum && parseInt(leadingNum[1], 10) === monthIdx + 1) return opt.value;
+          if (aliases.some((alias) => alias.length >= 3 && t.includes(alias))) return opt.value;
+        }
+      }
+    }
+
+    // 3. Year select matching ("2029" <-> "29")
+    if (fieldKind === "cc-exp-year") {
+      const y4 = target.length === 2 ? `20${target}` : target;
+      const y2 = y4.slice(-2);
+      for (const opt of options) {
+        const v = norm(opt.value);
+        const t = norm(opt.text);
+        if (v === y4 || v === y2 || t === y4 || t === y2) return opt.value;
+      }
+    }
+
+    // 4. Country select matching ("France" <-> "FR" / "FRA")
+    if (fieldKind === "country") {
+      let aliases = [target];
+      for (const list of Object.values(COUNTRY_ALIASES)) {
+        if (list.includes(target)) {
+          aliases = list;
+          break;
+        }
+      }
+      for (const opt of options) {
+        const v = norm(opt.value);
+        const t = norm(opt.text);
+        if (aliases.includes(v) || aliases.includes(t)) return opt.value;
+      }
+    }
+
+    // 5. Fallback substring match on label
+    for (const opt of options) {
+      if (opt.value && norm(opt.text).includes(target)) return opt.value;
+    }
+    return null;
+  }
+
+  function randomInt(max, getRandomValuesFn) {
+    const rng =
+      getRandomValuesFn ||
+      (typeof crypto !== "undefined" && crypto.getRandomValues
+        ? (buf) => crypto.getRandomValues(buf)
+        : null);
+    if (!rng) throw new Error("CSPRNG indisponible");
+    const limit = Math.floor(256 / max) * max;
+    const buf = new Uint8Array(1);
+    while (true) {
+      rng(buf);
+      if (buf[0] < limit) return buf[0] % max;
+    }
+  }
+
+  function generateSmartPassword(options = {}, getRandomValuesFn) {
+    const mode = options.mode || "random";
+    if (mode === "pin") {
+      const length = Math.max(4, Math.min(12, Number(options.length) || 6));
+      let out = "";
+      for (let i = 0; i < length; i += 1) {
+        out += String(randomInt(10, getRandomValuesFn));
+      }
+      return out;
+    }
+
+    if (mode === "memorable") {
+      const wordsCount = Math.max(3, Math.min(8, Number(options.words) || 4));
+      const separator = options.separator || "-";
+      const capitalize = options.capitalize !== false;
+      const includeNumber = options.digits !== false;
+      const picked = [];
+      for (let i = 0; i < wordsCount; i += 1) {
+        let word = MEMORABLE_WORDS[randomInt(MEMORABLE_WORDS.length, getRandomValuesFn)];
+        if (capitalize) word = word[0].toUpperCase() + word.slice(1);
+        picked.push(word);
+      }
+      if (includeNumber) {
+        const idx = randomInt(picked.length, getRandomValuesFn);
+        picked[idx] += String(randomInt(90, getRandomValuesFn) + 10);
+      }
+      return picked.join(separator);
+    }
+
+    // Default: strong random password
+    const length = Math.max(8, Math.min(64, Number(options.length) || 20));
+    const lower = "abcdefghijkmnopqrstuvwxyz";
+    const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const digits = "23456789";
+    const symbols = "!@#$%&*+-=?_";
+    const useDigits = options.digits !== false;
+    const useSymbols = options.symbols !== false;
+
+    let alphabet = lower + upper;
+    const required = [lower, upper];
+    if (useDigits) {
+      alphabet += digits;
+      required.push(digits);
+    }
+    if (useSymbols) {
+      alphabet += symbols;
+      required.push(symbols);
+    }
+
+    const chars = required.map((set) => set[randomInt(set.length, getRandomValuesFn)]);
+    while (chars.length < length) {
+      chars.push(alphabet[randomInt(alphabet.length, getRandomValuesFn)]);
+    }
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = randomInt(i + 1, getRandomValuesFn);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join("");
   }
 
   function parseRules(text) {
@@ -62,7 +827,9 @@
     const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
     if (!host || host.includes(" ") || !host.includes(".")) return host;
     const hostLabels = host.split(".");
-    const exceptions = exceptionRules(rulesText).filter((rule) => labelsMatch(hostLabels, rule.split(".")));
+    const exceptions = exceptionRules(rulesText).filter((rule) =>
+      labelsMatch(hostLabels, rule.split(".")),
+    );
     if (exceptions.length) {
       const exception = exceptions.sort((left, right) => right.length - left.length)[0];
       const suffix = exception.split(".").slice(1).join(".");
@@ -71,11 +838,14 @@
     let best = "*";
     for (const rule of parseRules(rulesText)) {
       const ruleLabels = rule.split(".");
-      if (labelsMatch(hostLabels, ruleLabels) && ruleLabels.length >= best.split(".").length) best = rule;
+      if (labelsMatch(hostLabels, ruleLabels) && ruleLabels.length >= best.split(".").length) {
+        best = rule;
+      }
     }
-    const matched = best === "*"
-      ? hostLabels[hostLabels.length - 1]
-      : hostLabels.slice(-best.split(".").length).join(".");
+    const matched =
+      best === "*"
+        ? hostLabels[hostLabels.length - 1]
+        : hostLabels.slice(-best.split(".").length).join(".");
     if (host === matched) return host;
     return leftOf(hostLabels, matched);
   }
@@ -86,11 +856,15 @@
   }
 
   function isSignup(text) {
-    return /sign[\s-]?up|signup|register|create an account|créer un compte|creer un compte|inscription|s'inscrire/.test(String(text || "").toLowerCase());
+    return /sign[\s-]?up|signup|register|create an account|créer un compte|creer un compte|inscription|s'inscrire/.test(
+      String(text || "").toLowerCase(),
+    );
   }
 
   function hasCaptcha(text) {
-    return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(String(text || "").toLowerCase());
+    return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(
+      String(text || "").toLowerCase(),
+    );
   }
 
   function isSubmitLabel(text) {
@@ -122,7 +896,17 @@
   return {
     PENDING_MS,
     classifyField,
+    classifyDetailedField,
+    isPaymentFieldKind,
+    isIdentityFieldKind,
+    detectFieldGroup,
     pickFields,
+    pickStructuredFields,
+    parseIdentityRecord,
+    parseCardRecord,
+    formatCardValueForField,
+    matchSelectOption,
+    generateSmartPassword,
     registrableDomain,
     isSignup,
     hasCaptcha,

@@ -1,6 +1,7 @@
 const detect = globalThis.LocalVaultDetect;
+const ext = globalThis.browser || globalThis.chrome;
 
-function foreignFrame() {
+function isForeignFrame() {
   if (window.top === window) return false;
   try {
     return detect.inCrossOriginFrame(false, window.location.origin, window.parent.location.origin);
@@ -9,223 +10,369 @@ function foreignFrame() {
   }
 }
 
-function generateStrongPassword(length = 20) {
-  const lower = "abcdefghijkmnopqrstuvwxyz";
-  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-  const digits = "23456789";
-  const symbols = "!@#$%&*+-=?_";
-  const all = lower + upper + digits + symbols;
+(function initLocalVaultContent() {
+  const foreign = isForeignFrame();
+  const ACCENT = "#1A6DFF";
+  const ICON_URL = ext.runtime.getURL("icons/icon-32.png");
 
-  function pick(alphabet) {
-    const max = Math.floor(256 / alphabet.length) * alphabet.length;
-    const buf = new Uint8Array(1);
-    while (true) {
-      crypto.getRandomValues(buf);
-      if (buf[0] < max) return alphabet[buf[0] % alphabet.length];
-    }
-  }
-
-  const chars = [pick(lower), pick(upper), pick(digits), pick(symbols)];
-  while (chars.length < length) chars.push(pick(all));
-  for (let i = chars.length - 1; i > 0; i -= 1) {
-    const buf = new Uint8Array(1);
-    const max = Math.floor(256 / (i + 1)) * (i + 1);
-    let rand = 0;
-    while (true) {
-      crypto.getRandomValues(buf);
-      if (buf[0] < max) {
-        rand = buf[0] % (i + 1);
-        break;
-      }
-    }
-    [chars[i], chars[rand]] = [chars[rand], chars[i]];
-  }
-  return chars.join("");
-}
-
-if (!foreignFrame()) {
-  const host = document.createElement("div");
-  host.style.cssText = "all: initial; position: fixed; z-index: 2147483647;";
-  const shadow = host.attachShadow({ mode: "closed" });
+  let prefs = {
+    desktopIntegration: true,
+    showInlineIcons: true,
+    showSaveBanner: true,
+    allowPaymentIframes: true,
+    excludedDomains: [],
+  };
+  let rules = "";
   let remembered = null;
   let filledAt = 0;
-  let rules = "";
-  let activeIndex = 0;
-  /** @type {Array<{id: string, title: string, username: string, has_totp?: boolean}>} */
-  let matches = [];
+
+  // Popup state
+  const popupHost = document.createElement("div");
+  popupHost.style.cssText = "all: initial; position: fixed; z-index: 2147483647;";
+  const popupShadow = popupHost.attachShadow({ mode: "closed" });
+
+  // Inline field badges layer (closed Shadow DOM)
+  const badgesHost = document.createElement("div");
+  badgesHost.style.cssText =
+    "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;";
+  const badgesShadow = badgesHost.attachShadow({ mode: "closed" });
+
+  // Save/update floating banner (top frame only)
+  const bannerHost = document.createElement("div");
+  bannerHost.style.cssText =
+    "all: initial; position: fixed; top: 14px; right: 14px; z-index: 2147483647;";
+  const bannerShadow = bannerHost.attachShadow({ mode: "closed" });
+
+  /** @type {HTMLInputElement | HTMLSelectElement | null} */
   let currentField = null;
+  let currentGroup = "login";
+  let currentDetailedKind = "ignore";
+  let activeIndex = 0;
+  let suggestions = [];
   let showGenerateOption = false;
+  let pageExcluded = false;
 
-  fetch(chrome.runtime.getURL("public_suffix_list.dat"))
-    .then((response) => response.text())
-    .then((text) => {
-      rules = text;
-    })
-    .catch(() => {
-      rules = "";
-    });
+  /** @type {Map<HTMLElement, { kind: string, group: string, btn: HTMLButtonElement }>} */
+  const trackedFields = new Map();
+  let scanScheduled = false;
 
-  function isNewPasswordContext(field) {
-    const auto = (field.autocomplete || "").toLowerCase();
-    if (auto === "new-password") return true;
-    const root = field.form || document.body;
-    return field.type === "password" && detect.isSignup(root?.innerText || "");
+  // Bootstrap preferences & PSL rules
+  ext.runtime.sendMessage({ cmd: "get-prefs" }, (res) => {
+    if (res && typeof res === "object") {
+      prefs = { ...prefs, ...res };
+      const host = location.hostname.replace(/^www\./, "").toLowerCase();
+      pageExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
+    }
+    if (!pageExcluded && prefs.desktopIntegration) {
+      scheduleScan();
+    }
+  });
+
+  if (!foreign) {
+    fetch(ext.runtime.getURL("public_suffix_list.dat"))
+      .then((response) => response.text())
+      .then((text) => {
+        rules = text;
+      })
+      .catch(() => {
+        rules = "";
+      });
   }
 
-  document.addEventListener("focusin", (event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
-    const field = describe(target);
-    const kind = detect.classifyField(field);
-    if (kind === "ignore") return;
-    currentField = target;
-    showGenerateOption = isNewPasswordContext(target);
-    const pending = detect.readRemembered(remembered, Date.now());
-    if (kind === "totp" && pending) {
-      revealAndFill(pending, target, true);
+  function isFieldVisible(el) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
+    if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 32 && rect.height >= 18 && rect.bottom > 0 && rect.right > 0;
+  }
+
+  function describeElement(el) {
+    let labelText = "";
+    if ("labels" in el && el.labels && el.labels[0]) {
+      labelText = el.labels[0].textContent || "";
+    } else if (el.id) {
+      const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (explicit) labelText = explicit.textContent || "";
+    }
+    if (!labelText && el.parentElement) {
+      const nearestLabel = el.parentElement.closest("label");
+      if (nearestLabel) labelText = nearestLabel.textContent || "";
+    }
+    return {
+      tagName: el.tagName.toLowerCase(),
+      type: el instanceof HTMLInputElement ? el.type : "select",
+      name: el.name || "",
+      id: el.id || "",
+      autocomplete: el.autocomplete || "",
+      placeholder: el instanceof HTMLInputElement ? el.placeholder || "" : "",
+      label: labelText.trim(),
+      ariaLabel: el.getAttribute("aria-label") || "",
+      dataTestId: el.getAttribute("data-testid") || el.getAttribute("data-elements-stable-field-name") || "",
+      maxLength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : undefined,
+      required: el.required,
+      value: el.value || "",
+    };
+  }
+
+  function collectFormControls(rootEl) {
+    const scope = rootEl || document;
+    return [...scope.querySelectorAll("input, select")]
+      .filter((el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement)
+      .filter(isFieldVisible)
+      .map((el) => ({ ...describeElement(el), element: el }));
+  }
+
+  function getFieldContext(target) {
+    const scope = target.form || document;
+    const controls = collectFormControls(scope);
+    const detailedKinds = controls.map((c) => detect.classifyDetailedField(c));
+    const detailedKind = detect.classifyDetailedField(describeElement(target));
+    const group = detect.detectFieldGroup(detailedKind, detailedKinds);
+    return { detailedKind, group, controls };
+  }
+
+  function isNewPasswordContext(target, detailedKind) {
+    if (detailedKind === "new-password") return true;
+    if (!(target instanceof HTMLInputElement) || target.type !== "password") return false;
+    const root = target.form || document.body;
+    return detect.isSignup(root?.innerText || "");
+  }
+
+  function scheduleScan() {
+    if (scanScheduled || pageExcluded || !prefs.desktopIntegration || !prefs.showInlineIcons) return;
+    scanScheduled = true;
+    requestAnimationFrame(() => {
+      scanScheduled = false;
+      scanAndPlaceIcons();
+    });
+  }
+
+  function scanAndPlaceIcons() {
+    if (pageExcluded || !prefs.desktopIntegration || !prefs.showInlineIcons) {
+      clearBadges();
       return;
     }
-    askMatches(target);
-  });
+    const controls = collectFormControls(document);
+    const allKinds = controls.map((c) => detect.classifyDetailedField(c));
+    const seen = new Set();
 
-  document.addEventListener("mousedown", (event) => {
-    if (!shadow.querySelector("[data-popup]")) return;
-    const target = event.target;
-    if (target === host || target === currentField) return;
-    closePopup();
-  });
+    for (let i = 0; i < controls.length; i += 1) {
+      const desc = controls[i];
+      const el = desc.element;
+      if (!(el instanceof HTMLInputElement)) continue;
+      const kind = allKinds[i];
+      if (kind === "ignore" || kind === "totp-digit") continue;
+      // Strict cross-origin policy: only payment card fields get icons in foreign frames
+      if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(kind))) continue;
+      const group = detect.detectFieldGroup(kind, allKinds);
+      if (group === "ignore") continue;
 
-  window.addEventListener("scroll", () => {
-    if (currentField && shadow.querySelector("[data-popup]")) place(currentField);
-  }, true);
+      seen.add(el);
+      let entry = trackedFields.get(el);
+      if (!entry) {
+        const btn = createInlineBadgeButton(el, kind, group);
+        badgesShadow.append(btn);
+        entry = { kind, group, btn };
+        trackedFields.set(el, entry);
+      } else {
+        entry.kind = kind;
+        entry.group = group;
+      }
+      positionInlineBadge(el, entry.btn);
+    }
 
-  window.addEventListener("resize", () => {
-    if (currentField && shadow.querySelector("[data-popup]")) place(currentField);
-  });
+    for (const [el, entry] of trackedFields.entries()) {
+      if (!seen.has(el) || !el.isConnected) {
+        entry.btn.remove();
+        trackedFields.delete(el);
+      }
+    }
 
-  document.addEventListener("submit", (event) => {
-    if (Date.now() - filledAt < 2000) return;
-    const form = event.target;
-    if (!(form instanceof HTMLFormElement)) return;
-    const password = form.querySelector('input[type="password"]');
-    if (!(password instanceof HTMLInputElement) || !password.value) return;
-    const username = form.querySelector('input[type="email"], input[type="text"]');
-    chrome.runtime.sendMessage({
-      cmd: "save-candidate",
-      title: document.title,
-      username: username instanceof HTMLInputElement ? username.value : "",
-      password: password.value,
-      url: location.href,
+    if (trackedFields.size > 0 && !badgesHost.isConnected) {
+      document.documentElement.append(badgesHost);
+    } else if (trackedFields.size === 0 && badgesHost.isConnected) {
+      badgesHost.remove();
+    }
+  }
+
+  function clearBadges() {
+    for (const entry of trackedFields.values()) entry.btn.remove();
+    trackedFields.clear();
+    if (badgesHost.isConnected) badgesHost.remove();
+  }
+
+  function createInlineBadgeButton(inputEl, kind, group) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.title =
+      group === "card"
+        ? "Remplir avec une carte LocalVault"
+        : group === "identity"
+          ? "Remplir avec une identité LocalVault"
+          : "Remplir avec LocalVault";
+    btn.style.cssText = [
+      "position: fixed",
+      "pointer-events: auto",
+      "width: 22px",
+      "height: 22px",
+      "padding: 0",
+      "border: 0",
+      "border-radius: 6px",
+      "background: transparent",
+      "cursor: pointer",
+      "display: flex",
+      "align-items: center",
+      "justify-content: center",
+      "opacity: 0.86",
+      "transition: opacity 0.14s ease, transform 0.14s ease",
+    ].join(";");
+
+    const img = document.createElement("img");
+    img.src = ICON_URL;
+    img.alt = "LocalVault";
+    img.style.cssText = "width:18px;height:18px;border-radius:4px;display:block;pointer-events:none;";
+    btn.append(img);
+
+    btn.addEventListener("mouseenter", () => {
+      btn.style.opacity = "1";
+      btn.style.transform = "scale(1.06)";
     });
-  }, true);
-
-  document.addEventListener("keydown", (event) => {
-    if (!shadow.querySelector("[data-popup]")) return;
-    const total = matches.length + (showGenerateOption ? 1 : 0);
-    if (event.key === "ArrowDown") {
+    btn.addEventListener("mouseleave", () => {
+      btn.style.opacity = "0.86";
+      btn.style.transform = "scale(1)";
+    });
+    btn.addEventListener("mousedown", (event) => {
       event.preventDefault();
-      activeIndex = Math.min(Math.max(0, total - 1), activeIndex + 1);
-      paint();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      activeIndex = Math.max(0, activeIndex - 1);
-      paint();
-    } else if (event.key === "Enter") {
-      if (matches[activeIndex]) {
-        event.preventDefault();
-        choose(matches[activeIndex]);
-      } else if (showGenerateOption && activeIndex === matches.length) {
-        event.preventDefault();
-        fillGeneratedPassword();
-      }
-    } else if (event.key === "Escape") {
-      closePopup();
-    }
-  });
+      event.stopPropagation();
+      inputEl.focus();
+      openSuggestionsForField(inputEl);
+    });
+    return btn;
+  }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message.cmd === "fill-item") {
-      const target = findTargetField();
-      if (!target) {
-        sendResponse({ ok: false, error: "Aucun champ de connexion détecté sur cette page." });
-        return false;
+  function positionInlineBadge(inputEl, btn) {
+    const rect = inputEl.getBoundingClientRect();
+    const inView =
+      rect.width >= 60 &&
+      rect.height >= 20 &&
+      rect.top >= -4 &&
+      rect.bottom <= window.innerHeight + 4 &&
+      rect.right >= 24 &&
+      rect.right <= window.innerWidth + 4;
+    if (!inView) {
+      btn.style.display = "none";
+      return;
+    }
+    btn.style.display = "flex";
+    const rightOffset = inputEl.type === "password" ? 32 : 8;
+    const left = Math.max(rect.left + 4, rect.right - 22 - rightOffset);
+    const top = rect.top + (rect.height - 22) / 2;
+    btn.style.left = `${left}px`;
+    btn.style.top = `${top}px`;
+  }
+
+  function repositionAllBadges() {
+    for (const [el, entry] of trackedFields.entries()) {
+      if (!el.isConnected) {
+        entry.btn.remove();
+        trackedFields.delete(el);
+        continue;
       }
-      if (message.passwordOverride) {
-        fillPasswordValue(target, message.passwordOverride);
-        sendResponse({ ok: true });
-        return false;
+      positionInlineBadge(el, entry.btn);
+    }
+    if (currentField && popupShadow.querySelector("[data-popup]")) {
+      placePopup(currentField);
+    }
+  }
+
+  function openSuggestionsForField(target) {
+    if (pageExcluded || !prefs.desktopIntegration) return;
+    const { detailedKind, group } = getFieldContext(target);
+    if (detailedKind === "ignore" || group === "ignore") return;
+
+    // Cross-origin frame policy: strictly payment fields only!
+    if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(detailedKind))) return;
+
+    currentField = target;
+    currentDetailedKind = detailedKind;
+    currentGroup = group;
+    showGenerateOption = !foreign && isNewPasswordContext(target, detailedKind);
+
+    if (!foreign && group === "totp") {
+      const pending = detect.readRemembered(remembered, Date.now());
+      if (pending) {
+        revealAndFillLogin(pending, target, true);
+        return;
       }
-      const isTotp = detect.classifyField(describe(target)) === "totp";
-      revealAndFill(message.itemId, target, isTotp);
-      sendResponse({ ok: true });
-      return false;
     }
 
-    if (message.cmd === "shortcut-autofill") {
-      const target = findTargetField();
-      if (!target) return false;
-      currentField = target;
-      chrome.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
-        const list = response && Array.isArray(response.matches) ? response.matches : [];
-        if (list.length === 1) {
-          const isTotp = detect.classifyField(describe(target)) === "totp";
-          revealAndFill(list[0].id, target, isTotp);
-        } else if (list.length > 1) {
-          matches = list;
-          activeIndex = 0;
-          place(target);
-          paint();
+    if (group === "card") {
+      ext.runtime.sendMessage({ cmd: "autofill_profiles" }, (response) => {
+        const cards = response && Array.isArray(response.cards) ? response.cards : [];
+        suggestions = cards.map((card) => ({ ...card, _type: "card" }));
+        activeIndex = 0;
+        if (!suggestions.length) {
+          closePopup();
+          return;
         }
+        placePopup(target);
+        paintPopup();
       });
-      return false;
+      return;
     }
-    return false;
-  });
 
-  function findTargetField() {
-    if (currentField && currentField.isConnected) return currentField;
-    const allInputs = [...document.querySelectorAll("input")].filter(
-      (input) => input instanceof HTMLInputElement && input.offsetParent !== null,
-    );
-    const described = allInputs.map((input) => ({ ...describe(input), element: input }));
-    const picked = detect.pickFields(described);
-    return (picked.password || picked.username || picked.totp)?.element || null;
-  }
+    if (group === "identity") {
+      ext.runtime.sendMessage({ cmd: "autofill_profiles" }, (response) => {
+        const ids = response && Array.isArray(response.identities) ? response.identities : [];
+        suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
+        activeIndex = 0;
+        if (!suggestions.length) {
+          closePopup();
+          return;
+        }
+        placePopup(target);
+        paintPopup();
+      });
+      return;
+    }
 
-  function closePopup() {
-    shadow.replaceChildren();
-  }
-
-  function askMatches(field) {
-    chrome.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
-      matches = response && Array.isArray(response.matches) ? response.matches : [];
+    // Login / TOTP group (same-origin only)
+    ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
+      const list = response && Array.isArray(response.matches) ? response.matches : [];
+      suggestions = list.map((item) => ({ ...item, _type: "login" }));
       activeIndex = 0;
-      if (!matches.length && !showGenerateOption) {
+      if (!suggestions.length && !showGenerateOption) {
         closePopup();
         return;
       }
-      place(field);
-      paint();
+      placePopup(target);
+      paintPopup();
     });
   }
 
-  function place(field) {
-    const rect = field.getBoundingClientRect();
-    const width = Math.max(260, Math.min(340, rect.width));
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-    host.style.left = `${left}px`;
-    host.style.top = `${rect.bottom + 6}px`;
-    host.style.width = `${width}px`;
-    if (!host.isConnected) document.documentElement.append(host);
+  function closePopup() {
+    popupShadow.replaceChildren();
+    if (popupHost.isConnected) popupHost.remove();
   }
 
-  function paint() {
+  function placePopup(field) {
+    const rect = field.getBoundingClientRect();
+    const width = Math.max(276, Math.min(350, rect.width));
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const belowSpace = window.innerHeight - rect.bottom;
+    const top = belowSpace < 160 && rect.top > 200 ? Math.max(8, rect.top - 180) : rect.bottom + 6;
+    popupHost.style.left = `${left}px`;
+    popupHost.style.top = `${top}px`;
+    popupHost.style.width = `${width}px`;
+    if (!popupHost.isConnected) document.documentElement.append(popupHost);
+  }
+
+  function paintPopup() {
     const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const bg = dark ? "#1c1c1e" : "#ffffff";
     const fg = dark ? "#f5f5f7" : "#1d1d1f";
     const sub = dark ? "#a1a1a6" : "#6e6e73";
     const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
-    const activeBg = "#0f6e56";
 
     const popup = document.createElement("div");
     popup.dataset.popup = "1";
@@ -236,73 +383,114 @@ if (!foreignFrame()) {
       "border-radius:12px",
       "padding:6px",
       "font:13px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-      "box-shadow:0 14px 34px rgba(0,0,0,0.22)",
+      "box-shadow:0 16px 38px rgba(0,0,0,0.24)",
       "display:flex",
       "flex-direction:column",
       "gap:2px",
+      "max-height:290px",
+      "overflow-y:auto",
     ].join(";");
 
     const header = document.createElement("div");
-    header.textContent = "LocalVault";
-    header.style.cssText = `font-size:11px;font-weight:600;color:${sub};padding:3px 8px 5px;letter-spacing:0.02em;`;
+    header.style.cssText = `display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:${sub};padding:3px 8px 5px;letter-spacing:0.02em;`;
+    const labelMap = {
+      card: "LocalVault · Cartes bancaires",
+      identity: "LocalVault · Identités",
+      totp: "LocalVault · Code 2FA",
+      login: "LocalVault · Suggestions",
+    };
+    const headLeft = document.createElement("span");
+    headLeft.textContent = labelMap[currentGroup] || "LocalVault";
+    header.append(headLeft);
     popup.append(header);
 
-    matches.forEach((match, index) => {
+    suggestions.forEach((entry, index) => {
       const isSelected = index === activeIndex;
       const row = document.createElement("button");
       row.type = "button";
       row.style.cssText = [
         "display:flex",
-        "flex-direction:column",
-        "gap:1px",
+        "align-items:center",
+        "gap:9px",
         "width:100%",
         "text-align:left",
         "border:0",
         "border-radius:8px",
         "padding:7px 9px",
         "cursor:pointer",
-        `background:${isSelected ? activeBg : "transparent"}`,
+        `background:${isSelected ? ACCENT : "transparent"}`,
         `color:${isSelected ? "#ffffff" : fg}`,
       ].join(";");
 
+      const badge = document.createElement("span");
+      badge.textContent =
+        entry._type === "card" ? "💳" : entry._type === "identity" ? "🪪" : "🔑";
+      badge.style.cssText = [
+        "width:26px",
+        "height:26px",
+        "border-radius:7px",
+        "display:flex",
+        "align-items:center",
+        "justify-content:center",
+        "flex:0 0 auto",
+        "font-size:13px",
+        `background:${isSelected ? "rgba(255,255,255,0.2)" : dark ? "rgba(255,255,255,0.08)" : "rgba(26,109,255,0.09)"}`,
+      ].join(";");
+
+      const meta = document.createElement("div");
+      meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
+
       const title = document.createElement("span");
-      title.textContent = match.title || "Sans titre";
-      title.style.cssText = "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      title.textContent = entry.title || "Sans titre";
+      title.style.cssText =
+        "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
 
       const detail = document.createElement("span");
-      detail.textContent = match.username || "Sans identifiant";
-      detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.85)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+      detail.textContent =
+        entry._type === "login"
+          ? entry.username || "Sans identifiant"
+          : entry.subtitle || (entry._type === "card" ? entry.brand || "Carte" : "Identité");
+      detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.86)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
-      row.append(title, detail);
+      meta.append(title, detail);
+      row.append(badge, meta);
+
+      if (entry.has_totp) {
+        const otpTag = document.createElement("span");
+        otpTag.textContent = "2FA";
+        otpTag.style.cssText = `font-size:10px;font-weight:700;padding:2px 5px;border-radius:5px;background:${isSelected ? "rgba(255,255,255,0.22)" : "rgba(26,109,255,0.12)"};color:${isSelected ? "#fff" : ACCENT};`;
+        row.append(otpTag);
+      }
+
       row.addEventListener("mouseenter", () => {
         activeIndex = index;
-        paint();
+        paintPopup();
       });
       row.addEventListener("mousedown", (event) => {
         event.preventDefault();
-        choose(match);
+        chooseSuggestion(entry);
       });
       popup.append(row);
     });
 
     if (showGenerateOption) {
-      const isSelected = activeIndex === matches.length;
+      const isSelected = activeIndex === suggestions.length;
       const genBtn = document.createElement("button");
       genBtn.type = "button";
-      genBtn.textContent = "Générer un mot de passe fort";
+      genBtn.textContent = "✨ Générer un mot de passe fort";
       genBtn.style.cssText = [
         "display:block",
         "width:100%",
         "text-align:left",
         "border:0",
-        `border-top:${matches.length ? `1px solid ${border}` : "0"}`,
+        `border-top:${suggestions.length ? `1px solid ${border}` : "0"}`,
         "border-radius:8px",
         "padding:8px 9px",
         "margin-top:2px",
         "cursor:pointer",
         "font-weight:600",
-        `background:${isSelected ? activeBg : "transparent"}`,
-        `color:${isSelected ? "#ffffff" : "#0f6e56"}`,
+        `background:${isSelected ? ACCENT : "transparent"}`,
+        `color:${isSelected ? "#ffffff" : ACCENT}`,
       ].join(";");
       genBtn.addEventListener("mousedown", (event) => {
         event.preventDefault();
@@ -311,48 +499,72 @@ if (!foreignFrame()) {
       popup.append(genBtn);
     }
 
-    shadow.replaceChildren(popup);
+    popupShadow.replaceChildren(popup);
   }
 
-  function choose(match) {
+  function chooseSuggestion(entry) {
     if (!currentField) return;
-    revealAndFill(match.id, currentField, false);
+    if (entry._type === "card") {
+      // Coordinate across all payment iframes in this tab on explicit user click
+      ext.runtime.sendMessage({ cmd: "fill-card-all-frames", itemId: entry.id });
+      closePopup();
+      return;
+    }
+    if (entry._type === "identity") {
+      revealAndFillIdentity(entry.id, currentField);
+      closePopup();
+      return;
+    }
+    revealAndFillLogin(entry.id, currentField, currentGroup === "totp");
   }
 
   function fillGeneratedPassword() {
     if (!currentField) return;
-    const generated = generateStrongPassword(20);
+    const generated = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true });
     fillPasswordValue(currentField, generated);
     closePopup();
   }
 
   function fillPasswordValue(targetField, passwordValue) {
-    const form = targetField.form || document;
-    const passwordInputs = [...form.querySelectorAll('input[type="password"]')].filter(
-      (input) => input instanceof HTMLInputElement && input.offsetParent !== null,
-    );
+    const scope = targetField.form || document;
+    const passwordInputs = [...scope.querySelectorAll('input[type="password"]')].filter(isFieldVisible);
     if (passwordInputs.length) {
-      for (const input of passwordInputs) setNativeValue(input, passwordValue);
+      for (const input of passwordInputs) setControlValue(input, passwordValue);
     } else {
-      setNativeValue(targetField, passwordValue);
+      setControlValue(targetField, passwordValue);
     }
-    const usernameInput = form.querySelector('input[type="email"], input[type="text"]');
-    chrome.runtime.sendMessage({
-      cmd: "save-candidate",
-      title: document.title,
+    const usernameInput = scope.querySelector('input[type="email"], input[type="text"]');
+    const candidate = {
+      title: document.title || location.hostname,
       username: usernameInput instanceof HTMLInputElement ? usernameInput.value : "",
       password: passwordValue,
       url: location.href,
-    });
+    };
+    ext.runtime.sendMessage({ cmd: "save-candidate", ...candidate });
+    if (!foreign && prefs.showSaveBanner) {
+      maybePromptSaveOrUpdate(candidate);
+    }
   }
 
-  function revealAndFill(itemId, field, totpStep) {
-    chrome.runtime.sendMessage({ cmd: "reveal", itemId }, (item) => {
+  function revealAndFillLogin(itemId, field, totpStep) {
+    if (foreign) return;
+    ext.runtime.sendMessage({ cmd: "reveal", itemId }, (item) => {
       if (!item || item.ok === false) return;
-      const picked = detect.pickFields(fieldsAround(field));
-      if (totpStep && picked.totp) setNativeValue(picked.totp.element, item.totp || "");
-      if (!totpStep && picked.username) setNativeValue(picked.username.element, item.username || "");
-      if (!totpStep && picked.password) setNativeValue(picked.password.element, item.password || "");
+      const scope = field.form || document;
+      const controls = collectFormControls(scope);
+      const structured = detect.pickStructuredFields(controls);
+
+      if (totpStep) {
+        fillTotpIntoStructured(structured, item.totp || "");
+      } else {
+        if (structured.login.username) setControlValue(structured.login.username.element, item.username || "");
+        if (structured.login.password) setControlValue(structured.login.password.element, item.password || "");
+        if (structured.login.totp && item.totp) setControlValue(structured.login.totp.element, item.totp);
+        else if (structured.login.totpDigits.length >= 6 && item.totp) {
+          fillTotpIntoStructured(structured, item.totp);
+        }
+      }
+
       filledAt = Date.now();
       remembered = detect.remember(itemId, Date.now());
       closePopup();
@@ -360,33 +572,71 @@ if (!foreignFrame()) {
     });
   }
 
-  function fieldsAround(field) {
-    const form = field.form || document;
-    return [...form.querySelectorAll("input")]
-      .filter((input) => input instanceof HTMLInputElement)
-      .map((input) => ({
-        ...describe(input),
-        element: input,
-      }));
+  function fillTotpIntoStructured(structured, code) {
+    const digits = String(code || "").replace(/\D/g, "");
+    if (!digits) return;
+    if (structured.login.totp) {
+      setControlValue(structured.login.totp.element, digits);
+      return;
+    }
+    if (structured.login.totpDigits.length >= digits.length) {
+      for (let i = 0; i < digits.length; i += 1) {
+        setControlValue(structured.login.totpDigits[i].element, digits[i]);
+      }
+    }
   }
 
-  function describe(input) {
-    const label = input.labels && input.labels[0] ? input.labels[0].textContent : "";
-    return {
-      type: input.type,
-      name: input.name,
-      id: input.id,
-      autocomplete: input.autocomplete,
-      placeholder: input.placeholder,
-      label: label || "",
-      maxLength: input.maxLength > 0 ? input.maxLength : undefined,
-      required: input.required,
-      value: input.value,
-    };
+  function revealAndFillIdentity(itemId, field) {
+    if (foreign) return;
+    ext.runtime.sendMessage({ cmd: "reveal", itemId }, (item) => {
+      if (!item || item.ok === false) return;
+      const record = detect.parseIdentityRecord(item);
+      const scope = field.form || document;
+      const controls = collectFormControls(scope);
+      const structured = detect.pickStructuredFields(controls);
+
+      for (const [kind, desc] of Object.entries(structured.identity)) {
+        if (!desc || !desc.element) continue;
+        const val = record[kind];
+        if (!val) continue;
+        setControlValue(desc.element, val, kind);
+      }
+      filledAt = Date.now();
+    });
   }
 
-  function setNativeValue(element, value) {
+  function applyCardInThisFrame(item) {
+    const card = detect.parseCardRecord(item);
+    const controls = collectFormControls(document);
+    let filledAny = false;
+
+    for (const desc of controls) {
+      const kind = detect.classifyDetailedField(desc);
+      if (!detect.isPaymentFieldKind(kind)) continue;
+      const value = detect.formatCardValueForField(desc, card, kind);
+      if (!value) continue;
+      setControlValue(desc.element, value, kind);
+      filledAny = true;
+    }
+    if (filledAny) filledAt = Date.now();
+  }
+
+  function setControlValue(element, value, fieldKind = "") {
     if (!element) return;
+    if (element instanceof HTMLSelectElement) {
+      const options = [...element.options].map((o) => ({ value: o.value, text: o.textContent || "" }));
+      const matched = detect.matchSelectOption(options, value, fieldKind);
+      if (matched !== null) {
+        const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+        if (proto && proto.set) proto.set.call(element, matched);
+        else element.value = matched;
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+        element.dispatchEvent(new Event("blur", { bubbles: true }));
+      }
+      return;
+    }
+
     const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
     if (proto && proto.set) proto.set.call(element, value);
     else element.value = value;
@@ -395,9 +645,104 @@ if (!foreignFrame()) {
     element.dispatchEvent(new Event("blur", { bubbles: true }));
   }
 
+  function maybePromptSaveOrUpdate(candidate) {
+    if (foreign || !candidate.password) return;
+    ext.runtime.sendMessage({ cmd: "matches", url: candidate.url }, (response) => {
+      const list = response && Array.isArray(response.matches) ? response.matches : [];
+      const existing = list.find(
+        (m) =>
+          m.username &&
+          candidate.username &&
+          m.username.toLowerCase() === candidate.username.toLowerCase(),
+      );
+      showSaveFloatingBanner(candidate, existing || null);
+    });
+  }
+
+  function showSaveFloatingBanner(candidate, existingItem) {
+    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const bg = dark ? "#1c1c1e" : "#ffffff";
+    const fg = dark ? "#f5f5f7" : "#1d1d1f";
+    const sub = dark ? "#a1a1a6" : "#6e6e73";
+    const border = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)";
+
+    const card = document.createElement("div");
+    card.style.cssText = [
+      `background:${bg}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:14px",
+      "padding:14px",
+      "width:316px",
+      "box-shadow:0 18px 42px rgba(0,0,0,0.26)",
+      "font:13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      "display:flex",
+      "flex-direction:column",
+      "gap:10px",
+    ].join(";");
+
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;gap:10px;";
+    const icon = document.createElement("img");
+    icon.src = ICON_URL;
+    icon.alt = "";
+    icon.style.cssText = "width:26px;height:26px;border-radius:7px;";
+    const titleWrap = document.createElement("div");
+    titleWrap.style.cssText = "min-width:0;flex:1;";
+    const heading = document.createElement("div");
+    heading.textContent = existingItem
+      ? "Mettre à jour dans LocalVault ?"
+      : "Enregistrer dans LocalVault ?";
+    heading.style.cssText = "font-weight:700;font-size:13.5px;";
+    const subline = document.createElement("div");
+    subline.textContent = candidate.username || new URL(candidate.url).hostname;
+    subline.style.cssText = `font-size:12px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+    titleWrap.append(heading, subline);
+    head.append(icon, titleWrap);
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.textContent = existingItem ? "Mettre à jour" : "Enregistrer";
+    saveBtn.style.cssText = `flex:1;border:0;border-radius:9px;padding:8px 12px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
+    saveBtn.addEventListener("click", () => {
+      ext.runtime.sendMessage(
+        {
+          cmd: "save",
+          itemId: existingItem?.id,
+          kind: "login",
+          title: existingItem?.title || candidate.title || new URL(candidate.url).hostname,
+          username: candidate.username,
+          password: candidate.password,
+          url: candidate.url,
+        },
+        () => {
+          bannerShadow.replaceChildren();
+          if (bannerHost.isConnected) bannerHost.remove();
+        },
+      );
+    });
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "Plus tard";
+    closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
+    closeBtn.addEventListener("click", () => {
+      bannerShadow.replaceChildren();
+      if (bannerHost.isConnected) bannerHost.remove();
+    });
+
+    actions.append(saveBtn, closeBtn);
+    card.append(head, actions);
+    bannerShadow.replaceChildren(card);
+    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+  }
+
   function maybeSubmit(field) {
+    if (foreign || rules.length < 1000) return;
     const domain = detect.registrableDomain(location.hostname, rules);
-    if (rules.length < 1000) return;
     const form = field.form;
     if (form && form.action) {
       try {
@@ -407,7 +752,7 @@ if (!foreignFrame()) {
         return;
       }
     }
-    chrome.runtime.sendMessage({ cmd: "autosubmit", domain }, (enabled) => {
+    ext.runtime.sendMessage({ cmd: "autosubmit", domain }, (enabled) => {
       const root = form || document;
       const text = root.innerText || "";
       const html = root instanceof HTMLElement ? root.innerHTML : "";
@@ -416,7 +761,7 @@ if (!foreignFrame()) {
       );
       if (
         !detect.shouldAutoSubmit({
-          enabled: enabled !== false,
+          enabled: enabled === true,
           signup: detect.isSignup(text),
           captcha: detect.hasCaptcha(html),
           emptyRequired,
@@ -434,4 +779,151 @@ if (!foreignFrame()) {
       if (button instanceof HTMLElement) button.click();
     });
   }
-}
+
+  // Event listeners
+  document.addEventListener("focusin", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    openSuggestionsForField(target);
+  });
+
+  document.addEventListener("mousedown", (event) => {
+    if (!popupShadow.querySelector("[data-popup]")) return;
+    const target = event.target;
+    if (target === popupHost || target === badgesHost || target === currentField) return;
+    closePopup();
+  });
+
+  window.addEventListener("scroll", repositionAllBadges, true);
+  window.addEventListener("resize", repositionAllBadges);
+
+  if (!foreign) {
+    document.addEventListener(
+      "submit",
+      (event) => {
+        if (Date.now() - filledAt < 2000) return;
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        const password = form.querySelector('input[type="password"]');
+        if (!(password instanceof HTMLInputElement) || !password.value) return;
+        const username = form.querySelector('input[type="email"], input[type="text"]');
+        const candidate = {
+          title: document.title || location.hostname,
+          username: username instanceof HTMLInputElement ? username.value : "",
+          password: password.value,
+          url: location.href,
+        };
+        ext.runtime.sendMessage({ cmd: "save-candidate", ...candidate });
+        if (prefs.showSaveBanner) maybePromptSaveOrUpdate(candidate);
+      },
+      true,
+    );
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (!popupShadow.querySelector("[data-popup]")) return;
+    const total = suggestions.length + (showGenerateOption ? 1 : 0);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      activeIndex = Math.min(Math.max(0, total - 1), activeIndex + 1);
+      paintPopup();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      activeIndex = Math.max(0, activeIndex - 1);
+      paintPopup();
+    } else if (event.key === "Enter") {
+      if (suggestions[activeIndex]) {
+        event.preventDefault();
+        chooseSuggestion(suggestions[activeIndex]);
+      } else if (showGenerateOption && activeIndex === suggestions.length) {
+        event.preventDefault();
+        fillGeneratedPassword();
+      }
+    } else if (event.key === "Escape") {
+      closePopup();
+    }
+  });
+
+  ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.cmd === "apply-card-frame" && message.item) {
+      if (!foreign || prefs.allowPaymentIframes) {
+        applyCardInThisFrame(message.item);
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (foreign) return false;
+
+    if (message.cmd === "fill-item") {
+      const target = findPreferredField(message.kind);
+      if (!target) {
+        sendResponse({ ok: false, error: "Aucun champ compatible détecté sur cette page." });
+        return false;
+      }
+      if (message.passwordOverride) {
+        fillPasswordValue(target, message.passwordOverride);
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (message.kind === "identity") {
+        revealAndFillIdentity(message.itemId, target);
+        sendResponse({ ok: true });
+        return false;
+      }
+      const detailed = detect.classifyDetailedField(describeElement(target));
+      revealAndFillLogin(message.itemId, target, detailed === "totp" || detailed === "totp-digit");
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.cmd === "shortcut-autofill") {
+      const target = findPreferredField("login");
+      if (!target) return false;
+      currentField = target;
+      ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
+        const list = response && Array.isArray(response.matches) ? response.matches : [];
+        if (list.length === 1) {
+          const detailed = detect.classifyDetailedField(describeElement(target));
+          revealAndFillLogin(list[0].id, target, detailed === "totp" || detailed === "totp-digit");
+        } else if (list.length > 1) {
+          suggestions = list.map((item) => ({ ...item, _type: "login" }));
+          currentGroup = "login";
+          activeIndex = 0;
+          placePopup(target);
+          paintPopup();
+        }
+      });
+      return false;
+    }
+
+    return false;
+  });
+
+  function findPreferredField(kind) {
+    if (currentField && currentField.isConnected) return currentField;
+    const controls = collectFormControls(document);
+    const structured = detect.pickStructuredFields(controls);
+    if (kind === "identity") {
+      const firstIdentity = Object.values(structured.identity).find(Boolean);
+      return firstIdentity?.element || null;
+    }
+    if (kind === "card") {
+      const firstCard = Object.values(structured.card).find(Boolean);
+      return firstCard?.element || null;
+    }
+    return (
+      structured.login.password?.element ||
+      structured.login.username?.element ||
+      structured.login.totp?.element ||
+      structured.login.totpDigits[0]?.element ||
+      null
+    );
+  }
+
+  // Watch dynamic SPA DOM updates
+  const observer = new MutationObserver(() => scheduleScan());
+  if (document.body) {
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+})();

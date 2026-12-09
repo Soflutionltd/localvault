@@ -25,6 +25,113 @@ test("classifies login, password and totp fields", () => {
   assert.equal(detect.classifyField(fields[3]), "ignore");
 });
 
+test("classifies French & English identity fields without confusing prenom and nom", () => {
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Prénom", name: "first_name" }), "given-name");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom", name: "last_name" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom de famille", name: "nom" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom complet", name: "fullname" }), "full-name");
+  assert.equal(detect.classifyDetailedField({ type: "email", label: "Courriel", name: "mail" }), "email");
+  assert.equal(detect.classifyDetailedField({ type: "tel", label: "Téléphone", name: "phone" }), "tel");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Société", name: "company" }), "organization");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Adresse postale", name: "street" }), "street-address");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Complément d'adresse", name: "addr2" }), "address-line2");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code postal", name: "zip" }), "postal-code");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Ville", name: "city" }), "city");
+  assert.equal(detect.classifyDetailedField({ tagName: "select", label: "Pays", name: "country" }), "country");
+});
+
+test("classifies credit card fields including Stripe/Adyen patterns and ignores promo/search", () => {
+  assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "cc-number", placeholder: "1234 1234 1234 1234" }), "cc-number");
+  assert.equal(detect.classifyDetailedField({ type: "text", name: "cardnumber", placeholder: "0000 0000 0000 0000" }), "cc-number");
+  assert.equal(detect.classifyDetailedField({ type: "text", placeholder: "MM / AA", name: "exp-date" }), "cc-exp");
+  assert.equal(detect.classifyDetailedField({ tagName: "select", name: "exp_month", label: "Mois d'expiration" }), "cc-exp-month");
+  assert.equal(detect.classifyDetailedField({ tagName: "select", name: "exp_year", label: "Année d'expiration" }), "cc-exp-year");
+  assert.equal(detect.classifyDetailedField({ type: "text", name: "cvc", label: "Cryptogramme" }), "cc-csc");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Titulaire de la carte", name: "holder" }), "cc-name");
+  assert.equal(detect.classifyDetailedField({ type: "text", name: "coupon", placeholder: "Code promo" }), "ignore");
+  assert.equal(detect.classifyDetailedField({ type: "search", name: "q", placeholder: "Rechercher" }), "ignore");
+  assert.equal(detect.isPaymentFieldKind("cc-number"), true);
+  assert.equal(detect.isPaymentFieldKind("password"), false);
+});
+
+test("detects split 6-digit OTP inputs and new-password signup fields", () => {
+  assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "one-time-code", maxLength: 1 }), "totp-digit");
+  assert.equal(detect.classifyDetailedField({ type: "password", autocomplete: "new-password" }), "new-password");
+  assert.equal(detect.classifyDetailedField({ type: "password", label: "Nouveau mot de passe" }), "new-password");
+});
+
+test("detectFieldGroup routes email to identity in checkout forms and login in auth forms", () => {
+  assert.equal(detect.detectFieldGroup("email", ["given-name", "family-name", "email", "postal-code"]), "identity");
+  assert.equal(detect.detectFieldGroup("email", ["email", "password"]), "login");
+  assert.equal(detect.detectFieldGroup("cc-number", ["cc-number", "cc-exp", "cc-csc"]), "card");
+});
+
+test("parseIdentityRecord splits combined addresses and maps LocalVault / 1PUX fields", () => {
+  const parsed = detect.parseIdentityRecord({
+    title: "Profil Demo",
+    custom_fields: [
+      { name: "Prénom", value: "Camille" },
+      { name: "Nom", value: "Dupont" },
+      { name: "E-mail", value: "camille@example.com" },
+      { name: "Téléphone", value: "+33 6 00 00 00 00" },
+      { name: "Organisation", value: "MonApp" },
+      { name: "Adresse", value: "12 Rue de la Paix, 75002 Paris, France" },
+    ],
+  });
+  assert.equal(parsed["given-name"], "Camille");
+  assert.equal(parsed["family-name"], "Dupont");
+  assert.equal(parsed["full-name"], "Camille Dupont");
+  assert.equal(parsed.email, "camille@example.com");
+  assert.equal(parsed["street-address"], "12 Rue de la Paix");
+  assert.equal(parsed["postal-code"], "75002");
+  assert.equal(parsed.city, "Paris");
+  assert.equal(parsed.country, "France");
+});
+
+test("parseCardRecord & formatCardValueForField handle formats and selects", () => {
+  const card = detect.parseCardRecord({
+    title: "Carte Principale",
+    custom_fields: [
+      { name: "Nom du titulaire de la carte", value: "Camille Dupont" },
+      { name: "Numéro", value: "4111222233334242" },
+      { name: "N° de vérification", value: "987" },
+      { name: "Date d'expiration", value: "08 / 2029" },
+    ],
+  });
+  assert.equal(card.brand, "Visa");
+  assert.equal(card.last4, "4242");
+  assert.equal(card.expMonth, "08");
+  assert.equal(card.expYear4, "2029");
+  assert.equal(card.expYear2, "29");
+  assert.equal(detect.formatCardValueForField({ placeholder: "MM/AA" }, card, "cc-exp"), "08/29");
+  assert.equal(detect.formatCardValueForField({ placeholder: "MM / AA" }, card, "cc-exp"), "08 / 29");
+  assert.equal(detect.formatCardValueForField({ placeholder: "MM/AAAA" }, card, "cc-exp"), "08/2029");
+  assert.equal(detect.formatCardValueForField({ maxLength: 16 }, card, "cc-number"), "4111222233334242");
+  assert.equal(detect.formatCardValueForField({ maxLength: 19 }, card, "cc-number"), "4111 2222 3333 4242");
+
+  const monthOpts = [
+    { value: "", text: "Mois" },
+    { value: "8", text: "08 - Août" },
+  ];
+  assert.equal(detect.matchSelectOption(monthOpts, card.expMonth, "cc-exp-month"), "8");
+
+  const countryOpts = [
+    { value: "BE", text: "Belgique" },
+    { value: "FR", text: "France" },
+  ];
+  assert.equal(detect.matchSelectOption(countryOpts, "France", "country"), "FR");
+  assert.equal(detect.matchSelectOption(countryOpts, "FR", "country"), "FR");
+});
+
+test("generateSmartPassword supports random, memorable and PIN modes", () => {
+  const rnd = detect.generateSmartPassword({ mode: "random", length: 24, digits: true, symbols: true });
+  assert.equal(rnd.length, 24);
+  const mem = detect.generateSmartPassword({ mode: "memorable", words: 4, digits: true });
+  assert.equal(mem.split("-").length, 4);
+  const pin = detect.generateSmartPassword({ mode: "pin", length: 6 });
+  assert.match(pin, /^\d{6}$/);
+});
+
 test("registrable domain stays on the public suffix boundary", () => {
   assert.equal(detect.registrableDomain("gist.github.com", RULES), "github.com");
   assert.equal(detect.registrableDomain("www.example.co.uk", RULES), "example.co.uk");

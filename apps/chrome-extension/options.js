@@ -1,0 +1,314 @@
+const ext = globalThis.browser || globalThis.chrome;
+const root = document.querySelector("#options-root");
+
+let activeSection = location.hash.replace("#", "") || "general";
+let prefs = {
+  desktopIntegration: true,
+  showInlineIcons: true,
+  showSaveBanner: true,
+  allowPaymentIframes: true,
+  defaultAutosubmit: false,
+  enabledVaultIds: [],
+  excludedDomains: [],
+};
+let status = { unlocked: false, hostMissing: false, offline: false };
+let vaults = [];
+
+function el(tag, text = "", className = "") {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function send(message) {
+  return new Promise((resolve) => ext.runtime.sendMessage(message, resolve));
+}
+
+async function savePrefs(patch) {
+  prefs = { ...prefs, ...patch };
+  await send({ cmd: "set-prefs", prefs });
+  draw();
+}
+
+function makeToggleRow(title, desc, checked, onChange) {
+  const row = el("div", "", "row");
+  const text = el("div", "");
+  text.append(el("div", title, "row-title"));
+  if (desc) text.append(el("p", desc, "row-desc"));
+
+  const sw = el("label", "", "switch");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = Boolean(checked);
+  input.addEventListener("change", () => onChange(input.checked));
+  sw.append(input, el("span", "", "slider"));
+
+  row.append(text, sw);
+  return row;
+}
+
+async function load() {
+  const [p, s] = await Promise.all([send({ cmd: "get-prefs" }), send({ cmd: "status" })]);
+  if (p) prefs = { ...prefs, ...p };
+  status = {
+    unlocked: Boolean(s && s.unlocked),
+    hostMissing: Boolean(s && s.hostMissing),
+    offline: Boolean(s && s.offline),
+  };
+  if (status.unlocked) {
+    const vRes = await send({ cmd: "vaults", ignoreVaultFilter: true });
+    vaults = vRes && Array.isArray(vRes.vaults) ? vRes.vaults : [];
+  } else {
+    vaults = [];
+  }
+}
+
+function renderGeneral(main) {
+  main.append(el("h2", "Général"));
+
+  main.append(
+    makeToggleRow(
+      "Intégrer cette extension à l'application de bureau LocalVault",
+      "Lorsque l'extension et l'application de bureau sont connectées, elles se verrouillent et se déverrouillent ensemble via la messagerie native chiffrée (aucun serveur HTTP).",
+      prefs.desktopIntegration,
+      (val) => savePrefs({ desktopIntegration: val }),
+    ),
+  );
+
+  const statusLine = el("div", "", "status-line");
+  const label = status.unlocked
+    ? "État de l'intégration : Connecté à LocalVault"
+    : status.hostMissing
+      ? "État de l'intégration : Hôte natif non installé"
+      : status.offline
+        ? "État de l'intégration : LocalVault non ouvert sur ce Mac"
+        : "État de l'intégration : Coffre verrouillé";
+  statusLine.append(el("span", label), el("span", "", `dot${status.unlocked ? "" : " warn"}`));
+  main.append(statusLine);
+
+  main.append(
+    el("h3", "Coffres actifs dans ce navigateur"),
+    el(
+      "p",
+      "Choisissez les coffres utilisés pour l'auto-remplissage et la recherche dans ce profil de navigateur. Si aucun coffre n'est coché spécifiquement, tous vos coffres sont actifs.",
+      "row-desc",
+    ),
+  );
+
+  const list = el("div", "", "card-list");
+  if (!vaults.length) {
+    const empty = el("div", "", "vault-row");
+    empty.append(
+      el(
+        "span",
+        status.unlocked
+          ? "Aucun coffre trouvé."
+          : "Déverrouillez LocalVault sur votre Mac pour sélectionner vos coffres.",
+        "vault-kind",
+      ),
+    );
+    list.append(empty);
+  } else {
+    const enabledSet = new Set(prefs.enabledVaultIds || []);
+    const allActive = enabledSet.size === 0;
+    for (const v of vaults) {
+      const row = el("label", "", "vault-row");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = allActive || enabledSet.has(v.id);
+      cb.addEventListener("change", () => {
+        const next = new Set(allActive ? vaults.map((item) => item.id) : enabledSet);
+        if (cb.checked) next.add(v.id);
+        else next.delete(v.id);
+        // If all vaults are checked, store [] (= all vaults automatically)
+        const normalized = next.size === vaults.length || next.size === 0 ? [] : [...next];
+        savePrefs({ enabledVaultIds: normalized });
+      });
+      row.append(
+        cb,
+        el("span", v.name, "vault-name"),
+        el("span", v.kind === "shared" ? "Partagé" : "Personnel", "vault-kind"),
+      );
+      list.append(row);
+    }
+  }
+  main.append(list);
+}
+
+function renderAutofill(main) {
+  main.append(el("h2", "Remplir automatiquement et enregistrer"));
+  main.append(
+    makeToggleRow(
+      "Afficher l'icône LocalVault dans les champs détectés",
+      "Ajoute une icône discrète dans les champs de connexion, d'identité (prénom, nom, adresse) et de carte bancaire.",
+      prefs.showInlineIcons,
+      (val) => savePrefs({ showInlineIcons: val }),
+    ),
+    makeToggleRow(
+      "Proposer d'enregistrer ou de mettre à jour un identifiant",
+      "Affiche une bannière flottante en haut à droite après la soumission d'un nouveau compte ou d'un nouveau mot de passe.",
+      prefs.showSaveBanner,
+      (val) => savePrefs({ showSaveBanner: val }),
+    ),
+    makeToggleRow(
+      "Autoriser le remplissage des cartes dans les iframes de paiement",
+      "Permet de remplir Stripe Elements, Adyen, Braintree ou PayPal en un clic (strictement sur clic explicite, jamais pour les mots de passe).",
+      prefs.allowPaymentIframes,
+      (val) => savePrefs({ allowPaymentIframes: val }),
+    ),
+    makeToggleRow(
+      "Valider automatiquement les formulaires de connexion par défaut",
+      "Clique automatiquement sur « Suivant » ou « Connexion » après un remplissage (jamais sur une inscription ou un CAPTCHA).",
+      prefs.defaultAutosubmit,
+      (val) => savePrefs({ defaultAutosubmit: val }),
+    ),
+  );
+
+  main.append(
+    el("h3", "Sites exclus de l'auto-remplissage"),
+    el("p", "LocalVault n'affichera aucune icône ni suggestion sur ces domaines.", "row-desc"),
+  );
+
+  const form = document.createElement("form");
+  form.className = "inline-form";
+  const inp = document.createElement("input");
+  inp.className = "input";
+  inp.placeholder = "ex. interne.exemple.fr";
+  const addBtn = el("button", "Ajouter", "btn");
+  addBtn.type = "submit";
+  form.append(inp, addBtn);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const clean = inp.value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+    if (!clean) return;
+    const set = new Set(prefs.excludedDomains || []);
+    set.add(clean);
+    inp.value = "";
+    savePrefs({ excludedDomains: [...set] });
+  });
+  main.append(form);
+
+  const pills = el("div", "", "pill-list");
+  for (const domain of prefs.excludedDomains || []) {
+    const chip = el("span", "", "domain-chip");
+    chip.append(el("span", domain));
+    const rm = el("button", "×");
+    rm.type = "button";
+    rm.addEventListener("click", () => {
+      savePrefs({ excludedDomains: (prefs.excludedDomains || []).filter((d) => d !== domain) });
+    });
+    chip.append(rm);
+    pills.append(chip);
+  }
+  main.append(pills);
+}
+
+function renderSecurity(main) {
+  main.append(el("h2", "Sécurité et confidentialité"));
+  const row = el("div", "", "row");
+  const text = el("div", "");
+  text.append(
+    el("div", "Verrouiller immédiatement LocalVault", "row-title"),
+    el("p", "Verrouille le coffre sur votre Mac et efface immédiatement l'état actif dans tous les onglets.", "row-desc"),
+  );
+  const lockBtn = el("button", "Verrouiller", "btn btn-secondary");
+  lockBtn.type = "button";
+  lockBtn.addEventListener("click", async () => {
+    await send({ cmd: "lock" });
+    await load();
+    draw();
+  });
+  row.append(text, lockBtn);
+  main.append(row);
+
+  main.append(
+    el("h3", "Architecture zéro-serveur"),
+    el(
+      "p",
+      "L'extension communique uniquement avec l'application LocalVault via un socket Unix local authentifié (Native Messaging). Aucun port HTTP n'est ouvert et aucune donnée ne quitte votre machine.",
+      "row-desc",
+    ),
+  );
+}
+
+function renderShortcuts(main) {
+  main.append(el("h2", "Apparence et raccourcis"));
+  const row = el("div", "", "row");
+  const text = el("div", "");
+  text.append(
+    el("div", "Remplir le formulaire courant", "row-title"),
+    el("p", "Déclenche l'auto-remplissage immédiat ou ouvre le sélecteur LocalVault sur la page active.", "row-desc"),
+  );
+  row.append(text, el("span", "⌘ ⇧ L", "kbd"));
+  main.append(row);
+
+  const hint = el("p", "Vous pouvez personnaliser ce raccourci dans les réglages de raccourcis d'extensions de votre navigateur.", "row-desc");
+  hint.style.marginTop = "14px";
+  main.append(hint);
+}
+
+function renderAbout(main) {
+  const manifest = ext.runtime.getManifest();
+  main.append(
+    el("h2", "À propos de LocalVault"),
+    el("p", `Version de l'extension : ${manifest.version}`, "row-title"),
+    el("p", `Identifiant de l'extension : ${ext.runtime.id}`, "row-desc"),
+    el(
+      "p",
+      "LocalVault est un gestionnaire de mots de passe, d'identités et de cartes bancaires 100 % local, chiffré de bout en bout, sans cloud ni abonnement.",
+      "row-desc",
+    ),
+  );
+}
+
+function draw() {
+  if (!root) return;
+  root.replaceChildren();
+
+  const header = el("header", "", "header");
+  const logo = document.createElement("img");
+  logo.src = "icons/icon-128.png";
+  logo.alt = "LocalVault";
+  const titleWrap = el("div", "");
+  titleWrap.append(
+    el("h1", "Paramètres de l'extension LocalVault"),
+    el("p", "Personnalisez le fonctionnement de LocalVault dans ce profil de navigateur."),
+  );
+  header.append(logo, titleWrap);
+  root.append(header);
+
+  const layout = el("div", "", "layout");
+  const nav = el("nav", "", "sidebar");
+  const sections = [
+    ["general", "Général", "⚙️", "ic-blue"],
+    ["security", "Sécurité et confidentialité", "🔒", "ic-amber"],
+    ["autofill", "Remplir automatiquement et enregistrer", "✨", "ic-green"],
+    ["shortcuts", "Apparence et raccourcis", "⌨️", "ic-purple"],
+    ["about", "À propos", "ℹ️", "ic-cyan"],
+  ];
+
+  for (const [id, label, iconChar, colorClass] of sections) {
+    const btn = el("button", "", `nav-item${activeSection === id ? " active" : ""}`);
+    btn.type = "button";
+    btn.append(el("span", iconChar, `nav-icon ${colorClass}`), el("span", label));
+    btn.addEventListener("click", () => {
+      activeSection = id;
+      location.hash = id;
+      draw();
+    });
+    nav.append(btn);
+  }
+
+  const main = el("main", "", "content");
+  if (activeSection === "autofill") renderAutofill(main);
+  else if (activeSection === "security") renderSecurity(main);
+  else if (activeSection === "shortcuts") renderShortcuts(main);
+  else if (activeSection === "about") renderAbout(main);
+  else renderGeneral(main);
+
+  layout.append(nav, main);
+  root.append(layout);
+}
+
+load().then(() => draw());

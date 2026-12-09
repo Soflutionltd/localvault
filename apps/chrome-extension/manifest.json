@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "LocalVault",
-  "version": "0.2.0",
-  "description": "Gestionnaire de mots de passe 100 % local, sans cloud ni serveur HTTP.",
+  "version": "0.2.1",
+  "description": "Gestionnaire de mots de passe, identités et cartes bancaires 100 % local, sans cloud ni serveur HTTP.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsuc4zpgBF5M/y0XrtS2Lj1z/mHjEczHFSpsR5epDTYVr8nOmVdUQNBdnbH0wOAkYhTj+vL1RMNrWVhzCVT53YabKj3wfapEO7TfvocKLAcExfk3W3uQU7EgcMySAS/X8ZVO3xi1pOw0TIB6qUtbNTWNXq0CvcDrWIbvGer6l/rWMp3HH0MUFt3JMDnW/H4BJRYKh8mGRlaP/E7KXtnHKlpyMtxWkOCW9J104v3RcRAUHdZ3Thn0kBqwaY+Wn6ttYlFH8Eu5wvVjwqa1I2X/197QUKrmMqljuCsUaAS6Az+KLYhGUveskQ/BazfNN+wZvWV3z9l0Cay48hj52AR747QIDAQAB",
   "icons": {
     "16": "icons/icon-16.png",
@@ -10,11 +10,12 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["nativeMessaging", "storage", "tabs", "activeTab"],
+  "permissions": ["nativeMessaging", "storage", "tabs", "activeTab", "contextMenus"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
   },
+  "options_page": "options.html",
   "action": {
     "default_popup": "popup.html",
     "default_title": "LocalVault",
@@ -30,7 +31,7 @@
         "default": "Ctrl+Shift+L",
         "mac": "Command+Shift+L"
       },
-      "description": "Remplir le formulaire de connexion courant avec LocalVault"
+      "description": "Remplir le formulaire courant avec LocalVault"
     }
   },
   "content_scripts": [
@@ -43,7 +44,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["public_suffix_list.dat"],
+      "resources": ["public_suffix_list.dat", "icons/icon-32.png"],
       "matches": ["<all_urls>"]
     }
   ]

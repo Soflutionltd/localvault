@@ -1,4 +1,20 @@
 const HOST = "com.localvault.host";
+const ACCENT_BLUE = "#1A6DFF";
+
+const DEFAULT_PREFS = {
+  desktopIntegration: true,
+  showInlineIcons: true,
+  showSaveBanner: true,
+  allowPaymentIframes: true,
+  defaultAutosubmit: false,
+  enabledVaultIds: [],
+  excludedDomains: [],
+};
+
+async function getPrefs() {
+  const stored = await chrome.storage.local.get("lv_prefs");
+  return { ...DEFAULT_PREFS, ...(stored.lv_prefs || {}) };
+}
 
 function sendNative(command) {
   return new Promise((resolve) => {
@@ -25,18 +41,119 @@ function sendNative(command) {
   });
 }
 
+function setupContextMenus() {
+  if (!chrome.contextMenus) return;
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: "lv-settings",
+      title: "Paramètres",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-lock",
+      title: "Verrouiller",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-save-parent",
+      title: "Enregistrer",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-save-login",
+      parentId: "lv-save-parent",
+      title: "Identifiant pour ce site…",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-save-identity",
+      parentId: "lv-save-parent",
+      title: "Nouvelle identité…",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-save-card",
+      parentId: "lv-save-parent",
+      title: "Nouvelle carte bancaire…",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-help",
+      title: "Aide",
+      contexts: ["action"],
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(setupContextMenus);
+chrome.runtime.onStartup.addListener(setupContextMenus);
+
+chrome.contextMenus?.onClicked.addListener(async (info) => {
+  if (info.menuItemId === "lv-settings") {
+    chrome.runtime.openOptionsPage();
+    return;
+  }
+  if (info.menuItemId === "lv-lock") {
+    await sendNative({ id: Date.now(), cmd: "lock" });
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (tab.id) chrome.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => {});
+    }
+    return;
+  }
+  if (
+    info.menuItemId === "lv-save-login" ||
+    info.menuItemId === "lv-save-identity" ||
+    info.menuItemId === "lv-save-card"
+  ) {
+    const kind =
+      info.menuItemId === "lv-save-card"
+        ? "card"
+        : info.menuItemId === "lv-save-identity"
+          ? "identity"
+          : "login";
+    await chrome.storage.session.set({ openCreateKind: kind });
+    if (chrome.action.openPopup) {
+      chrome.action.openPopup().catch(() => {
+        chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?create=${kind}`) });
+      });
+    } else {
+      chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?create=${kind}`) });
+    }
+    return;
+  }
+  if (info.menuItemId === "lv-help") {
+    chrome.tabs.create({ url: chrome.runtime.getURL("options.html#about") });
+  }
+});
+
 async function updateBadgeForTab(tabId, url) {
   if (!tabId || !url || !/^https?:\/\//i.test(url)) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
-  const response = await sendNative({ id: Date.now(), cmd: "matches", url });
+  const prefs = await getPrefs();
+  if (!prefs.desktopIntegration) {
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    return;
+  }
+  const host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  if (prefs.excludedDomains.includes(host)) {
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    return;
+  }
+  const response = await sendNative({
+    id: Date.now(),
+    cmd: "matches",
+    url,
+    vault_ids: prefs.enabledVaultIds,
+  });
   if (!response || response.ok === false || !Array.isArray(response.matches) || !response.matches.length) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
   const count = response.matches.length;
-  chrome.action.setBadgeBackgroundColor({ tabId, color: "#0f6e56" }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ tabId, color: ACCENT_BLUE }).catch(() => {});
   chrome.action.setBadgeTextColor?.({ tabId, color: "#ffffff" }).catch?.(() => {});
   chrome.action.setBadgeText({ tabId, text: count > 9 ? "9+" : String(count) }).catch(() => {});
 }
@@ -63,33 +180,113 @@ chrome.commands.onCommand.addListener(async (command) => {
   chrome.tabs.sendMessage(tab.id, { cmd: "shortcut-autofill" }).catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.cmd === "get-prefs") {
+    getPrefs().then(sendResponse);
+    return true;
+  }
+
+  if (message.cmd === "set-prefs") {
+    getPrefs().then(async (current) => {
+      const next = { ...current, ...(message.prefs || {}) };
+      await chrome.storage.local.set({ lv_prefs: next });
+      sendResponse({ ok: true, prefs: next });
+    });
+    return true;
+  }
+
   if (message.cmd === "save-candidate") {
     chrome.storage.session.set({ pendingSave: message });
     sendResponse({ ok: true });
     return false;
   }
+
   if (message.cmd === "autosubmit") {
-    const key = `autosubmit:${message.domain}`;
-    chrome.storage.local.get(key, (stored) => {
-      sendResponse(stored[key] !== false);
+    getPrefs().then((prefs) => {
+      const key = `autosubmit:${message.domain}`;
+      chrome.storage.local.get(key, (stored) => {
+        if (key in stored) sendResponse(stored[key] !== false);
+        else sendResponse(Boolean(prefs.defaultAutosubmit));
+      });
     });
     return true;
   }
+
   if (message.cmd === "set-autosubmit") {
     chrome.storage.local.set({ [`autosubmit:${message.domain}`]: message.enabled });
     sendResponse({ ok: true });
     return false;
   }
+
+  // Coordinated multi-iframe card fill (Stripe Elements, Adyen, Braintree):
+  // Triggered ONLY on explicit user click inside a payment field or popup.
+  if (message.cmd === "fill-card-all-frames") {
+    (async () => {
+      const prefs = await getPrefs();
+      if (!prefs.allowPaymentIframes && sender.frameId && sender.frameId !== 0) {
+        sendResponse({ ok: false, error: "Remplissage dans les iframes de paiement désactivé." });
+        return;
+      }
+      const tabId = sender.tab?.id || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+      if (!tabId) {
+        sendResponse({ ok: false, error: "Aucun onglet actif." });
+        return;
+      }
+      const revealed = await sendNative({ id: Date.now(), cmd: "reveal", item_id: message.itemId });
+      if (!revealed || revealed.ok === false || revealed.kind !== "card") {
+        sendResponse({ ok: false, error: revealed?.error || "Carte introuvable." });
+        return;
+      }
+      const payload = {
+        cmd: "apply-card-frame",
+        item: {
+          id: revealed.id,
+          title: revealed.title,
+          kind: revealed.kind,
+          custom_fields: revealed.custom_fields || [],
+        },
+      };
+      chrome.tabs.sendMessage(tabId, payload).catch(() => {});
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
   if (message.cmd === "fill-tab") {
-    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, async ([tab]) => {
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
       }
+      if (message.kind === "card" && message.itemId) {
+        const revealed = await sendNative({ id: Date.now(), cmd: "reveal", item_id: message.itemId });
+        if (!revealed || revealed.ok === false) {
+          sendResponse({ ok: false, error: revealed?.error || "Carte indisponible." });
+          return;
+        }
+        chrome.tabs.sendMessage(
+          tab.id,
+          {
+            cmd: "apply-card-frame",
+            item: {
+              id: revealed.id,
+              title: revealed.title,
+              kind: revealed.kind,
+              custom_fields: revealed.custom_fields || [],
+            },
+          },
+          () => sendResponse({ ok: true }),
+        );
+        return;
+      }
       chrome.tabs.sendMessage(
         tab.id,
-        { cmd: "fill-item", itemId: message.itemId, passwordOverride: message.passwordOverride },
+        {
+          cmd: "fill-item",
+          itemId: message.itemId,
+          kind: message.kind || "login",
+          passwordOverride: message.passwordOverride,
+        },
         (reply) => {
           if (chrome.runtime.lastError) {
             sendResponse({ ok: false, error: "Rechargez cette page pour activer le remplissage." });
@@ -102,17 +299,32 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
-  const command = {
-    id: Date.now(),
-    cmd: message.cmd,
-    url: message.url,
-    query: message.query,
-    item_id: message.itemId,
-    vault_id: message.vaultId,
-    title: message.title,
-    username: message.username,
-    password: message.password,
-  };
-  sendNative(command).then((response) => sendResponse(response));
+  (async () => {
+    const prefs = await getPrefs();
+    if (!prefs.desktopIntegration && message.cmd !== "status") {
+      sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée dans les paramètres." });
+      return;
+    }
+    const command = {
+      id: Date.now(),
+      cmd: message.cmd,
+      url: message.url,
+      query: message.query,
+      item_id: message.itemId,
+      vault_id: message.vaultId,
+      vault_ids: message.ignoreVaultFilter ? undefined : prefs.enabledVaultIds,
+      kind: message.kind,
+      title: message.title,
+      username: message.username,
+      password: message.password,
+      notes: message.notes,
+      custom_fields: message.customFields,
+    };
+    const response = await sendNative(command);
+    if (message.cmd === "save" && response && response.ok !== false && sender.tab?.id && sender.tab?.url) {
+      updateBadgeForTab(sender.tab.id, sender.tab.url).catch(() => {});
+    }
+    sendResponse(response);
+  })();
   return true;
 });
