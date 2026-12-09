@@ -313,6 +313,10 @@ fn ensure_personal_vault_is_idempotent_and_cannot_be_deleted() {
     let first = store.ensure_personal_vault().unwrap();
     let second = store.ensure_personal_vault().unwrap();
     assert_eq!(first, second);
+    let dup = store
+        .create_vault("Autre perso", VaultKind::Personal)
+        .unwrap_err();
+    assert!(matches!(dup, Error::Message(_)));
     let vaults = store.list_vaults().unwrap();
     assert_eq!(vaults.len(), 1);
     assert_eq!(vaults[0].name, "Personnel");
@@ -320,6 +324,38 @@ fn ensure_personal_vault_is_idempotent_and_cannot_be_deleted() {
     let err = store.delete_vault(first).unwrap_err();
     assert!(matches!(err, Error::Message(_)));
     assert_eq!(store.list_vaults().unwrap().len(), 1);
+}
+
+#[test]
+fn delete_vault_requires_no_other_members_and_replicates_over_sync() {
+    let (_alice_dir, mut alice) = fresh("alice-del.db");
+    let (_bob_dir, mut bob) = fresh("bob-del.db");
+    let vault = alice.create_vault("Temporaire", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    let item = alice
+        .put_item(vault, login("Site", "https://site.example", "secret"))
+        .unwrap();
+    sync(&mut alice, &mut bob);
+    assert_eq!(bob.list_vaults().unwrap().len(), 1);
+
+    // Cannot delete while another active member remains.
+    assert!(matches!(
+        alice.delete_vault(vault).unwrap_err(),
+        Error::Message(_)
+    ));
+
+    // After revoking the other member, deletion succeeds and propagates without resurrection.
+    alice.revoke(vault, &bob_id.ed25519).unwrap();
+    alice.delete_vault(vault).unwrap();
+    assert!(alice.list_vaults().unwrap().is_empty());
+    assert!(matches!(
+        alice.get_item(item.id).unwrap_err(),
+        Error::ItemNotFound
+    ));
+    sync(&mut alice, &mut bob);
+    assert!(bob.list_vaults().unwrap().is_empty());
+    assert!(alice.list_vaults().unwrap().is_empty());
 }
 
 #[test]

@@ -52,6 +52,12 @@ impl Settings {
             self.density = "comfortable".into();
         }
         self.ui_zoom = self.ui_zoom.clamp(80, 130);
+        if self.auto_lock_minutes > 1440 {
+            self.auto_lock_minutes = 1440;
+        }
+        if self.clipboard_clear_seconds > 0 {
+            self.clipboard_clear_seconds = self.clipboard_clear_seconds.clamp(10, 300);
+        }
         self
     }
 
@@ -145,6 +151,8 @@ mod tests {
             density: "huge".into(),
             default_view: "unknown".into(),
             ui_zoom: 250,
+            auto_lock_minutes: 99_999,
+            clipboard_clear_seconds: 999,
             ..Settings::default()
         }
         .normalized();
@@ -152,5 +160,7 @@ mod tests {
         assert_eq!(normalized.density, "comfortable");
         assert_eq!(normalized.default_view, "all");
         assert_eq!(normalized.ui_zoom, 130);
+        assert_eq!(normalized.auto_lock_minutes, 1440);
+        assert_eq!(normalized.clipboard_clear_seconds, 300);
     }
 }

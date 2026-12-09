@@ -200,6 +200,10 @@ pub fn mcp_key_path() -> PathBuf {
     localvault_dir().join("mcp.key")
 }
 
+pub fn mcp_pub_path() -> PathBuf {
+    localvault_dir().join("mcp.pub")
+}
+
 pub fn public_key_of(secret: &StaticSecret) -> [u8; 32] {
     static_public(secret)
 }

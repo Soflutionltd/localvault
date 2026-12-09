@@ -284,6 +284,14 @@ impl Store {
         if name.is_empty() {
             return Err(Error::Message("nom de coffre vide".into()));
         }
+        if kind == VaultKind::Personal
+            && self
+                .list_vaults()?
+                .iter()
+                .any(|vault| vault.kind == VaultKind::Personal)
+        {
+            return Err(Error::Message("un coffre Personnel existe déjà".into()));
+        }
         let actor = self.actor()?;
         let x25519 = self.x25519()?;
         let id = random_uuid();
@@ -338,15 +346,50 @@ impl Store {
                 "le coffre Personnel ne peut pas être supprimé".into(),
             ));
         }
-        let id = vault_id.as_bytes().as_slice();
+        let active = self.active_members(vault_id)?;
+        if active.len() > 1 {
+            return Err(Error::Message(
+                "retirez d'abord les autres membres avant de supprimer ce coffre".into(),
+            ));
+        }
+        let actor = self.actor()?;
+        let self_member = self
+            .member_record(vault_id, &actor)?
+            .ok_or(Error::MemberNotFound)?;
+        let version = self.vault_version(vault_id)?;
+        let dek = self.copy_dek(vault_id, version)?;
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        let mut delete_ops = Vec::new();
+        for row in self.raw_items(vault_id)? {
+            if row.deleted {
+                continue;
+            }
+            let mut item = self.decrypt_row(&row)?;
+            item.deleted = true;
+            item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+            item.key_version = version;
+            let payload = seal_item(&dek, &item)?;
+            delete_ops.push(self.sign_op(&item, payload)?);
+        }
+        let removal = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+        let mut removed = self_member;
+        removed.removed = true;
+        removed.removal_ts = removal.ts;
+        removed.removal_counter = removal.counter;
+        removed.signer_ed25519 = actor;
+        let removed = self.sign_member(removed)?;
+
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM ops_log WHERE vault_id = ?1", params![id])?;
-        tx.execute("DELETE FROM items WHERE vault_id = ?1", params![id])?;
-        tx.execute("DELETE FROM member_labels WHERE vault_id = ?1", params![id])?;
-        tx.execute("DELETE FROM wrapped_keys WHERE vault_id = ?1", params![id])?;
-        tx.execute("DELETE FROM members WHERE vault_id = ?1", params![id])?;
-        tx.execute("DELETE FROM vaults WHERE id = ?1", params![id])?;
+        for op in &delete_ops {
+            insert_op(&tx, op)?;
+            force_item(&tx, op)?;
+        }
+        insert_member(&tx, &removed)?;
+        write_clock(&tx, ts, counter)?;
         tx.commit()?;
+        self.hlc_ts = ts;
+        self.hlc_counter = counter;
         if let Some(unlocked) = self.unlocked.as_mut() {
             unlocked.deks.retain(|(vid, _), _| *vid != vault_id);
         }

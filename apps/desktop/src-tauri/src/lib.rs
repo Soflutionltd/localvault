@@ -17,7 +17,7 @@ use vault_core::{
 };
 use vault_native_host::{
     IpcServer, decode_key, load_or_create_host_key, load_trusted_hosts, localvault_dir,
-    mcp_key_path, native_manifest, public_key_of, save_trusted_hosts, socket_path,
+    mcp_key_path, mcp_pub_path, native_manifest, public_key_of, save_trusted_hosts, socket_path,
     trusted_hosts_path,
 };
 use vault_sync::{Node, NodeOptions};
@@ -536,17 +536,26 @@ async fn api(
         }
         Command::ClearMcpAuth => {
             let key_path = mcp_key_path();
-            if key_path.exists() {
-                if let Ok(secret) = load_or_create_host_key(&key_path) {
-                    let pub_key = public_key_of(&secret);
-                    state.server.untrust(&pub_key);
-                    let mut trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
-                    trusted.remove(&pub_key);
-                    save_trusted_hosts(&trusted_hosts_path(), &trusted)
-                        .map_err(|err| err.to_string())?;
-                }
-                let _ = std::fs::remove_file(&key_path);
+            let pub_path = mcp_pub_path();
+            let mut mcp_pub: Option<[u8; 32]> = None;
+            if key_path.exists()
+                && let Ok(secret) = load_or_create_host_key(&key_path)
+            {
+                mcp_pub = Some(public_key_of(&secret));
+            } else if let Ok(text) = std::fs::read_to_string(&pub_path)
+                && let Ok(bytes) = decode_key(text.trim())
+            {
+                mcp_pub = Some(bytes);
             }
+            if let Some(pub_key) = mcp_pub {
+                state.server.untrust(&pub_key);
+                let mut trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
+                trusted.remove(&pub_key);
+                save_trusted_hosts(&trusted_hosts_path(), &trusted)
+                    .map_err(|err| err.to_string())?;
+            }
+            let _ = std::fs::remove_file(&key_path);
+            let _ = std::fs::remove_file(&pub_path);
             Ok(json!({ "ok": true }))
         }
         Command::InstallHost {

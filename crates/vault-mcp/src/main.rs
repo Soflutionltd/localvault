@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use vault_mcp::handle_rpc;
-use vault_native_host::{IpcClient, load_or_create_host_key, mcp_key_path, socket_path};
+use vault_native_host::{
+    IpcClient, load_or_create_host_key, mcp_key_path, mcp_pub_path, public_key_of, socket_path,
+};
 
 #[tokio::main]
 async fn main() {
@@ -12,6 +14,11 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let pub_hex: String = public_key_of(&key)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let _ = std::fs::write(mcp_pub_path(), pub_hex);
 
     let mut client: Option<IpcClient> = None;
     let stdin = BufReader::new(tokio::io::stdin());
