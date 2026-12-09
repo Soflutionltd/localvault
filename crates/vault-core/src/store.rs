@@ -13,6 +13,9 @@ use crate::crypto::{
 };
 use crate::error::{Error, Result};
 use crate::hlc::Hlc;
+use crate::import_1pux::{
+    OnePuxImportMode, OnePuxImportReport, Parsed1Pux, parse_1pux_bytes, parse_1pux_file,
+};
 use crate::import_csv::parse_1password_csv;
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
@@ -1188,6 +1191,91 @@ impl Store {
             count += 1;
         }
         Ok(count)
+    }
+
+    pub fn import_1password_1pux_file(
+        &mut self,
+        path: &Path,
+        mode: OnePuxImportMode,
+    ) -> Result<OnePuxImportReport> {
+        let parsed = parse_1pux_file(path)?;
+        self.apply_parsed_1pux(parsed, mode)
+    }
+
+    pub fn import_1password_1pux_bytes(
+        &mut self,
+        bytes: &[u8],
+        mode: OnePuxImportMode,
+    ) -> Result<OnePuxImportReport> {
+        let parsed = parse_1pux_bytes(bytes)?;
+        self.apply_parsed_1pux(parsed, mode)
+    }
+
+    fn apply_parsed_1pux(
+        &mut self,
+        parsed: Parsed1Pux,
+        mode: OnePuxImportMode,
+    ) -> Result<OnePuxImportReport> {
+        let mut imported = 0u64;
+        let mut archived = 0u64;
+        let mut vaults_created = Vec::new();
+
+        for vault in parsed.vaults {
+            if vault.items.is_empty() {
+                continue;
+            }
+            let target_vault_id = match mode {
+                OnePuxImportMode::SingleVault(id) => id,
+                OnePuxImportMode::PreserveVaults => {
+                    self.resolve_1pux_target_vault(&vault.name, &vault.vault_type, &mut vaults_created)?
+                }
+            };
+            for entry in vault.items {
+                let item = self.put_item(target_vault_id, entry.draft)?;
+                if entry.archived {
+                    self.archive_item(item.id, true)?;
+                    archived += 1;
+                }
+                imported += 1;
+            }
+        }
+
+        Ok(OnePuxImportReport {
+            imported,
+            archived,
+            vaults_created,
+            skipped_trashed: parsed.skipped_trashed,
+            attachments_skipped: parsed.attachments_skipped,
+        })
+    }
+
+    fn resolve_1pux_target_vault(
+        &mut self,
+        name: &str,
+        vault_type: &str,
+        vaults_created: &mut Vec<String>,
+    ) -> Result<uuid::Uuid> {
+        let lower = name.trim().to_lowercase();
+        let is_personal = vault_type.eq_ignore_ascii_case("P")
+            || matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
+        if is_personal {
+            return self.ensure_personal_vault();
+        }
+        let existing = self.list_vaults()?;
+        if let Some(found) = existing
+            .iter()
+            .find(|vault| vault.name.trim().to_lowercase() == lower && vault.role.can_write())
+        {
+            return Ok(found.id);
+        }
+        let clean_name = if name.trim().is_empty() {
+            "Import 1Password"
+        } else {
+            name.trim()
+        };
+        let created_id = self.create_vault(clean_name, VaultKind::Shared)?;
+        vaults_created.push(clean_name.to_string());
+        Ok(created_id)
     }
 
     pub fn watermarks(&self) -> Result<Vec<Watermark>> {

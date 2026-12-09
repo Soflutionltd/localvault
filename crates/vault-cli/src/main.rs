@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use vault_core::{
     decode_public_key, encode_public_key, generate_password, totp_now, IdentityPublic, ItemDraft,
-    ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
+    ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Role, Store, VaultKind,
 };
 use zeroize::Zeroizing;
 
@@ -104,6 +104,18 @@ enum Command {
         vault: String,
         #[arg(long)]
         csv: PathBuf,
+    },
+    /// Importe un export complet 1Password (.1pux)
+    Import1Pux {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        /// Coffre cible unique (si omis, recrée les coffres 1Password à l'identique)
+        #[arg(long)]
+        vault: Option<String>,
+        #[arg(long)]
+        file: PathBuf,
     },
     /// Exporte une sauvegarde chiffrée
     ExportBackup {
@@ -245,6 +257,25 @@ fn run() -> vault_core::Result<()> {
             let text = std::fs::read_to_string(&csv).map_err(|err| vault_core::Error::Csv(err.to_string()))?;
             let count = store.import_1password_csv(vault_id, &text)?;
             println!("{count}");
+        }
+        Command::Import1Pux {
+            path,
+            password,
+            vault,
+            file,
+        } => {
+            let mut store = Store::open(&path, &master(password)?)?;
+            let mode = match vault {
+                Some(name) => OnePuxImportMode::SingleVault(find_vault(&store, &name)?),
+                None => OnePuxImportMode::PreserveVaults,
+            };
+            let report = store.import_1password_1pux_file(&file, mode)?;
+            println!(
+                "{} élément(s) importé(s), {} archivé(s), {} coffre(s) créé(s)",
+                report.imported,
+                report.archived,
+                report.vaults_created.len()
+            );
         }
         Command::ExportBackup {
             path,

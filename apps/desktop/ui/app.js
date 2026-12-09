@@ -61,6 +61,44 @@ let totpTimer;
 /** @type {number | undefined} */
 let toastTimer;
 
+/**
+ * @typedef {{
+ *   tab: "1pux" | "csv",
+ *   filePath: string,
+ *   preview: any,
+ *   loading: boolean,
+ *   importing: boolean,
+ *   mode: "preserve" | "single",
+ *   targetVaultId: string,
+ *   deleteSource: boolean,
+ *   csvText: string,
+ *   error: string,
+ *   report: any,
+ *   dragActive: boolean,
+ * }} ImportViewState
+ */
+
+/** @returns {ImportViewState} */
+function createInitialImportState() {
+  return {
+    tab: "1pux",
+    filePath: "",
+    preview: null,
+    loading: false,
+    importing: false,
+    mode: "preserve",
+    targetVaultId: "",
+    deleteSource: false,
+    csvText: "",
+    error: "",
+    report: null,
+    dragActive: false,
+  };
+}
+
+/** @type {ImportViewState} */
+let importState = createInitialImportState();
+
 /** @param {Record<string, unknown>} command */
 async function api(command) {
   const tauri = /** @type {any} */ (window).__TAURI__;
@@ -3139,6 +3177,50 @@ async function drawGeneratorView(inner) {
   await regen();
 }
 
+/** @param {string} path */
+function fileBaseName(path) {
+  const parts = String(path || "").split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+/** @param {string} path */
+async function handleImportFileSelected(path) {
+  if (!path) return;
+  const lower = path.toLowerCase();
+  importState.error = "";
+  importState.report = null;
+  importState.dragActive = false;
+
+  if (lower.endsWith(".1pux")) {
+    importState.tab = "1pux";
+    importState.filePath = path;
+    importState.preview = null;
+    importState.loading = true;
+    await draw();
+    try {
+      importState.preview = await api({ cmd: "preview_1pux", path });
+    } catch (error) {
+      importState.error = errorMessage(error);
+      importState.preview = null;
+    } finally {
+      importState.loading = false;
+      await draw();
+    }
+    return;
+  }
+
+  if (lower.endsWith(".csv")) {
+    importState.tab = "csv";
+    importState.filePath = path;
+    importState.preview = null;
+    await draw();
+    return;
+  }
+
+  importState.error = "Format non reconnu. Sélectionnez un fichier .1pux ou .csv exporté depuis 1Password.";
+  await draw();
+}
+
 /**
  * @param {HTMLElement} inner
  * @param {any[]} vaults
@@ -3146,45 +3228,458 @@ async function drawGeneratorView(inner) {
 function drawImportView(inner, vaults) {
   const head = toolHeader(
     "Import 1Password",
-    "Collez votre export CSV. Tout reste chiffré en local sur ce Mac.",
+    "Importez vos coffres et éléments en local sur ce Mac, chiffrés immédiatement dans LocalVault.",
   );
 
-  const card = el("div", "", "section-card");
-  const vaultSelect = document.createElement("select");
-  vaultSelect.className = "input";
-  for (const v of vaults) {
-    const opt = document.createElement("option");
-    opt.value = v.id;
-    opt.textContent = v.name;
-    opt.selected = v.id === selectedVault;
-    vaultSelect.append(opt);
-  }
-  const csv = document.createElement("textarea");
-  csv.className = "input input-mono";
-  csv.placeholder = "Coller ici le contenu CSV exporté depuis 1Password…";
-  const errBox = el("p", "", "gate-error");
-  errBox.hidden = true;
-  const runBtn = el("button", "Importer dans ce coffre", "btn btn-primary");
-  runBtn.type = "button";
-  runBtn.addEventListener("click", async () => {
-    const target = vaultSelect.value || selectedVault;
-    if (!target || !csv.value.trim()) return;
-    errBox.hidden = true;
-    try {
-      const result = await api({ cmd: "import_csv", vault_id: target, csv: csv.value });
-      csv.value = "";
-      showToast(`${result.count} élément(s) importé(s).`);
-      activeView = "item";
-      await draw();
-    } catch (error) {
-      errBox.textContent = errorMessage(error);
-      errBox.hidden = false;
-    }
+  const defaultVaultId =
+    importState.targetVaultId ||
+    selectedVault ||
+    vaults.find((v) => v.kind === "personal")?.id ||
+    vaults[0]?.id ||
+    "";
+  importState.targetVaultId = defaultVaultId;
+
+  /* Format selector segmented bar */
+  const tabsRow = el("div", "", "import-tabs");
+  const tab1pux = el(
+    "button",
+    "Export complet (.1pux) · Recommandé",
+    `import-tab${importState.tab === "1pux" ? " active" : ""}`,
+  );
+  tab1pux.type = "button";
+  tab1pux.addEventListener("click", () => {
+    importState.tab = "1pux";
+    importState.error = "";
+    draw().catch(() => {});
   });
-  const row = el("div", "", "actions-row");
-  row.append(runBtn);
-  card.append(vaultSelect, csv, errBox, row);
-  inner.append(head, card);
+  const tabCsv = el(
+    "button",
+    "Fichier ou texte CSV (.csv)",
+    `import-tab${importState.tab === "csv" ? " active" : ""}`,
+  );
+  tabCsv.type = "button";
+  tabCsv.addEventListener("click", () => {
+    importState.tab = "csv";
+    importState.error = "";
+    draw().catch(() => {});
+  });
+  tabsRow.append(tab1pux, tabCsv);
+
+  const card = el("div", "", "section-card import-card");
+
+  if (importState.tab === "1pux") {
+    const guide = el("div", "", "import-guide");
+    guide.append(
+      el("strong", "Comment exporter depuis 1Password sur Mac :"),
+      el(
+        "p",
+        "Ouvrez 1Password > menu Fichier > Exporter > choisissez votre compte > format « 1Password Unencrypted Export (.1pux) ». Vos coffres, catégories, champs personnalisés, codes 2FA, tags, favoris et éléments archivés sont conservés.",
+      ),
+    );
+    card.append(guide);
+
+    if (importState.report) {
+      const rep = importState.report;
+      const done = el("div", "", "import-report");
+      const titleRow = el("div", "", "import-report-head");
+      titleRow.append(icon(ICONS.check, 18), el("strong", "Import terminé"));
+      done.append(titleRow);
+
+      const summary = [
+        `${rep.imported} élément(s) importé(s)`,
+        rep.archived > 0 ? `${rep.archived} archivé(s)` : "",
+        Array.isArray(rep.vaults_created) && rep.vaults_created.length
+          ? `${rep.vaults_created.length} coffre(s) créé(s) : ${rep.vaults_created.join(", ")}`
+          : "",
+        rep.skipped_trashed > 0 ? `${rep.skipped_trashed} élément(s) de la corbeille 1Password ignoré(s)` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      done.append(el("p", summary, "sec-note"));
+
+      if (rep.source_deleted) {
+        done.append(el("p", "Le fichier .1pux non chiffré a bien été supprimé du disque.", "import-ok-note"));
+      } else if (rep.delete_error) {
+        done.append(
+          el(
+            "p",
+            `Impossible de supprimer automatiquement le fichier .1pux (${rep.delete_error}). Pensez à le supprimer manuellement.`,
+            "import-warn-note",
+          ),
+        );
+      } else {
+        done.append(
+          el(
+            "p",
+            "Pensez à supprimer le fichier .1pux et à vider la Corbeille macOS : ce fichier contient vos données en clair.",
+            "import-warn-note",
+          ),
+        );
+      }
+
+      if (Array.isArray(rep.attachments_skipped) && rep.attachments_skipped.length) {
+        done.append(
+          el(
+            "p",
+            `Pièces jointes non importées (${rep.attachments_skipped.length}) : ${rep.attachments_skipped.slice(0, 8).join(", ")}${rep.attachments_skipped.length > 8 ? "…" : ""}.`,
+            "import-warn-note",
+          ),
+        );
+      }
+
+      const doneActions = el("div", "", "actions-row");
+      const viewBtn = el("button", "Voir mes éléments", "btn btn-primary");
+      viewBtn.type = "button";
+      viewBtn.addEventListener("click", () => {
+        importState = createInitialImportState();
+        navSection = "all";
+        activeView = "item";
+        draw().catch(() => {});
+      });
+      const againBtn = el("button", "Importer un autre fichier", "btn btn-secondary");
+      againBtn.type = "button";
+      againBtn.addEventListener("click", () => {
+        importState = createInitialImportState();
+        draw().catch(() => {});
+      });
+      doneActions.append(viewBtn, againBtn);
+      done.append(doneActions);
+      card.append(done);
+    } else if (!importState.filePath || (!importState.preview && !importState.loading)) {
+      const dropzone = el(
+        "button",
+        "",
+        `import-dropzone${importState.dragActive ? " drag-active" : ""}`,
+      );
+      dropzone.type = "button";
+      dropzone.append(
+        icon(ICONS.importIcon, 26),
+        el("strong", "Choisir un fichier .1pux ou le déposer ici"),
+        el("span", "Tout est lu et chiffré localement. Aucune donnée ne quitte ce Mac.", "sec-note"),
+      );
+      dropzone.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_import_file" });
+          if (picked?.path) {
+            await handleImportFileSelected(picked.path);
+          }
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      card.append(dropzone);
+    } else if (importState.loading) {
+      const loadingBox = el("div", "", "import-loading");
+      loadingBox.append(el("p", `Analyse de ${fileBaseName(importState.filePath)}…`, "sec-note"));
+      card.append(loadingBox);
+    } else if (importState.preview) {
+      const prev = importState.preview;
+      const fileHead = el("div", "", "import-file-head");
+      const fileMeta = el("div", "", "import-file-meta");
+      fileMeta.append(
+        el("strong", fileBaseName(importState.filePath)),
+        el(
+          "span",
+          prev.account_name
+            ? `Compte 1Password : ${prev.account_name} · ${prev.total_items} élément(s)`
+            : `${prev.total_items} élément(s) détecté(s)`,
+          "sec-note",
+        ),
+      );
+      const changeBtn = el("button", "Changer de fichier", "btn btn-secondary btn-sm");
+      changeBtn.type = "button";
+      changeBtn.disabled = importState.importing;
+      changeBtn.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_import_file" });
+          if (picked?.path) {
+            await handleImportFileSelected(picked.path);
+          }
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      fileHead.append(fileMeta, changeBtn);
+      card.append(fileHead);
+
+      /* Vault breakdown */
+      const vaultList = el("div", "", "import-vault-list");
+      const existingLower = new Set(vaults.map((v) => String(v.name || "").trim().toLowerCase()));
+      for (const v of prev.vaults || []) {
+        const count = Number(v.active_count || 0) + Number(v.archived_count || 0);
+        if (count === 0) continue;
+        const row = el("div", "", "import-vault-row");
+        const nameLower = String(v.name || "").trim().toLowerCase();
+        const isPersonal =
+          String(v.vault_type || "").toUpperCase() === "P" ||
+          ["personal", "personnel", "private", "privé"].includes(nameLower);
+        const badgeText = isPersonal
+          ? "Fusionné dans Personnel"
+          : existingLower.has(nameLower)
+            ? "Coffre existant"
+            : "Nouveau coffre";
+        const left = el("div", "", "import-vault-left");
+        left.append(
+          el("span", v.name || "Sans nom", "import-vault-name"),
+          el("span", badgeText, `import-vault-badge${isPersonal || existingLower.has(nameLower) ? "" : " is-new"}`),
+        );
+        const rightText =
+          v.archived_count > 0
+            ? `${v.active_count} actif(s) · ${v.archived_count} archivé(s)`
+            : `${v.active_count} élément(s)`;
+        row.append(left, el("span", rightText, "sec-note"));
+        vaultList.append(row);
+      }
+      card.append(vaultList);
+
+      if (prev.skipped_trashed > 0) {
+        card.append(
+          el(
+            "p",
+            `${prev.skipped_trashed} élément(s) dans la corbeille 1Password seront ignorés.`,
+            "sec-note",
+          ),
+        );
+      }
+
+      if (Array.isArray(prev.attachments_skipped) && prev.attachments_skipped.length) {
+        card.append(
+          el(
+            "p",
+            `Remarque : ${prev.attachments_skipped.length} fiche(s) contiennent une pièce jointe qui ne sera pas importée (${prev.attachments_skipped.slice(0, 5).join(", ")}${prev.attachments_skipped.length > 5 ? "…" : ""}). Les champs texte et secrets de ces fiches seront bien importés.`,
+            "import-warn-note",
+          ),
+        );
+      }
+
+      /* Destination mode */
+      const modeBox = el("div", "", "import-mode-box");
+      const modePreserve = document.createElement("label");
+      modePreserve.className = "import-radio";
+      const radioPreserve = document.createElement("input");
+      radioPreserve.type = "radio";
+      radioPreserve.name = "import-mode";
+      radioPreserve.checked = importState.mode === "preserve";
+      radioPreserve.disabled = importState.importing;
+      radioPreserve.addEventListener("change", () => {
+        importState.mode = "preserve";
+        draw().catch(() => {});
+      });
+      modePreserve.append(
+        radioPreserve,
+        el("span", "Conserver les coffres de 1Password (recommandé : recrée vos coffres à l'identique)"),
+      );
+
+      const modeSingle = document.createElement("label");
+      modeSingle.className = "import-radio";
+      const radioSingle = document.createElement("input");
+      radioSingle.type = "radio";
+      radioSingle.name = "import-mode";
+      radioSingle.checked = importState.mode === "single";
+      radioSingle.disabled = importState.importing;
+      radioSingle.addEventListener("change", () => {
+        importState.mode = "single";
+        draw().catch(() => {});
+      });
+      modeSingle.append(radioSingle, el("span", "Tout importer dans un seul coffre :"));
+
+      modeBox.append(modePreserve, modeSingle);
+
+      if (importState.mode === "single") {
+        const vaultSelect = document.createElement("select");
+        vaultSelect.className = "input";
+        vaultSelect.disabled = importState.importing;
+        for (const v of vaults) {
+          const opt = document.createElement("option");
+          opt.value = v.id;
+          opt.textContent = v.name;
+          opt.selected = v.id === importState.targetVaultId;
+          vaultSelect.append(opt);
+        }
+        vaultSelect.addEventListener("change", () => {
+          importState.targetVaultId = vaultSelect.value;
+        });
+        modeBox.append(vaultSelect);
+      }
+      card.append(modeBox);
+
+      /* Optional post-import deletion of unencrypted .1pux */
+      const deleteLabel = document.createElement("label");
+      deleteLabel.className = "import-radio import-delete-opt";
+      const deleteCheck = document.createElement("input");
+      deleteCheck.type = "checkbox";
+      deleteCheck.checked = importState.deleteSource;
+      deleteCheck.disabled = importState.importing;
+      deleteCheck.addEventListener("change", () => {
+        importState.deleteSource = deleteCheck.checked;
+      });
+      deleteLabel.append(
+        deleteCheck,
+        el(
+          "span",
+          "Supprimer le fichier .1pux du disque dès que l'import a réussi (fichier en clair)",
+        ),
+      );
+      card.append(deleteLabel);
+
+      const runBtn = el(
+        "button",
+        importState.importing
+          ? "Chiffrement et import en cours…"
+          : `Importer ${prev.total_items} élément(s)`,
+        "btn btn-primary",
+      );
+      runBtn.type = "button";
+      runBtn.disabled = importState.importing || Number(prev.total_items || 0) === 0;
+      runBtn.addEventListener("click", async () => {
+        importState.error = "";
+        importState.importing = true;
+        await draw();
+        try {
+          const result = await api({
+            cmd: "import_1pux",
+            path: importState.filePath,
+            mode: importState.mode,
+            vault_id: importState.mode === "single" ? importState.targetVaultId : null,
+            delete_source: importState.deleteSource,
+          });
+          importState.report = result;
+          importState.preview = null;
+          showToast(`${result.imported} élément(s) importé(s) depuis 1Password.`);
+        } catch (error) {
+          importState.error = errorMessage(error);
+        } finally {
+          importState.importing = false;
+          await draw();
+        }
+      });
+
+      const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+      cancelBtn.type = "button";
+      cancelBtn.disabled = importState.importing;
+      cancelBtn.addEventListener("click", () => {
+        importState = createInitialImportState();
+        draw().catch(() => {});
+      });
+
+      const row = el("div", "", "actions-row");
+      row.append(runBtn, cancelBtn);
+      card.append(row);
+    }
+  } else {
+    /* CSV tab: supports native file picker, drag-drop, OR direct paste */
+    const vaultLabel = el("label", "Coffre de destination", "field-label");
+    const vaultSelect = document.createElement("select");
+    vaultSelect.className = "input";
+    for (const v of vaults) {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = v.name;
+      opt.selected = v.id === importState.targetVaultId;
+      vaultSelect.append(opt);
+    }
+    vaultSelect.addEventListener("change", () => {
+      importState.targetVaultId = vaultSelect.value;
+    });
+
+    const fileRow = el("div", "", "import-csv-file-row");
+    const pickCsvBtn = el(
+      "button",
+      importState.filePath && importState.filePath.toLowerCase().endsWith(".csv")
+        ? `Fichier : ${fileBaseName(importState.filePath)}`
+        : "Choisir un fichier .csv…",
+      "btn btn-secondary",
+    );
+    pickCsvBtn.type = "button";
+    pickCsvBtn.addEventListener("click", async () => {
+      try {
+        const picked = await api({ cmd: "pick_import_file" });
+        if (picked?.path) {
+          await handleImportFileSelected(picked.path);
+        }
+      } catch (error) {
+        importState.error = errorMessage(error);
+        await draw();
+      }
+    });
+    fileRow.append(pickCsvBtn);
+    if (importState.filePath && importState.filePath.toLowerCase().endsWith(".csv")) {
+      const clearCsvBtn = el("button", "Retirer", "btn btn-secondary btn-sm");
+      clearCsvBtn.type = "button";
+      clearCsvBtn.addEventListener("click", () => {
+        importState.filePath = "";
+        draw().catch(() => {});
+      });
+      fileRow.append(clearCsvBtn);
+    }
+
+    const hasSelectedCsvFile = Boolean(
+      importState.filePath && importState.filePath.toLowerCase().endsWith(".csv"),
+    );
+    const csv = document.createElement("textarea");
+    csv.className = "input input-mono";
+    csv.placeholder = hasSelectedCsvFile
+      ? "Un fichier .csv est sélectionné ci-dessus (retirez-le pour coller du texte)."
+      : "Ou collez ici le contenu CSV exporté depuis 1Password…";
+    csv.value = hasSelectedCsvFile ? "" : importState.csvText;
+    csv.disabled = hasSelectedCsvFile || importState.importing;
+    csv.addEventListener("input", () => {
+      importState.csvText = csv.value;
+    });
+
+    const runBtn = el(
+      "button",
+      importState.importing ? "Import en cours…" : "Importer dans ce coffre",
+      "btn btn-primary",
+    );
+    runBtn.type = "button";
+    runBtn.disabled = importState.importing;
+    runBtn.addEventListener("click", async () => {
+      const target = vaultSelect.value || importState.targetVaultId;
+      const hasCsvFile =
+        importState.filePath && importState.filePath.toLowerCase().endsWith(".csv");
+      if (!target || (!hasCsvFile && !csv.value.trim())) return;
+      importState.error = "";
+      importState.importing = true;
+      await draw();
+      try {
+        const result = hasCsvFile
+          ? await api({ cmd: "import_csv_file", vault_id: target, path: importState.filePath })
+          : await api({ cmd: "import_csv", vault_id: target, csv: csv.value });
+        importState = createInitialImportState();
+        showToast(`${result.count} élément(s) importé(s).`);
+        activeView = "item";
+      } catch (error) {
+        importState.error = errorMessage(error);
+      } finally {
+        importState.importing = false;
+        await draw();
+      }
+    });
+
+    const row = el("div", "", "actions-row");
+    row.append(runBtn);
+    card.append(
+      vaultLabel,
+      vaultSelect,
+      fileRow,
+      csv,
+      el(
+        "p",
+        "Le format CSV ne conserve pas les coffres séparés, les tags, ni les champs personnalisés. Utilisez l'onglet .1pux pour une migration complète.",
+        "sec-note",
+      ),
+      row,
+    );
+  }
+
+  if (importState.error) {
+    card.append(el("p", importState.error, "gate-error"));
+  }
+
+  inner.append(head, tabsRow, card);
 }
 
 /** @param {any} status */
@@ -4110,6 +4605,7 @@ if (tauriEvent?.listen) {
     activeView = "item";
     itemModalMode = "closed";
     editorDraft = null;
+    importState = createInitialImportState();
     recoveryModalOpen = false;
     freshRecoveryCode = "";
     presetMenuOpen = false;
@@ -4119,6 +4615,34 @@ if (tauriEvent?.listen) {
     gateRecoveryMode = false;
     initialViewApplied = false;
     draw().catch(() => {});
+  });
+
+  tauriEvent.listen("tauri://drag-enter", () => {
+    if (activeView === "import" && !importState.dragActive) {
+      importState.dragActive = true;
+      draw().catch(() => {});
+    }
+  });
+
+  tauriEvent.listen("tauri://drag-leave", () => {
+    if (importState.dragActive) {
+      importState.dragActive = false;
+      draw().catch(() => {});
+    }
+  });
+
+  tauriEvent.listen("tauri://drag-drop", (/** @type {any} */ event) => {
+    importState.dragActive = false;
+    const paths = event?.payload?.paths;
+    if (!Array.isArray(paths) || !paths.length) return;
+    const candidate = paths.find((/** @type {unknown} */ p) => {
+      if (typeof p !== "string") return false;
+      const lower = p.toLowerCase();
+      return lower.endsWith(".1pux") || lower.endsWith(".csv");
+    });
+    if (candidate && activeView === "import") {
+      handleImportFileSelected(candidate).catch(() => {});
+    }
   });
 }
 

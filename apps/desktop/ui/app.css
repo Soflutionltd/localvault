@@ -2595,6 +2595,209 @@ textarea.input {
   text-decoration: underline;
 }
 
+/* Import 1Password (.1pux & .csv) */
+
+.import-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+}
+
+.import-tab {
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.import-tab.active {
+  background: var(--bg-surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.import-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.import-guide {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.import-guide strong {
+  display: block;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.import-guide p {
+  margin: 0;
+}
+
+.import-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 34px 20px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--border-strong, var(--border));
+  background: var(--bg-surface-subtle);
+  color: var(--ink);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.import-dropzone:hover,
+.import-dropzone.drag-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface-subtle));
+}
+
+.import-loading {
+  padding: 28px 16px;
+  text-align: center;
+}
+
+.import-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.import-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.import-vault-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.import-vault-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--border);
+}
+
+.import-vault-row:last-child {
+  border-bottom: none;
+}
+
+.import-vault-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.import-vault-name {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.import-vault-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+}
+
+.import-vault-badge.is-new {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.import-mode-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.import-radio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.import-delete-opt {
+  padding-top: 2px;
+}
+
+.import-csv-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.import-report {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.import-report-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+
+.import-ok-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: #16a34a;
+}
+
+.import-warn-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: #d97706;
+}
+
 /* Toast */
 
 .toast {

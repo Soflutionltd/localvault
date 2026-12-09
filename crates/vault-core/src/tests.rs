@@ -1,6 +1,6 @@
 use crate::{
-    Error, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
-    generate_password, totp_now,
+    Error, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Role, Store,
+    VaultKind, generate_password, preview_1password_1pux_bytes, totp_now,
 };
 use zeroize::Zeroizing;
 
@@ -503,4 +503,290 @@ fn recovery_code_resets_master_password_and_preserves_data() {
     reopened.revoke_recovery_code().unwrap();
     assert!(reopened.has_recovery_code().unwrap().is_none());
     assert!(!Store::has_recovery_code_on_disk(&path));
+}
+
+fn make_test_1pux(attributes: &str, data: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("export.attributes", options).unwrap();
+        writer.write_all(attributes.as_bytes()).unwrap();
+        writer.start_file("export.data", options).unwrap();
+        writer.write_all(data.as_bytes()).unwrap();
+        writer.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+#[test]
+fn import_1pux_preserves_vaults_categories_fields_tags_favorites_and_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(
+        &dir.path().join("1pux.db"),
+        "mot-de-passe-long",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    let personal = store.ensure_personal_vault().unwrap();
+
+    let export_data = r#"{
+      "accounts": [{
+        "attrs": { "accountName": "Compte Test", "email": "alice@example.com" },
+        "vaults": [
+          {
+            "attrs": { "uuid": "v1", "name": "Personal", "type": "P" },
+            "items": [
+              {
+                "uuid": "i1",
+                "favIndex": 1,
+                "state": "active",
+                "categoryUuid": "001",
+                "overview": {
+                  "title": "MonApp",
+                  "url": "https://monapp.test/",
+                  "urls": [
+                    { "label": "site", "url": "https://monapp.test/" },
+                    { "label": "admin", "url": "https://admin.monapp.test/" }
+                  ],
+                  "tags": ["Travail", "Principal", "travail"]
+                },
+                "details": {
+                  "loginFields": [
+                    { "value": "alice@example.com", "designation": "username", "fieldType": "E" },
+                    { "value": "s3cr3t-pass", "designation": "password", "fieldType": "P" },
+                    { "value": "✓", "name": "remember", "fieldType": "C" },
+                    { "value": "4821", "name": "PIN", "fieldType": "P" }
+                  ],
+                  "notesPlain": "Note en **markdown**",
+                  "sections": [
+                    {
+                      "title": "Sécurité",
+                      "fields": [
+                        { "id": "totp_1", "title": "2FA", "value": { "totp": "JBSWY3DPEHPK3PXP" } },
+                        { "id": "q1", "title": "Code secours", "value": { "concealed": "998877" } }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "uuid": "i2",
+                "favIndex": 0,
+                "state": "active",
+                "categoryUuid": "002",
+                "overview": { "title": "Carte Pro", "tags": ["Banque"] },
+                "details": {
+                  "sections": [
+                    {
+                      "title": "",
+                      "fields": [
+                        { "id": "cardholder", "title": "cardholder", "value": { "string": "Alice Exemple" } },
+                        { "id": "ccnum", "title": "number", "value": { "creditCardNumber": "4111 1111 1111 1111" } },
+                        { "id": "cvv", "title": "verification number", "value": { "concealed": "123" } },
+                        { "id": "expiry", "title": "expiry date", "value": { "monthYear": 202804 } }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "uuid": "i3",
+                "favIndex": 0,
+                "state": "archived",
+                "categoryUuid": "005",
+                "overview": { "title": "Ancien mot de passe" },
+                "details": { "password": "old-password-42" }
+              },
+              {
+                "uuid": "i4",
+                "favIndex": 0,
+                "state": "trashed",
+                "categoryUuid": "001",
+                "overview": { "title": "Supprimé dans 1P" },
+                "details": {}
+              }
+            ]
+          },
+          {
+            "attrs": { "uuid": "v2", "name": "Infrastructure", "type": "U" },
+            "items": [
+              {
+                "uuid": "i5",
+                "favIndex": 0,
+                "state": "active",
+                "categoryUuid": "109",
+                "overview": { "title": "Wi-Fi Bureau" },
+                "details": {
+                  "sections": [
+                    {
+                      "title": "",
+                      "fields": [
+                        { "id": "network_name", "title": "network name", "value": { "string": "Bureau-5G" } },
+                        { "id": "wireless_password", "title": "wireless password", "value": { "concealed": "wifi-pass" } },
+                        { "id": "wireless_security", "title": "security", "value": { "menu": "WPA3" } }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "uuid": "i6",
+                "favIndex": 0,
+                "state": "active",
+                "categoryUuid": "114",
+                "overview": { "title": "Clé Déploiement" },
+                "details": {
+                  "sections": [
+                    {
+                      "title": "",
+                      "fields": [
+                        {
+                          "id": "private_key",
+                          "title": "private key",
+                          "value": {
+                            "sshKey": {
+                              "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----",
+                              "metadata": {
+                                "publicKey": "ssh-ed25519 AAAA",
+                                "fingerprint": "SHA256:abc"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "uuid": "i7",
+                "favIndex": 0,
+                "state": "active",
+                "categoryUuid": "006",
+                "overview": { "title": "Contrat PDF" },
+                "details": {
+                  "documentAttributes": { "fileName": "contrat.pdf", "documentId": "doc123" }
+                }
+              }
+            ]
+          }
+        ]
+      }]
+    }"#;
+
+    let bytes = make_test_1pux(r#"{"version":3,"description":"1Password Unencrypted Export"}"#, export_data);
+
+    let preview = preview_1password_1pux_bytes(&bytes).unwrap();
+    assert_eq!(preview.account_name, "Compte Test");
+    assert_eq!(preview.vaults.len(), 2);
+    assert_eq!(preview.total_items, 6);
+    assert_eq!(preview.total_archived, 1);
+    assert_eq!(preview.skipped_trashed, 1);
+    assert_eq!(preview.attachments_skipped, vec!["Contrat PDF"]);
+
+    let report = store
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
+        .unwrap();
+    assert_eq!(report.imported, 6);
+    assert_eq!(report.archived, 1);
+    assert_eq!(report.vaults_created, vec!["Infrastructure"]);
+    assert_eq!(report.skipped_trashed, 1);
+    assert_eq!(report.attachments_skipped, vec!["Contrat PDF"]);
+
+    let personal_items = store.list_items(personal).unwrap();
+    assert_eq!(personal_items.len(), 2);
+    let login_item = personal_items.iter().find(|it| it.title == "MonApp").unwrap();
+    assert_eq!(login_item.kind, ItemKind::Login);
+    assert!(login_item.favorite);
+    assert_eq!(login_item.username, "alice@example.com");
+    assert_eq!(login_item.password.as_str(), "s3cr3t-pass");
+    assert_eq!(login_item.urls, vec!["https://monapp.test/", "https://admin.monapp.test/"]);
+    assert_eq!(login_item.tags, vec!["Travail", "Principal"]);
+    assert!(login_item.totp_uri.as_deref().unwrap().starts_with("otpauth://totp/"));
+    assert_eq!(login_item.notes.as_str(), "Note en **markdown**");
+    assert!(login_item.custom_fields.iter().any(|f| f.name == "PIN" && f.kind == "password" && f.value.as_str() == "4821"));
+    assert!(login_item.custom_fields.iter().any(|f| f.name == "Code secours" && f.section == "Sécurité" && f.kind == "password"));
+
+    let card = personal_items.iter().find(|it| it.title == "Carte Pro").unwrap();
+    assert_eq!(card.kind, ItemKind::Card);
+    assert!(card.custom_fields.iter().any(|f| f.name == "Numéro" && f.value.as_str() == "4111 1111 1111 1111"));
+    assert!(card.custom_fields.iter().any(|f| f.name == "Date d'expiration" && f.value.as_str() == "04 / 2028"));
+    assert!(card.custom_fields.iter().any(|f| f.name == "N° de vérification" && f.kind == "password"));
+
+    let archived = store.list_archived_items().unwrap();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].title, "Ancien mot de passe");
+    assert_eq!(archived[0].password.as_str(), "old-password-42");
+
+    let infra = store
+        .list_vaults()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.name == "Infrastructure")
+        .unwrap();
+    let infra_items = store.list_items(infra.id).unwrap();
+    assert_eq!(infra_items.len(), 3);
+    let wifi = infra_items.iter().find(|it| it.title == "Wi-Fi Bureau").unwrap();
+    assert_eq!(wifi.kind, ItemKind::Wifi);
+    assert!(wifi.custom_fields.iter().any(|f| f.name == "Nom du réseau (SSID)" && f.value.as_str() == "Bureau-5G"));
+    assert!(wifi.custom_fields.iter().any(|f| f.name == "Mot de passe Wi-Fi" && f.kind == "password"));
+
+    let ssh = infra_items.iter().find(|it| it.title == "Clé Déploiement").unwrap();
+    assert_eq!(ssh.kind, ItemKind::Ssh);
+    assert!(ssh.custom_fields.iter().any(|f| f.name == "Clé publique" && f.value.as_str() == "ssh-ed25519 AAAA"));
+    assert!(ssh.custom_fields.iter().any(|f| f.name == "Clé privée" && f.kind == "password"));
+}
+
+#[test]
+fn import_1pux_single_vault_and_error_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(
+        &dir.path().join("single.db"),
+        "mot-de-passe-long",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    let target = store.create_vault("Importé", VaultKind::Shared).unwrap();
+
+    let export_data = r#"{
+      "accounts": [{
+        "vaults": [{
+          "attrs": { "name": "Autre", "type": "U" },
+          "items": [{
+            "state": "active",
+            "categoryUuid": "115",
+            "overview": { "title": "Portefeuille" },
+            "details": {
+              "sections": [{
+                "title": "Dates",
+                "fields": [
+                  { "id": "d1", "title": "Créé", "value": { "date": 1796774400 } }
+                ]
+              }]
+            }
+          }]
+        }]
+      }]
+    }"#;
+    let bytes = make_test_1pux(r#"{"version":3}"#, export_data);
+    let report = store
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::SingleVault(target))
+        .unwrap();
+    assert_eq!(report.imported, 1);
+    assert!(report.vaults_created.is_empty());
+    let items = store.list_items(target).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, ItemKind::SecureNote);
+    assert_eq!(items[0].custom_fields[0].value.as_str(), "2026-12-09");
+
+    assert_eq!(crate::import_1pux::civil_from_days(0), (1970, 1, 1));
+    assert_eq!(crate::import_1pux::civil_from_days(-1), (1969, 12, 31));
+    assert_eq!(crate::import_1pux::civil_from_days(11_016), (2000, 2, 29));
+
+    let bad_version = make_test_1pux(r#"{"version":99}"#, r#"{"accounts":[]}"#);
+    assert!(preview_1password_1pux_bytes(&bad_version).is_err());
+    assert!(preview_1password_1pux_bytes(b"not a zip archive").is_err());
 }

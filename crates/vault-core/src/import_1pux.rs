@@ -1,0 +1,762 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::{Cursor, Read, Seek};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+use zip::ZipArchive;
+
+use crate::error::{Error, Result};
+use crate::model::{CustomField, ItemDraft, ItemKind};
+
+const MAX_ATTRIBUTES_BYTES: u64 = 1024 * 1024;
+const MAX_EXPORT_DATA_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_SUPPORTED_VERSION: u64 = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnePuxImportMode {
+    PreserveVaults,
+    SingleVault(Uuid),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnePuxVaultPreview {
+    pub name: String,
+    pub vault_type: String,
+    pub active_count: u64,
+    pub archived_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnePuxPreview {
+    pub account_name: String,
+    pub vaults: Vec<OnePuxVaultPreview>,
+    pub total_items: u64,
+    pub total_archived: u64,
+    pub skipped_trashed: u64,
+    pub attachments_skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnePuxImportReport {
+    pub imported: u64,
+    pub archived: u64,
+    pub vaults_created: Vec<String>,
+    pub skipped_trashed: u64,
+    pub attachments_skipped: Vec<String>,
+}
+
+pub(crate) struct Parsed1Pux {
+    pub account_name: String,
+    pub vaults: Vec<Parsed1PuxVault>,
+    pub skipped_trashed: u64,
+    pub attachments_skipped: Vec<String>,
+}
+
+pub(crate) struct Parsed1PuxVault {
+    pub name: String,
+    pub vault_type: String,
+    pub items: Vec<Parsed1PuxItem>,
+}
+
+pub(crate) struct Parsed1PuxItem {
+    pub draft: ItemDraft,
+    pub archived: bool,
+}
+
+#[derive(Deserialize)]
+struct ExportAttributes {
+    version: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ExportData {
+    #[serde(default)]
+    accounts: Vec<AccountEntry>,
+}
+
+#[derive(Deserialize)]
+struct AccountEntry {
+    attrs: Option<AccountAttrs>,
+    #[serde(default)]
+    vaults: Vec<VaultEntry>,
+}
+
+#[derive(Deserialize)]
+struct AccountAttrs {
+    #[serde(rename = "accountName")]
+    account_name: Option<String>,
+    name: Option<String>,
+    email: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct VaultEntry {
+    attrs: Option<VaultAttrs>,
+    #[serde(default)]
+    items: Vec<ItemEntry>,
+}
+
+#[derive(Deserialize)]
+struct VaultAttrs {
+    name: Option<String>,
+    #[serde(rename = "type")]
+    vault_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ItemEntry {
+    state: Option<String>,
+    #[serde(rename = "categoryUuid")]
+    category_uuid: Option<String>,
+    #[serde(default, rename = "favIndex")]
+    fav_index: i64,
+    overview: Option<Overview>,
+    details: Option<Details>,
+}
+
+#[derive(Deserialize)]
+struct Overview {
+    title: Option<String>,
+    url: Option<String>,
+    #[serde(default)]
+    urls: Vec<OverviewUrl>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct OverviewUrl {
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Details {
+    #[serde(default, rename = "loginFields")]
+    login_fields: Vec<LoginField>,
+    #[serde(rename = "notesPlain")]
+    notes_plain: Option<String>,
+    #[serde(default)]
+    sections: Vec<Section>,
+    password: Option<String>,
+    #[serde(rename = "documentAttributes")]
+    document_attributes: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct LoginField {
+    value: Option<String>,
+    name: Option<String>,
+    id: Option<String>,
+    #[serde(rename = "fieldType")]
+    field_type: Option<String>,
+    #[serde(rename = "type")]
+    alt_type: Option<String>,
+    designation: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Section {
+    title: Option<String>,
+    #[serde(default)]
+    fields: Vec<SectionField>,
+}
+
+#[derive(Deserialize)]
+struct SectionField {
+    title: Option<String>,
+    id: Option<String>,
+    value: Option<BTreeMap<String, Value>>,
+}
+
+pub fn preview_1password_1pux_file(path: &Path) -> Result<OnePuxPreview> {
+    let parsed = parse_1pux_file(path)?;
+    Ok(build_preview(&parsed))
+}
+
+pub fn preview_1password_1pux_bytes(bytes: &[u8]) -> Result<OnePuxPreview> {
+    let parsed = parse_1pux_bytes(bytes)?;
+    Ok(build_preview(&parsed))
+}
+
+pub(crate) fn parse_1pux_file(path: &Path) -> Result<Parsed1Pux> {
+    let file = File::open(path)
+        .map_err(|err| Error::Import1Pux(format!("impossible d'ouvrir le fichier : {err}")))?;
+    parse_1pux_reader(file)
+}
+
+pub(crate) fn parse_1pux_bytes(bytes: &[u8]) -> Result<Parsed1Pux> {
+    parse_1pux_reader(Cursor::new(bytes))
+}
+
+fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
+    let mut vaults = Vec::with_capacity(parsed.vaults.len());
+    let mut total_items = 0u64;
+    let mut total_archived = 0u64;
+    for vault in &parsed.vaults {
+        let archived_count = vault.items.iter().filter(|item| item.archived).count() as u64;
+        let active_count = (vault.items.len() as u64).saturating_sub(archived_count);
+        total_items += vault.items.len() as u64;
+        total_archived += archived_count;
+        vaults.push(OnePuxVaultPreview {
+            name: vault.name.clone(),
+            vault_type: vault.vault_type.clone(),
+            active_count,
+            archived_count,
+        });
+    }
+    OnePuxPreview {
+        account_name: parsed.account_name.clone(),
+        vaults,
+        total_items,
+        total_archived,
+        skipped_trashed: parsed.skipped_trashed,
+        attachments_skipped: parsed.attachments_skipped.clone(),
+    }
+}
+
+fn parse_1pux_reader<R: Read + Seek>(reader: R) -> Result<Parsed1Pux> {
+    let mut archive = ZipArchive::new(reader)
+        .map_err(|err| Error::Import1Pux(format!("archive .1pux invalide : {err}")))?;
+
+    if let Some(attr_bytes) = read_optional_entry(&mut archive, "export.attributes", MAX_ATTRIBUTES_BYTES)? {
+        let attrs: ExportAttributes = serde_json::from_slice(&attr_bytes).map_err(|err| {
+            Error::Import1Pux(format!("fichier export.attributes illisible : {err}"))
+        })?;
+        if let Some(version) = attrs.version
+            && version > MAX_SUPPORTED_VERSION
+        {
+            return Err(Error::Import1Pux(format!(
+                "version de format .1pux non prise en charge ({version})"
+            )));
+        }
+    }
+
+    let data_bytes = read_optional_entry(&mut archive, "export.data", MAX_EXPORT_DATA_BYTES)?
+        .ok_or_else(|| Error::Import1Pux("fichier export.data absent de l'archive .1pux".into()))?;
+    let data: ExportData = serde_json::from_slice(&data_bytes)
+        .map_err(|err| Error::Import1Pux(format!("JSON export.data invalide : {err}")))?;
+
+    let mut account_names = Vec::new();
+    let mut vaults = Vec::new();
+    let mut skipped_trashed = 0u64;
+    let mut attachments_skipped = Vec::new();
+
+    for account in data.accounts {
+        if let Some(attrs) = account.attrs {
+            let label = attrs
+                .account_name
+                .or(attrs.name)
+                .or(attrs.email)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if !label.is_empty() && !account_names.contains(&label) {
+                account_names.push(label);
+            }
+        }
+
+        for vault in account.vaults {
+            let (vault_name, vault_type) = match vault.attrs {
+                Some(attrs) => (
+                    attrs
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("Sans nom")
+                        .to_string(),
+                    attrs.vault_type.unwrap_or_else(|| "U".into()),
+                ),
+                None => ("Sans nom".into(), "U".into()),
+            };
+
+            let mut parsed_items = Vec::new();
+            for entry in vault.items {
+                let state = entry.state.as_deref().unwrap_or("active").to_ascii_lowercase();
+                if state == "trashed" || state == "deleted" {
+                    skipped_trashed += 1;
+                    continue;
+                }
+                let archived = state == "archived";
+                let (draft, has_attachments) = convert_item(entry);
+                if has_attachments {
+                    attachments_skipped.push(draft.title.clone());
+                }
+                parsed_items.push(Parsed1PuxItem { draft, archived });
+            }
+
+            if !parsed_items.is_empty() || !vault_name.is_empty() {
+                vaults.push(Parsed1PuxVault {
+                    name: vault_name,
+                    vault_type,
+                    items: parsed_items,
+                });
+            }
+        }
+    }
+
+    Ok(Parsed1Pux {
+        account_name: account_names.join(", "),
+        vaults,
+        skipped_trashed,
+        attachments_skipped,
+    })
+}
+
+fn read_optional_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>> {
+    let entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(err) => {
+            return Err(Error::Import1Pux(format!(
+                "lecture de {name} impossible : {err}"
+            )));
+        }
+    };
+    let mut limited = entry.take(max_bytes.saturating_add(1));
+    let mut buffer = Vec::new();
+    limited
+        .read_to_end(&mut buffer)
+        .map_err(|err| Error::Import1Pux(format!("décompression de {name} impossible : {err}")))?;
+    if buffer.len() as u64 > max_bytes {
+        return Err(Error::Import1Pux(format!(
+            "entrée {name} trop volumineuse (> {} Mo)",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(Some(buffer))
+}
+
+fn convert_item(entry: ItemEntry) -> (ItemDraft, bool) {
+    let category = entry.category_uuid.as_deref().unwrap_or("001");
+    let kind = map_category(category);
+    let favorite = entry.fav_index > 0;
+
+    let overview = entry.overview.unwrap_or(Overview {
+        title: None,
+        url: None,
+        urls: Vec::new(),
+        tags: Vec::new(),
+    });
+
+    let title = overview
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Sans titre")
+        .to_string();
+
+    let mut urls = Vec::new();
+    let mut seen_urls = HashSet::new();
+    if let Some(primary) = overview.url.as_deref().map(str::trim)
+        && !primary.is_empty()
+        && seen_urls.insert(primary.to_string())
+    {
+        urls.push(primary.to_string());
+    }
+    for url_obj in overview.urls {
+        if let Some(candidate) = url_obj.url.as_deref().map(str::trim)
+            && !candidate.is_empty()
+            && seen_urls.insert(candidate.to_string())
+        {
+            urls.push(candidate.to_string());
+        }
+    }
+
+    let mut tags = Vec::new();
+    let mut seen_tags = HashSet::new();
+    for raw_tag in overview.tags {
+        let trimmed = raw_tag.trim();
+        if !trimmed.is_empty() && seen_tags.insert(trimmed.to_lowercase()) {
+            tags.push(trimmed.to_string());
+        }
+    }
+
+    let details = entry.details.unwrap_or(Details {
+        login_fields: Vec::new(),
+        notes_plain: None,
+        sections: Vec::new(),
+        password: None,
+        document_attributes: None,
+    });
+
+    let mut username = String::new();
+    let mut password = String::new();
+    let mut totp_uri: Option<String> = None;
+    let mut custom_fields: Vec<CustomField> = Vec::new();
+    let mut has_attachments = details.document_attributes.is_some();
+
+    for login_field in details.login_fields {
+        let value = login_field.value.unwrap_or_default();
+        let designation = login_field
+            .designation
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let field_type = login_field
+            .field_type
+            .as_deref()
+            .or(login_field.alt_type.as_deref())
+            .unwrap_or("")
+            .to_ascii_uppercase();
+
+        if designation == "username" {
+            if username.is_empty() && !value.is_empty() {
+                username = value;
+            }
+            continue;
+        }
+        if designation == "password" {
+            if password.is_empty() && !value.is_empty() {
+                password = value;
+            }
+            continue;
+        }
+
+        if matches!(field_type.as_str(), "C" | "I" | "B" | "R") || value.trim().is_empty() {
+            continue;
+        }
+        let label = login_field
+            .name
+            .as_deref()
+            .or(login_field.id.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Champ");
+        let kind_str = if field_type == "P" {
+            "password"
+        } else if field_type == "E" {
+            "email"
+        } else if field_type == "U" {
+            "url"
+        } else if field_type == "TEL" {
+            "phone"
+        } else {
+            "text"
+        };
+        custom_fields.push(CustomField {
+            name: label.to_string(),
+            value: Zeroizing::new(value),
+            kind: kind_str.to_string(),
+            section: "Formulaire web".to_string(),
+        });
+    }
+
+    if password.is_empty()
+        && let Some(direct_password) = details.password
+        && !direct_password.is_empty()
+    {
+        password = direct_password;
+    }
+
+    for section in details.sections {
+        let section_name = section.title.as_deref().unwrap_or("").trim().to_string();
+        for field in section.fields {
+            let field_id = field.id.as_deref().unwrap_or("").trim();
+            let raw_title = field.title.as_deref().unwrap_or("").trim();
+            let Some(value_map) = field.value else {
+                continue;
+            };
+            let Some((type_key, raw_value)) = value_map.into_iter().next() else {
+                continue;
+            };
+
+            if type_key == "file" {
+                has_attachments = true;
+                continue;
+            }
+
+            if type_key == "sshKey" {
+                append_ssh_fields(&raw_value, &section_name, &mut custom_fields);
+                continue;
+            }
+
+            if type_key == "totp" {
+                if let Some(raw_totp) = value_as_nonempty_string(&raw_value) {
+                    let normalized = normalize_totp(&raw_totp, &title, &username);
+                    if totp_uri.is_none() {
+                        totp_uri = Some(normalized);
+                    } else {
+                        custom_fields.push(CustomField {
+                            name: if raw_title.is_empty() {
+                                "Code 2FA".into()
+                            } else {
+                                raw_title.to_string()
+                            },
+                            value: Zeroizing::new(normalized),
+                            kind: "password".into(),
+                            section: section_name.clone(),
+                        });
+                    }
+                }
+                continue;
+            }
+
+            let Some((formatted_value, mut field_kind)) = format_typed_value(&type_key, &raw_value)
+            else {
+                continue;
+            };
+
+            if kind == ItemKind::Login && section_name.is_empty() {
+                if username.is_empty() && matches!(field_id, "username" | "pop_username") {
+                    username = formatted_value;
+                    continue;
+                }
+                if password.is_empty() && matches!(field_id, "password" | "pop_password") {
+                    password = formatted_value;
+                    continue;
+                }
+            }
+
+            let (mapped_name, forced_kind) = canonical_field_label(kind, field_id, raw_title);
+            if let Some(forced) = forced_kind {
+                field_kind = forced;
+            }
+
+            custom_fields.push(CustomField {
+                name: mapped_name,
+                value: Zeroizing::new(formatted_value),
+                kind: field_kind.to_string(),
+                section: section_name.clone(),
+            });
+        }
+    }
+
+    let draft = ItemDraft {
+        id: None,
+        kind,
+        title,
+        urls,
+        username,
+        password: Zeroizing::new(password),
+        totp_uri: totp_uri.map(Zeroizing::new),
+        notes: Zeroizing::new(details.notes_plain.unwrap_or_default()),
+        custom_fields,
+        tags,
+        favorite,
+    };
+
+    (draft, has_attachments)
+}
+
+fn map_category(category_uuid: &str) -> ItemKind {
+    match category_uuid.trim() {
+        "001" | "005" | "111" => ItemKind::Login,
+        "002" => ItemKind::Card,
+        "003" | "006" => ItemKind::SecureNote,
+        "004" | "103" | "105" | "106" | "107" | "108" | "113" => ItemKind::Identity,
+        "100" | "104" => ItemKind::License,
+        "101" => ItemKind::Bank,
+        "102" => ItemKind::Database,
+        "109" => ItemKind::Wifi,
+        "110" => ItemKind::Server,
+        "112" => ItemKind::Api,
+        "114" => ItemKind::Ssh,
+        _ => ItemKind::SecureNote,
+    }
+}
+
+fn canonical_field_label(
+    kind: ItemKind,
+    field_id: &str,
+    raw_title: &str,
+) -> (String, Option<&'static str>) {
+    match kind {
+        ItemKind::Card => match field_id {
+            "cardholder" => ("Nom du titulaire de la carte".into(), None),
+            "type" => ("Type".into(), None),
+            "ccnum" => ("Numéro".into(), Some("text")),
+            "cvv" => ("N° de vérification".into(), Some("password")),
+            "expiry" => ("Date d'expiration".into(), None),
+            "validFrom" => ("Valide à partir de".into(), None),
+            "bank" => ("Banque émettrice".into(), None),
+            "phoneLocal" => ("Téléphone (local)".into(), Some("phone")),
+            "pin" => ("Code PIN".into(), Some("password")),
+            "creditLimit" => ("Plafond de crédit".into(), None),
+            _ => (fallback_title(raw_title, field_id), None),
+        },
+        ItemKind::Wifi => match field_id {
+            "network_name" => ("Nom du réseau (SSID)".into(), Some("text")),
+            "wireless_password" => ("Mot de passe Wi-Fi".into(), Some("password")),
+            "wireless_security" => ("Sécurité".into(), Some("text")),
+            "server" => ("Adresse IP du routeur".into(), Some("url")),
+            "password" => ("Mot de passe admin".into(), Some("password")),
+            _ => (fallback_title(raw_title, field_id), None),
+        },
+        _ => (fallback_title(raw_title, field_id), None),
+    }
+}
+
+fn fallback_title(raw_title: &str, field_id: &str) -> String {
+    if !raw_title.is_empty() {
+        raw_title.to_string()
+    } else if !field_id.is_empty() {
+        field_id.to_string()
+    } else {
+        "Champ".to_string()
+    }
+}
+
+fn append_ssh_fields(value: &Value, section_name: &str, out: &mut Vec<CustomField>) {
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    if let Some(metadata) = obj.get("metadata").and_then(Value::as_object) {
+        if let Some(public_key) = metadata.get("publicKey").and_then(value_as_nonempty_string) {
+            out.push(CustomField {
+                name: "Clé publique".into(),
+                value: Zeroizing::new(public_key),
+                kind: "text".into(),
+                section: section_name.to_string(),
+            });
+        }
+        if let Some(fingerprint) = metadata.get("fingerprint").and_then(value_as_nonempty_string) {
+            out.push(CustomField {
+                name: "Empreinte".into(),
+                value: Zeroizing::new(fingerprint),
+                kind: "text".into(),
+                section: section_name.to_string(),
+            });
+        }
+    }
+    if let Some(private_key) = obj.get("privateKey").and_then(value_as_nonempty_string) {
+        out.push(CustomField {
+            name: "Clé privée".into(),
+            value: Zeroizing::new(private_key),
+            kind: "password".into(),
+            section: section_name.to_string(),
+        });
+    }
+}
+
+fn format_typed_value(type_key: &str, value: &Value) -> Option<(String, &'static str)> {
+    if value.is_null() {
+        return None;
+    }
+    match type_key {
+        "concealed" => value_as_nonempty_string(value).map(|text| (text, "password")),
+        "url" => value_as_nonempty_string(value).map(|text| (text, "url")),
+        "email" => value_as_nonempty_string(value).map(|text| (text, "email")),
+        "phone" => value_as_nonempty_string(value).map(|text| (text, "phone")),
+        "creditCardNumber" | "creditCardType" | "string" | "menu" | "gender" => {
+            value_as_nonempty_string(value).map(|text| (text, "text"))
+        }
+        "monthYear" => format_month_year(value).map(|text| (text, "text")),
+        "date" => format_date(value).map(|text| (text, "date")),
+        "address" => format_address(value).map(|text| (text, "text")),
+        _ => value_as_nonempty_string(value).map(|text| (text, "text")),
+    }
+}
+
+fn value_as_nonempty_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        Value::Number(num) => Some(num.to_string()),
+        Value::Bool(flag) => Some(if *flag { "Oui".into() } else { "Non".into() }),
+        Value::Object(map) => {
+            if let Some(email) = map.get("email_address").and_then(Value::as_str)
+                && !email.trim().is_empty()
+            {
+                return Some(email.to_string());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn format_month_year(value: &Value) -> Option<String> {
+    if let Some(raw) = value.as_i64()
+        && raw > 0
+    {
+        let year = raw / 100;
+        let month = raw % 100;
+        if (1..=12).contains(&month) && year > 1900 {
+            return Some(format!("{month:02} / {year}"));
+        }
+        return Some(raw.to_string());
+    }
+    value_as_nonempty_string(value)
+}
+
+fn format_date(value: &Value) -> Option<String> {
+    if let Some(ts) = value.as_i64() {
+        let days = ts.div_euclid(86_400);
+        let (year, month, day) = civil_from_days(days);
+        return Some(format!("{year:04}-{month:02}-{day:02}"));
+    }
+    value_as_nonempty_string(value)
+}
+
+pub(crate) fn civil_from_days(days_since_unix_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_unix_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + i64::from(month <= 2);
+    (year, month, day)
+}
+
+fn format_address(value: &Value) -> Option<String> {
+    let obj = value.as_object()?;
+    let keys = ["street", "city", "state", "zip", "country"];
+    let parts: Vec<&str> = keys
+        .iter()
+        .filter_map(|key| obj.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
+    }
+}
+
+fn normalize_totp(raw: &str, title: &str, username: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        return trimmed.to_string();
+    }
+    let clean_secret: String = trimmed
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let label = if !username.is_empty() {
+        format!("{title}:{username}")
+    } else {
+        title.to_string()
+    };
+    let encoded_label: String = label
+        .bytes()
+        .flat_map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'@') {
+                vec![byte as char]
+            } else {
+                format!("%{byte:02X}").chars().collect()
+            }
+        })
+        .collect();
+    format!("otpauth://totp/{encoded_label}?secret={clean_secret}")
+}

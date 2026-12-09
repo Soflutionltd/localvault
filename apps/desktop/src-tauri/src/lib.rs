@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use vault_core::{
-    Item, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
-    encode_public_key, generate_password, totp_now,
+    Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Role, Store,
+    VaultKind, encode_public_key, generate_password, preview_1password_1pux_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, load_or_create_host_key, load_trusted_hosts, localvault_dir,
@@ -72,6 +73,7 @@ pub fn run() {
     let tray_state = state.clone();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(move |app| {
             setup_tray(app, tray_state.clone(), initial_keep_in_menu_bar)?;
@@ -314,6 +316,23 @@ enum Command {
     ImportCsv {
         vault_id: String,
         csv: String,
+    },
+    PickImportFile,
+    #[serde(rename = "preview_1pux")]
+    Preview1Pux {
+        path: String,
+    },
+    #[serde(rename = "import_1pux")]
+    Import1Pux {
+        path: String,
+        mode: String,
+        vault_id: Option<String>,
+        #[serde(default)]
+        delete_source: bool,
+    },
+    ImportCsvFile {
+        vault_id: String,
+        path: String,
     },
     ExportBackup {
         passphrase: String,
@@ -602,6 +621,100 @@ async fn api(
             let count = ui(store.import_1password_csv(parse_uuid(&vault_id)?, &csv))?;
             Ok(json!({ "count": count }))
         }),
+        Command::PickImportFile => {
+            if state
+                .session
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_none()
+            {
+                return Err("coffre verrouillé".into());
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Choisir un export 1Password")
+                .add_filter("Export 1Password (.1pux, .csv)", &["1pux", "csv"])
+                .pick_file(move |picked| {
+                    let path = picked
+                        .and_then(|file| file.into_path().ok())
+                        .map(|path| path.display().to_string());
+                    let _ = tx.send(path);
+                });
+            let selected = rx.await.ok().flatten();
+            Ok(json!({ "path": selected }))
+        }
+        Command::Preview1Pux { path } => {
+            if state
+                .session
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_none()
+            {
+                return Err("coffre verrouillé".into());
+            }
+            let file_path = PathBuf::from(&path);
+            let preview = tokio::task::spawn_blocking(move || preview_1password_1pux_file(&file_path))
+                .await
+                .map_err(|err| err.to_string())?;
+            let preview = ui(preview)?;
+            Ok(json!(preview))
+        }
+        Command::Import1Pux {
+            path,
+            mode,
+            vault_id,
+            delete_source,
+        } => {
+            let import_mode = match mode.as_str() {
+                "preserve" => OnePuxImportMode::PreserveVaults,
+                "single" => {
+                    let target = vault_id
+                        .as_deref()
+                        .ok_or("coffre cible manquant pour l'import unique")?;
+                    OnePuxImportMode::SingleVault(parse_uuid(target)?)
+                }
+                _ => return Err("mode d'import inconnu".into()),
+            };
+            let file_path = PathBuf::from(&path);
+            let mut report = with_store_mut(&state, |store| {
+                let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
+                Ok(json!(rep))
+            })?;
+            let mut source_deleted = false;
+            let mut delete_error: Option<String> = None;
+            if delete_source
+                && file_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("1pux"))
+            {
+                match std::fs::remove_file(&file_path) {
+                    Ok(()) => source_deleted = true,
+                    Err(err) => delete_error = Some(err.to_string()),
+                }
+            }
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("source_deleted".into(), json!(source_deleted));
+                obj.insert("delete_error".into(), json!(delete_error));
+            }
+            Ok(report)
+        }
+        Command::ImportCsvFile { vault_id, path } => {
+            let file_path = PathBuf::from(&path);
+            let metadata = std::fs::metadata(&file_path)
+                .map_err(|err| format!("fichier CSV introuvable : {err}"))?;
+            if metadata.len() > 64 * 1024 * 1024 {
+                return Err("fichier CSV trop volumineux (> 64 Mo)".into());
+            }
+            let csv = std::fs::read_to_string(&file_path)
+                .map_err(|err| format!("lecture du CSV impossible : {err}"))?;
+            with_store_mut(&state, |store| {
+                let count = ui(store.import_1password_csv(parse_uuid(&vault_id)?, &csv))?;
+                Ok(json!({ "count": count }))
+            })
+        }
         Command::ExportBackup { passphrase } => with_store(&state, |store| {
             if passphrase.len() < 8 {
                 return Err("la phrase secrète de sauvegarde doit faire au moins 8 caractères".into());
@@ -1488,5 +1601,34 @@ mod tests {
                 .unwrap_or("")
                 .contains("désactivée")
         );
+    }
+
+    #[test]
+    fn import_commands_deserialize_with_exact_ui_tags() {
+        let payloads = [
+            json!({ "cmd": "pick_import_file" }),
+            json!({ "cmd": "preview_1pux", "path": "/tmp/export.1pux" }),
+            json!({
+                "cmd": "import_1pux",
+                "path": "/tmp/export.1pux",
+                "mode": "preserve",
+                "vault_id": null,
+                "delete_source": false
+            }),
+            json!({
+                "cmd": "import_csv",
+                "vault_id": "00000000-0000-0000-0000-000000000000",
+                "csv": "title,password\nA,B"
+            }),
+            json!({
+                "cmd": "import_csv_file",
+                "vault_id": "00000000-0000-0000-0000-000000000000",
+                "path": "/tmp/export.csv"
+            }),
+        ];
+        for payload in payloads {
+            serde_json::from_value::<Command>(payload.clone())
+                .unwrap_or_else(|err| panic!("échec désérialisation {payload}: {err}"));
+        }
     }
 }

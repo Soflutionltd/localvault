@@ -36,6 +36,8 @@ pub enum Error {
     Totp(String),
     #[error("import CSV : {0}")]
     Csv(String),
+    #[error("import 1Password (.1pux) : {0}")]
+    Import1Pux(String),
     #[error("sauvegarde illisible")]
     BadBackup,
     #[error("fichier de coffre déjà présent")]

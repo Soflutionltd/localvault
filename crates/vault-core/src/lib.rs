@@ -2,6 +2,7 @@ mod codec;
 mod crypto;
 mod error;
 mod hlc;
+mod import_1pux;
 mod import_csv;
 mod kdf;
 mod model;
@@ -10,6 +11,10 @@ mod store;
 mod totp;
 
 pub use error::{Error, Result};
+pub use import_1pux::{
+    OnePuxImportMode, OnePuxImportReport, OnePuxPreview, OnePuxVaultPreview,
+    preview_1password_1pux_bytes, preview_1password_1pux_file,
+};
 pub use kdf::KdfParams;
 pub use model::{
     ApplyReport, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind, MemberInfo,
