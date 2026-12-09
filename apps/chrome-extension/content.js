@@ -116,11 +116,59 @@ function isForeignFrame() {
       });
   }
 
+  function isClippedByOverflowAncestor(el, rect) {
+    let parent = el.parentElement;
+    let depth = 0;
+    while (parent && parent !== document.documentElement && depth < 16) {
+      const style = window.getComputedStyle(parent);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse" ||
+        parseFloat(style.opacity || "1") <= 0.05
+      ) {
+        return true;
+      }
+      const ox = style.overflowX;
+      const oy = style.overflowY;
+      const clipsX = ox === "hidden" || ox === "clip" || ox === "scroll" || ox === "auto";
+      const clipsY = oy === "hidden" || oy === "clip" || oy === "scroll" || oy === "auto";
+      if (clipsX || clipsY) {
+        const pRect = parent.getBoundingClientRect();
+        if (clipsX) {
+          const visW = Math.min(rect.right, pRect.right) - Math.max(rect.left, pRect.left);
+          if (visW < 24) return true;
+        }
+        if (clipsY) {
+          const visH = Math.min(rect.bottom, pRect.bottom) - Math.max(rect.top, pRect.top);
+          if (visH < 14) return true;
+        }
+      }
+      parent = parent.parentElement;
+      depth += 1;
+    }
+    return false;
+  }
+
   function isFieldVisible(el) {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
     if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return false;
+    if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+    const style = window.getComputedStyle(el);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse" ||
+      parseFloat(style.opacity || "1") <= 0.05
+    ) {
+      return false;
+    }
     const rect = el.getBoundingClientRect();
-    return rect.width >= 32 && rect.height >= 18 && rect.bottom > 0 && rect.right > 0;
+    if (rect.width < 32 || rect.height < 18 || rect.bottom <= 0 || rect.right <= 0) {
+      return false;
+    }
+    if (isClippedByOverflowAncestor(el, rect)) return false;
+    return true;
   }
 
   function describeElement(el) {
@@ -384,6 +432,10 @@ function isForeignFrame() {
   }
 
   function positionInlineBadge(inputEl, btn) {
+    if (!isFieldVisible(inputEl)) {
+      btn.style.display = "none";
+      return;
+    }
     const rect = inputEl.getBoundingClientRect();
     const inView =
       rect.width >= 60 &&
@@ -2084,7 +2136,7 @@ function isForeignFrame() {
         "border-radius:999px",
         "padding:7px 10px 7px 10px",
         "box-shadow:0 12px 32px rgba(0,0,0,0.18)",
-        "max-width:440px",
+        "max-width:470px",
       ].join(";");
 
       const meta = document.createElement("div");
@@ -2153,7 +2205,17 @@ function isForeignFrame() {
         closeQuickSignIn(true);
       });
 
-      pill.append(buildQuickSiteIcon(dark, 30), meta, actionBtn, dismissBtn);
+      const brandMark = document.createElement("img");
+      brandMark.src = ICON_URL;
+      brandMark.alt = "LocalVault";
+      brandMark.title = "LocalVault";
+      brandMark.style.cssText =
+        "width:18px;height:18px;border-radius:5px;display:block;flex:0 0 auto;opacity:0.92;";
+
+      const sep = document.createElement("span");
+      sep.style.cssText = `width:1px;height:16px;background:${border};flex:0 0 auto;`;
+
+      pill.append(buildQuickSiteIcon(dark, 30), meta, actionBtn, sep, brandMark, dismissBtn);
       wrap.append(pill);
 
       if (quickMatches.length >= 2) {
