@@ -1034,6 +1034,16 @@ function renderDetailPane(right) {
   vaultBar.append(crumb);
 
   if (!isAutofillOnly) {
+    const rightActions = el("div", "", "detail-vault-actions");
+    const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
+    editBtn.type = "button";
+    editBtn.addEventListener("click", () => {
+      showMenu = false;
+      editMode = true;
+      renderPanesOnly();
+    });
+    rightActions.append(editBtn);
+
     const menuWrap = el("div", "", "menu-wrap");
     const menuBtn = el("button", "⋮", `icon-btn${showMenu ? " active" : ""}`);
     menuBtn.type = "button";
@@ -1048,7 +1058,8 @@ function renderDetailPane(right) {
     if (showMenu) {
       menuWrap.append(buildItemActionsMenu(item));
     }
-    vaultBar.append(menuWrap);
+    rightActions.append(menuWrap);
+    vaultBar.append(rightActions);
   }
   right.append(vaultBar);
 
@@ -1285,7 +1296,35 @@ function renderDetailPane(right) {
 
   if (item.notes) {
     const notesCard = el("div", "", "field-card");
-    appendFieldRow(notesCard, "Notes", item.notes);
+    const row = el("div", "", "field-row");
+    const info = el("div", "", "field-info");
+    info.append(
+      el("div", "Notes", "field-label"),
+      el("div", item.notes, "field-value multiline"),
+    );
+    const btnGroup = el("div", "", "field-actions");
+    const copy = el("button", "Copier", "btn btn-secondary btn-sm");
+    copy.type = "button";
+    copy.addEventListener("click", () => copyText(item.notes, "Notes"));
+    btnGroup.append(copy);
+    if (!isAutofillOnly) {
+      const clearNote = el("button", "Supprimer", "btn btn-secondary btn-sm");
+      clearNote.type = "button";
+      clearNote.title = "Supprimer cette note";
+      clearNote.addEventListener("click", async () => {
+        const res = await send({ cmd: "save", itemId: item.id, notes: "" });
+        if (res && res.ok !== false) {
+          showToast("Note supprimée");
+          await selectItem(item.id, false);
+          renderPanesOnly();
+        } else {
+          showToast(res?.error || "Impossible de supprimer la note");
+        }
+      });
+      btnGroup.append(clearNote);
+    }
+    row.append(info, btnGroup);
+    notesCard.append(row);
     right.append(notesCard);
   }
 }
@@ -1624,6 +1663,17 @@ function renderEditItemPane(right, item) {
     addField("password", "Mot de passe", item.password || "");
     addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "");
   }
+  const editableCustomFields = Array.isArray(item.custom_fields)
+    ? item.custom_fields.filter((f) => f && f.kind !== "recovery_codes")
+    : [];
+  const preservedRecoveryFields = Array.isArray(item.custom_fields)
+    ? item.custom_fields.filter((f) => f && f.kind === "recovery_codes")
+    : [];
+  const customFieldInputs = editableCustomFields.map((field, index) => {
+    const key = `cf_${index}`;
+    addField(key, field.name || `Champ ${index + 1}`, field.value || "", "text");
+    return { field, input: inputs[key] };
+  });
   addField("notes", "Notes", item.notes || "", "textarea");
 
   const saveBtn = el("button", "Enregistrer les modifications", "btn");
@@ -1638,6 +1688,22 @@ function renderEditItemPane(right, item) {
       title: inputs.title.value.trim() || item.title,
       notes: inputs.notes.value,
     };
+    if (customFieldInputs.length > 0) {
+      payload.customFields = [
+        ...customFieldInputs.map(({ field, input }) => ({
+          name: field.name,
+          value: input.value,
+          kind: field.kind || "text",
+          section: field.section || "",
+        })),
+        ...preservedRecoveryFields.map((field) => ({
+          name: field.name,
+          value: field.value,
+          kind: field.kind || "recovery_codes",
+          section: field.section || "",
+        })),
+      ];
+    }
     if (!item.kind || item.kind === "login") {
       payload.url = inputs.url.value.trim();
       payload.username = inputs.username.value.trim();
