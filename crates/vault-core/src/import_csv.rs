@@ -55,6 +55,7 @@ pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
             },
             notes: Zeroizing::new(field(&record, notes_col).unwrap_or_default()),
             custom_fields: Vec::<CustomField>::new(),
+            tags: Vec::new(),
             favorite: false,
         });
     }
@@ -77,8 +78,24 @@ fn parse_kind(value: &str) -> ItemKind {
     let value = value.to_ascii_lowercase();
     if value.contains("note") {
         ItemKind::SecureNote
-    } else if value.contains("card") || value.contains("credit") {
+    } else if value.contains("card") || value.contains("credit") || value.contains("carte") {
         ItemKind::Card
+    } else if value.contains("identity") || value.contains("identit") {
+        ItemKind::Identity
+    } else if value.contains("api") {
+        ItemKind::Api
+    } else if value.contains("ssh") {
+        ItemKind::Ssh
+    } else if value.contains("server") || value.contains("serveur") {
+        ItemKind::Server
+    } else if value.contains("database") || value.contains("base de donn") {
+        ItemKind::Database
+    } else if value.contains("wifi") || value.contains("wireless") {
+        ItemKind::Wifi
+    } else if value.contains("bank") || value.contains("banque") {
+        ItemKind::Bank
+    } else if value.contains("license") || value.contains("licence") {
+        ItemKind::License
     } else {
         ItemKind::Login
     }

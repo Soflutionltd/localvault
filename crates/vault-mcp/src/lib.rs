@@ -32,7 +32,19 @@ pub fn tools_schema() -> Value {
                     },
                     "kind": {
                         "type": "string",
-                        "enum": ["login", "securenote", "card"],
+                        "enum": [
+                            "login",
+                            "securenote",
+                            "card",
+                            "identity",
+                            "api",
+                            "ssh",
+                            "server",
+                            "database",
+                            "wifi",
+                            "bank",
+                            "license"
+                        ],
                         "description": "Optional item category filter."
                     }
                 },

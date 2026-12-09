@@ -66,6 +66,49 @@ pub enum ItemKind {
     Login,
     SecureNote,
     Card,
+    Identity,
+    Api,
+    Ssh,
+    Server,
+    Database,
+    Wifi,
+    Bank,
+    License,
+}
+
+impl ItemKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::SecureNote => "securenote",
+            Self::Card => "card",
+            Self::Identity => "identity",
+            Self::Api => "api",
+            Self::Ssh => "ssh",
+            Self::Server => "server",
+            Self::Database => "database",
+            Self::Wifi => "wifi",
+            Self::Bank => "bank",
+            Self::License => "license",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "login" => Some(Self::Login),
+            "securenote" => Some(Self::SecureNote),
+            "card" => Some(Self::Card),
+            "identity" => Some(Self::Identity),
+            "api" => Some(Self::Api),
+            "ssh" => Some(Self::Ssh),
+            "server" => Some(Self::Server),
+            "database" => Some(Self::Database),
+            "wifi" => Some(Self::Wifi),
+            "bank" => Some(Self::Bank),
+            "license" => Some(Self::License),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +116,10 @@ pub struct CustomField {
     pub name: String,
     #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
     pub value: Zeroizing<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub section: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +143,8 @@ pub struct ItemDraft {
     pub notes: Zeroizing<String>,
     pub custom_fields: Vec<CustomField>,
     #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
     pub favorite: bool,
 }
 
@@ -114,6 +163,8 @@ pub struct Item {
     #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
     pub notes: Zeroizing<String>,
     pub custom_fields: Vec<CustomField>,
+    #[serde(default)]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
     pub deleted: bool,

@@ -710,6 +710,13 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         let updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        let mut tags = Vec::new();
+        for raw in draft.tags {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !tags.iter().any(|existing: &String| existing.eq_ignore_ascii_case(trimmed)) {
+                tags.push(trimmed.to_string());
+            }
+        }
         let item = Item {
             id,
             vault_id,
@@ -721,6 +728,7 @@ impl Store {
             totp_uri: draft.totp_uri,
             notes: draft.notes,
             custom_fields: draft.custom_fields,
+            tags,
             favorite: draft.favorite,
             deleted: false,
             updated,

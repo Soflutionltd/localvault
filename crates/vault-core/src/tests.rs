@@ -43,6 +43,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         totp_uri: None,
         notes: Zeroizing::new(String::new()),
         custom_fields: Vec::new(),
+        tags: Vec::new(),
         favorite: false,
     }
 }
@@ -393,4 +394,40 @@ fn list_all_items_and_favorites_work_across_vaults() {
     assert_eq!(all[0].id, second.id);
     assert_eq!(all[1].id, first.id);
     assert!(all[1].favorite);
+}
+
+#[test]
+fn rich_categories_custom_fields_and_tags_roundtrip() {
+    let (_dir, mut store) = fresh("rich.db");
+    let personal = store.ensure_personal_vault().unwrap();
+    let saved = store
+        .put_item(
+            personal,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Card,
+                title: "Carte Principale".into(),
+                urls: Vec::new(),
+                username: String::new(),
+                password: Zeroizing::new(String::new()),
+                totp_uri: None,
+                notes: Zeroizing::new("Usage quotidien".into()),
+                custom_fields: vec![crate::CustomField {
+                    name: "Code PIN".into(),
+                    value: Zeroizing::new("1234".into()),
+                    kind: "password".into(),
+                    section: "Détails complémentaires".into(),
+                }],
+                tags: vec!["Banque".into(), " banque ".into(), "Perso".into()],
+                favorite: true,
+            },
+        )
+        .unwrap();
+    let loaded = store.get_item(saved.id).unwrap();
+    assert_eq!(loaded.kind, ItemKind::Card);
+    assert_eq!(loaded.tags, vec!["Banque", "Perso"]);
+    assert_eq!(loaded.custom_fields.len(), 1);
+    assert_eq!(loaded.custom_fields[0].kind, "password");
+    assert_eq!(loaded.custom_fields[0].section, "Détails complémentaires");
+    assert_eq!(loaded.custom_fields[0].value.as_str(), "1234");
 }

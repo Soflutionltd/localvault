@@ -156,6 +156,7 @@ impl VaultSession {
                 totp_uri: totp_uri.map(Zeroizing::new),
                 notes: Zeroizing::new(String::new()),
                 custom_fields: Vec::new(),
+                tags: Vec::new(),
                 favorite: false,
             },
         )?;

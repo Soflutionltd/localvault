@@ -631,9 +631,8 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .into_iter()
                     .filter(|item| !favorites_only || item.favorite)
                     .filter(|item| match kind_filter.as_deref() {
-                        Some("login") => item.kind == ItemKind::Login,
-                        Some("securenote") => item.kind == ItemKind::SecureNote,
-                        Some("card") => item.kind == ItemKind::Card,
+                        Some(raw) if !raw.is_empty() => ItemKind::parse(raw)
+                            .is_some_and(|expected| item.kind == expected),
                         _ => true,
                     })
                     .collect();
@@ -709,6 +708,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 totp_uri: None,
                 notes: Zeroizing::new(String::new()),
                 custom_fields: Vec::new(),
+                tags: Vec::new(),
                 favorite: false,
             };
             let saved = ui(store.put_item(vault_id, draft))?;
@@ -896,14 +896,6 @@ fn vaults_json(store: &Store) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn item_kind_str(kind: ItemKind) -> &'static str {
-    match kind {
-        ItemKind::Login => "login",
-        ItemKind::SecureNote => "securenote",
-        ItemKind::Card => "card",
-    }
-}
-
 fn items_public(items: &[Item]) -> Vec<Value> {
     items
         .iter()
@@ -911,10 +903,11 @@ fn items_public(items: &[Item]) -> Vec<Value> {
             json!({
                 "id": item.id,
                 "vault_id": item.vault_id,
-                "kind": item_kind_str(item.kind),
+                "kind": item.kind.as_str(),
                 "title": item.title,
                 "username": item.username,
                 "urls": item.urls,
+                "tags": item.tags,
                 "favorite": item.favorite,
                 "has_password": !item.password.is_empty(),
                 "has_totp": item.totp_uri.is_some()
@@ -925,15 +918,29 @@ fn items_public(items: &[Item]) -> Vec<Value> {
 
 fn item_secret(item: &Item) -> Result<Value, String> {
     let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
+    let custom_fields: Vec<Value> = item
+        .custom_fields
+        .iter()
+        .map(|field| {
+            json!({
+                "name": field.name,
+                "value": field.value.as_str(),
+                "kind": field.kind,
+                "section": field.section,
+            })
+        })
+        .collect();
     Ok(json!({
         "id": item.id,
         "vault_id": item.vault_id,
-        "kind": item_kind_str(item.kind),
+        "kind": item.kind.as_str(),
         "title": item.title,
         "username": item.username,
         "password": item.password.as_str(),
         "urls": item.urls,
         "notes": item.notes.as_str(),
+        "custom_fields": custom_fields,
+        "tags": item.tags,
         "favorite": item.favorite,
         "totp_uri": item.totp_uri.as_ref().map(|value| value.as_str()),
         "totp": totp.as_ref().map(|code| code.code.clone()),
@@ -964,6 +971,14 @@ fn search_items(store: &Store, query: &str) -> Result<Vec<Value>, String> {
                 .urls
                 .iter()
                 .any(|url| url.to_lowercase().contains(&needle))
+            || item
+                .tags
+                .iter()
+                .any(|tag| tag.to_lowercase().contains(&needle))
+            || item
+                .custom_fields
+                .iter()
+                .any(|field| field.name.to_lowercase().contains(&needle))
         {
             found.push(item);
         }

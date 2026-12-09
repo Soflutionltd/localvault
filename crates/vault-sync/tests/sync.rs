@@ -174,6 +174,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         totp_uri: None,
         notes: Zeroizing::new(String::new()),
         custom_fields: Vec::new(),
+        tags: Vec::new(),
         favorite: false,
     }
 }
@@ -202,6 +203,7 @@ fn draft_of(item: &Item) -> ItemDraft {
         totp_uri: item.totp_uri.clone(),
         notes: item.notes.clone(),
         custom_fields: item.custom_fields.clone(),
+        tags: item.tags.clone(),
         favorite: item.favorite,
     }
 }
