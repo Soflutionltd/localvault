@@ -1049,7 +1049,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .or_else(|| existing.as_ref().map(|item| item.notes.clone()))
                 .unwrap_or_else(|| Zeroizing::new(String::new()));
 
-            let custom_fields = match request.get("custom_fields").and_then(Value::as_array) {
+            let mut custom_fields = match request.get("custom_fields").and_then(Value::as_array) {
                 Some(entries) => entries
                     .iter()
                     .filter_map(|entry| {
@@ -1082,17 +1082,57 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .unwrap_or_default(),
             };
 
-            let totp_uri = match request
-                .get("totp_uri")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                Some(raw) => {
-                    let normalized = normalize_totp_uri(raw, &title, &username)?;
-                    Some(Zeroizing::new(normalized))
+            if let Some(raw_codes) = request.get("recovery_codes").and_then(Value::as_array) {
+                let mut normalized_codes: Vec<Value> = Vec::new();
+                let mut seen: HashSet<String> = HashSet::new();
+                for entry in raw_codes {
+                    let (code_str, used) = if let Some(s) = entry.as_str() {
+                        (s.trim().to_string(), false)
+                    } else if let Some(obj) = entry.as_object() {
+                        let c = obj
+                            .get("code")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let u = obj.get("used").and_then(Value::as_bool).unwrap_or(false);
+                        (c, u)
+                    } else {
+                        continue;
+                    };
+                    if code_str.is_empty() || !seen.insert(code_str.clone()) {
+                        continue;
+                    }
+                    normalized_codes.push(json!({ "code": code_str, "used": used }));
                 }
-                None => existing.as_ref().and_then(|item| item.totp_uri.clone()),
+                custom_fields.retain(|f| f.kind != "recovery_codes");
+                if !normalized_codes.is_empty() {
+                    let serialized = serde_json::to_string(&normalized_codes)
+                        .map_err(|err| err.to_string())?;
+                    custom_fields.push(CustomField {
+                        name: "Codes de secours 2FA".to_string(),
+                        value: Zeroizing::new(serialized),
+                        kind: "recovery_codes".to_string(),
+                        section: "Sécurité".to_string(),
+                    });
+                }
+            }
+
+            let totp_uri = if request.get("clear_totp").and_then(Value::as_bool) == Some(true) {
+                None
+            } else {
+                match request
+                    .get("totp_uri")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    Some(raw) => {
+                        let normalized = normalize_totp_uri(raw, &title, &username)?;
+                        Some(Zeroizing::new(normalized))
+                    }
+                    None => existing.as_ref().and_then(|item| item.totp_uri.clone()),
+                }
             };
 
             let draft = ItemDraft {
@@ -1119,6 +1159,44 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 "totp": totp.as_ref().map(|c| c.code.clone()),
                 "totp_seconds": totp.as_ref().map(|c| c.seconds_remaining),
             }))
+        }),
+        "set_favorite" => with_store_mut(state, |store| {
+            let item_id = parse_uuid(
+                request
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )?;
+            let favorite = request
+                .get("favorite")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "paramètre favorite manquant".to_string())?;
+            let item = ui(store.set_favorite(item_id, favorite))?;
+            Ok(json!({ "item_id": item.id, "favorite": item.favorite }))
+        }),
+        "archive_item" => with_store_mut(state, |store| {
+            let item_id = parse_uuid(
+                request
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )?;
+            let archived = request
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let item = ui(store.archive_item(item_id, archived))?;
+            Ok(json!({ "item_id": item.id, "archived": item.archived }))
+        }),
+        "delete_item" => with_store_mut(state, |store| {
+            let item_id = parse_uuid(
+                request
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )?;
+            ui(store.delete_item(item_id))?;
+            Ok(json!({ "item_id": item_id, "deleted": true }))
         }),
         _ => Err("commande inconnue".to_string()),
     };
@@ -2167,6 +2245,58 @@ mod tests {
         assert_eq!(revealed["id"], 888888);
         assert_eq!(revealed["item_id"].as_str().unwrap(), item_id);
         assert_eq!(revealed["totp"].as_str().unwrap().len(), 6);
+
+        // Save recovery codes without clobbering existing fields
+        let with_codes = handle_ipc(
+            &state,
+            json!({
+                "id": 777777,
+                "cmd": "save",
+                "item_id": item_id,
+                "recovery_codes": [
+                    { "code": "AAAA1-BBBB2", "used": false },
+                    { "code": "CCCC3-DDDD4", "used": true },
+                ],
+            }),
+        )
+        .unwrap();
+        assert_eq!(with_codes["ok"], true);
+        let revealed2 = handle_ipc(
+            &state,
+            json!({ "id": 777778, "cmd": "reveal", "item_id": item_id }),
+        )
+        .unwrap();
+        assert_eq!(revealed2["username"], "alice@example.com");
+        let rec_field = revealed2["custom_fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["kind"] == "recovery_codes")
+            .expect("recovery_codes field present");
+        assert!(rec_field["value"].as_str().unwrap().contains("AAAA1-BBBB2"));
+
+        // Favorite, archive, delete IPC actions
+        let fav = handle_ipc(
+            &state,
+            json!({ "id": 777779, "cmd": "set_favorite", "item_id": item_id, "favorite": true }),
+        )
+        .unwrap();
+        assert_eq!(fav["favorite"], true);
+
+        let arch = handle_ipc(
+            &state,
+            json!({ "id": 777780, "cmd": "archive_item", "item_id": item_id, "archived": true }),
+        )
+        .unwrap();
+        assert_eq!(arch["archived"], true);
+
+        let del = handle_ipc(
+            &state,
+            json!({ "id": 777781, "cmd": "delete_item", "item_id": item_id }),
+        )
+        .unwrap();
+        assert_eq!(del["deleted"], true);
+
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(&peers_path);
     }

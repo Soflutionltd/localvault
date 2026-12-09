@@ -206,10 +206,53 @@ const FIELD_TYPES = [
   { kind: "email", label: "E-mail", defaultName: "E-mail", placeholder: "nom@exemple.fr" },
   { kind: "date", label: "Date", defaultName: "Date", placeholder: "JJ / MM / AAAA" },
   { kind: "totp", label: "Mot de passe à usage unique", defaultName: "Code 2FA (TOTP)", placeholder: "otpauth://totp/…" },
+  { kind: "recovery_codes", label: "Codes de secours (2FA)", defaultName: "Codes de secours 2FA", placeholder: "Collez vos codes de secours (un par ligne)…" },
   { kind: "password", label: "Mot de passe", defaultName: "Mot de passe", placeholder: "Secret masqué" },
   { kind: "phone", label: "Téléphone", defaultName: "Téléphone", placeholder: "+33 6 00 00 00 00" },
   { kind: "security", label: "Questions de sécurité", defaultName: "Question de sécurité", placeholder: "Réponse secrète" },
 ];
+
+/**
+ * @param {any} raw
+ * @returns {Array<{ code: string, used: boolean }>}
+ */
+function parseDesktopRecoveryCodes(raw) {
+  if (Array.isArray(raw)) {
+    const seen = new Set();
+    /** @type {Array<{ code: string, used: boolean }>} */
+    const out = [];
+    for (const entry of raw) {
+      const code = typeof entry === "string" ? entry.trim() : String(entry?.code || "").trim();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      out.push({ code, used: Boolean(typeof entry === "object" && entry?.used) });
+    }
+    return out;
+  }
+  const text = String(raw || "").trim();
+  if (!text) return [];
+  if (text.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) return parseDesktopRecoveryCodes(parsed);
+    } catch {
+      /* Fallback to plain text */
+    }
+  }
+  const tokens = [];
+  for (const line of text.split(/[\r\n,;\t]+/)) {
+    const cleaned = line.trim().replace(/^[\d.)\-•*\s]+(?=[A-Za-z0-9]{4,})/, "").trim();
+    if (!cleaned) continue;
+    if (/^[A-Za-z0-9]{3,6}(?:[\s-][A-Za-z0-9]{3,6}){1,3}$/.test(cleaned)) {
+      tokens.push(cleaned);
+    } else {
+      for (const part of cleaned.split(/\s+/)) {
+        if (part.length >= 4 && part.length <= 64) tokens.push(part);
+      }
+    }
+  }
+  return parseDesktopRecoveryCodes(tokens);
+}
 
 /** @param {string} kind */
 function categoryMeta(kind) {
@@ -1787,9 +1830,11 @@ async function drawItemView(inner, vaults, vaultMap) {
   }
 
   const customFields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
+  const recoveryFields = customFields.filter((/** @type {any} */ f) => f.kind === "recovery_codes");
+  const regularCustomFields = customFields.filter((/** @type {any} */ f) => f.kind !== "recovery_codes");
   /** @type {Map<string, any[]>} */
   const sectionGroups = new Map();
-  for (const field of customFields) {
+  for (const field of regularCustomFields) {
     const sec = (field.section || "").trim();
     if (!sectionGroups.has(sec)) sectionGroups.set(sec, []);
     sectionGroups.get(sec)?.push(field);
@@ -1831,6 +1876,114 @@ async function drawItemView(inner, vaults, vaultMap) {
       );
     }
     inner.append(secCard);
+  }
+
+  /* Recovery codes 2FA dedicated 2-column grid card */
+  for (const recField of recoveryFields) {
+    let entries = parseDesktopRecoveryCodes(recField.value);
+    if (!entries.length) continue;
+    let revealed = false;
+
+    const recCard = el("div", "", "group-card recovery-card");
+    const recHead = el("div", "", "recovery-head");
+    const recTitle = el("span", "", "group-label");
+    const recActions = el("div", "", "row-actions");
+    const grid = el("div", "", "recovery-grid");
+
+    const persistEntries = async (/** @type {Array<{ code: string, used: boolean }>} */ nextEntries) => {
+      const serialized = JSON.stringify(nextEntries);
+      const nextFields = customFields.map((/** @type {any} */ f) =>
+        f === recField ? { ...f, value: serialized } : f,
+      );
+      await api({
+        cmd: "put_item",
+        vault_id: item.vault_id,
+        item: {
+          id: item.id,
+          kind: item.kind,
+          title: item.title,
+          urls: item.urls || [],
+          username: item.username || "",
+          password: item.password || "",
+          totp_uri: item.totp_uri || null,
+          notes: item.notes || "",
+          custom_fields: nextFields,
+          tags: item.tags || [],
+          favorite: Boolean(item.favorite),
+        },
+      });
+      recField.value = serialized;
+      entries = nextEntries;
+      paintRecoveryGrid();
+    };
+
+    const visBtn = el("button", "Afficher", "btn btn-ghost btn-sm");
+    visBtn.type = "button";
+    visBtn.addEventListener("click", () => {
+      revealed = !revealed;
+      visBtn.textContent = revealed ? "Masquer" : "Afficher";
+      paintRecoveryGrid();
+    });
+
+    const copyAllBtn = el("button", "Copier les codes", "btn btn-ghost btn-sm");
+    copyAllBtn.type = "button";
+    copyAllBtn.addEventListener("click", async () => {
+      const active = entries.filter((e) => !e.used).map((e) => e.code);
+      const text = (active.length ? active : entries.map((e) => e.code)).join("\n");
+      await api({ cmd: "copy", text });
+      showToast("Codes de secours copiés.");
+    });
+
+    const dlBtn = el("button", "Télécharger (.txt)", "btn btn-ghost btn-sm");
+    dlBtn.type = "button";
+    dlBtn.addEventListener("click", () => {
+      const content = entries
+        .map((e) => `${e.code}${e.used ? " (utilisé)" : ""}`)
+        .join("\n");
+      const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(item.title || "localvault").replace(/[^a-z0-9_-]+/gi, "-").toLowerCase()}-codes-secours.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    recActions.append(visBtn, copyAllBtn, dlBtn);
+    recHead.append(recTitle, recActions);
+    recCard.append(recHead, grid);
+
+    function paintRecoveryGrid() {
+      const available = entries.filter((e) => !e.used).length;
+      recTitle.textContent = `${recField.name || "Codes de secours 2FA"} · ${available}/${entries.length} disponibles`;
+      grid.replaceChildren();
+      entries.forEach((entry, idx) => {
+        const pill = el("div", "", `recovery-pill${entry.used ? " is-used" : ""}`);
+        const codeBtn = el(
+          "button",
+          revealed ? entry.code : `${entry.code.slice(0, 2)}••••${entry.code.slice(-2)}`,
+          "recovery-pill-code",
+        );
+        codeBtn.type = "button";
+        codeBtn.title = "Cliquer pour copier ce code";
+        codeBtn.addEventListener("click", async () => {
+          await api({ cmd: "copy", text: entry.code });
+          showToast("Code de secours copié.");
+        });
+        const usedBtn = el("button", entry.used ? "↺" : "✓", "recovery-pill-toggle");
+        usedBtn.type = "button";
+        usedBtn.title = entry.used ? "Marquer comme disponible" : "Marquer comme utilisé";
+        usedBtn.addEventListener("click", () => {
+          const next = entries.map((e, i) => (i === idx ? { ...e, used: !e.used } : e));
+          persistEntries(next);
+        });
+        pill.append(codeBtn, usedBtn);
+        grid.append(pill);
+      });
+    }
+
+    paintRecoveryGrid();
+    inner.append(recCard);
   }
 
   /* Wi-Fi QR code card for Routeur Wi-Fi items */
@@ -2174,15 +2327,37 @@ function drawItemModal(vaults) {
       field.name = nameInput.value;
     });
 
+    const isRecovery = field.kind === "recovery_codes";
     const isSecret = field.kind === "password" || field.kind === "security";
-    const valInput = document.createElement("input");
-    valInput.className = isSecret ? "editor-field-value input-mono" : "editor-field-value";
-    valInput.type = isSecret ? "password" : field.kind === "email" ? "email" : "text";
-    valInput.value = field.value;
-    valInput.placeholder = field.placeholder || "Saisir une valeur";
-    valInput.addEventListener("input", () => {
-      field.value = valInput.value;
-    });
+    let valInput;
+    if (isRecovery) {
+      valInput = document.createElement("textarea");
+      valInput.className = "editor-field-value input-mono editor-recovery-area";
+      valInput.rows = 4;
+      const existingEntries = parseDesktopRecoveryCodes(field.value);
+      if (!field._usedSet) {
+        field._usedSet = new Set(existingEntries.filter((e) => e.used).map((e) => e.code));
+      }
+      valInput.value = existingEntries.map((e) => e.code).join("\n");
+      valInput.placeholder = field.placeholder || "Collez vos codes de secours (un par ligne)…";
+      const updateFromText = () => {
+        const parsed = parseDesktopRecoveryCodes(valInput.value).map((e) => ({
+          code: e.code,
+          used: field._usedSet.has(e.code),
+        }));
+        field.value = parsed.length ? JSON.stringify(parsed) : "";
+      };
+      valInput.addEventListener("input", updateFromText);
+    } else {
+      valInput = document.createElement("input");
+      valInput.className = isSecret ? "editor-field-value input-mono" : "editor-field-value";
+      valInput.type = isSecret ? "password" : field.kind === "email" ? "email" : "text";
+      valInput.value = field.value;
+      valInput.placeholder = field.placeholder || "Saisir une valeur";
+      valInput.addEventListener("input", () => {
+        field.value = valInput.value;
+      });
+    }
 
     main.append(nameInput, valInput);
     const acts = el("div", "", "editor-field-actions");
