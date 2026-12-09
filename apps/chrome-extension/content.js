@@ -1528,19 +1528,26 @@ function isForeignFrame() {
     activeSaveBannerKey = key;
 
     ext.runtime.sendMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
-      const list = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
-      const existing = list.find(
-        (m) =>
-          m.username &&
-          candidate.username &&
-          m.username.toLowerCase() === candidate.username.toLowerCase(),
-      );
+      const allMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
 
       ext.runtime.sendMessage({ cmd: "vaults" }, (vaultRes) => {
         const vaults =
           vaultRes && Array.isArray(vaultRes.vaults)
-            ? vaultRes.vaults.filter((v) => !v.autofill_only)
+            ? vaultRes.vaults.filter((v) => !v.autofill_only && v.role !== "readonly")
             : [];
+        const writableVaultIds = new Set(vaults.map((v) => v.id));
+        const writableMatches = allMatches.filter(
+          (m) =>
+            !m.autofill_only &&
+            (writableVaultIds.size === 0 || !m.vault_id || writableVaultIds.has(m.vault_id)),
+        );
+
+        const existing = writableMatches.find(
+          (m) =>
+            m.username &&
+            candidate.username &&
+            m.username.toLowerCase() === candidate.username.toLowerCase(),
+        );
 
         if (existing) {
           ext.runtime.sendMessage({ cmd: "reveal", itemId: existing.id }, (revealed) => {
@@ -1549,22 +1556,25 @@ function isForeignFrame() {
               dismissSaveFloatingBanner(true);
               return;
             }
-            showSaveFloatingBanner(candidate, existing, vaults);
+            showSaveFloatingBanner(candidate, existing, vaults, writableMatches);
           });
           return;
         }
-        showSaveFloatingBanner(candidate, null, vaults);
+        showSaveFloatingBanner(candidate, null, vaults, writableMatches);
       });
     });
   }
 
-  function showSaveFloatingBanner(candidate, existingItem, vaults = []) {
+  function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = []) {
     const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const bg = dark ? "#1c1c1e" : "#ffffff";
     const fg = dark ? "#f5f5f7" : "#1d1d1f";
     const sub = dark ? "#a1a1a6" : "#6e6e73";
+    const segBg = dark ? "#2c2c2e" : "#e5e5ea";
+    const segActiveBg = dark ? "#3a3a3c" : "#ffffff";
     const fieldBg = dark ? "#2c2c2e" : "#f5f5f7";
-    const border = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)";
+    const hoverBg = dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)";
+    const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
 
     let defaultHost = location.hostname;
     try {
@@ -1572,52 +1582,50 @@ function isForeignFrame() {
     } catch {
       // keep location.hostname
     }
+    const cleanDefaultTitle = (() => {
+      const hostParts = defaultHost.split(".").filter(Boolean);
+      const base = hostParts.length >= 2 ? hostParts[hostParts.length - 2] : defaultHost;
+      if (!base) return candidate.title || "Connexion";
+      return base[0].toUpperCase() + base.slice(1);
+    })();
+
+    const vaultsById = new Map(vaults.map((v) => [v.id, v]));
+    const updatableMatches = Array.isArray(domainMatches)
+      ? domainMatches.slice().sort(detect.compareFavoritesFirstAlphabetically)
+      : [];
+    const canUpdateExisting = updatableMatches.length > 0;
+
+    let activeTab = existingItem && canUpdateExisting ? "update" : "new";
+    let editing = false;
+    let selectedUpdateId = existingItem?.id || "";
+    let selectedVaultId =
+      existingItem?.vault_id ||
+      vaults.find((v) => v.kind === "personal")?.id ||
+      vaults[0]?.id ||
+      "";
+    let draftTitle = existingItem?.title || cleanDefaultTitle;
+    let draftUsername = candidate.username || existingItem?.username || "";
+    let draftPassword = candidate.password || "";
+    let showPassword = false;
 
     const card = document.createElement("div");
     card.style.cssText = [
       `background:${bg}`,
       `color:${fg}`,
       `border:1px solid ${border}`,
-      "border-radius:14px",
+      "border-radius:16px",
       "padding:14px",
-      "width:340px",
-      "box-shadow:0 20px 48px rgba(0,0,0,0.28)",
+      "width:356px",
+      "max-width:calc(100vw - 24px)",
+      "box-shadow:0 20px 48px rgba(0,0,0,0.24), 0 2px 8px rgba(0,0,0,0.08)",
       "font:13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
       "display:flex",
       "flex-direction:column",
-      "gap:10px",
+      "gap:12px",
       "transform:translateY(-12px)",
       "opacity:0",
       "transition:transform 0.18s cubic-bezier(0.22,1,0.36,1), opacity 0.18s ease",
     ].join(";");
-
-    const head = document.createElement("div");
-    head.style.cssText = "display:flex;align-items:center;gap:10px;";
-    const icon = document.createElement("img");
-    icon.src = ICON_URL;
-    icon.alt = "LocalVault";
-    icon.style.cssText = "width:26px;height:26px;border-radius:7px;flex:0 0 auto;";
-    const titleWrap = document.createElement("div");
-    titleWrap.style.cssText = "min-width:0;flex:1;";
-    const heading = document.createElement("div");
-    heading.textContent = existingItem
-      ? "Mettre à jour dans LocalVault ?"
-      : "Enregistrer dans LocalVault ?";
-    heading.style.cssText = "font-weight:700;font-size:13.5px;";
-    const subline = document.createElement("div");
-    subline.textContent = existingItem
-      ? "Un nouveau mot de passe a été détecté pour cet identifiant."
-      : defaultHost;
-    subline.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
-    titleWrap.append(heading, subline);
-
-    const xBtn = document.createElement("button");
-    xBtn.type = "button";
-    xBtn.textContent = "×";
-    xBtn.title = "Fermer";
-    xBtn.style.cssText = `border:0;background:transparent;color:${sub};font-size:18px;line-height:1;width:26px;height:26px;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:0 0 auto;`;
-    xBtn.addEventListener("click", () => dismissSaveFloatingBanner(true));
-    head.append(icon, titleWrap, xBtn);
 
     const fieldStyle = [
       "width:100%",
@@ -1625,15 +1633,15 @@ function isForeignFrame() {
       `background:${fieldBg}`,
       `color:${fg}`,
       `border:1px solid ${border}`,
-      "border-radius:8px",
-      "padding:7px 9px",
+      "border-radius:9px",
+      "padding:7px 10px",
       "font:12.5px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
       "outline:none",
     ].join(";");
 
     const makeFieldRow = (labelText, control) => {
       const wrap = document.createElement("label");
-      wrap.style.cssText = "display:flex;flex-direction:column;gap:3px;";
+      wrap.style.cssText = "display:flex;flex-direction:column;gap:4px;";
       const lbl = document.createElement("span");
       lbl.textContent = labelText;
       lbl.style.cssText = `font-size:11px;font-weight:600;color:${sub};`;
@@ -1641,85 +1649,81 @@ function isForeignFrame() {
       return wrap;
     };
 
-    const titleInput = document.createElement("input");
-    titleInput.type = "text";
-    titleInput.value = existingItem?.title || defaultHost || candidate.title || "Connexion";
-    titleInput.style.cssText = fieldStyle;
+    const getVaultLabelParts = (vaultId, fallbackAccName, fallbackAccColor) => {
+      const v = vaultId ? vaultsById.get(vaultId) : null;
+      return {
+        accountName: v?.account_name || fallbackAccName || "LocalVault",
+        accountColor: v?.account_color || fallbackAccColor || ACCENT,
+        vaultName: v?.name || "Personnel",
+        isPersonal: !v || v.kind === "personal",
+      };
+    };
 
-    const userInput = document.createElement("input");
-    userInput.type = "text";
-    userInput.value = candidate.username || existingItem?.username || "";
-    userInput.placeholder = "Adresse e-mail ou identifiant";
-    userInput.style.cssText = fieldStyle;
+    const buildAccountVaultBadge = (accountName, accountColor, vaultName, isPersonal) => {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;";
 
-    const pwWrap = document.createElement("div");
-    pwWrap.style.cssText = "position:relative;display:flex;align-items:center;";
-    const pwInput = document.createElement("input");
-    pwInput.type = "password";
-    pwInput.value = candidate.password || "";
-    pwInput.style.cssText = `${fieldStyle};padding-right:34px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;`;
-    const eyeBtn = document.createElement("button");
-    eyeBtn.type = "button";
-    eyeBtn.textContent = "👁";
-    eyeBtn.title = "Afficher / masquer le mot de passe";
-    eyeBtn.style.cssText = `position:absolute;right:6px;border:0;background:transparent;color:${sub};cursor:pointer;font-size:13px;padding:2px 4px;`;
-    eyeBtn.addEventListener("click", () => {
-      pwInput.type = pwInput.type === "password" ? "text" : "password";
-    });
-    pwWrap.append(pwInput, eyeBtn);
+      const accDot = document.createElement("span");
+      accDot.textContent = (accountName || "L").trim().charAt(0).toUpperCase();
+      accDot.style.cssText = `width:18px;height:18px;border-radius:6px;background:${accountColor || ACCENT};color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;`;
 
-    const formBox = document.createElement("div");
-    formBox.style.cssText = "display:flex;flex-direction:column;gap:7px;";
-    formBox.append(
-      makeFieldRow("Titre", titleInput),
-      makeFieldRow("Identifiant", userInput),
-      makeFieldRow("Mot de passe", pwWrap),
-    );
+      const accTxt = document.createElement("span");
+      accTxt.textContent = accountName;
+      accTxt.style.cssText = `font-weight:500;color:${fg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
-    let vaultSelect = null;
-    if (vaults.length > 0) {
-      vaultSelect = document.createElement("select");
-      vaultSelect.style.cssText = `${fieldStyle};cursor:pointer;`;
-      const preferredVaultId =
-        existingItem?.vault_id ||
-        vaults.find((v) => v.kind === "personal")?.id ||
-        vaults[0]?.id ||
-        "";
-      for (const v of vaults) {
-        const opt = document.createElement("option");
-        opt.value = v.id;
-        opt.textContent = v.account_name ? `${v.name} (${v.account_name})` : v.name;
-        if (v.id === preferredVaultId) opt.selected = true;
-        vaultSelect.append(opt);
-      }
-      formBox.append(makeFieldRow("Coffre", vaultSelect));
-    }
+      const pipe = document.createElement("span");
+      pipe.style.cssText = `width:1px;height:12px;background:${border};flex:0 0 auto;`;
 
-    const performSave = (asNew) => {
-      const selectedVaultId = vaultSelect ? vaultSelect.value : existingItem?.vault_id;
-      const selectedVaultName =
-        vaultSelect && vaultSelect.selectedOptions[0]
-          ? vaultSelect.selectedOptions[0].textContent
-          : "LocalVault";
-      const isUpdate = Boolean(existingItem && !asNew);
+      const vaultDot = document.createElement("span");
+      vaultDot.style.cssText = `width:16px;height:16px;border-radius:999px;background:${isPersonal ? "#6366f1" : "#10b981"};color:#fff;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;`;
+      vaultDot.innerHTML = isPersonal
+        ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
+        : '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>';
+
+      const vaultTxt = document.createElement("span");
+      vaultTxt.textContent = vaultName;
+      vaultTxt.style.cssText = `font-weight:500;color:${fg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+
+      row.append(accDot, accTxt, pipe, vaultDot, vaultTxt);
+      return row;
+    };
+
+    const selectedUpdateTarget = () =>
+      updatableMatches.find((m) => m.id === selectedUpdateId) || null;
+
+    const performSave = (mode) => {
+      const target = mode === "update" ? selectedUpdateTarget() : null;
+      if (mode === "update" && !target) return;
+
+      const targetVaultId = target ? target.vault_id : selectedVaultId;
+      const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color);
+      const finalTitle =
+        mode === "update" && !editing
+          ? target.title || defaultHost
+          : draftTitle.trim() || target?.title || defaultHost;
+      const finalUsername =
+        mode === "update" && !editing
+          ? draftUsername.trim() || target.username || ""
+          : draftUsername.trim();
+
       ext.runtime.sendMessage(
         {
           cmd: "save",
-          itemId: isUpdate ? existingItem.id : undefined,
-          vaultId: isUpdate ? existingItem.vault_id : selectedVaultId || undefined,
+          itemId: target ? target.id : undefined,
+          vaultId: targetVaultId || undefined,
           kind: "login",
-          title: titleInput.value.trim() || defaultHost,
-          username: userInput.value.trim(),
-          password: pwInput.value,
+          title: finalTitle,
+          username: finalUsername,
+          password: draftPassword,
           url: candidate.url || location.href,
         },
         (res) => {
           dismissSaveFloatingBanner(true);
           if (res && res.ok !== false) {
             showSaveToast(
-              isUpdate
-                ? "Mot de passe mis à jour dans LocalVault."
-                : `Enregistré dans ${selectedVaultName}.`,
+              target
+                ? `« ${finalTitle} » mis à jour dans LocalVault.`
+                : `Enregistré dans ${vMeta.vaultName}.`,
             );
           } else {
             showSaveToast(res?.error || "Impossible d'enregistrer dans LocalVault.");
@@ -1728,35 +1732,376 @@ function isForeignFrame() {
       );
     };
 
-    const actions = document.createElement("div");
-    actions.style.cssText = "display:flex;gap:8px;margin-top:2px;";
+    const renderBannerContent = () => {
+      card.replaceChildren();
 
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.textContent = existingItem ? "Mettre à jour" : "Enregistrer";
-    saveBtn.style.cssText = `flex:1;border:0;border-radius:9px;padding:8px 12px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
-    saveBtn.addEventListener("click", () => performSave(false));
+      // Header
+      const head = document.createElement("div");
+      head.style.cssText = "display:flex;align-items:center;gap:9px;";
+      const logo = document.createElement("img");
+      logo.src = ICON_URL;
+      logo.alt = "LocalVault";
+      logo.style.cssText = "width:22px;height:22px;border-radius:6px;flex:0 0 auto;";
+      const heading = document.createElement("div");
+      heading.textContent = "Enregistrer connexion ?";
+      heading.style.cssText = "font-weight:700;font-size:14.5px;flex:1;min-width:0;";
+      const xBtn = document.createElement("button");
+      xBtn.type = "button";
+      xBtn.textContent = "×";
+      xBtn.title = "Fermer";
+      xBtn.style.cssText = `border:0;background:transparent;color:${sub};font-size:19px;line-height:1;width:26px;height:26px;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:0 0 auto;`;
+      xBtn.addEventListener("click", () => dismissSaveFloatingBanner(true));
+      head.append(logo, heading, xBtn);
+      card.append(head);
 
-    actions.append(saveBtn);
+      // Segmented control: "Nouvel élément" | "Mettre à jour l'élément existant"
+      if (canUpdateExisting) {
+        const seg = document.createElement("div");
+        seg.style.cssText = `display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:${segBg};`;
 
-    if (existingItem) {
-      const saveAsNewBtn = document.createElement("button");
-      saveAsNewBtn.type = "button";
-      saveAsNewBtn.textContent = "Nouveau";
-      saveAsNewBtn.title = "Créer un nouvel élément dans le coffre sélectionné";
-      saveAsNewBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 10px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
-      saveAsNewBtn.addEventListener("click", () => performSave(true));
-      actions.append(saveAsNewBtn);
-    }
+        const makeSegBtn = (id, labelText) => {
+          const isActive = activeTab === id;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = labelText;
+          btn.style.cssText = [
+            "border:0",
+            "border-radius:8.5px",
+            "padding:7px 8px",
+            "font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+            "cursor:pointer",
+            "text-align:center",
+            `background:${isActive ? segActiveBg : "transparent"}`,
+            `color:${fg}`,
+            isActive ? "box-shadow:0 1px 3px rgba(0,0,0,0.14)" : "box-shadow:none",
+          ].join(";");
+          btn.addEventListener("click", () => {
+            if (activeTab === id) return;
+            activeTab = id;
+            editing = false;
+            if (id === "new") {
+              draftTitle = cleanDefaultTitle;
+              draftUsername = candidate.username || "";
+            } else {
+              const chosen = selectedUpdateTarget();
+              if (chosen) {
+                draftTitle = chosen.title || cleanDefaultTitle;
+                draftUsername = candidate.username || chosen.username || "";
+              }
+            }
+            renderBannerContent();
+          });
+          return btn;
+        };
 
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.textContent = "Plus tard";
-    closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 11px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
-    closeBtn.addEventListener("click", () => dismissSaveFloatingBanner(true));
+        seg.append(
+          makeSegBtn("new", "Nouvel élément"),
+          makeSegBtn("update", "Mettre à jour l'élément existant"),
+        );
+        card.append(seg);
+      }
 
-    actions.append(closeBtn);
-    card.append(head, formBox, actions);
+      // Edit form subview (shared by both "Nouvel élément" -> Modifier and "Mettre à jour" -> Modifier)
+      if (editing) {
+        const formBox = document.createElement("div");
+        formBox.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+
+        const titleInput = document.createElement("input");
+        titleInput.type = "text";
+        titleInput.value = draftTitle;
+        titleInput.style.cssText = fieldStyle;
+        titleInput.addEventListener("input", () => {
+          draftTitle = titleInput.value;
+        });
+
+        const userInput = document.createElement("input");
+        userInput.type = "text";
+        userInput.value = draftUsername;
+        userInput.placeholder = "Adresse e-mail ou identifiant";
+        userInput.style.cssText = fieldStyle;
+        userInput.addEventListener("input", () => {
+          draftUsername = userInput.value;
+        });
+
+        const pwWrap = document.createElement("div");
+        pwWrap.style.cssText = "position:relative;display:flex;align-items:center;";
+        const pwInput = document.createElement("input");
+        pwInput.type = showPassword ? "text" : "password";
+        pwInput.value = draftPassword;
+        pwInput.style.cssText = `${fieldStyle};padding-right:34px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;`;
+        pwInput.addEventListener("input", () => {
+          draftPassword = pwInput.value;
+        });
+        const eyeBtn = document.createElement("button");
+        eyeBtn.type = "button";
+        eyeBtn.title = "Afficher / masquer le mot de passe";
+        eyeBtn.style.cssText = `position:absolute;right:6px;border:0;background:transparent;color:${sub};cursor:pointer;display:flex;align-items:center;justify-content:center;padding:4px;`;
+        eyeBtn.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+        eyeBtn.addEventListener("click", () => {
+          showPassword = !showPassword;
+          pwInput.type = showPassword ? "text" : "password";
+        });
+        pwWrap.append(pwInput, eyeBtn);
+
+        formBox.append(
+          makeFieldRow("Titre", titleInput),
+          makeFieldRow("Identifiant", userInput),
+          makeFieldRow("Mot de passe", pwWrap),
+        );
+
+        if (activeTab === "new" && vaults.length > 0) {
+          const vaultSelect = document.createElement("select");
+          vaultSelect.style.cssText = `${fieldStyle};cursor:pointer;`;
+          for (const v of vaults) {
+            const opt = document.createElement("option");
+            opt.value = v.id;
+            opt.textContent = v.account_name ? `${v.account_name} | ${v.name}` : v.name;
+            if (v.id === selectedVaultId) opt.selected = true;
+            vaultSelect.append(opt);
+          }
+          vaultSelect.addEventListener("change", () => {
+            selectedVaultId = vaultSelect.value;
+          });
+          formBox.append(makeFieldRow("Coffre", vaultSelect));
+        }
+
+        const editFooter = document.createElement("div");
+        editFooter.style.cssText = "display:flex;justify-content:flex-end;gap:8px;margin-top:2px;";
+        const backBtn = document.createElement("button");
+        backBtn.type = "button";
+        backBtn.textContent = "Retour";
+        backBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:7px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
+        backBtn.addEventListener("click", () => {
+          editing = false;
+          renderBannerContent();
+        });
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.textContent = activeTab === "update" ? "Mettre à jour" : "Enregistrer";
+        confirmBtn.style.cssText = `border:0;border-radius:9px;padding:7px 14px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
+        confirmBtn.addEventListener("click", () => performSave(activeTab));
+        editFooter.append(backBtn, confirmBtn);
+
+        card.append(formBox, editFooter);
+        return;
+      }
+
+      // Tab 1: "Nouvel élément" compact preview (1Password style)
+      if (activeTab === "new") {
+        const previewCard = document.createElement("div");
+        previewCard.style.cssText = `display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;border:1px solid ${border};`;
+
+        const siteIcon = buildQuickSiteIcon(dark, 30);
+        const info = document.createElement("div");
+        info.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
+        const tEl = document.createElement("div");
+        tEl.textContent = draftTitle || defaultHost;
+        tEl.style.cssText = "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+        const uEl = document.createElement("div");
+        uEl.textContent = draftUsername || "Sans identifiant";
+        uEl.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+        info.append(tEl, uEl);
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.style.cssText = `display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:${fg};font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:5px 7px;border-radius:7px;cursor:pointer;flex:0 0 auto;`;
+        editBtn.innerHTML =
+          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></svg><span>Modifier</span>';
+        editBtn.addEventListener("mouseenter", () => {
+          editBtn.style.background = hoverBg;
+        });
+        editBtn.addEventListener("mouseleave", () => {
+          editBtn.style.background = "transparent";
+        });
+        editBtn.addEventListener("click", () => {
+          editing = true;
+          renderBannerContent();
+        });
+
+        previewCard.append(siteIcon, info, editBtn);
+        card.append(previewCard);
+
+        // Account | Vault picker row
+        if (vaults.length > 0) {
+          const vaultPickerWrap = document.createElement("div");
+          vaultPickerWrap.style.cssText = `position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:10px;border:1px solid ${border};background:${fieldBg};`;
+          const vMeta = getVaultLabelParts(selectedVaultId);
+          const badgeRow = buildAccountVaultBadge(
+            vMeta.accountName,
+            vMeta.accountColor,
+            vMeta.vaultName,
+            vMeta.isPersonal,
+          );
+          const chev = document.createElement("span");
+          chev.style.cssText = `display:inline-flex;color:${sub};flex:0 0 auto;pointer-events:none;`;
+          chev.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>';
+
+          const hiddenSelect = document.createElement("select");
+          hiddenSelect.setAttribute("aria-label", "Coffre de destination");
+          hiddenSelect.style.cssText =
+            "position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;";
+          for (const v of vaults) {
+            const opt = document.createElement("option");
+            opt.value = v.id;
+            opt.textContent = v.account_name ? `${v.account_name} | ${v.name}` : v.name;
+            if (v.id === selectedVaultId) opt.selected = true;
+            hiddenSelect.append(opt);
+          }
+          hiddenSelect.addEventListener("change", () => {
+            selectedVaultId = hiddenSelect.value;
+            renderBannerContent();
+          });
+          vaultPickerWrap.append(badgeRow, chev, hiddenSelect);
+          card.append(vaultPickerWrap);
+        }
+
+        const footer = document.createElement("div");
+        footer.style.cssText = "display:flex;align-items:center;justify-content:flex-start;gap:8px;";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.textContent = "Enregistrer";
+        saveBtn.style.cssText = `border:0;border-radius:9px;padding:8px 16px;background:${ACCENT};color:#fff;font-weight:600;font-size:13px;cursor:pointer;`;
+        saveBtn.addEventListener("click", () => performSave("new"));
+        footer.append(saveBtn);
+        card.append(footer);
+        return;
+      }
+
+      // Tab 2: "Mettre à jour l'élément existant" grouped by Account | Vault with radios
+      const groups = new Map();
+      for (const m of updatableMatches) {
+        const gKey = `${m.account_id || ""}|${m.vault_id || ""}`;
+        if (!groups.has(gKey)) {
+          const meta = getVaultLabelParts(m.vault_id, m.account_name, m.account_color);
+          groups.set(gKey, { key: gKey, meta, items: [] });
+        }
+        groups.get(gKey).items.push(m);
+      }
+      const orderedGroups = [...groups.values()].sort((a, b) => {
+        if (existingItem) {
+          const aHas = a.items.some((i) => i.id === existingItem.id);
+          const bHas = b.items.some((i) => i.id === existingItem.id);
+          if (aHas !== bHas) return aHas ? -1 : 1;
+        }
+        if (a.meta.isPersonal !== b.meta.isPersonal) return a.meta.isPersonal ? -1 : 1;
+        return a.meta.vaultName.localeCompare(b.meta.vaultName, "fr", { sensitivity: "base" });
+      });
+
+      const listWrap = document.createElement("div");
+      listWrap.style.cssText =
+        "display:flex;flex-direction:column;gap:8px;max-height:270px;overflow-y:auto;padding-right:2px;";
+
+      orderedGroups.forEach((group, groupIdx) => {
+        if (groupIdx > 0) {
+          const div = document.createElement("div");
+          div.style.cssText = `height:1px;background:${border};margin:2px 0;flex:0 0 auto;`;
+          listWrap.append(div);
+        }
+
+        const gHeader = buildAccountVaultBadge(
+          group.meta.accountName,
+          group.meta.accountColor,
+          group.meta.vaultName,
+          group.meta.isPersonal,
+        );
+        gHeader.style.padding = "2px 4px";
+        listWrap.append(gHeader);
+
+        for (const item of group.items) {
+          const isChecked = selectedUpdateId === item.id;
+          const row = document.createElement("button");
+          row.type = "button";
+          row.style.cssText = [
+            "display:flex",
+            "align-items:center",
+            "gap:10px",
+            "width:100%",
+            "text-align:left",
+            "border:0",
+            "border-radius:10px",
+            "padding:7px 8px",
+            "cursor:pointer",
+            `background:${isChecked ? (dark ? "rgba(26,109,255,0.16)" : "rgba(26,109,255,0.08)") : "transparent"}`,
+            `color:${fg}`,
+          ].join(";");
+          row.addEventListener("mouseenter", () => {
+            if (!isChecked) row.style.background = hoverBg;
+          });
+          row.addEventListener("mouseleave", () => {
+            if (!isChecked) row.style.background = "transparent";
+          });
+
+          const siteIcon = buildQuickSiteIcon(dark, 28);
+          const meta = document.createElement("div");
+          meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
+          const titleEl = document.createElement("span");
+          titleEl.textContent = item.title || defaultHost;
+          titleEl.style.cssText =
+            "font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+          const userEl = document.createElement("span");
+          userEl.textContent = item.username || "Sans identifiant";
+          userEl.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+          meta.append(titleEl, userEl);
+
+          const radio = document.createElement("span");
+          radio.style.cssText = [
+            "width:18px",
+            "height:18px",
+            "border-radius:999px",
+            "flex:0 0 auto",
+            "display:inline-flex",
+            "align-items:center",
+            "justify-content:center",
+            `border:${isChecked ? `5px solid ${ACCENT}` : `1.5px solid ${dark ? "rgba(255,255,255,0.32)" : "rgba(0,0,0,0.28)"}`}`,
+            `background:${isChecked ? "#ffffff" : "transparent"}`,
+            "box-sizing:border-box",
+          ].join(";");
+
+          row.append(siteIcon, meta, radio);
+          row.addEventListener("click", () => {
+            selectedUpdateId = item.id;
+            draftTitle = item.title || cleanDefaultTitle;
+            draftUsername = candidate.username || item.username || "";
+            renderBannerContent();
+          });
+          listWrap.append(row);
+        }
+      });
+
+      card.append(listWrap);
+
+      const hasSelection = Boolean(selectedUpdateTarget());
+      const updateFooter = document.createElement("div");
+      updateFooter.style.cssText = "display:flex;justify-content:flex-end;gap:8px;padding-top:2px;";
+
+      const editUpdateBtn = document.createElement("button");
+      editUpdateBtn.type = "button";
+      editUpdateBtn.textContent = "Modifier";
+      editUpdateBtn.disabled = !hasSelection;
+      editUpdateBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:7px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:${hasSelection ? "pointer" : "default"};opacity:${hasSelection ? "1" : "0.45"};`;
+      editUpdateBtn.addEventListener("click", () => {
+        const chosen = selectedUpdateTarget();
+        if (!chosen) return;
+        draftTitle = chosen.title || cleanDefaultTitle;
+        draftUsername = candidate.username || chosen.username || "";
+        editing = true;
+        renderBannerContent();
+      });
+
+      const updateBtn = document.createElement("button");
+      updateBtn.type = "button";
+      updateBtn.textContent = "Mettre à jour";
+      updateBtn.disabled = !hasSelection;
+      updateBtn.style.cssText = `border:0;border-radius:9px;padding:7px 14px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:${hasSelection ? "pointer" : "default"};opacity:${hasSelection ? "1" : "0.45"};`;
+      updateBtn.addEventListener("click", () => performSave("update"));
+
+      updateFooter.append(editUpdateBtn, updateBtn);
+      card.append(updateFooter);
+    };
+
+    renderBannerContent();
     bannerShadow.replaceChildren(card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
     requestAnimationFrame(() => {
