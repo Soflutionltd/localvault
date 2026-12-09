@@ -2,19 +2,29 @@
 
 const app = document.querySelector("#app");
 
-/** @type {"all" | "favorites" | "developer" | "vault"} */
+/** @type {"all" | "favorites" | "developer" | "vault" | "tag"} */
 let navSection = "all";
 /** @type {string} */
 let selectedVault = "";
 /** @type {string} */
+let selectedTag = "";
+/** @type {boolean} */
+let tagsSectionOpen = true;
+/** @type {string} */
 let selectedItem = "";
-/** @type {"item" | "editor" | "share" | "wifi" | "chrome" | "generator" | "import"} */
+/** @type {"item" | "share" | "wifi" | "chrome" | "generator" | "import"} */
 let activeView = "item";
+/** @type {"closed" | "picker" | "editor"} */
+let itemModalMode = "closed";
+/** @type {string} */
+let pickerQuery = "";
+/** @type {boolean} */
+let pickerShowMore = false;
 /** @type {any} */
-let editingItem = null;
+let editorDraft = null;
 /** @type {string} */
 let searchQuery = "";
-/** @type {"all" | "login" | "securenote" | "card"} */
+/** @type {string} */
 let categoryFilter = "all";
 /** @type {"asc" | "desc"} */
 let sortOrder = "asc";
@@ -104,7 +114,154 @@ const ICONS = {
   eyeOff: "M17.9 17.9A10.1 10.1 0 0 1 12 19c-6.4 0-10-7-10-7a18.5 18.5 0 0 1 5.1-5.9M9.9 4.2A9.1 9.1 0 0 1 12 5c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.2 3.2M1 1l22 22",
   close: "M18 6 6 18M6 6l12 12",
   trash: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0-1 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 6",
+  note: "M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm8 1v5h5M8 13h8M8 17h5",
+  card: "M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7Zm0 3h20M6 15h4",
+  identity: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm6 6a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm-3 6c.7-2 2.2-3 3-3s2.3 1 3 3m4-7h4m-4 4h4",
+  server: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm0 10a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Zm4-8h.01M7 17h.01",
+  database: "M12 3c-4.97 0-9 1.57-9 3.5S7.03 10 12 10s9-1.57 9-3.5S16.97 3 12 3ZM3 6.5V12c0 1.93 4.03 3.5 9 3.5s9-1.57 9-3.5V6.5M3 12v5.5C3 19.43 7.03 21 12 21s9-1.57 9-3.5V12",
+  bank: "M3 10h18M4 10 12 4l8 6M5 10v8M10 10v8M14 10v8M19 10v8M3 18h18M2 21h20",
+  license: "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12Zm-3 0-1.5 6 4.5-2.5L16.5 21 15 15",
+  arrowLeft: "M19 12H5m0 0 6 6m-6-6 6-6",
+  minusCircle: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM8 12h8",
+  check: "m5 13 4 4L19 7",
+  tag: "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8ZM7 7h.01",
+  importIcon: "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
+  chevronRight: "m9 6 6 6-6 6",
 };
+
+const CATEGORIES = [
+  { id: "login", label: "Connexion", plural: "Connexions", icon: ICONS.lock, tone: "cat-teal", primary: true },
+  { id: "securenote", label: "Note sécurisée", plural: "Notes sécurisées", icon: ICONS.note, tone: "cat-amber", primary: true },
+  { id: "card", label: "Carte de crédit", plural: "Cartes de crédit", icon: ICONS.card, tone: "cat-blue", primary: true },
+  { id: "identity", label: "Identité", plural: "Identités", icon: ICONS.identity, tone: "cat-green", primary: true },
+  { id: "api", label: "Identifiants de l'API", plural: "Identifiants de l'API", icon: ICONS.code, tone: "cat-cyan", primary: true },
+  { id: "ssh", label: "Clé SSH", plural: "Clés SSH", icon: ICONS.terminal, tone: "cat-slate", primary: true },
+  { id: "server", label: "Serveur", plural: "Serveurs", icon: ICONS.server, tone: "cat-indigo", primary: false },
+  { id: "database", label: "Base de données", plural: "Bases de données", icon: ICONS.database, tone: "cat-purple", primary: false },
+  { id: "wifi", label: "Routeur Wi-Fi", plural: "Routeurs Wi-Fi", icon: ICONS.wifi, tone: "cat-sky", primary: false },
+  { id: "bank", label: "Compte bancaire", plural: "Comptes bancaires", icon: ICONS.bank, tone: "cat-emerald", primary: false },
+  { id: "license", label: "Licence logicielle", plural: "Licences logicielles", icon: ICONS.license, tone: "cat-rose", primary: false },
+];
+
+const FIELD_TYPES = [
+  { kind: "text", label: "Texte", defaultName: "Champ texte", placeholder: "Saisir une valeur" },
+  { kind: "url", label: "URL", defaultName: "Site web", placeholder: "https://exemple.fr" },
+  { kind: "email", label: "E-mail", defaultName: "E-mail", placeholder: "nom@exemple.fr" },
+  { kind: "date", label: "Date", defaultName: "Date", placeholder: "JJ / MM / AAAA" },
+  { kind: "totp", label: "Mot de passe à usage unique", defaultName: "Code 2FA (TOTP)", placeholder: "otpauth://totp/…" },
+  { kind: "password", label: "Mot de passe", defaultName: "Mot de passe", placeholder: "Secret masqué" },
+  { kind: "phone", label: "Téléphone", defaultName: "Téléphone", placeholder: "+33 6 00 00 00 00" },
+  { kind: "security", label: "Questions de sécurité", defaultName: "Question de sécurité", placeholder: "Réponse secrète" },
+];
+
+/** @param {string} kind */
+function categoryMeta(kind) {
+  return CATEGORIES.find((c) => c.id === kind) || CATEGORIES[0];
+}
+
+/** @param {string} kind @param {"sm" | "md" | "lg"} [size] */
+function makeCategoryBadge(kind, size = "md") {
+  const meta = categoryMeta(kind);
+  const cls =
+    size === "lg"
+      ? `cat-badge cat-badge-lg ${meta.tone}`
+      : size === "sm"
+        ? `cat-badge cat-badge-sm ${meta.tone}`
+        : `cat-badge ${meta.tone}`;
+  const badge = el("span", "", cls);
+  badge.append(icon(meta.icon, size === "lg" ? 21 : size === "sm" ? 13 : 17));
+  return badge;
+}
+
+/**
+ * @param {string} kind
+ * @returns {Array<{ name: string, value: string, kind: string, section: string, placeholder?: string }>}
+ */
+function defaultFieldsForKind(kind) {
+  switch (kind) {
+    case "card":
+      return [
+        { name: "Nom du titulaire de la carte", value: "", kind: "text", section: "" },
+        { name: "Type", value: "", kind: "text", section: "", placeholder: "Visa, Mastercard, Amex…" },
+        { name: "Numéro", value: "", kind: "text", section: "", placeholder: "0000 0000 0000 0000" },
+        { name: "N° de vérification", value: "", kind: "password", section: "", placeholder: "CVV" },
+        { name: "Date d'expiration", value: "", kind: "text", section: "", placeholder: "MM / AAAA" },
+        { name: "Valide à partir de", value: "", kind: "text", section: "", placeholder: "MM / AAAA" },
+        { name: "Banque émettrice", value: "", kind: "text", section: "Coordonnées" },
+        { name: "Téléphone (local)", value: "", kind: "phone", section: "Coordonnées" },
+        { name: "Code PIN", value: "", kind: "password", section: "Détails complémentaires" },
+        { name: "Plafond de crédit", value: "", kind: "text", section: "Détails complémentaires" },
+      ];
+    case "identity":
+      return [
+        { name: "Prénom", value: "", kind: "text", section: "" },
+        { name: "Nom", value: "", kind: "text", section: "" },
+        { name: "E-mail", value: "", kind: "email", section: "Coordonnées" },
+        { name: "Téléphone", value: "", kind: "phone", section: "Coordonnées" },
+        { name: "Adresse", value: "", kind: "text", section: "Coordonnées" },
+        { name: "Date de naissance", value: "", kind: "date", section: "Identification" },
+        { name: "Organisation", value: "", kind: "text", section: "Identification" },
+      ];
+    case "api":
+      return [
+        { name: "Identifiant / Client ID", value: "", kind: "text", section: "" },
+        { name: "Clé secrète", value: "", kind: "password", section: "" },
+        { name: "Jeton / Token", value: "", kind: "password", section: "" },
+        { name: "Endpoint / URL", value: "", kind: "url", section: "" },
+        { name: "Type", value: "", kind: "text", section: "", placeholder: "Clé API, OAuth, Bearer…" },
+      ];
+    case "ssh":
+      return [
+        { name: "Clé publique", value: "", kind: "text", section: "", placeholder: "ssh-ed25519 AAAA…" },
+        { name: "Clé privée", value: "", kind: "password", section: "" },
+        { name: "Phrase secrète", value: "", kind: "password", section: "" },
+        { name: "Empreinte", value: "", kind: "text", section: "", placeholder: "SHA256:…" },
+      ];
+    case "server":
+      return [
+        { name: "Hôte / IP", value: "", kind: "url", section: "" },
+        { name: "Port", value: "22", kind: "text", section: "" },
+        { name: "Utilisateur", value: "", kind: "text", section: "" },
+        { name: "Mot de passe", value: "", kind: "password", section: "" },
+        { name: "Console d'administration", value: "", kind: "url", section: "Administration" },
+      ];
+    case "database":
+      return [
+        { name: "Type", value: "", kind: "text", section: "", placeholder: "PostgreSQL, MySQL, SQLite…" },
+        { name: "Serveur", value: "", kind: "text", section: "" },
+        { name: "Port", value: "5432", kind: "text", section: "" },
+        { name: "Base de données", value: "", kind: "text", section: "" },
+        { name: "Utilisateur", value: "", kind: "text", section: "" },
+        { name: "Mot de passe", value: "", kind: "password", section: "" },
+      ];
+    case "wifi":
+      return [
+        { name: "Nom du réseau (SSID)", value: "", kind: "text", section: "" },
+        { name: "Mot de passe Wi-Fi", value: "", kind: "password", section: "" },
+        { name: "Sécurité", value: "WPA3", kind: "text", section: "" },
+        { name: "Adresse IP du routeur", value: "192.168.1.1", kind: "url", section: "Administration" },
+        { name: "Mot de passe admin", value: "", kind: "password", section: "Administration" },
+      ];
+    case "bank":
+      return [
+        { name: "Nom de la banque", value: "", kind: "text", section: "" },
+        { name: "Titulaire du compte", value: "", kind: "text", section: "" },
+        { name: "IBAN", value: "", kind: "text", section: "" },
+        { name: "BIC / SWIFT", value: "", kind: "text", section: "" },
+        { name: "Code PIN", value: "", kind: "password", section: "Sécurité" },
+      ];
+    case "license":
+      return [
+        { name: "Clé de licence", value: "", kind: "password", section: "" },
+        { name: "Version", value: "", kind: "text", section: "" },
+        { name: "Titulaire", value: "", kind: "text", section: "" },
+        { name: "E-mail enregistré", value: "", kind: "email", section: "" },
+        { name: "Site éditeur", value: "", kind: "url", section: "" },
+      ];
+    default:
+      return [];
+  }
+}
 
 /** @param {any} settings */
 function applyVisualSettings(settings) {
@@ -161,9 +318,61 @@ function formatTotp(code) {
 
 /** @param {string} kind */
 function kindLabel(kind) {
-  if (kind === "securenote") return "Note sécurisée";
-  if (kind === "card") return "Carte";
-  return "Connexion";
+  return categoryMeta(kind).label;
+}
+
+/**
+ * @param {string} kind
+ * @param {any[]} vaults
+ * @param {any} [existing]
+ */
+function openItemEditor(kind, vaults, existing = null) {
+  const defaultVault =
+    existing?.vault_id ||
+    (navSection === "vault" && selectedVault) ||
+    vaults.find((v) => v.kind === "personal")?.id ||
+    vaults[0]?.id ||
+    "";
+  const resolvedKind = existing?.kind || kind || "login";
+  const existingFields = Array.isArray(existing?.custom_fields)
+    ? existing.custom_fields.map((/** @type {any} */ f) => ({
+        name: f.name || "",
+        value: f.value || "",
+        kind: f.kind || "text",
+        section: f.section || "",
+      }))
+    : defaultFieldsForKind(resolvedKind);
+
+  editorDraft = {
+    id: existing?.id || null,
+    isEdit: Boolean(existing),
+    kind: resolvedKind,
+    vault_id: defaultVault,
+    title: existing?.title || "",
+    username: existing?.username || "",
+    password: existing?.password || "",
+    urls: Array.isArray(existing?.urls) && existing.urls.length ? [...existing.urls] : [""],
+    totp_uri: existing?.totp_uri || "",
+    notes: existing?.notes || "",
+    favorite: Boolean(existing?.favorite),
+    tags: Array.isArray(existing?.tags) ? [...existing.tags] : [],
+    custom_fields: existingFields,
+    extraSections: [],
+  };
+  itemModalMode = "editor";
+  accountMenuOpen = false;
+  settingsOpen = false;
+  draw().catch(() => {});
+}
+
+function openNewItemPicker() {
+  pickerQuery = "";
+  pickerShowMore = false;
+  editorDraft = null;
+  itemModalMode = "picker";
+  accountMenuOpen = false;
+  settingsOpen = false;
+  draw().catch(() => {});
 }
 
 /**
@@ -221,6 +430,8 @@ async function lockNow() {
   await api({ cmd: "lock" });
   selectedItem = "";
   activeView = "item";
+  itemModalMode = "closed";
+  editorDraft = null;
   accountMenuOpen = false;
   settingsOpen = false;
   initialViewApplied = false;
@@ -456,12 +667,11 @@ async function drawShell(status) {
       "Tous les éléments",
       ICONS.grid,
       "tone-blue",
-      navSection === "all" && (activeView === "item" || activeView === "editor"),
+      navSection === "all" && activeView === "item",
       allItems.length,
       () => {
         navSection = "all";
         activeView = "item";
-        editingItem = null;
         draw().catch(() => {});
       },
     ),
@@ -469,12 +679,11 @@ async function drawShell(status) {
       "Favoris",
       ICONS.star,
       "tone-amber",
-      navSection === "favorites" && (activeView === "item" || activeView === "editor"),
+      navSection === "favorites" && activeView === "item",
       favoriteCount,
       () => {
         navSection = "favorites";
         activeView = "item";
-        editingItem = null;
         draw().catch(() => {});
       },
     ),
@@ -491,7 +700,6 @@ async function drawShell(status) {
         () => {
           navSection = "developer";
           activeView = "item";
-          editingItem = null;
           draw().catch(() => {});
         },
       ),
@@ -518,11 +726,7 @@ async function drawShell(status) {
     const isPersonal = vault.kind === "personal";
     const btn = el("button", "", "nav-item");
     btn.type = "button";
-    if (
-      navSection === "vault" &&
-      vault.id === selectedVault &&
-      (activeView === "item" || activeView === "editor")
-    ) {
+    if (navSection === "vault" && vault.id === selectedVault && activeView === "item") {
       btn.classList.add("active");
     }
     const ic = el("span", "", `nav-item-icon ${isPersonal ? "tone-slate" : "tone-indigo"}`);
@@ -539,7 +743,6 @@ async function drawShell(status) {
       selectedVault = vault.id;
       selectedItem = "";
       activeView = "item";
-      editingItem = null;
       draw().catch(() => {});
     });
     vaultSection.append(btn);
@@ -569,6 +772,56 @@ async function drawShell(status) {
     window.setTimeout(() => input.focus(), 0);
   }
 
+  /* Tags section */
+  /** @type {Map<string, number>} */
+  const tagCounts = new Map();
+  for (const item of allItems) {
+    if (Array.isArray(item.tags)) {
+      for (const t of item.tags) {
+        tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+      }
+    }
+  }
+  const sortedTags = [...tagCounts.entries()].sort((a, b) =>
+    a[0].localeCompare(b[0], "fr", { sensitivity: "base" }),
+  );
+  if (navSection === "tag" && (!selectedTag || !tagCounts.has(selectedTag))) {
+    navSection = "all";
+    selectedTag = "";
+  }
+
+  const tagsSection = el("div", "", "nav-section");
+  if (sortedTags.length) {
+    const toggleBtn = el("button", "", "tag-nav-toggle");
+    toggleBtn.type = "button";
+    toggleBtn.append(icon(tagsSectionOpen ? ICONS.chevronDown : ICONS.chevronRight, 12), el("span", "Tags"));
+    toggleBtn.addEventListener("click", () => {
+      tagsSectionOpen = !tagsSectionOpen;
+      draw().catch(() => {});
+    });
+    tagsSection.append(toggleBtn);
+    if (tagsSectionOpen) {
+      for (const [tag, count] of sortedTags) {
+        tagsSection.append(
+          makeNavItem(
+            tag,
+            ICONS.tag,
+            "tone-slate",
+            navSection === "tag" && selectedTag === tag && activeView === "item",
+            count,
+            () => {
+              navSection = "tag";
+              selectedTag = tag;
+              selectedItem = "";
+              activeView = "item";
+              draw().catch(() => {});
+            },
+          ),
+        );
+      }
+    }
+  }
+
   const sidebarFooter = el("div", "", "sidebar-footer");
   const lockMinutes = Number(status.settings?.auto_lock_minutes ?? 0);
   const lockInfo = lockMinutes > 0 ? `Auto · ${lockMinutes} min` : "Actif jusqu'au verrouillage";
@@ -585,7 +838,9 @@ async function drawShell(status) {
   });
   sidebarFooter.append(settingsBtn);
 
-  sidebar.append(accountBtn, smartSection, vaultSection, sidebarFooter);
+  sidebar.append(accountBtn, smartSection, vaultSection);
+  if (sortedTags.length) sidebar.append(tagsSection);
+  sidebar.append(sidebarFooter);
 
   /* Main area */
   const mainArea = el("div", "", "main-area");
@@ -605,10 +860,7 @@ async function drawShell(status) {
   newBtn.type = "button";
   newBtn.append(icon(ICONS.plus, 14), document.createTextNode("Nouvel élément"));
   newBtn.addEventListener("click", () => {
-    editingItem = null;
-    if (navSection === "developer") navSection = "all";
-    activeView = "editor";
-    draw().catch(() => {});
+    openNewItemPicker();
   });
 
   topbar.append(searchWrap, newBtn);
@@ -649,11 +901,7 @@ async function drawShell(status) {
     detailCol.append(detailInner);
 
     await drawItemsColumn(itemsCol, queryInput, allItems);
-    if (activeView === "editor") {
-      drawEditorView(detailInner, vaults);
-    } else {
-      await drawItemView(detailInner, vaults, vaultMap);
-    }
+    await drawItemView(detailInner, vaults, vaultMap);
 
     split.append(itemsCol, detailCol);
     mainArea.append(split);
@@ -667,6 +915,9 @@ async function drawShell(status) {
   }
   if (settingsOpen) {
     drawSettingsModal(status);
+  }
+  if (itemModalMode !== "closed") {
+    drawItemModal(vaults);
   }
 }
 
@@ -724,9 +975,7 @@ async function drawItemsColumn(container, queryInput, allItems) {
   catSelect.setAttribute("aria-label", "Filtrer par catégorie");
   const cats = [
     { value: "all", label: "Toutes les catégories" },
-    { value: "login", label: "Connexions" },
-    { value: "securenote", label: "Notes sécurisées" },
-    { value: "card", label: "Cartes" },
+    ...CATEGORIES.map((c) => ({ value: c.id, label: c.plural })),
   ];
   for (const cat of cats) {
     const opt = document.createElement("option");
@@ -736,7 +985,7 @@ async function drawItemsColumn(container, queryInput, allItems) {
     catSelect.append(opt);
   }
   catSelect.addEventListener("change", () => {
-    categoryFilter = /** @type {any} */ (catSelect.value);
+    categoryFilter = catSelect.value;
     renderList().catch(() => {});
   });
 
@@ -762,6 +1011,8 @@ async function drawItemsColumn(container, queryInput, allItems) {
       items = await api({ cmd: "list_items", vault_id: selectedVault });
     } else if (navSection === "favorites") {
       items = allItems.filter((item) => item.favorite);
+    } else if (navSection === "tag" && selectedTag) {
+      items = allItems.filter((item) => Array.isArray(item.tags) && item.tags.includes(selectedTag));
     } else {
       items = [...allItems];
     }
@@ -784,7 +1035,9 @@ async function drawItemsColumn(container, queryInput, allItems) {
             ? "Aucun résultat."
             : navSection === "favorites"
               ? "Aucun favori pour le moment."
-              : "Aucun élément ici.",
+              : navSection === "tag"
+                ? `Aucun élément avec le tag « ${selectedTag} ».`
+                : "Aucun élément ici.",
           "empty-list",
         ),
       );
@@ -795,7 +1048,10 @@ async function drawItemsColumn(container, queryInput, allItems) {
       const row = el("button", "", "item-row");
       row.type = "button";
       if (item.id === selectedItem && activeView === "item") row.classList.add("active");
-      const av = el("span", initials(item.title), "avatar");
+      const av =
+        item.kind === "login"
+          ? el("span", initials(item.title), "avatar")
+          : makeCategoryBadge(item.kind, "md");
       const meta = el("span", "", "item-meta");
       meta.append(
         el("span", item.title || "Sans titre", "item-title"),
@@ -814,7 +1070,6 @@ async function drawItemsColumn(container, queryInput, allItems) {
       row.addEventListener("click", () => {
         selectedItem = item.id;
         activeView = "item";
-        editingItem = null;
         draw().catch(() => {});
       });
       list.append(row);
@@ -850,16 +1105,14 @@ async function drawItemView(inner, vaults, vaultMap) {
           ? activeVault.kind === "personal"
             ? "Votre coffre Personnel est toujours disponible sur ce Mac."
             : "Coffre partagé chiffré de bout en bout."
-          : "Choisissez un identifiant dans la liste ou créez-en un nouveau.",
+          : "Choisissez un élément dans la liste ou créez-en un nouveau.",
       ),
     );
     const actions = el("div", "", "actions-row");
     const cta = el("button", "Nouvel élément", "btn btn-primary");
     cta.type = "button";
     cta.addEventListener("click", () => {
-      editingItem = null;
-      activeView = "editor";
-      draw().catch(() => {});
+      openNewItemPicker();
     });
     actions.append(cta);
 
@@ -899,10 +1152,14 @@ async function drawItemView(inner, vaults, vaultMap) {
 
   const head = el("div", "", "detail-head");
   const identity = el("div", "", "detail-identity");
-  identity.append(el("div", initials(item.title), "avatar avatar-lg"));
+  identity.append(makeCategoryBadge(item.kind, "lg"));
   const titleWrap = el("div");
   titleWrap.append(el("h2", item.title || "Sans titre", "detail-title"));
-  if (item.urls?.[0]) titleWrap.append(el("p", item.urls[0], "detail-sub"));
+  if (item.urls?.[0]) {
+    titleWrap.append(el("p", item.urls[0], "detail-sub"));
+  } else {
+    titleWrap.append(el("p", kindLabel(item.kind), "detail-sub"));
+  }
   if (itemVault) titleWrap.append(el("span", itemVault.name, "vault-pill"));
   identity.append(titleWrap);
 
@@ -919,9 +1176,7 @@ async function drawItemView(inner, vaults, vaultMap) {
   const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
   editBtn.type = "button";
   editBtn.addEventListener("click", () => {
-    editingItem = item;
-    activeView = "editor";
-    draw().catch(() => {});
+    openItemEditor(item.kind, vaults, item);
   });
 
   const deleteBtn = el("button", "Supprimer", "btn btn-danger btn-sm");
@@ -935,57 +1190,70 @@ async function drawItemView(inner, vaults, vaultMap) {
 
   actions.append(favBtn, editBtn, deleteBtn);
   head.append(identity, actions);
+  inner.append(head);
 
-  const card = el("div", "", "group-card");
+  /**
+   * @param {string} label
+   * @param {string} value
+   * @param {{ secret?: boolean, primaryCopy?: boolean }} [opts]
+   */
+  function makeDetailRow(label, value, opts = {}) {
+    const row = el("div", "", "group-row");
+    const copyCol = el("div", "", "group-copy");
+    if (opts.secret) {
+      let revealed = Boolean(currentSettings?.always_reveal_passwords);
+      const valNode = el(
+        "span",
+        revealed ? value || "-" : value ? "••••••••••••" : "-",
+        "group-value group-value-mono",
+      );
+      copyCol.append(el("span", label, "group-label"), valNode);
+      const btns = el("div", "", "actions-row");
+      const revealBtn = el("button", "", "btn-icon");
+      revealBtn.type = "button";
+      revealBtn.title = "Afficher ou masquer";
+      revealBtn.append(icon(revealed ? ICONS.eyeOff : ICONS.eye, 16));
+      revealBtn.addEventListener("click", () => {
+        revealed = !revealed;
+        valNode.textContent = revealed ? value || "-" : value ? "••••••••••••" : "-";
+        revealBtn.replaceChildren(icon(revealed ? ICONS.eyeOff : ICONS.eye, 16));
+      });
+      const copyBtn = el(
+        "button",
+        "Copier",
+        opts.primaryCopy ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+      );
+      copyBtn.type = "button";
+      copyBtn.disabled = !value;
+      copyBtn.addEventListener("click", async () => {
+        await api({ cmd: "copy", text: value });
+        copiedToast(label);
+      });
+      btns.append(revealBtn, copyBtn);
+      row.append(copyCol, btns);
+    } else {
+      copyCol.append(el("span", label, "group-label"), el("span", value || "-", "group-value"));
+      const copyBtn = el("button", "Copier", "btn btn-secondary btn-sm");
+      copyBtn.type = "button";
+      copyBtn.disabled = !value;
+      copyBtn.addEventListener("click", async () => {
+        await api({ cmd: "copy", text: value });
+        copiedToast(label);
+      });
+      row.append(copyCol, copyBtn);
+    }
+    return row;
+  }
+
+  /* Core card: Login credentials + TOTP + URLs + unsectioned custom fields */
+  const mainCard = el("div", "", "group-card");
 
   if (item.username || item.kind === "login") {
-    const userRow = el("div", "", "group-row");
-    const userCopy = el("div", "", "group-copy");
-    userCopy.append(
-      el("span", "Identifiant", "group-label"),
-      el("span", item.username || "-", "group-value"),
-    );
-    const copyUser = el("button", "Copier", "btn btn-secondary btn-sm");
-    copyUser.type = "button";
-    copyUser.disabled = !item.username;
-    copyUser.addEventListener("click", async () => {
-      await api({ cmd: "copy", text: item.username });
-      copiedToast("Identifiant");
-    });
-    userRow.append(userCopy, copyUser);
-    card.append(userRow);
+    mainCard.append(makeDetailRow("Identifiant", item.username || ""));
   }
 
   if (item.password || item.kind === "login") {
-    const passRow = el("div", "", "group-row");
-    const passCopy = el("div", "", "group-copy");
-    let revealed = Boolean(currentSettings?.always_reveal_passwords);
-    const passVal = el(
-      "span",
-      revealed ? item.password || "-" : "••••••••••••",
-      "group-value group-value-mono",
-    );
-    passCopy.append(el("span", "Mot de passe", "group-label"), passVal);
-    const passBtns = el("div", "", "actions-row");
-    const revealBtn = el("button", "", "btn-icon");
-    revealBtn.type = "button";
-    revealBtn.title = "Afficher ou masquer";
-    revealBtn.append(icon(revealed ? ICONS.eyeOff : ICONS.eye, 16));
-    revealBtn.addEventListener("click", () => {
-      revealed = !revealed;
-      passVal.textContent = revealed ? item.password : "••••••••••••";
-      revealBtn.replaceChildren(icon(revealed ? ICONS.eyeOff : ICONS.eye, 16));
-    });
-    const copyPass = el("button", "Copier", "btn btn-primary btn-sm");
-    copyPass.type = "button";
-    copyPass.disabled = !item.password;
-    copyPass.addEventListener("click", async () => {
-      await api({ cmd: "copy", text: item.password });
-      copiedToast("Mot de passe");
-    });
-    passBtns.append(revealBtn, copyPass);
-    passRow.append(passCopy, passBtns);
-    card.append(passRow);
+    mainCard.append(makeDetailRow("Mot de passe", item.password || "", { secret: true, primaryCopy: true }));
   }
 
   if (item.totp) {
@@ -1004,7 +1272,7 @@ async function drawItemView(inner, vaults, vaultMap) {
     });
     right.append(leftNode, copyCode);
     totpRow.append(totpCopy, right);
-    card.append(totpRow);
+    mainCard.append(totpRow);
 
     totpTimer = window.setInterval(async () => {
       try {
@@ -1017,175 +1285,788 @@ async function drawItemView(inner, vaults, vaultMap) {
     }, 1000);
   }
 
-  if (item.urls?.[0]) {
-    const urlRow = el("div", "", "group-row");
-    const urlCopy = el("div", "", "group-copy");
-    urlCopy.append(el("span", "Site web", "group-label"), el("span", item.urls[0], "group-value"));
-    urlRow.append(urlCopy);
-    card.append(urlRow);
+  if (Array.isArray(item.urls)) {
+    item.urls.forEach((/** @type {string} */ siteUrl, /** @type {number} */ idx) => {
+      if (siteUrl) {
+        mainCard.append(makeDetailRow(idx === 0 ? "Site web" : `Site web ${idx + 1}`, siteUrl));
+      }
+    });
   }
 
+  const customFields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
+  /** @type {Map<string, any[]>} */
+  const sectionGroups = new Map();
+  for (const field of customFields) {
+    const sec = (field.section || "").trim();
+    if (!sectionGroups.has(sec)) sectionGroups.set(sec, []);
+    sectionGroups.get(sec)?.push(field);
+  }
+
+  const rootFields = sectionGroups.get("") || [];
+  for (const field of rootFields) {
+    if (!field.name && !field.value) continue;
+    mainCard.append(
+      makeDetailRow(field.name || "Champ", field.value || "", {
+        secret: field.kind === "password" || field.kind === "security",
+      }),
+    );
+  }
+
+  if (mainCard.childElementCount > 0) {
+    inner.append(mainCard);
+  }
+
+  /* Named sections */
+  for (const [secName, fields] of sectionGroups.entries()) {
+    if (!secName) continue;
+    const nonEmpty = fields.filter((f) => f.name || f.value);
+    if (!nonEmpty.length) continue;
+    inner.append(el("h3", secName, "detail-section-title"));
+    const secCard = el("div", "", "group-card");
+    for (const field of nonEmpty) {
+      secCard.append(
+        makeDetailRow(field.name || "Champ", field.value || "", {
+          secret: field.kind === "password" || field.kind === "security",
+        }),
+      );
+    }
+    inner.append(secCard);
+  }
+
+  /* Notes card */
   if (item.notes) {
+    const notesCard = el("div", "", "group-card");
     const noteRow = el("div", "", "group-row");
     const noteCopy = el("div", "", "group-copy");
-    noteCopy.append(el("span", "Notes", "group-label"), el("span", item.notes, "group-value"));
+    noteCopy.append(el("span", "Remarques", "group-label"), el("span", item.notes, "group-value"));
     noteRow.append(noteCopy);
-    card.append(noteRow);
+    notesCard.append(noteRow);
+    inner.append(notesCard);
   }
 
-  inner.append(head, card);
+  /* Tags chips */
+  if (Array.isArray(item.tags) && item.tags.length) {
+    const tagsRow = el("div", "", "detail-tags-row");
+    for (const tag of item.tags) {
+      const chip = el("button", `# ${tag}`, "tag-chip");
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        navSection = "tag";
+        selectedTag = tag;
+        draw().catch(() => {});
+      });
+      tagsRow.append(chip);
+    }
+    inner.append(tagsRow);
+  }
 }
 
 /**
- * @param {HTMLElement} inner
+ * 1Password-style 2-step modal:
+ * Step 1 ("picker"): "Que souhaitez-vous ajouter ?" category grid + search + import link
+ * Step 2 ("editor"): Structured item form with typed fields, sections, tags, sticky vault footer
  * @param {any[]} vaults
  */
-function drawEditorView(inner, vaults) {
-  const isEdit = Boolean(editingItem);
-  const head = el("div", "", "detail-head");
-  head.append(el("h2", isEdit ? "Modifier l'élément" : "Nouvel élément", "detail-title"));
-  const cancel = el("button", "Annuler", "btn btn-ghost btn-sm");
-  cancel.type = "button";
-  cancel.addEventListener("click", () => {
-    editingItem = null;
-    activeView = "item";
-    draw().catch(() => {});
-  });
-  head.append(cancel);
-
-  const card = el("form", "", "section-card");
-
-  const vaultSelect = document.createElement("select");
-  vaultSelect.className = "input";
-  const targetVaultId = editingItem?.vault_id || selectedVault || vaults[0]?.id || "";
-  for (const v of vaults) {
-    const opt = document.createElement("option");
-    opt.value = v.id;
-    opt.textContent = v.name;
-    opt.selected = v.id === targetVaultId;
-    vaultSelect.append(opt);
-  }
-  vaultSelect.disabled = isEdit;
-
-  const kindSelect = document.createElement("select");
-  kindSelect.className = "input";
-  for (const [val, label] of [
-    ["login", "Connexion"],
-    ["securenote", "Note sécurisée"],
-    ["card", "Carte"],
-  ]) {
-    const opt = document.createElement("option");
-    opt.value = val;
-    opt.textContent = label;
-    opt.selected = (editingItem?.kind || "login") === val;
-    kindSelect.append(opt);
-  }
-
-  const title = document.createElement("input");
-  title.className = "input";
-  title.placeholder = "Ex. Banque, GitHub, Mail…";
-  title.value = editingItem?.title || "";
-
-  const username = document.createElement("input");
-  username.className = "input";
-  username.placeholder = "Email ou identifiant";
-  username.value = editingItem?.username || "";
-
-  const passRow = el("div", "", "inline-field");
-  const password = document.createElement("input");
-  password.className = "input input-mono";
-  password.placeholder = "Mot de passe";
-  password.value = editingItem?.password || "";
-  const genBtn = el("button", "Générer", "btn btn-secondary");
-  genBtn.type = "button";
-  genBtn.addEventListener("click", async () => {
-    const result = await api({ cmd: "generate", length: 24, digits: true, symbols: true });
-    password.value = result.password;
-  });
-  passRow.append(password, genBtn);
-
-  const url = document.createElement("input");
-  url.className = "input";
-  url.placeholder = "https://exemple.fr";
-  url.value = editingItem?.urls?.[0] || "";
-
-  const totp = document.createElement("input");
-  totp.className = "input input-mono";
-  totp.placeholder = "otpauth://totp/… (facultatif)";
-  totp.value = editingItem?.totp_uri || "";
-
-  const notes = document.createElement("textarea");
-  notes.className = "input";
-  notes.placeholder = "Notes privées (facultatif)";
-  notes.value = editingItem?.notes || "";
-
-  const favSwitch = createSwitchRow("Favori", "Épingler cet élément dans Favoris", Boolean(editingItem?.favorite));
-
-  const errorBox = el("p", "", "gate-error");
-  errorBox.hidden = true;
-
-  const save = el("button", isEdit ? "Enregistrer les modifications" : "Enregistrer", "btn btn-primary");
-  save.type = "submit";
-
-  /** @param {string} labelText @param {HTMLElement} control */
-  function field(labelText, control) {
-    const wrap = el("div", "", "field");
-    wrap.append(el("label", labelText, "field-label"), control);
-    return wrap;
-  }
-
-  card.append(
-    field("Coffre", vaultSelect),
-    field("Catégorie", kindSelect),
-    field("Titre", title),
-    field("Identifiant", username),
-    field("Mot de passe", passRow),
-    field("Site web", url),
-    field("Code 2FA (TOTP)", totp),
-    field("Notes", notes),
-    favSwitch.row,
-    errorBox,
-    el("div", "", "actions-row"),
-  );
-  card.lastElementChild?.append(save);
-
-  card.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const chosenVault = vaultSelect.value || selectedVault;
-    if (!chosenVault) return;
-    errorBox.hidden = true;
-    try {
-      const saved = await api({
-        cmd: "put_item",
-        vault_id: chosenVault,
-        item: {
-          id: editingItem?.id || null,
-          kind: kindSelect.value,
-          title: title.value.trim() || "Sans titre",
-          urls: url.value.trim() ? [url.value.trim()] : [],
-          username: username.value.trim(),
-          password: password.value,
-          totp_uri: totp.value.trim() || null,
-          notes: notes.value,
-          custom_fields: [],
-          favorite: favSwitch.input.checked,
-        },
-      });
-      password.value = "";
-      editingItem = null;
-      selectedVault = chosenVault;
-      selectedItem = saved.id;
-      activeView = "item";
-      showToast(isEdit ? "Élément mis à jour." : "Élément enregistré.");
-      await draw();
-    } catch (error) {
-      errorBox.textContent = errorMessage(error);
-      errorBox.hidden = false;
+function drawItemModal(vaults) {
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      itemModalMode = "closed";
+      editorDraft = null;
+      draw().catch(() => {});
     }
   });
 
-  inner.append(head, card);
-  title.focus();
+  if (itemModalMode === "picker") {
+    const modal = el("div", "", "picker-modal");
+    modal.addEventListener("click", (event) => event.stopPropagation());
+
+    const top = el("div", "", "picker-top");
+    const closeBtn = el("button", "", "btn-icon");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "Fermer");
+    closeBtn.append(icon(ICONS.close, 16));
+    closeBtn.addEventListener("click", () => {
+      itemModalMode = "closed";
+      draw().catch(() => {});
+    });
+    top.append(closeBtn);
+
+    const heading = el("h2", "Que souhaitez-vous ajouter ?", "picker-title");
+
+    const searchBox = el("div", "", "picker-search");
+    const sIcon = el("span", "", "search-icon");
+    sIcon.append(icon(ICONS.search, 14));
+    const searchInput = document.createElement("input");
+    searchInput.className = "search-input";
+    searchInput.placeholder = "Rechercher une catégorie…";
+    searchInput.value = pickerQuery;
+    searchBox.append(sIcon, searchInput);
+
+    const grid = el("div", "", "picker-grid");
+    const moreWrap = el("div");
+
+    function renderGrid() {
+      const q = searchInput.value.trim().toLowerCase();
+      pickerQuery = searchInput.value;
+      const filtered = q
+        ? CATEGORIES.filter(
+            (c) =>
+              c.label.toLowerCase().includes(q) ||
+              c.plural.toLowerCase().includes(q) ||
+              c.id.includes(q),
+          )
+        : pickerShowMore
+          ? CATEGORIES
+          : CATEGORIES.filter((c) => c.primary);
+
+      grid.replaceChildren();
+      for (const cat of filtered) {
+        const card = el("button", "", "cat-card");
+        card.type = "button";
+        card.append(makeCategoryBadge(cat.id, "md"), el("span", cat.label, "cat-card-label"));
+        card.addEventListener("click", () => {
+          openItemEditor(cat.id, vaults, null);
+        });
+        grid.append(card);
+      }
+
+      if (!filtered.length) {
+        grid.append(el("div", "Aucune catégorie trouvée.", "empty-list"));
+      }
+
+      moreWrap.replaceChildren();
+      if (!q && !pickerShowMore) {
+        const moreBtn = el("button", "", "more-cats-btn");
+        moreBtn.type = "button";
+        moreBtn.append(el("span", "Plus de catégories"));
+        const iconsPreview = el("span", "", "more-cats-icons");
+        for (const extra of CATEGORIES.filter((c) => !c.primary)) {
+          iconsPreview.append(icon(extra.icon, 15));
+        }
+        moreBtn.append(iconsPreview);
+        moreBtn.addEventListener("click", () => {
+          pickerShowMore = true;
+          renderGrid();
+        });
+        moreWrap.append(moreBtn);
+      }
+    }
+
+    searchInput.addEventListener("input", renderGrid);
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        const firstCard = /** @type {HTMLButtonElement | null} */ (grid.querySelector(".cat-card"));
+        if (firstCard) {
+          event.preventDefault();
+          firstCard.click();
+        }
+      }
+    });
+
+    renderGrid();
+
+    const footer = el("div", "", "picker-footer");
+    const importBtn = el("button", "", "picker-import-link");
+    importBtn.type = "button";
+    importBtn.append(icon(ICONS.importIcon, 15), el("span", "Importer depuis 1Password"));
+    importBtn.addEventListener("click", () => {
+      itemModalMode = "closed";
+      activeView = "import";
+      draw().catch(() => {});
+    });
+    footer.append(importBtn);
+
+    modal.append(top, heading, searchBox, grid, moreWrap, footer);
+    backdrop.append(modal);
+    app?.append(backdrop);
+    window.setTimeout(() => searchInput.focus(), 0);
+    return;
+  }
+
+  /* Step 2: Structured Item Editor Modal */
+  if (!editorDraft) return;
+  const draft = editorDraft;
+  let openFieldMenuSection = /** @type {string | null} */ (null);
+  let vaultPickerOpen = false;
+  let addingTag = false;
+  let saving = false;
+
+  const modal = el("form", "", "editor-modal");
+  modal.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const target = /** @type {HTMLElement | null} */ (event.target);
+    if (
+      (openFieldMenuSection !== null || vaultPickerOpen) &&
+      !target?.closest(".editor-add-wrap") &&
+      !target?.closest(".vault-picker-wrap")
+    ) {
+      openFieldMenuSection = null;
+      vaultPickerOpen = false;
+      renderEditorBody();
+      renderFooter();
+    }
+  });
+
+  /* Header */
+  const header = el("div", "", "editor-header");
+  if (!draft.isEdit) {
+    const backBtn = el("button", "", "btn-icon");
+    backBtn.type = "button";
+    backBtn.title = "Changer de catégorie";
+    backBtn.setAttribute("aria-label", "Retour aux catégories");
+    backBtn.append(icon(ICONS.arrowLeft, 16));
+    backBtn.addEventListener("click", () => {
+      itemModalMode = "picker";
+      draw().catch(() => {});
+    });
+    header.append(backBtn);
+  } else {
+    header.append(el("span"));
+  }
+  header.append(el("h2", draft.isEdit ? "Modifier l'élément" : "Nouvel élément"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    itemModalMode = "closed";
+    editorDraft = null;
+    draw().catch(() => {});
+  });
+  header.append(closeBtn);
+
+  const body = el("div", "", "editor-body");
+  const footer = el("div", "", "editor-footer");
+  const errorBox = el("p", "", "gate-error");
+  errorBox.hidden = true;
+
+  /** @param {string} sectionKey */
+  function buildAddFieldButton(sectionKey, standalone = false) {
+    const wrap = el("div", "", "editor-add-wrap");
+    const btn = el(
+      "button",
+      "",
+      standalone ? "editor-add-row editor-add-standalone" : "editor-add-row",
+    );
+    btn.type = "button";
+    btn.append(el("span", "+ ajouter un autre champ"), icon(ICONS.chevronDown, 14));
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      vaultPickerOpen = false;
+      openFieldMenuSection = openFieldMenuSection === sectionKey ? null : sectionKey;
+      renderEditorBody();
+    });
+    wrap.append(btn);
+
+    if (openFieldMenuSection === sectionKey) {
+      const menu = el("div", "", "field-type-menu");
+      for (const ft of FIELD_TYPES) {
+        const opt = el("button", "", "field-type-opt");
+        opt.type = "button";
+        opt.append(el("span", ft.label));
+        opt.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openFieldMenuSection = null;
+          if (ft.kind === "totp") {
+            draft.totp_uri = draft.totp_uri || "";
+            draft.showTotpRow = true;
+          } else {
+            draft.custom_fields.push({
+              name: ft.defaultName,
+              value: "",
+              kind: ft.kind,
+              section: sectionKey,
+              placeholder: ft.placeholder,
+            });
+          }
+          renderEditorBody();
+        });
+        menu.append(opt);
+      }
+
+      menu.append(el("div", "", "menu-sep"));
+
+      const secOpt = el("button", "", "field-type-opt");
+      secOpt.type = "button";
+      secOpt.append(el("span", "Section"), el("small", "Regrouper plusieurs champs"));
+      secOpt.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openFieldMenuSection = null;
+        const idx = draft.extraSections.length + 1;
+        const name = idx === 1 ? "Nouvelle section" : `Section ${idx}`;
+        draft.extraSections.push(name);
+        draft.custom_fields.push({
+          name: "Champ",
+          value: "",
+          kind: "text",
+          section: name,
+        });
+        renderEditorBody();
+      });
+      menu.append(secOpt);
+      wrap.append(menu);
+    }
+
+    return wrap;
+  }
+
+  /**
+   * @param {any} field
+   * @param {number} index
+   */
+  function buildCustomFieldRow(field, index) {
+    const row = el("div", "", "editor-field-row");
+    const main = el("div", "", "editor-field-main");
+
+    const nameInput = document.createElement("input");
+    nameInput.className = "editor-field-name";
+    nameInput.value = field.name;
+    nameInput.placeholder = "Nom du champ";
+    nameInput.addEventListener("input", () => {
+      field.name = nameInput.value;
+    });
+
+    const isSecret = field.kind === "password" || field.kind === "security";
+    const valInput = document.createElement("input");
+    valInput.className = isSecret ? "editor-field-value input-mono" : "editor-field-value";
+    valInput.type = isSecret ? "password" : field.kind === "email" ? "email" : "text";
+    valInput.value = field.value;
+    valInput.placeholder = field.placeholder || "Saisir une valeur";
+    valInput.addEventListener("input", () => {
+      field.value = valInput.value;
+    });
+
+    main.append(nameInput, valInput);
+    const acts = el("div", "", "editor-field-actions");
+
+    if (isSecret) {
+      const eye = el("button", "", "btn-icon");
+      eye.type = "button";
+      eye.title = "Afficher ou masquer";
+      eye.append(icon(ICONS.eye, 15));
+      eye.addEventListener("click", () => {
+        const shown = valInput.type === "text";
+        valInput.type = shown ? "password" : "text";
+        eye.replaceChildren(icon(shown ? ICONS.eye : ICONS.eyeOff, 15));
+      });
+      const gen = el("button", "Générer", "btn btn-ghost btn-sm");
+      gen.type = "button";
+      gen.addEventListener("click", async () => {
+        const res = await api({ cmd: "generate", length: 24, digits: true, symbols: true });
+        field.value = res.password;
+        valInput.value = res.password;
+        valInput.type = "text";
+        eye.replaceChildren(icon(ICONS.eyeOff, 15));
+      });
+      acts.append(gen, eye);
+    }
+
+    const del = el("button", "", "btn-remove-field");
+    del.type = "button";
+    del.title = "Retirer ce champ";
+    del.append(icon(ICONS.minusCircle, 16));
+    del.addEventListener("click", () => {
+      draft.custom_fields.splice(index, 1);
+      renderEditorBody();
+    });
+    acts.append(del);
+
+    row.append(main, acts);
+    return row;
+  }
+
+  let titleInputRef = /** @type {HTMLInputElement | null} */ (null);
+
+  function renderEditorBody() {
+    const prevScroll = body.scrollTop;
+    body.replaceChildren();
+
+    /* Title row with category icon */
+    const titleRow = el("div", "", "editor-title-row");
+    titleRow.append(makeCategoryBadge(draft.kind, "lg"));
+    const titleInput = document.createElement("input");
+    titleInput.className = "editor-title-input";
+    titleInput.placeholder = `Titre (${kindLabel(draft.kind)})`;
+    titleInput.value = draft.title;
+    titleInput.addEventListener("input", () => {
+      draft.title = titleInput.value;
+    });
+    titleInputRef = titleInput;
+    titleRow.append(titleInput);
+    body.append(titleRow);
+
+    /* Core Login fields card (for login or if already populated) */
+    if (draft.kind === "login" || draft.username || draft.password || draft.showTotpRow || draft.totp_uri) {
+      const loginCard = el("div", "", "editor-card");
+
+      if (draft.kind === "login" || draft.username) {
+        const uRow = el("div", "", "editor-field-row");
+        const uMain = el("div", "", "editor-field-main");
+        uMain.append(el("span", "Identifiant", "editor-field-name"));
+        const uInput = document.createElement("input");
+        uInput.className = "editor-field-value";
+        uInput.placeholder = "nom@exemple.fr ou identifiant";
+        uInput.value = draft.username;
+        uInput.addEventListener("input", () => {
+          draft.username = uInput.value;
+        });
+        uMain.append(uInput);
+        uRow.append(uMain);
+        loginCard.append(uRow);
+      }
+
+      if (draft.kind === "login" || draft.password) {
+        const pRow = el("div", "", "editor-field-row");
+        const pMain = el("div", "", "editor-field-main");
+        pMain.append(el("span", "Mot de passe", "editor-field-name"));
+        const pInput = document.createElement("input");
+        pInput.className = "editor-field-value input-mono";
+        pInput.type = "password";
+        pInput.placeholder = "Mot de passe";
+        pInput.value = draft.password;
+        pInput.addEventListener("input", () => {
+          draft.password = pInput.value;
+        });
+        pMain.append(pInput);
+        const pActs = el("div", "", "editor-field-actions");
+        const genBtn = el("button", "Générer", "btn btn-ghost btn-sm");
+        genBtn.type = "button";
+        genBtn.addEventListener("click", async () => {
+          const res = await api({ cmd: "generate", length: 24, digits: true, symbols: true });
+          draft.password = res.password;
+          pInput.value = res.password;
+          pInput.type = "text";
+          eyeBtn.replaceChildren(icon(ICONS.eyeOff, 15));
+        });
+        const eyeBtn = el("button", "", "btn-icon");
+        eyeBtn.type = "button";
+        eyeBtn.title = "Afficher ou masquer";
+        eyeBtn.append(icon(ICONS.eye, 15));
+        eyeBtn.addEventListener("click", () => {
+          const shown = pInput.type === "text";
+          pInput.type = shown ? "password" : "text";
+          eyeBtn.replaceChildren(icon(shown ? ICONS.eye : ICONS.eyeOff, 15));
+        });
+        pActs.append(genBtn, eyeBtn);
+        pRow.append(pMain, pActs);
+        loginCard.append(pRow);
+      }
+
+      if (draft.kind === "login") {
+        draft.urls.forEach((/** @type {string} */ u, /** @type {number} */ idx) => {
+          const urlRow = el("div", "", "editor-field-row");
+          const urlMain = el("div", "", "editor-field-main");
+          urlMain.append(el("span", idx === 0 ? "Site web" : `Site web ${idx + 1}`, "editor-field-name"));
+          const urlInput = document.createElement("input");
+          urlInput.className = "editor-field-value";
+          urlInput.placeholder = "https://exemple.fr";
+          urlInput.value = u;
+          urlInput.addEventListener("input", () => {
+            draft.urls[idx] = urlInput.value;
+          });
+          urlMain.append(urlInput);
+          urlRow.append(urlMain);
+          if (draft.urls.length > 1) {
+            const rmUrl = el("button", "", "btn-remove-field");
+            rmUrl.type = "button";
+            rmUrl.title = "Retirer ce site web";
+            rmUrl.append(icon(ICONS.minusCircle, 16));
+            rmUrl.addEventListener("click", () => {
+              draft.urls.splice(idx, 1);
+              renderEditorBody();
+            });
+            urlRow.append(rmUrl);
+          }
+          loginCard.append(urlRow);
+        });
+
+        const addSiteRow = el("button", "+ Ajouter un site web", "editor-add-row");
+        addSiteRow.type = "button";
+        addSiteRow.addEventListener("click", () => {
+          draft.urls.push("");
+          renderEditorBody();
+        });
+        loginCard.append(addSiteRow);
+      }
+
+      if (draft.kind === "login" || draft.showTotpRow || draft.totp_uri) {
+        const tRow = el("div", "", "editor-field-row");
+        const tMain = el("div", "", "editor-field-main");
+        tMain.append(el("span", "Mot de passe à usage unique (2FA)", "editor-field-name"));
+        const tInput = document.createElement("input");
+        tInput.className = "editor-field-value input-mono";
+        tInput.placeholder = "otpauth://totp/… ou clé secrète Base32";
+        tInput.value = draft.totp_uri;
+        tInput.addEventListener("input", () => {
+          draft.totp_uri = tInput.value;
+        });
+        tMain.append(tInput);
+        tRow.append(tMain);
+        loginCard.append(tRow);
+      }
+
+      body.append(loginCard);
+    }
+
+    /* Group custom fields by section */
+    /** @type {string[]} */
+    const sectionOrder = [];
+    for (const f of draft.custom_fields) {
+      const s = f.section || "";
+      if (!sectionOrder.includes(s)) sectionOrder.push(s);
+    }
+    for (const s of draft.extraSections) {
+      if (!sectionOrder.includes(s)) sectionOrder.push(s);
+    }
+
+    const rootIndexes = draft.custom_fields
+      .map((/** @type {any} */ f, /** @type {number} */ i) => ({ f, i }))
+      .filter((/** @type {any} */ pair) => !(pair.f.section || ""));
+
+    if (rootIndexes.length > 0) {
+      const rootCard = el("div", "", "editor-card");
+      for (const pair of rootIndexes) {
+        rootCard.append(buildCustomFieldRow(pair.f, pair.i));
+      }
+      rootCard.append(buildAddFieldButton(""));
+      body.append(rootCard);
+    } else {
+      body.append(buildAddFieldButton("", true));
+    }
+
+    for (const secName of sectionOrder) {
+      if (!secName) continue;
+      const pairs = draft.custom_fields
+        .map((/** @type {any} */ f, /** @type {number} */ i) => ({ f, i }))
+        .filter((/** @type {any} */ pair) => (pair.f.section || "") === secName);
+
+      const secCard = el("div", "", "editor-card");
+      const secHead = el("div", "", "editor-section-head");
+      const secTitleInput = document.createElement("input");
+      secTitleInput.className = "editor-section-input";
+      secTitleInput.value = secName;
+      secTitleInput.placeholder = "Nom de la section";
+      secTitleInput.addEventListener("change", () => {
+        const nextName = secTitleInput.value.trim() || "Section";
+        for (const p of pairs) p.f.section = nextName;
+        const exIdx = draft.extraSections.indexOf(secName);
+        if (exIdx >= 0) draft.extraSections[exIdx] = nextName;
+        renderEditorBody();
+      });
+      const delSecBtn = el("button", "", "btn-remove-field");
+      delSecBtn.type = "button";
+      delSecBtn.title = "Supprimer cette section";
+      delSecBtn.append(icon(ICONS.minusCircle, 16));
+      delSecBtn.addEventListener("click", () => {
+        draft.custom_fields = draft.custom_fields.filter(
+          (/** @type {any} */ f) => (f.section || "") !== secName,
+        );
+        draft.extraSections = draft.extraSections.filter((/** @type {string} */ s) => s !== secName);
+        renderEditorBody();
+      });
+      secHead.append(secTitleInput, delSecBtn);
+      secCard.append(secHead);
+
+      for (const pair of pairs) {
+        secCard.append(buildCustomFieldRow(pair.f, pair.i));
+      }
+      secCard.append(buildAddFieldButton(secName));
+      body.append(secCard);
+    }
+
+    /* Remarques (Notes) */
+    const notesCard = el("div", "", "editor-notes-card");
+    notesCard.append(el("span", "Remarques", "editor-field-name"));
+    const notesArea = document.createElement("textarea");
+    notesArea.placeholder = "Ajoutez toute remarque sur cet élément ici.";
+    notesArea.value = draft.notes;
+    if (draft.kind === "securenote") notesArea.style.minHeight = "160px";
+    notesArea.addEventListener("input", () => {
+      draft.notes = notesArea.value;
+    });
+    notesCard.append(notesArea);
+    body.append(notesCard);
+
+    /* Tags chips */
+    const tagsWrap = el("div", "", "tags-wrap");
+    for (const tag of draft.tags) {
+      const chip = el("span", "", "tag-chip");
+      chip.append(el("span", tag));
+      const rmTag = el("button", "", "");
+      rmTag.type = "button";
+      rmTag.setAttribute("aria-label", `Retirer ${tag}`);
+      rmTag.append(icon(ICONS.close, 12));
+      rmTag.addEventListener("click", () => {
+        draft.tags = draft.tags.filter((/** @type {string} */ t) => t !== tag);
+        renderEditorBody();
+      });
+      chip.append(rmTag);
+      tagsWrap.append(chip);
+    }
+
+    if (addingTag) {
+      const tagInput = document.createElement("input");
+      tagInput.className = "tag-input";
+      tagInput.placeholder = "Nouveau tag…";
+      const commitTag = () => {
+        const val = tagInput.value.trim();
+        if (val && !draft.tags.includes(val)) {
+          draft.tags.push(val);
+        }
+        addingTag = false;
+        renderEditorBody();
+      };
+      tagInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commitTag();
+        } else if (event.key === "Escape") {
+          event.stopPropagation();
+          addingTag = false;
+          renderEditorBody();
+        }
+      });
+      tagInput.addEventListener("blur", commitTag);
+      tagsWrap.append(tagInput);
+      window.setTimeout(() => tagInput.focus(), 0);
+    } else {
+      const addTagBtn = el("button", "+ Ajouter un tag", "tag-add-btn");
+      addTagBtn.type = "button";
+      addTagBtn.addEventListener("click", () => {
+        addingTag = true;
+        renderEditorBody();
+      });
+      tagsWrap.append(addTagBtn);
+    }
+    body.append(tagsWrap);
+
+    /* Favorite toggle */
+    const favRow = createSwitchRow("Favori", "Épingler cet élément dans Favoris", draft.favorite);
+    favRow.input.addEventListener("change", () => {
+      draft.favorite = favRow.input.checked;
+    });
+    body.append(favRow.row, errorBox);
+    body.scrollTop = prevScroll;
+  }
+
+  function renderFooter() {
+    footer.replaceChildren();
+    const chosenVault = vaults.find((v) => v.id === draft.vault_id) || vaults[0];
+
+    const pickerWrap = el("div", "", "vault-picker-wrap");
+    const pickerBtn = el("button", "", "vault-picker-btn");
+    pickerBtn.type = "button";
+    pickerBtn.disabled = Boolean(draft.isEdit);
+    if (chosenVault) {
+      pickerBtn.append(
+        icon(chosenVault.kind === "personal" ? ICONS.shield : ICONS.vault, 14),
+        el("span", chosenVault.name),
+      );
+      if (!draft.isEdit) pickerBtn.append(icon(ICONS.chevronDown, 13));
+    }
+    pickerBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openFieldMenuSection = null;
+      vaultPickerOpen = !vaultPickerOpen;
+      renderFooter();
+    });
+    pickerWrap.append(pickerBtn);
+
+    if (vaultPickerOpen && !draft.isEdit) {
+      const pop = el("div", "", "vault-picker-popover");
+      pop.append(el("div", "Coffres", "vault-picker-heading"));
+      for (const v of vaults) {
+        const opt = el("button", "", "vault-picker-opt");
+        opt.type = "button";
+        opt.append(
+          icon(v.kind === "personal" ? ICONS.shield : ICONS.vault, 15),
+          el("span", v.name),
+        );
+        if (v.id === draft.vault_id) {
+          const chk = el("span", "", "vault-picker-check");
+          chk.append(icon(ICONS.check, 15));
+          opt.append(chk);
+        }
+        opt.addEventListener("click", (event) => {
+          event.stopPropagation();
+          draft.vault_id = v.id;
+          vaultPickerOpen = false;
+          renderFooter();
+        });
+        pop.append(opt);
+      }
+      pickerWrap.append(pop);
+    }
+
+    const saveBtn = el("button", saving ? "Enregistrement…" : "Enregistrer", "btn btn-primary");
+    saveBtn.type = "submit";
+    saveBtn.disabled = saving;
+
+    footer.append(pickerWrap, saveBtn);
+  }
+
+  modal.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (saving || !draft.vault_id) return;
+    saving = true;
+    errorBox.hidden = true;
+    renderFooter();
+
+    const cleanedFields = draft.custom_fields
+      .filter((/** @type {any} */ f) => (f.value || "").trim() !== "")
+      .map((/** @type {any} */ f) => ({
+        name: (f.name || "Champ").trim(),
+        value: (f.value || "").trim(),
+        kind: f.kind || "text",
+        section: (f.section || "").trim(),
+      }));
+
+    const cleanedUrls = draft.urls
+      .map((/** @type {string} */ u) => u.trim())
+      .filter(Boolean);
+
+    try {
+      const saved = await api({
+        cmd: "put_item",
+        vault_id: draft.vault_id,
+        item: {
+          id: draft.id,
+          kind: draft.kind,
+          title: draft.title.trim() || kindLabel(draft.kind),
+          urls: cleanedUrls,
+          username: draft.username.trim(),
+          password: draft.password,
+          totp_uri: draft.totp_uri.trim() || null,
+          notes: draft.notes,
+          custom_fields: cleanedFields,
+          tags: draft.tags,
+          favorite: draft.favorite,
+        },
+      });
+      itemModalMode = "closed";
+      editorDraft = null;
+      selectedItem = saved.id;
+      if (navSection === "developer") navSection = "all";
+      activeView = "item";
+      showToast(draft.isEdit ? "Élément mis à jour." : "Élément enregistré.");
+      await draw();
+    } catch (error) {
+      saving = false;
+      errorBox.textContent = errorMessage(error);
+      errorBox.hidden = false;
+      renderFooter();
+    }
+  });
+
+  renderEditorBody();
+  renderFooter();
+  modal.append(header, body, footer);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  if (!draft.isEdit) {
+    window.setTimeout(() => titleInputRef?.focus(), 0);
+  }
 }
 
 /**
@@ -2306,16 +3187,17 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (mod && event.key.toLowerCase() === "n" && !settingsOpen) {
+  if (mod && event.key.toLowerCase() === "n" && !settingsOpen && itemModalMode === "closed") {
     event.preventDefault();
-    editingItem = null;
-    if (navSection === "developer") navSection = "all";
-    activeView = "editor";
-    draw().catch(() => {});
+    openNewItemPicker();
     return;
   }
   if (event.key === "Escape") {
-    if (settingsOpen) {
+    if (itemModalMode !== "closed") {
+      itemModalMode = "closed";
+      editorDraft = null;
+      draw().catch(() => {});
+    } else if (settingsOpen) {
       settingsOpen = false;
       draw().catch(() => {});
     } else if (accountMenuOpen) {
@@ -2331,6 +3213,8 @@ if (tauriEvent?.listen) {
   tauriEvent.listen("vault-locked", () => {
     selectedItem = "";
     activeView = "item";
+    itemModalMode = "closed";
+    editorDraft = null;
     settingsOpen = false;
     accountMenuOpen = false;
     initialViewApplied = false;
