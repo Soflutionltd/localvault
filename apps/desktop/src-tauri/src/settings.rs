@@ -34,12 +34,57 @@ fn default_unlock_with_device() -> String {
     "always".into()
 }
 
+fn default_menu_bar_click_action() -> String {
+    "menu".into()
+}
+
+fn default_save_vault() -> String {
+    "suggest".into()
+}
+
+fn default_profile_name() -> String {
+    "LocalVault".into()
+}
+
+fn default_profile_color() -> String {
+    "blue".into()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VaultCollection {
+    pub id: String,
+    pub name: String,
+    pub vault_ids: Vec<String>,
+    pub include_new_vaults: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /* Profile & Collections */
+    #[serde(default = "default_profile_name")]
+    pub profile_name: String,
+    pub profile_email: String,
+    #[serde(default = "default_profile_color")]
+    pub profile_color: String,
+    pub collections: Vec<VaultCollection>,
+    pub active_collection_id: String,
+
+    /* General */
     #[serde(default = "default_true")]
     pub keep_in_menu_bar: bool,
+    #[serde(default = "default_menu_bar_click_action")]
+    pub menu_bar_click_action: String,
     pub launch_at_login: bool,
+    #[serde(default = "default_true")]
+    pub markdown_notes: bool,
+    #[serde(default = "default_true")]
+    pub prefill_username: bool,
+    #[serde(default = "default_true")]
+    pub warn_unfillable_login: bool,
+    #[serde(default = "default_save_vault")]
+    pub default_save_vault: String,
     #[serde(default = "default_view")]
     pub default_view: String,
     #[serde(default = "default_theme")]
@@ -77,17 +122,51 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub always_show_wifi_qr: bool,
 
+    /* Privacy */
+    #[serde(default = "default_true")]
+    pub show_website_icons: bool,
+    #[serde(default = "default_true")]
+    pub check_password_health: bool,
+    pub privacy_mask_subtitles: bool,
+
+    /* Autofill */
+    #[serde(default = "default_true")]
+    pub autofill_suggest_inline: bool,
+    #[serde(default = "default_true")]
+    pub autofill_prompt_save: bool,
+    #[serde(default = "default_true")]
+    pub autofill_copy_totp: bool,
+    pub autofill_auto_submit: bool,
+
     /* Developer */
     #[serde(default = "default_true")]
     pub show_developer: bool,
     pub mcp_enabled: bool,
+
+    /* Labs */
+    #[serde(default = "default_true")]
+    pub labs_qr_2fa_detect: bool,
+    #[serde(default = "default_true")]
+    pub labs_recovery_codes_detect: bool,
+    #[serde(default = "default_true")]
+    pub labs_lan_auto_sync: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            profile_name: default_profile_name(),
+            profile_email: String::new(),
+            profile_color: default_profile_color(),
+            collections: Vec::new(),
+            active_collection_id: String::new(),
             keep_in_menu_bar: true,
+            menu_bar_click_action: default_menu_bar_click_action(),
             launch_at_login: false,
+            markdown_notes: true,
+            prefill_username: true,
+            warn_unfillable_login: true,
+            default_save_vault: default_save_vault(),
             default_view: default_view(),
             theme: default_theme(),
             density: default_density(),
@@ -106,15 +185,58 @@ impl Default for Settings {
             always_reveal_passwords: false,
             hold_option_to_reveal: false,
             always_show_wifi_qr: true,
+            show_website_icons: true,
+            check_password_health: true,
+            privacy_mask_subtitles: false,
+            autofill_suggest_inline: true,
+            autofill_prompt_save: true,
+            autofill_copy_totp: true,
+            autofill_auto_submit: false,
             show_developer: true,
             mcp_enabled: false,
+            labs_qr_2fa_detect: true,
+            labs_recovery_codes_detect: true,
+            labs_lan_auto_sync: true,
         }
     }
 }
 
 impl Settings {
     pub fn normalized(mut self) -> Self {
-        if !matches!(self.default_view.as_str(), "all" | "personal") {
+        self.profile_name = self.profile_name.trim().to_string();
+        if self.profile_name.is_empty() {
+            self.profile_name = default_profile_name();
+        }
+        self.profile_email = self.profile_email.trim().to_string();
+        if !matches!(
+            self.profile_color.as_str(),
+            "blue" | "indigo" | "emerald" | "amber" | "rose" | "slate"
+        ) {
+            self.profile_color = default_profile_color();
+        }
+        self.collections.retain(|c| !c.id.trim().is_empty() && !c.name.trim().is_empty());
+        for col in &mut self.collections {
+            col.id = col.id.trim().to_string();
+            col.name = col.name.trim().to_string();
+            col.vault_ids.retain(|id| !id.trim().is_empty());
+            col.vault_ids.sort();
+            col.vault_ids.dedup();
+        }
+        if !self.active_collection_id.is_empty()
+            && !self
+                .collections
+                .iter()
+                .any(|c| c.id == self.active_collection_id)
+        {
+            self.active_collection_id.clear();
+        }
+        if !matches!(self.menu_bar_click_action.as_str(), "menu" | "open") {
+            self.menu_bar_click_action = default_menu_bar_click_action();
+        }
+        if self.default_save_vault.trim().is_empty() {
+            self.default_save_vault = default_save_vault();
+        }
+        if !matches!(self.default_view.as_str(), "all" | "favorites" | "personal") {
             self.default_view = default_view();
         }
         if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
@@ -230,6 +352,25 @@ mod tests {
     #[test]
     fn normalizes_invalid_values() {
         let normalized = Settings {
+            profile_name: "   ".into(),
+            profile_color: "rainbow".into(),
+            menu_bar_click_action: "explode".into(),
+            default_save_vault: "  ".into(),
+            active_collection_id: "missing".into(),
+            collections: vec![
+                VaultCollection {
+                    id: "col-1".into(),
+                    name: "  Travail  ".into(),
+                    vault_ids: vec!["v2".into(), "v1".into(), "v1".into(), "".into()],
+                    include_new_vaults: true,
+                },
+                VaultCollection {
+                    id: "".into(),
+                    name: "Invalide".into(),
+                    vault_ids: vec![],
+                    include_new_vaults: false,
+                },
+            ],
             theme: "neon".into(),
             density: "huge".into(),
             default_view: "unknown".into(),
@@ -241,6 +382,14 @@ mod tests {
             ..Settings::default()
         }
         .normalized();
+        assert_eq!(normalized.profile_name, "LocalVault");
+        assert_eq!(normalized.profile_color, "blue");
+        assert_eq!(normalized.menu_bar_click_action, "menu");
+        assert_eq!(normalized.default_save_vault, "suggest");
+        assert_eq!(normalized.active_collection_id, "");
+        assert_eq!(normalized.collections.len(), 1);
+        assert_eq!(normalized.collections[0].name, "Travail");
+        assert_eq!(normalized.collections[0].vault_ids, vec!["v1", "v2"]);
         assert_eq!(normalized.theme, "system");
         assert_eq!(normalized.density, "comfortable");
         assert_eq!(normalized.default_view, "all");

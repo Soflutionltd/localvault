@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
@@ -55,6 +55,7 @@ pub fn run() {
     let trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
     let initial_settings = Settings::load();
     let initial_keep_in_menu_bar = initial_settings.keep_in_menu_bar;
+    let initial_menu_bar_click_action = initial_settings.menu_bar_click_action.clone();
     let state = Arc::new(AppState {
         session: Mutex::new(None),
         last_activity: Mutex::new(Instant::now()),
@@ -77,7 +78,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(move |app| {
-            setup_tray(app, tray_state.clone(), initial_keep_in_menu_bar)?;
+            setup_tray(
+                app,
+                tray_state.clone(),
+                initial_keep_in_menu_bar,
+                &initial_menu_bar_click_action,
+            )?;
             let handler_state = ipc_state.clone();
             let server = ipc_state.server.clone();
             tauri::async_runtime::spawn(async move {
@@ -165,6 +171,7 @@ fn setup_tray(
     app: &tauri::App,
     state: Arc<AppState>,
     visible: bool,
+    click_action: &str,
 ) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "tray_open", "Ouvrir LocalVault", true, None::<&str>)?;
     let lock_item = MenuItem::with_id(
@@ -184,10 +191,29 @@ fn setup_tray(
     )?;
     let menu = Menu::with_items(app, &[&open_item, &lock_item, &sep, &quit_item])?;
 
+    let click_state = state.clone();
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("LocalVault")
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(click_action == "menu")
+        .on_tray_icon_event(move |tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let action = click_state
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .menu_bar_click_action
+                    .clone();
+                if action == "open" {
+                    show_main_window(tray.app_handle());
+                }
+            }
+        })
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "tray_open" => show_main_window(app_handle),
             "tray_lock" => {
@@ -408,6 +434,7 @@ async fn api(
             normalized.save()?;
             if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
                 let _ = tray.set_visible(normalized.keep_in_menu_bar);
+                let _ = tray.set_show_menu_on_left_click(normalized.menu_bar_click_action == "menu");
             }
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
             Ok(json!(normalized))
@@ -508,15 +535,52 @@ async fn api(
             let vaults = vaults_json(store)?;
             Ok(json!(vaults))
         }),
-        Command::CreateVault { name, kind } => with_store_mut(&state, |store| {
-            let kind = VaultKind::parse(&kind).ok_or("type de coffre inconnu")?;
-            let id = ui(store.create_vault(&name, kind))?;
-            Ok(json!({ "id": id }))
-        }),
-        Command::DeleteVault { vault_id } => with_store_mut(&state, |store| {
-            ui(store.delete_vault(parse_uuid(&vault_id)?))?;
-            Ok(json!({ "ok": true }))
-        }),
+        Command::CreateVault { name, kind } => {
+            let mut created_id: Option<String> = None;
+            let res = with_store_mut(&state, |store| {
+                let kind = VaultKind::parse(&kind).ok_or("type de coffre inconnu")?;
+                let id = ui(store.create_vault(&name, kind))?;
+                created_id = Some(id.to_string());
+                Ok(json!({ "id": id }))
+            })?;
+            if let Some(id_str) = created_id {
+                let mut settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                let mut changed = false;
+                for col in &mut settings.collections {
+                    if col.include_new_vaults && !col.vault_ids.contains(&id_str) {
+                        col.vault_ids.push(id_str.clone());
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = settings.save();
+                }
+            }
+            Ok(res)
+        }
+        Command::DeleteVault { vault_id } => {
+            let res = with_store_mut(&state, |store| {
+                ui(store.delete_vault(parse_uuid(&vault_id)?))?;
+                Ok(json!({ "ok": true }))
+            })?;
+            let mut settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+            let mut changed = false;
+            for col in &mut settings.collections {
+                let before = col.vault_ids.len();
+                col.vault_ids.retain(|v| v != &vault_id);
+                if col.vault_ids.len() != before {
+                    changed = true;
+                }
+            }
+            if settings.default_save_vault == vault_id {
+                settings.default_save_vault = "suggest".into();
+                changed = true;
+            }
+            if changed {
+                let _ = settings.save();
+            }
+            Ok(res)
+        }
         Command::ListItems { vault_id } => with_store(&state, |store| {
             let id = parse_uuid(&vault_id)?;
             let items = ui(store.list_items(id))?;
@@ -905,7 +969,27 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
     let vault_ids = parse_vault_ids(&request);
 
     let result = match cmd {
-        "status" => Ok(json!({ "unlocked": true })),
+        "status" => {
+            let settings = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
+            Ok(json!({
+                "unlocked": true,
+                "autofill": {
+                    "suggest_inline": settings.autofill_suggest_inline,
+                    "prompt_save": settings.autofill_prompt_save,
+                    "copy_totp": settings.autofill_copy_totp,
+                    "auto_submit": settings.autofill_auto_submit,
+                },
+                "labs": {
+                    "qr_2fa_detect": settings.labs_qr_2fa_detect,
+                    "recovery_codes_detect": settings.labs_recovery_codes_detect,
+                    "lan_auto_sync": settings.labs_lan_auto_sync,
+                },
+            }))
+        }
         "vaults" => with_store(state, |store| {
             let vaults = vaults_json(store)?;
             Ok(json!({ "vaults": vaults }))

@@ -49,13 +49,35 @@ let showNewVault = false;
 /** @type {boolean} */
 let accountMenuOpen = false;
 /** @type {boolean} */
+let profileModalOpen = false;
+/** @type {boolean} */
+let accountsModalOpen = false;
+/** @type {boolean} */
+let collectionsModalOpen = false;
+/** @type {{ id: string, name: string, vault_ids: string[], include_new_vaults: boolean, isNew: boolean } | null} */
+let collectionDraft = null;
+/** @type {boolean} */
+let pairDeviceModalOpen = false;
+/** @type {"qr" | "options"} */
+let pairDeviceView = "qr";
+/** @type {{ svg: string, payload: string } | null} */
+let pairDeviceQrData = null;
+/** @type {boolean} */
+let pairDeviceLoading = false;
+/** @type {string} */
+let pairDeviceError = "";
+/** @type {boolean} */
 let settingsOpen = false;
-/** @type {"general" | "appearance" | "security" | "browser" | "shortcuts" | "developer" | "advanced" | "about"} */
+/** @type {"general" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
 let settingsTab = "general";
 /** @type {boolean} */
 let initialViewApplied = false;
 /** @type {any} */
 let currentSettings = null;
+/** @type {any[]} */
+let cachedAllItems = [];
+/** @type {any[]} */
+let cachedVaults = [];
 /** @type {number | undefined} */
 let totpTimer;
 /** @type {number | undefined} */
@@ -184,6 +206,12 @@ const ICONS = {
   archive: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v3H3V5Zm2 3v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4",
   restore: "M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5",
   largeType: "M4 7V5h16v2M12 5v14M9 19h6",
+  privacy: "M12 3 5 6v6c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Zm0 5v4m0 3h.01",
+  autofill: "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm4 6h.01M12 12h.01M16 12h.01",
+  flask: "M9 3h6m-5 0v5.5L5.2 17.7A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.8-2.8L14 8.5V3M8.5 14h7",
+  collection: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0",
+  qrCode: "M4 4h6v6H4V4Zm10 0h6v6h-6V4ZM4 14h6v6H4v-6Zm10 0h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-4 4h2v2h-2v-2Zm4 0h2v2h-2v-2Z",
 };
 
 const CATEGORIES = [
@@ -563,15 +591,257 @@ function kindLabel(kind) {
   return categoryMeta(kind).label;
 }
 
+/** @param {any} settings */
+function activeCollection(settings) {
+  const id = settings?.active_collection_id || "";
+  if (!id || !Array.isArray(settings?.collections)) return null;
+  return settings.collections.find((/** @type {any} */ col) => col.id === id) || null;
+}
+
+/**
+ * @param {any} settings
+ * @param {"sm" | "md" | "lg"} [size]
+ */
+function profileAvatarNode(settings, size = "md") {
+  const name = (settings?.profile_name || "LocalVault").trim();
+  const color = settings?.profile_color || "blue";
+  const node = el("span", "", `profile-avatar profile-avatar-${size} pav-${color}`);
+  if (name === "LocalVault") {
+    node.append(icon(ICONS.lock, size === "lg" ? 18 : size === "sm" ? 12 : 14));
+  } else {
+    node.textContent = initials(name);
+  }
+  return node;
+}
+
+/** @returns {string} */
+function mostCommonUsername() {
+  const email = (currentSettings?.profile_email || "").trim();
+  if (email) return email;
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const item of cachedAllItems) {
+    const u = (item.username || "").trim();
+    if (!u) continue;
+    counts.set(u, (counts.get(u) || 0) + 1);
+  }
+  let best = "";
+  let bestCount = 0;
+  for (const [u, count] of counts.entries()) {
+    if (count > bestCount) {
+      best = u;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/**
+ * Safe DOM-based Markdown renderer for secure notes (no raw HTML injection).
+ * @param {string} raw
+ * @returns {DocumentFragment}
+ */
+function renderMarkdownSafe(raw) {
+  const frag = document.createDocumentFragment();
+  const lines = String(raw || "").replace(/\r\n/g, "\n").split("\n");
+
+  /** @param {string} text @param {HTMLElement} parent */
+  function appendInline(text, parent) {
+    const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      const token = match[0];
+      if (token.startsWith("**") && token.endsWith("**")) {
+        parent.append(el("strong", token.slice(2, -2)));
+      } else if (token.startsWith("`") && token.endsWith("`")) {
+        parent.append(el("code", token.slice(1, -1), "md-inline-code"));
+      } else if (token.startsWith("*") && token.endsWith("*")) {
+        parent.append(el("em", token.slice(1, -1)));
+      } else if (match[2] && match[3]) {
+        const a = el("a", match[2], "md-link");
+        a.href = match[3];
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(token));
+      }
+      lastIndex = pattern.lastIndex;
+    }
+    if (lastIndex < text.length) {
+      parent.append(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      i += 1;
+      const codeLines = [];
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      frag.append(el("pre", codeLines.join("\n"), "md-code-block"));
+      continue;
+    }
+    if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+      frag.append(document.createElement("hr"));
+      i += 1;
+      continue;
+    }
+    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const h = el(level === 1 ? "h3" : level === 2 ? "h4" : "h5", "", `md-h${level}`);
+      appendInline(headingMatch[2], h);
+      frag.append(h);
+      i += 1;
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      const quote = el("blockquote", "", "md-quote");
+      const quoteLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        i += 1;
+      }
+      appendInline(quoteLines.join(" "), quote);
+      frag.append(quote);
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const ul = el("ul", "", "md-list");
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        const content = lines[i].replace(/^\s*[-*+]\s+/, "");
+        const li = document.createElement("li");
+        const task = content.match(/^\[([ xX])\]\s*(.*)$/);
+        if (task) {
+          li.className = "md-task-item";
+          const mark = el("span", task[1].toLowerCase() === "x" ? "✓" : "○", "md-task-mark");
+          li.append(mark, document.createTextNode(" "));
+          appendInline(task[2], li);
+        } else {
+          appendInline(content, li);
+        }
+        ul.append(li);
+        i += 1;
+      }
+      frag.append(ul);
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const ol = el("ol", "", "md-list");
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const content = lines[i].replace(/^\s*\d+\.\s+/, "");
+        const li = document.createElement("li");
+        appendInline(content, li);
+        ol.append(li);
+        i += 1;
+      }
+      frag.append(ol);
+      continue;
+    }
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    const p = el("p", "", "md-p");
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^(#{1,3}\s|```|\s*[-*+]\s+|\s*\d+\.\s+|\s*>\s?|\s*([-*_])\1{2,}\s*$)/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    paraLines.forEach((pLine, idx) => {
+      if (idx > 0) p.append(document.createElement("br"));
+      appendInline(pLine, p);
+    });
+    frag.append(p);
+  }
+  return frag;
+}
+
+function closeTopModals() {
+  accountMenuOpen = false;
+  profileModalOpen = false;
+  accountsModalOpen = false;
+  collectionsModalOpen = false;
+  collectionDraft = null;
+  pairDeviceModalOpen = false;
+  settingsOpen = false;
+}
+
+async function openPairDeviceModal() {
+  closeTopModals();
+  pairDeviceModalOpen = true;
+  pairDeviceView = "qr";
+  pairDeviceQrData = null;
+  pairDeviceLoading = true;
+  pairDeviceError = "";
+  await draw();
+  try {
+    const res = await api({ cmd: "pairing_qr" });
+    pairDeviceQrData = { svg: res.svg, payload: res.payload };
+    pairDeviceLoading = false;
+  } catch (error) {
+    pairDeviceError = errorMessage(error);
+    pairDeviceLoading = false;
+  }
+  await draw();
+}
+
+/** @param {string} [collectionId] */
+function openCollectionsModal(collectionId = "") {
+  closeTopModals();
+  collectionsModalOpen = true;
+  const cols = Array.isArray(currentSettings?.collections) ? currentSettings.collections : [];
+  const existing = collectionId ? cols.find((/** @type {any} */ c) => c.id === collectionId) : null;
+  if (existing) {
+    collectionDraft = {
+      id: existing.id,
+      name: existing.name,
+      vault_ids: [...(existing.vault_ids || [])],
+      include_new_vaults: Boolean(existing.include_new_vaults),
+      isNew: false,
+    };
+  } else {
+    collectionDraft = {
+      id: `col-${Date.now().toString(36)}`,
+      name: "",
+      vault_ids: [],
+      include_new_vaults: false,
+      isNew: true,
+    };
+  }
+  draw().catch(() => {});
+}
+
 /**
  * @param {string} kind
  * @param {any[]} vaults
  * @param {any} [existing]
  */
 function openItemEditor(kind, vaults, existing = null) {
+  const configuredDefaultVault =
+    currentSettings?.default_save_vault &&
+    currentSettings.default_save_vault !== "suggest" &&
+    vaults.some((v) => v.id === currentSettings.default_save_vault)
+      ? currentSettings.default_save_vault
+      : "";
   const defaultVault =
     existing?.vault_id ||
     (navSection === "vault" && selectedVault) ||
+    configuredDefaultVault ||
     vaults.find((v) => v.kind === "personal")?.id ||
     vaults[0]?.id ||
     "";
@@ -585,13 +855,18 @@ function openItemEditor(kind, vaults, existing = null) {
       }))
     : defaultFieldsForKind(resolvedKind);
 
+  const prefilledUsername =
+    !existing && resolvedKind === "login" && currentSettings?.prefill_username !== false
+      ? mostCommonUsername()
+      : "";
+
   editorDraft = {
     id: existing?.id || null,
     isEdit: Boolean(existing),
     kind: resolvedKind,
     vault_id: defaultVault,
     title: existing?.title || "",
-    username: existing?.username || "",
+    username: existing?.username || prefilledUsername,
     password: existing?.password || "",
     urls: Array.isArray(existing?.urls) && existing.urls.length ? [...existing.urls] : [""],
     totp_uri: existing?.totp_uri || "",
@@ -602,8 +877,7 @@ function openItemEditor(kind, vaults, existing = null) {
     extraSections: [],
   };
   itemModalMode = "editor";
-  accountMenuOpen = false;
-  settingsOpen = false;
+  closeTopModals();
   draw().catch(() => {});
 }
 
@@ -612,8 +886,7 @@ function openNewItemPicker() {
   pickerShowMore = false;
   editorDraft = null;
   itemModalMode = "picker";
-  accountMenuOpen = false;
-  settingsOpen = false;
+  closeTopModals();
   draw().catch(() => {});
 }
 
@@ -679,8 +952,8 @@ async function lockNow() {
   freshRecoveryCode = "";
   presetMenuOpen = false;
   touchConfirmOpen = false;
-  accountMenuOpen = false;
-  settingsOpen = false;
+  closeTopModals();
+  pairDeviceQrData = null;
   gateRecoveryMode = false;
   initialViewApplied = false;
   await draw();
@@ -959,25 +1232,46 @@ async function drawShell(status) {
     api({ cmd: "list_archived_items" }),
     api({ cmd: "list_deleted_items" }),
   ]);
+  cachedVaults = vaults;
+  cachedAllItems = allItems;
 
-  const personalVault = vaults.find((/** @type {any} */ v) => v.kind === "personal") || vaults[0];
-  if (!selectedVault || !vaults.some((/** @type {any} */ v) => v.id === selectedVault)) {
+  const settings = status.settings || currentSettings || {};
+  const currentCol = activeCollection(settings);
+  const allowedVaultSet = currentCol ? new Set(currentCol.vault_ids || []) : null;
+  const visibleVaults = allowedVaultSet
+    ? vaults.filter((/** @type {any} */ v) => allowedVaultSet.has(v.id))
+    : vaults;
+  const scopedItems = allowedVaultSet
+    ? allItems.filter((/** @type {any} */ item) => allowedVaultSet.has(item.vault_id))
+    : allItems;
+
+  const personalVault =
+    visibleVaults.find((/** @type {any} */ v) => v.kind === "personal") ||
+    visibleVaults[0] ||
+    vaults.find((/** @type {any} */ v) => v.kind === "personal") ||
+    vaults[0];
+  if (!selectedVault || !visibleVaults.some((/** @type {any} */ v) => v.id === selectedVault)) {
     selectedVault = personalVault?.id || "";
+    if (navSection === "vault" && allowedVaultSet && !allowedVaultSet.has(selectedVault)) {
+      navSection = "all";
+    }
   }
   if (!initialViewApplied) {
     initialViewApplied = true;
-    if (status.settings?.default_view === "personal" && personalVault) {
+    if (settings.default_view === "personal" && personalVault) {
       navSection = "vault";
       selectedVault = personalVault.id;
+    } else if (settings.default_view === "favorites") {
+      navSection = "favorites";
     } else {
       navSection = "all";
     }
   }
-  if (navSection === "developer" && !status.settings?.show_developer) {
+  if (navSection === "developer" && !settings.show_developer) {
     navSection = "all";
   }
 
-  const favoriteCount = allItems.filter((/** @type {any} */ item) => item.favorite).length;
+  const favoriteCount = scopedItems.filter((/** @type {any} */ item) => item.favorite).length;
   const vaultMap = new Map(vaults.map((/** @type {any} */ v) => [v.id, v]));
 
   const shell = el("div", "", "app-shell");
@@ -989,9 +1283,16 @@ async function drawShell(status) {
   accountBtn.type = "button";
   if (accountMenuOpen) accountBtn.classList.add("open");
   const accountLeft = el("span", "", "account-left");
-  const dot = el("span", "", "brand-dot");
-  dot.append(icon(ICONS.lock, 14));
-  accountLeft.append(dot, el("span", "LocalVault"));
+  if (currentCol) {
+    const colBadge = el("span", "", "profile-avatar profile-avatar-md pav-indigo");
+    colBadge.append(icon(ICONS.collection, 14));
+    accountLeft.append(colBadge, el("span", currentCol.name, "account-name"));
+  } else {
+    accountLeft.append(
+      profileAvatarNode(settings, "md"),
+      el("span", settings.profile_name || "LocalVault", "account-name"),
+    );
+  }
   accountBtn.append(accountLeft, icon(ICONS.chevronDown, 14));
   accountBtn.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1028,7 +1329,7 @@ async function drawShell(status) {
       ICONS.grid,
       "tone-blue",
       navSection === "all" && activeView === "item",
-      allItems.length,
+      scopedItems.length,
       () => {
         navSection = "all";
         activeView = "item";
@@ -1049,7 +1350,7 @@ async function drawShell(status) {
     ),
   );
 
-  if (status.settings?.show_developer) {
+  if (settings.show_developer) {
     smartSection.append(
       makeNavItem(
         "Développeur",
@@ -1069,7 +1370,7 @@ async function drawShell(status) {
   /* Vaults section */
   const vaultSection = el("div", "", "nav-section");
   const vaultHead = el("div", "", "nav-heading");
-  vaultHead.append(el("span", "Coffres"));
+  vaultHead.append(el("span", currentCol ? `Coffres · ${currentCol.name}` : "Coffres"));
   const addVaultBtn = el("button", "", "btn-icon");
   addVaultBtn.type = "button";
   addVaultBtn.title = "Nouveau coffre partagé";
@@ -1082,7 +1383,7 @@ async function drawShell(status) {
   vaultHead.append(addVaultBtn);
   vaultSection.append(vaultHead);
 
-  for (const vault of vaults) {
+  for (const vault of visibleVaults) {
     const isPersonal = vault.kind === "personal";
     const btn = el("button", "", "nav-item");
     btn.type = "button";
@@ -1135,7 +1436,7 @@ async function drawShell(status) {
   /* Tags section */
   /** @type {Map<string, number>} */
   const tagCounts = new Map();
-  for (const item of allItems) {
+  for (const item of scopedItems) {
     if (Array.isArray(item.tags)) {
       for (const t of item.tags) {
         tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
@@ -1291,7 +1592,7 @@ async function drawShell(status) {
     const detailInner = el("div", "", "detail-inner");
     detailCol.append(detailInner);
 
-    await drawItemsColumn(itemsCol, queryInput, allItems, archivedItems, deletedItems);
+    await drawItemsColumn(itemsCol, queryInput, scopedItems, archivedItems, deletedItems, allowedVaultSet);
     await drawItemView(detailInner, vaults, vaultMap);
 
     split.append(itemsCol, detailCol);
@@ -1302,10 +1603,22 @@ async function drawShell(status) {
   app?.append(shell);
 
   if (accountMenuOpen) {
-    drawAccountMenu();
+    drawAccountMenu(status, vaults);
+  }
+  if (profileModalOpen) {
+    drawProfileModal(status);
+  }
+  if (collectionsModalOpen) {
+    drawCollectionsModal(status, vaults);
+  }
+  if (accountsModalOpen) {
+    drawAccountsModal(status, vaults, allItems.length);
+  }
+  if (pairDeviceModalOpen) {
+    drawPairDeviceModal();
   }
   if (settingsOpen) {
-    drawSettingsModal(status);
+    drawSettingsModal(status, vaults);
   }
   if (recoveryModalOpen) {
     drawRecoveryModal(status);
@@ -1318,9 +1631,90 @@ async function drawShell(status) {
   }
 }
 
-function drawAccountMenu() {
+/**
+ * @param {any} status
+ * @param {any[]} vaults
+ */
+function drawAccountMenu(status, vaults) {
+  const settings = status.settings || currentSettings || {};
+  const cols = Array.isArray(settings.collections) ? settings.collections : [];
+  const activeColId = settings.active_collection_id || "";
+
   const menu = el("div", "", "account-menu");
   menu.addEventListener("click", (event) => event.stopPropagation());
+
+  /* Top accounts / collections selector (1Password style) */
+  const allAccBtn = el("button", "", "menu-account-row");
+  allAccBtn.type = "button";
+  const allIcon = el("span", "", "menu-all-icon");
+  allIcon.append(icon(ICONS.lock, 14));
+  const allMeta = el("span", "Tous les comptes", "menu-account-label");
+  allAccBtn.append(allIcon, allMeta);
+  if (!activeColId) {
+    const chk = el("span", "", "menu-check");
+    chk.append(icon(ICONS.check, 15));
+    allAccBtn.append(chk);
+  }
+  allAccBtn.addEventListener("click", async () => {
+    accountMenuOpen = false;
+    if (activeColId) {
+      await updateSettings({ active_collection_id: "" });
+    }
+    await draw();
+  });
+  menu.append(allAccBtn);
+
+  const profileRow = el("button", "", "menu-account-row");
+  profileRow.type = "button";
+  profileRow.append(
+    profileAvatarNode(settings, "md"),
+    el("span", settings.profile_name || "LocalVault", "menu-account-label"),
+  );
+  if (!activeColId) {
+    const chk = el("span", "", "menu-check");
+    chk.append(icon(ICONS.check, 15));
+    profileRow.append(chk);
+  }
+  profileRow.addEventListener("click", async () => {
+    accountMenuOpen = false;
+    if (activeColId) {
+      await updateSettings({ active_collection_id: "" });
+    }
+    await draw();
+  });
+  menu.append(profileRow);
+
+  if (cols.length) {
+    menu.append(el("div", "", "menu-sep"));
+    menu.append(el("div", "Collections", "menu-section-title"));
+    for (const col of cols) {
+      const colRow = el("button", "", "menu-account-row");
+      colRow.type = "button";
+      const colIc = el("span", "", "profile-avatar profile-avatar-sm pav-indigo");
+      colIc.append(icon(ICONS.collection, 12));
+      const labelWrap = el("span", "", "menu-account-label-stack");
+      labelWrap.append(
+        el("span", col.name, "menu-account-label"),
+        el("span", `${(col.vault_ids || []).length} coffre(s)`, "menu-account-sub"),
+      );
+      colRow.append(colIc, labelWrap);
+      if (activeColId === col.id) {
+        const chk = el("span", "", "menu-check");
+        chk.append(icon(ICONS.check, 15));
+        colRow.append(chk);
+      }
+      colRow.addEventListener("click", async () => {
+        accountMenuOpen = false;
+        await updateSettings({ active_collection_id: col.id });
+        navSection = "all";
+        activeView = "item";
+        await draw();
+      });
+      menu.append(colRow);
+    }
+  }
+
+  menu.append(el("div", "", "menu-sep"));
 
   /** @param {string} label @param {string} kbd @param {() => void} onClick */
   function addEntry(label, kbd, onClick) {
@@ -1335,29 +1729,638 @@ function drawAccountMenu() {
     menu.append(btn);
   }
 
-  addEntry("Réglages…", "⌘,", () => {
-    settingsOpen = true;
+  addEntry("Profil…", "", () => {
+    closeTopModals();
+    profileModalOpen = true;
     draw().catch(() => {});
   });
-  menu.append(el("div", "", "menu-sep"));
-  addEntry("Partager un coffre…", "", () => {
-    activeView = "share";
+  addEntry("Créer une collection…", "", () => {
+    openCollectionsModal("");
+  });
+  addEntry("Gérer les comptes…", "", () => {
+    closeTopModals();
+    accountsModalOpen = true;
     draw().catch(() => {});
   });
   addEntry("Configurer un autre appareil…", "", () => {
-    activeView = "wifi";
-    draw().catch(() => {});
-  });
-  addEntry("Importer depuis 1Password…", "", () => {
-    activeView = "import";
-    draw().catch(() => {});
+    openPairDeviceModal().catch(() => {});
   });
   menu.append(el("div", "", "menu-sep"));
+  addEntry("Réglages…", "⌘,", () => {
+    closeTopModals();
+    settingsOpen = true;
+    draw().catch(() => {});
+  });
   addEntry("Verrouiller", "⇧⌘L", () => {
     lockNow().catch(() => {});
   });
 
+  /* Keep vaults referenced for future actions */
+  void vaults;
   app?.append(menu);
+}
+
+/** @param {any} status */
+function drawProfileModal(status) {
+  const settings = status.settings || currentSettings || {};
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      profileModalOpen = false;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("form", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Profil"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    profileModalOpen = false;
+    draw().catch(() => {});
+  });
+  head.append(closeBtn);
+
+  let selectedColor = settings.profile_color || "blue";
+
+  const previewRow = el("div", "", "profile-preview-row");
+  const avatarHolder = el("div", "");
+  const nameInput = document.createElement("input");
+  nameInput.className = "input";
+  nameInput.value = settings.profile_name || "LocalVault";
+  nameInput.placeholder = "Votre nom ou nom du profil";
+
+  const emailInput = document.createElement("input");
+  emailInput.className = "input";
+  emailInput.type = "email";
+  emailInput.value = settings.profile_email || "";
+  emailInput.placeholder = "nom@exemple.fr (utilisé pour préremplir les identifiants)";
+
+  function refreshPreview() {
+    avatarHolder.replaceChildren(
+      profileAvatarNode(
+        { profile_name: nameInput.value.trim() || "LocalVault", profile_color: selectedColor },
+        "lg",
+      ),
+    );
+  }
+  refreshPreview();
+  nameInput.addEventListener("input", refreshPreview);
+
+  const previewMeta = el("div", "", "profile-preview-meta");
+  previewMeta.append(
+    el("strong", "Profil local LocalVault"),
+    el("span", "Stocké uniquement sur cet appareil, jamais envoyé en ligne.", "sec-note"),
+  );
+  previewRow.append(avatarHolder, previewMeta);
+
+  const nameField = el("label", "", "field-group");
+  nameField.append(el("span", "Nom affiché", "field-label"), nameInput);
+
+  const emailField = el("label", "", "field-group");
+  emailField.append(el("span", "E-mail par défaut", "field-label"), emailInput);
+
+  const colorField = el("div", "", "field-group");
+  colorField.append(el("span", "Couleur d'avatar", "field-label"));
+  const swatches = el("div", "", "color-swatches");
+  const colors = [
+    ["blue", "Bleu"],
+    ["indigo", "Indigo"],
+    ["emerald", "Vert"],
+    ["amber", "Ambre"],
+    ["rose", "Rose"],
+    ["slate", "Ardoise"],
+  ];
+  for (const [key, label] of colors) {
+    const sw = el("button", "", `color-swatch pav-${key}${selectedColor === key ? " active" : ""}`);
+    sw.type = "button";
+    sw.title = label;
+    sw.setAttribute("aria-label", label);
+    sw.addEventListener("click", () => {
+      selectedColor = key;
+      for (const child of swatches.children) child.classList.remove("active");
+      sw.classList.add("active");
+      refreshPreview();
+    });
+    swatches.append(sw);
+  }
+  colorField.append(swatches);
+
+  const foot = el("div", "", "compact-modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => {
+    profileModalOpen = false;
+    draw().catch(() => {});
+  });
+  const saveBtn = el("button", "Enregistrer", "btn btn-primary");
+  saveBtn.type = "submit";
+  foot.append(cancelBtn, saveBtn);
+
+  modal.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await updateSettings({
+      profile_name: nameInput.value.trim() || "LocalVault",
+      profile_email: emailInput.value.trim(),
+      profile_color: selectedColor,
+    });
+    profileModalOpen = false;
+    showToast("Profil mis à jour.");
+    await draw();
+  });
+
+  modal.append(head, previewRow, nameField, emailField, colorField, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  window.setTimeout(() => nameInput.focus(), 0);
+}
+
+/**
+ * 1Password-style Collections modal (2 columns)
+ * @param {any} status
+ * @param {any[]} vaults
+ */
+function drawCollectionsModal(status, vaults) {
+  const settings = status.settings || currentSettings || {};
+  const cols = Array.isArray(settings.collections) ? settings.collections : [];
+  if (!collectionDraft) {
+    collectionDraft = {
+      id: `col-${Date.now().toString(36)}`,
+      name: "",
+      vault_ids: [],
+      include_new_vaults: false,
+      isNew: true,
+    };
+  }
+  const draft = collectionDraft;
+
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      collectionsModalOpen = false;
+      collectionDraft = null;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("div", "", "collections-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const topbar = el("div", "", "collections-topbar");
+  topbar.append(el("h2", "Collections"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    collectionsModalOpen = false;
+    collectionDraft = null;
+    draw().catch(() => {});
+  });
+  topbar.append(closeBtn);
+
+  const grid = el("div", "", "collections-grid");
+
+  /* Left column */
+  const left = el("aside", "", "collections-sidebar");
+  const newColBtn = el("button", "", "btn btn-secondary collections-new-btn");
+  newColBtn.type = "button";
+  newColBtn.append(icon(ICONS.plus, 14), el("span", "Nouvelle collection"));
+  newColBtn.addEventListener("click", () => {
+    collectionDraft = {
+      id: `col-${Date.now().toString(36)}`,
+      name: "",
+      vault_ids: [],
+      include_new_vaults: false,
+      isNew: true,
+    };
+    draw().catch(() => {});
+  });
+  left.append(newColBtn);
+
+  if (cols.length) {
+    const colList = el("div", "", "collections-list");
+    for (const col of cols) {
+      const btn = el("button", "", `collections-list-item${!draft.isNew && draft.id === col.id ? " active" : ""}`);
+      btn.type = "button";
+      const ic = el("span", "", "collections-item-ic");
+      ic.append(icon(ICONS.collection, 14));
+      btn.append(ic, el("span", col.name, "collections-item-name"), el("span", String((col.vault_ids || []).length), "nav-count"));
+      btn.addEventListener("click", () => {
+        collectionDraft = {
+          id: col.id,
+          name: col.name,
+          vault_ids: [...(col.vault_ids || [])],
+          include_new_vaults: Boolean(col.include_new_vaults),
+          isNew: false,
+        };
+        draw().catch(() => {});
+      });
+      colList.append(btn);
+    }
+    left.append(colList);
+  }
+  left.append(
+    el("p", "Utilisez les collections pour regrouper et organiser les coffres associés.", "collections-help"),
+  );
+
+  /* Right column */
+  const right = el("form", "", "collections-editor");
+
+  const nameLabel = el("label", "", "collections-field");
+  nameLabel.append(el("span", "Nom de la collection", "collections-section-title"));
+  const nameInput = document.createElement("input");
+  nameInput.className = "input";
+  nameInput.placeholder = "Nommez votre collection";
+  nameInput.value = draft.name;
+  nameLabel.append(nameInput);
+
+  const treeSection = el("div", "", "collections-tree");
+  treeSection.append(el("span", "Comptes et coffres-forts", "collections-section-title"));
+
+  const allVaultIds = vaults.map((/** @type {any} */ v) => v.id);
+  const selectedSet = new Set(draft.vault_ids);
+
+  const parentRow = document.createElement("label");
+  parentRow.className = "collections-tree-parent";
+  const parentChk = document.createElement("input");
+  parentChk.type = "checkbox";
+  const allChecked = allVaultIds.length > 0 && allVaultIds.every((id) => selectedSet.has(id));
+  const someChecked = allVaultIds.some((id) => selectedSet.has(id));
+  parentChk.checked = allChecked;
+  parentChk.indeterminate = !allChecked && someChecked;
+  parentChk.addEventListener("change", () => {
+    draft.vault_ids = parentChk.checked ? [...allVaultIds] : [];
+    draw().catch(() => {});
+  });
+  parentRow.append(
+    parentChk,
+    profileAvatarNode(settings, "sm"),
+    el("span", settings.profile_name || "LocalVault", "collections-parent-name"),
+  );
+  treeSection.append(parentRow);
+
+  const childrenWrap = el("div", "", "collections-tree-children");
+  for (const vault of vaults) {
+    const isPersonal = vault.kind === "personal";
+    const row = document.createElement("label");
+    row.className = "collections-vault-row";
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = selectedSet.has(vault.id);
+    chk.addEventListener("change", () => {
+      if (chk.checked) {
+        if (!draft.vault_ids.includes(vault.id)) draft.vault_ids.push(vault.id);
+      } else {
+        draft.vault_ids = draft.vault_ids.filter((id) => id !== vault.id);
+      }
+      draw().catch(() => {});
+    });
+    const vIc = el("span", "", `nav-item-icon ${isPersonal ? "tone-slate" : "tone-indigo"}`);
+    vIc.append(icon(isPersonal ? ICONS.shield : ICONS.vault, 14));
+    row.append(chk, vIc, el("span", vault.name, "collections-vault-name"));
+    if (!isPersonal) {
+      const sh = el("span", "", "nav-shared-mark");
+      sh.append(icon(ICONS.users, 13));
+      row.append(sh);
+    }
+    childrenWrap.append(row);
+  }
+  treeSection.append(childrenWrap);
+
+  const includeNewRow = createSwitchRow(
+    "Inclure les nouveaux coffres",
+    "",
+    Boolean(draft.include_new_vaults),
+    { plain: true },
+  );
+  includeNewRow.row.classList.add("collections-include-row");
+  includeNewRow.input.addEventListener("change", () => {
+    draft.include_new_vaults = includeNewRow.input.checked;
+  });
+
+  const foot = el("div", "", "collections-foot");
+  const footLeft = el("div", "");
+  if (!draft.isNew) {
+    const delBtn = el("button", "Supprimer", "btn btn-danger btn-sm");
+    delBtn.type = "button";
+    delBtn.addEventListener("click", async () => {
+      const nextCols = cols.filter((/** @type {any} */ c) => c.id !== draft.id);
+      const nextActive = settings.active_collection_id === draft.id ? "" : settings.active_collection_id;
+      await updateSettings({ collections: nextCols, active_collection_id: nextActive });
+      collectionDraft = null;
+      showToast("Collection supprimée.");
+      await draw();
+    });
+    footLeft.append(delBtn);
+  }
+
+  const footRight = el("div", "", "actions-row");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => {
+    collectionsModalOpen = false;
+    collectionDraft = null;
+    draw().catch(() => {});
+  });
+  const saveBtn = el("button", "Enregistrer", "btn btn-primary");
+  saveBtn.type = "submit";
+  saveBtn.disabled = !draft.name.trim();
+
+  nameInput.addEventListener("input", () => {
+    draft.name = nameInput.value;
+    saveBtn.disabled = !draft.name.trim();
+  });
+
+  footRight.append(cancelBtn, saveBtn);
+  foot.append(footLeft, footRight);
+
+  right.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const cleanName = draft.name.trim();
+    if (!cleanName) return;
+    const savedCol = {
+      id: draft.id,
+      name: cleanName,
+      vault_ids: [...draft.vault_ids],
+      include_new_vaults: Boolean(draft.include_new_vaults),
+    };
+    const nextCols = draft.isNew
+      ? [...cols, savedCol]
+      : cols.map((/** @type {any} */ c) => (c.id === savedCol.id ? savedCol : c));
+    await updateSettings({ collections: nextCols, active_collection_id: savedCol.id });
+    collectionsModalOpen = false;
+    collectionDraft = null;
+    navSection = "all";
+    activeView = "item";
+    showToast(draft.isNew ? `Collection « ${cleanName} » créée.` : `Collection « ${cleanName} » mise à jour.`);
+    await draw();
+  });
+
+  right.append(nameLabel, treeSection, includeNewRow.row, foot);
+  grid.append(left, right);
+  modal.append(topbar, grid);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  if (draft.isNew && !draft.name) {
+    window.setTimeout(() => nameInput.focus(), 0);
+  }
+}
+
+/**
+ * @param {any} status
+ * @param {any[]} vaults
+ * @param {number} itemCount
+ */
+function drawAccountsModal(status, vaults, itemCount) {
+  const settings = status.settings || currentSettings || {};
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      accountsModalOpen = false;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("div", "", "compact-modal compact-modal-wide");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Gérer les comptes"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    accountsModalOpen = false;
+    draw().catch(() => {});
+  });
+  head.append(closeBtn);
+
+  const card = el("div", "", "account-summary-card");
+  const top = el("div", "", "account-summary-top");
+  top.append(profileAvatarNode(settings, "lg"));
+  const info = el("div", "", "account-summary-info");
+  info.append(
+    el("strong", settings.profile_name || "LocalVault"),
+    el("span", settings.profile_email || "Coffre chiffré 100 % local (sans compte cloud)", "sec-note"),
+    el("span", `${vaults.length} coffre(s) · ${itemCount} élément(s)`, "account-summary-stats"),
+  );
+  const editProfileBtn = el("button", "Modifier le profil", "btn btn-secondary btn-sm");
+  editProfileBtn.type = "button";
+  editProfileBtn.addEventListener("click", () => {
+    accountsModalOpen = false;
+    profileModalOpen = true;
+    draw().catch(() => {});
+  });
+  top.append(info, editProfileBtn);
+  card.append(top, el("pre", status.path || "~/.localvault/vault.db", "code-block"));
+
+  const quickActions = el("div", "", "accounts-actions-grid");
+  const actionSpecs = [
+    {
+      title: "Configurer un autre appareil",
+      desc: "Afficher le code QR pour jumeler un iPhone ou un autre Mac en Wi-Fi.",
+      ic: ICONS.qrCode,
+      onClick: () => openPairDeviceModal().catch(() => {}),
+    },
+    {
+      title: "Code de récupération",
+      desc: status.has_recovery_code ? "Code actif · régénérer ou révoquer." : "Créer un code d'urgence 160 bits.",
+      ic: ICONS.key,
+      onClick: () => {
+        accountsModalOpen = false;
+        recoveryModalOpen = true;
+        draw().catch(() => {});
+      },
+    },
+    {
+      title: "Partager un coffre",
+      desc: "Inviter un proche ou un appareil en pair-à-pair chiffré.",
+      ic: ICONS.share,
+      onClick: () => {
+        accountsModalOpen = false;
+        activeView = "share";
+        draw().catch(() => {});
+      },
+    },
+    {
+      title: "Importer depuis 1Password",
+      desc: "Importer un fichier .1pux ou CSV dans vos coffres locaux.",
+      ic: ICONS.importIcon,
+      onClick: () => {
+        accountsModalOpen = false;
+        activeView = "import";
+        draw().catch(() => {});
+      },
+    },
+  ];
+  for (const act of actionSpecs) {
+    const btn = el("button", "", "accounts-action-tile");
+    btn.type = "button";
+    const ic = el("span", "", "accounts-action-ic");
+    ic.append(icon(act.ic, 16));
+    const txt = el("span", "", "accounts-action-copy");
+    txt.append(el("strong", act.title), el("span", act.desc));
+    btn.append(ic, txt, icon(ICONS.chevronRight, 14));
+    btn.addEventListener("click", act.onClick);
+    quickActions.append(btn);
+  }
+
+  modal.append(head, card, quickActions);
+  backdrop.append(modal);
+  app?.append(backdrop);
+}
+
+/**
+ * 1Password-style "Configurer un autre appareil" QR code modal
+ */
+function drawPairDeviceModal() {
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      pairDeviceModalOpen = false;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("div", "", "pair-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Configurer un autre appareil"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    pairDeviceModalOpen = false;
+    draw().catch(() => {});
+  });
+  head.append(closeBtn);
+  modal.append(head);
+
+  if (pairDeviceView === "qr") {
+    const body = el("div", "", "pair-qr-body");
+    const qrCol = el("div", "", "pair-qr-col");
+    const qrFrame = el("div", "", "pair-qr-frame");
+    if (pairDeviceLoading) {
+      qrFrame.append(el("span", "Génération du code QR…", "sec-note"));
+    } else if (pairDeviceError) {
+      qrFrame.append(el("span", pairDeviceError, "gate-error"));
+    } else if (pairDeviceQrData?.svg) {
+      qrFrame.innerHTML = pairDeviceQrData.svg;
+    }
+    const regenBtn = el("button", "Actualiser le code QR", "btn-link-subtle");
+    regenBtn.type = "button";
+    regenBtn.addEventListener("click", () => {
+      openPairDeviceModal().catch(() => {});
+    });
+    qrCol.append(qrFrame, regenBtn);
+
+    const stepsCol = el("div", "", "pair-steps-col");
+    stepsCol.append(el("h3", "Utiliser le code QR", "pair-steps-title"));
+    const stepsList = el("ol", "", "pair-steps-list");
+    const steps = [
+      "Ouvrez l'application mobile LocalVault sur un appareil auquel vous n'êtes pas connecté.",
+      "Sélectionnez « Se connecter ».",
+      "Sélectionnez « Scanner le code QR ».",
+    ];
+    steps.forEach((stepText, idx) => {
+      const li = el("li", "", "pair-step-item");
+      li.append(el("span", String(idx + 1), "pair-step-num"), el("span", stepText));
+      stepsList.append(li);
+    });
+    stepsCol.append(
+      stepsList,
+      el("p", "Même réseau Wi-Fi · valable 5 minutes, à usage unique.", "pair-qr-footnote"),
+    );
+
+    body.append(qrCol, stepsCol);
+
+    const otherBtn = el("button", "", "pair-other-btn");
+    otherBtn.type = "button";
+    otherBtn.append(el("span", "Autres options"), icon(ICONS.chevronRight, 15));
+    otherBtn.addEventListener("click", () => {
+      pairDeviceView = "options";
+      draw().catch(() => {});
+    });
+
+    modal.append(body, otherBtn);
+  } else {
+    const backBtn = el("button", "", "btn-link-subtle pair-back-btn");
+    backBtn.type = "button";
+    backBtn.append(icon(ICONS.arrowLeft, 14), el("span", "Retour au code QR"));
+    backBtn.addEventListener("click", () => {
+      pairDeviceView = "qr";
+      draw().catch(() => {});
+    });
+
+    const manualBox = el("div", "", "pair-options-section");
+    manualBox.append(el("h3", "Code de jumelage manuel"));
+    const codeArea = document.createElement("textarea");
+    codeArea.className = "input input-mono";
+    codeArea.rows = 3;
+    codeArea.readOnly = true;
+    codeArea.value = pairDeviceQrData?.payload || "";
+    const manualActs = el("div", "", "actions-row");
+    const copyBtn = el("button", "Copier le code", "btn btn-secondary btn-sm");
+    copyBtn.type = "button";
+    copyBtn.disabled = !pairDeviceQrData?.payload;
+    copyBtn.addEventListener("click", async () => {
+      if (pairDeviceQrData?.payload) {
+        await api({ cmd: "copy", text: pairDeviceQrData.payload });
+        copiedToast("Code de jumelage");
+      }
+    });
+    const syncBtn = el("button", "Synchroniser maintenant", "btn btn-primary btn-sm");
+    syncBtn.type = "button";
+    syncBtn.addEventListener("click", async () => {
+      try {
+        const res = await api({ cmd: "sync_now" });
+        showToast(`${res.peers} pair(s) synchronisé(s).`);
+      } catch (error) {
+        showToast(errorMessage(error));
+      }
+    });
+    manualActs.append(copyBtn, syncBtn);
+    manualBox.append(codeArea, manualActs);
+
+    const pasteBox = el("div", "", "pair-options-section");
+    pasteBox.append(el("h3", "Coller un code d'un autre appareil"));
+    const pasteArea = document.createElement("textarea");
+    pasteArea.className = "input input-mono";
+    pasteArea.rows = 2;
+    pasteArea.placeholder = "Coller le texte d'appairage reçu de l'autre appareil…";
+    const errNode = el("p", "", "gate-error");
+    errNode.hidden = true;
+    const acceptBtn = el("button", "Appairer cet appareil", "btn btn-primary btn-sm");
+    acceptBtn.type = "button";
+    acceptBtn.addEventListener("click", async () => {
+      errNode.hidden = true;
+      try {
+        await api({ cmd: "accept_pairing", payload: pasteArea.value.trim() });
+        pasteArea.value = "";
+        showToast("Appareil jumelé et synchronisé.");
+        pairDeviceModalOpen = false;
+        await draw();
+      } catch (error) {
+        errNode.textContent = errorMessage(error);
+        errNode.hidden = false;
+      }
+    });
+    pasteBox.append(pasteArea, errNode, acceptBtn);
+
+    modal.append(backBtn, manualBox, pasteBox);
+  }
+
+  backdrop.append(modal);
+  app?.append(backdrop);
 }
 
 /**
@@ -1366,8 +2369,9 @@ function drawAccountMenu() {
  * @param {any[]} allItems
  * @param {any[]} archivedItems
  * @param {any[]} deletedItems
+ * @param {Set<string> | null} [allowedVaultSet]
  */
-async function drawItemsColumn(container, queryInput, allItems, archivedItems, deletedItems) {
+async function drawItemsColumn(container, queryInput, allItems, archivedItems, deletedItems, allowedVaultSet = null) {
   const bar = el("div", "", "items-bar");
   const catSelect = document.createElement("select");
   catSelect.className = "cat-select";
@@ -1433,6 +2437,9 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
         : [...deletedItems];
     } else if (q) {
       items = await api({ cmd: "search", query: q });
+      if (allowedVaultSet) {
+        items = items.filter((/** @type {any} */ item) => allowedVaultSet.has(item.vault_id));
+      }
     } else if (navSection === "vault" && selectedVault) {
       items = await api({ cmd: "list_items", vault_id: selectedVault });
     } else if (navSection === "favorites") {
@@ -1479,14 +2486,17 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       row.type = "button";
       if (item.id === selectedItem && activeView === "item") row.classList.add("active");
       const av =
-        item.kind === "login"
+        item.kind === "login" && currentSettings?.show_website_icons !== false
           ? el("span", initials(item.title), "avatar")
           : makeCategoryBadge(item.kind, "md");
       const meta = el("span", "", "item-meta");
+      const rawSub = item.username || item.urls?.[0] || kindLabel(item.kind);
       const subText =
         navSection === "trash"
           ? `Expire dans ${daysRemainingInTrash(item.deleted_at)} j`
-          : item.username || item.urls?.[0] || kindLabel(item.kind);
+          : currentSettings?.privacy_mask_subtitles && item.username
+            ? "••••••••"
+            : rawSub;
       meta.append(
         el("span", item.title || "Sans titre", "item-title"),
         el("span", subText, "item-sub"),
@@ -2038,7 +3048,14 @@ async function drawItemView(inner, vaults, vaultMap) {
     const notesCard = el("div", "", "group-card");
     const noteRow = el("div", "", "group-row");
     const noteCopy = el("div", "", "group-copy");
-    noteCopy.append(el("span", "Remarques", "group-label"), el("span", item.notes, "group-value"));
+    noteCopy.append(el("span", "Remarques", "group-label"));
+    if (currentSettings?.markdown_notes !== false) {
+      const mdWrap = el("div", "", "markdown-body");
+      mdWrap.append(renderMarkdownSafe(item.notes));
+      noteCopy.append(mdWrap);
+    } else {
+      noteCopy.append(el("span", item.notes, "group-value"));
+    }
     noteRow.append(noteCopy);
     notesCard.append(noteRow);
     inner.append(notesCard);
@@ -2329,47 +3346,51 @@ function drawItemModal(vaults) {
 
     const isRecovery = field.kind === "recovery_codes";
     const isSecret = field.kind === "password" || field.kind === "security";
+    /** @type {HTMLInputElement | HTMLTextAreaElement} */
     let valInput;
     if (isRecovery) {
-      valInput = document.createElement("textarea");
-      valInput.className = "editor-field-value input-mono editor-recovery-area";
-      valInput.rows = 4;
+      const area = document.createElement("textarea");
+      area.className = "editor-field-value input-mono editor-recovery-area";
+      area.rows = 4;
       const existingEntries = parseDesktopRecoveryCodes(field.value);
       if (!field._usedSet) {
         field._usedSet = new Set(existingEntries.filter((e) => e.used).map((e) => e.code));
       }
-      valInput.value = existingEntries.map((e) => e.code).join("\n");
-      valInput.placeholder = field.placeholder || "Collez vos codes de secours (un par ligne)…";
+      area.value = existingEntries.map((e) => e.code).join("\n");
+      area.placeholder = field.placeholder || "Collez vos codes de secours (un par ligne)…";
       const updateFromText = () => {
-        const parsed = parseDesktopRecoveryCodes(valInput.value).map((e) => ({
+        const parsed = parseDesktopRecoveryCodes(area.value).map((e) => ({
           code: e.code,
           used: field._usedSet.has(e.code),
         }));
         field.value = parsed.length ? JSON.stringify(parsed) : "";
       };
-      valInput.addEventListener("input", updateFromText);
+      area.addEventListener("input", updateFromText);
+      valInput = area;
     } else {
-      valInput = document.createElement("input");
-      valInput.className = isSecret ? "editor-field-value input-mono" : "editor-field-value";
-      valInput.type = isSecret ? "password" : field.kind === "email" ? "email" : "text";
-      valInput.value = field.value;
-      valInput.placeholder = field.placeholder || "Saisir une valeur";
-      valInput.addEventListener("input", () => {
-        field.value = valInput.value;
+      const inp = document.createElement("input");
+      inp.className = isSecret ? "editor-field-value input-mono" : "editor-field-value";
+      inp.type = isSecret ? "password" : field.kind === "email" ? "email" : "text";
+      inp.value = field.value;
+      inp.placeholder = field.placeholder || "Saisir une valeur";
+      inp.addEventListener("input", () => {
+        field.value = inp.value;
       });
+      valInput = inp;
     }
 
     main.append(nameInput, valInput);
     const acts = el("div", "", "editor-field-actions");
 
-    if (isSecret) {
+    if (isSecret && valInput instanceof HTMLInputElement) {
+      const secretInput = valInput;
       const eye = el("button", "", "btn-icon");
       eye.type = "button";
       eye.title = "Afficher ou masquer";
       eye.append(icon(ICONS.eye, 15));
       eye.addEventListener("click", () => {
-        const shown = valInput.type === "text";
-        valInput.type = shown ? "password" : "text";
+        const shown = secretInput.type === "text";
+        secretInput.type = shown ? "password" : "text";
         eye.replaceChildren(icon(shown ? ICONS.eye : ICONS.eyeOff, 15));
       });
       const gen = el("button", "Générer", "btn btn-ghost btn-sm");
@@ -2377,8 +3398,8 @@ function drawItemModal(vaults) {
       gen.addEventListener("click", async () => {
         const res = await api({ cmd: "generate", length: 24, digits: true, symbols: true });
         field.value = res.password;
-        valInput.value = res.password;
-        valInput.type = "text";
+        secretInput.value = res.password;
+        secretInput.type = "text";
         eye.replaceChildren(icon(ICONS.eyeOff, 15));
       });
       acts.append(gen, eye);
@@ -2728,9 +3749,31 @@ function drawItemModal(vaults) {
     footer.append(pickerWrap, saveBtn);
   }
 
+  let unfillableConfirmed = false;
   modal.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (saving || !draft.vault_id) return;
+
+    const cleanedUrls = draft.urls
+      .map((/** @type {string} */ u) => u.trim())
+      .filter(Boolean);
+
+    const hasValidWebUrl = cleanedUrls.some((/** @type {string} */ u) =>
+      /^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(u),
+    );
+    if (
+      draft.kind === "login" &&
+      currentSettings?.warn_unfillable_login !== false &&
+      !hasValidWebUrl &&
+      !unfillableConfirmed
+    ) {
+      unfillableConfirmed = true;
+      errorBox.textContent =
+        "Aucun site web renseigné : cet identifiant ne pourra pas être rempli automatiquement. Ajoutez une URL ou cliquez à nouveau sur Enregistrer pour confirmer.";
+      errorBox.hidden = false;
+      return;
+    }
+
     saving = true;
     errorBox.hidden = true;
     renderFooter();
@@ -2743,10 +3786,6 @@ function drawItemModal(vaults) {
         kind: f.kind || "text",
         section: (f.section || "").trim(),
       }));
-
-    const cleanedUrls = draft.urls
-      .map((/** @type {string} */ u) => u.trim())
-      .filter(Boolean);
 
     try {
       const saved = await api({
@@ -3857,8 +4896,11 @@ function drawImportView(inner, vaults) {
   inner.append(head, tabsRow, card);
 }
 
-/** @param {any} status */
-function drawSettingsModal(status) {
+/**
+ * @param {any} status
+ * @param {any[]} vaults
+ */
+function drawSettingsModal(status, vaults = cachedVaults) {
   const settings = status.settings || currentSettings || {};
   const backdrop = el("div", "", "modal-backdrop");
   backdrop.addEventListener("click", (event) => {
@@ -3874,19 +4916,25 @@ function drawSettingsModal(status) {
   sideTitle.append(el("span", "Réglages"));
   side.append(sideTitle);
 
-  /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string}>} */
+  /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string, sepBefore?: boolean}>} */
   const tabs = [
     { id: "general", label: "Général", ic: ICONS.gear, color: "c-blue" },
     { id: "appearance", label: "Apparence", ic: ICONS.palette, color: "c-pink" },
     { id: "security", label: "Sécurité", ic: ICONS.lock, color: "c-amber" },
+    { id: "privacy", label: "Confidentialité", ic: ICONS.privacy, color: "c-green" },
     { id: "browser", label: "Navigateur", ic: ICONS.globe, color: "c-gray" },
+    { id: "autofill", label: "Remplissage automatique", ic: ICONS.autofill, color: "c-orange" },
     { id: "shortcuts", label: "Raccourcis clavier", ic: ICONS.keyboard, color: "c-slate" },
-    { id: "developer", label: "Développeur", ic: ICONS.code, color: "c-green" },
+    { id: "developer", label: "Développeur", ic: ICONS.code, color: "c-mint" },
+    { id: "labs", label: "Ateliers", ic: ICONS.flask, color: "c-purple", sepBefore: true },
     { id: "advanced", label: "Avancé", ic: ICONS.sliders, color: "c-teal" },
     { id: "about", label: "À propos", ic: ICONS.info, color: "c-indigo" },
   ];
 
   for (const tab of tabs) {
+    if (tab.sepBefore) {
+      side.append(el("div", "", "settings-sep"));
+    }
     const btn = el("button", "", `settings-tab${settingsTab === tab.id ? " active" : ""}`);
     btn.type = "button";
     const ic = el("span", "", `settings-icon ${tab.color}`);
@@ -3914,7 +4962,7 @@ function drawSettingsModal(status) {
   header.append(closeBtn);
 
   const pane = el("div", "", "settings-pane");
-  renderSettingsPane(pane, status, settings);
+  renderSettingsPane(pane, status, settings, vaults);
 
   body.append(header, pane);
   modal.append(side, body);
@@ -3923,49 +4971,153 @@ function drawSettingsModal(status) {
 }
 
 /**
+ * @param {string} labelText
+ * @param {string} descText
+ * @param {boolean} checked
+ * @param {(next: boolean) => Promise<void> | void} onChange
+ */
+function makeSettingCheckBlock(labelText, descText, checked, onChange) {
+  const wrap = el("div", "", "mac-check-block");
+  const label = document.createElement("label");
+  label.className = "sec-check mac-check-label";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = checked;
+  input.addEventListener("change", () => {
+    Promise.resolve(onChange(input.checked)).catch((err) => {
+      input.checked = !input.checked;
+      showToast(errorMessage(err));
+    });
+  });
+  label.append(input, el("span", labelText));
+  wrap.append(label);
+  if (descText) {
+    wrap.append(el("p", descText, "mac-check-desc"));
+  }
+  return { wrap, input };
+}
+
+/**
  * @param {HTMLElement} pane
  * @param {any} status
  * @param {any} settings
+ * @param {any[]} vaults
  */
-function renderSettingsPane(pane, status, settings) {
+function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   if (settingsTab === "general") {
-    const grp = el("div", "", "setting-group");
-    const menuBar = createSwitchRow(
-      "Conserver LocalVault dans la barre de menus",
-      "Fermer la fenêtre garde le coffre déverrouillé en mémoire jusqu'au verrouillage manuel ou au redémarrage du Mac.",
-      Boolean(settings.keep_in_menu_bar),
-      { plain: true },
-    );
-    menuBar.input.addEventListener("change", async () => {
-      await updateSettings({ keep_in_menu_bar: menuBar.input.checked });
-      showToast("Préférence barre de menus enregistrée.");
-    });
+    const grp = el("div", "", "setting-group general-check-stack");
 
-    const loginStart = createSwitchRow(
-      "Démarrer à la connexion",
-      "Lance LocalVault automatiquement à l'ouverture de session macOS.",
-      Boolean(settings.launch_at_login),
-      { plain: true },
+    const menuBar = makeSettingCheckBlock(
+      "Conserver LocalVault dans la barre de menus",
+      "Cette option est nécessaire pour déverrouiller l'appareil à l'aide de Touch ID et pour accéder rapidement au coffre et à l'intégration MCP.",
+      Boolean(settings.keep_in_menu_bar),
+      async (next) => {
+        await updateSettings({ keep_in_menu_bar: next });
+        showToast("Préférence barre de menus enregistrée.");
+        await draw();
+      },
     );
-    loginStart.input.addEventListener("change", async () => {
-      try {
-        await updateSettings({ launch_at_login: loginStart.input.checked });
-        showToast("Démarrage à la connexion mis à jour.");
-      } catch (error) {
-        loginStart.input.checked = !loginStart.input.checked;
-        showToast(errorMessage(error));
-      }
+    grp.append(menuBar.wrap);
+
+    const clickRow = el("div", "", "sec-inline-select mac-indented-row");
+    clickRow.append(el("span", "Cliquez sur l'icône pour :"));
+    const clickSel = document.createElement("select");
+    clickSel.className = "input input-compact";
+    clickSel.disabled = !settings.keep_in_menu_bar;
+    for (const [val, label] of [
+      ["menu", "Afficher un menu"],
+      ["open", "Ouvrir LocalVault"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      opt.selected = (settings.menu_bar_click_action || "menu") === val;
+      clickSel.append(opt);
+    }
+    clickSel.addEventListener("change", async () => {
+      await updateSettings({ menu_bar_click_action: clickSel.value });
+      showToast("Action de l'icône de barre de menus mise à jour.");
     });
-    grp.append(menuBar.row, loginStart.row);
+    clickRow.append(clickSel);
+    grp.append(clickRow);
+
+    const loginStart = makeSettingCheckBlock(
+      "Démarrer à la connexion",
+      "",
+      Boolean(settings.launch_at_login),
+      async (next) => {
+        await updateSettings({ launch_at_login: next });
+        showToast("Démarrage à la connexion mis à jour.");
+      },
+    );
+    grp.append(loginStart.wrap);
+
+    const mdNotes = makeSettingCheckBlock(
+      "Mettre en forme les notes sécurisées avec Markdown",
+      "Affiche les titres, listes, liens et blocs de code dans les remarques et notes sécurisées.",
+      settings.markdown_notes !== false,
+      async (next) => {
+        await updateSettings({ markdown_notes: next });
+        showToast(next ? "Rendu Markdown activé." : "Rendu Markdown désactivé.");
+        await draw();
+      },
+    );
+    grp.append(mdNotes.wrap);
+
+    const prefillUser = makeSettingCheckBlock(
+      "Préremplir le nom d'utilisateur lors de la création d'un nouvel élément",
+      "Cela préremplira le champ du nom d'utilisateur avec l'un des noms d'utilisateur les plus couramment utilisés, sauf si un e-mail par défaut est défini dans le profil.",
+      settings.prefill_username !== false,
+      async (next) => {
+        await updateSettings({ prefill_username: next });
+        showToast("Préférence de préremplissage enregistrée.");
+      },
+    );
+    grp.append(prefillUser.wrap);
+
+    const warnUnfillable = makeSettingCheckBlock(
+      "Avertir lors de l'enregistrement d'un identifiant qui ne peut pas être rempli automatiquement",
+      "",
+      settings.warn_unfillable_login !== false,
+      async (next) => {
+        await updateSettings({ warn_unfillable_login: next });
+        showToast("Préférence d'avertissement enregistrée.");
+      },
+    );
+    grp.append(warnUnfillable.wrap);
 
     const defGrp = el("div", "", "setting-group");
     defGrp.append(el("h3", "Par défaut"));
-    const openRow = el("div", "", "setting-row");
-    openRow.append(el("span", "Ouvrir LocalVault sur"));
+
+    const saveVaultRow = el("div", "", "sec-inline-select");
+    saveVaultRow.append(el("span", "Enregistrer les nouveaux éléments dans :"));
+    const saveVaultSel = document.createElement("select");
+    saveVaultSel.className = "input input-compact";
+    const suggestOpt = document.createElement("option");
+    suggestOpt.value = "suggest";
+    suggestOpt.textContent = "Suggérer un coffre";
+    suggestOpt.selected = (settings.default_save_vault || "suggest") === "suggest";
+    saveVaultSel.append(suggestOpt);
+    for (const v of vaults) {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = v.name;
+      opt.selected = settings.default_save_vault === v.id;
+      saveVaultSel.append(opt);
+    }
+    saveVaultSel.addEventListener("change", async () => {
+      await updateSettings({ default_save_vault: saveVaultSel.value });
+      showToast("Coffre par défaut enregistré.");
+    });
+    saveVaultRow.append(saveVaultSel);
+
+    const openRow = el("div", "", "sec-inline-select");
+    openRow.append(el("span", "Ouvrir LocalVault aux :"));
     const openSel = document.createElement("select");
     openSel.className = "input input-compact";
     for (const [val, label] of [
       ["all", "Tous les éléments"],
+      ["favorites", "Favoris"],
       ["personal", "Personnel"],
     ]) {
       const opt = document.createElement("option");
@@ -3979,50 +5131,9 @@ function renderSettingsPane(pane, status, settings) {
       showToast("Vue par défaut enregistrée.");
     });
     openRow.append(openSel);
-    defGrp.append(openRow);
 
-    const linkGrp = el("div", "", "setting-group");
-    linkGrp.append(
-      el("h3", "Connecter un appareil"),
-      el(
-        "p",
-        "Scannez ce code QR depuis l'écran d'accueil de LocalVault sur votre iPhone ou un autre Mac (même réseau Wi-Fi) pour transférer et synchroniser tous vos coffres. Valable 5 minutes, à usage unique.",
-        "setting-hint",
-      ),
-    );
-    const linkQrBox = el("div", "", "qr-box");
-    linkQrBox.hidden = true;
-    const linkCodeArea = document.createElement("textarea");
-    linkCodeArea.className = "input input-mono";
-    linkCodeArea.rows = 3;
-    linkCodeArea.readOnly = true;
-    linkCodeArea.hidden = true;
-    const linkActions = el("div", "", "actions-row");
-    const showLinkQrBtn = el("button", "Afficher le QR code de connexion", "btn btn-primary btn-sm");
-    showLinkQrBtn.type = "button";
-    const copyLinkCodeBtn = el("button", "Copier le code", "btn btn-secondary btn-sm");
-    copyLinkCodeBtn.type = "button";
-    copyLinkCodeBtn.hidden = true;
-    showLinkQrBtn.addEventListener("click", async () => {
-      try {
-        const res = await api({ cmd: "pairing_qr" });
-        linkQrBox.innerHTML = res.svg;
-        linkQrBox.hidden = false;
-        linkCodeArea.value = res.payload;
-        linkCodeArea.hidden = false;
-        copyLinkCodeBtn.hidden = false;
-        showLinkQrBtn.textContent = "Générer un nouveau QR code";
-      } catch (error) {
-        showToast(errorMessage(error));
-      }
-    });
-    copyLinkCodeBtn.addEventListener("click", async () => {
-      await copySensitive(linkCodeArea.value, "Code de connexion", false);
-    });
-    linkActions.append(showLinkQrBtn, copyLinkCodeBtn);
-    linkGrp.append(linkActions, linkQrBox, linkCodeArea);
-
-    pane.append(grp, defGrp, linkGrp);
+    defGrp.append(saveVaultRow, openRow);
+    pane.append(grp, el("div", "", "sec-divider"), defGrp);
     return;
   }
 
@@ -4461,6 +5572,52 @@ function renderSettingsPane(pane, status, settings) {
     return;
   }
 
+  if (settingsTab === "privacy") {
+    const grp = el("div", "", "setting-group general-check-stack");
+    grp.append(el("h3", "Confidentialité locale"));
+
+    const iconsChk = makeSettingCheckBlock(
+      "Afficher les badges d'initiales des sites web",
+      "Affiche les initiales générées localement dans la liste des connexions (aucune requête réseau externe).",
+      settings.show_website_icons !== false,
+      async (next) => {
+        await updateSettings({ show_website_icons: next });
+        await draw();
+      },
+    );
+    const healthChk = makeSettingCheckBlock(
+      "Analyser localement la robustesse des mots de passe",
+      "Évalue l'entropie et la longueur des mots de passe directement sur cet appareil.",
+      settings.check_password_health !== false,
+      async (next) => {
+        await updateSettings({ check_password_health: next });
+        showToast("Analyse locale mise à jour.");
+      },
+    );
+    const maskSubChk = makeSettingCheckBlock(
+      "Masquer les noms d'utilisateur dans la liste d'éléments",
+      "Remplace les adresses e-mail et identifiants par des puces dans la colonne de gauche.",
+      Boolean(settings.privacy_mask_subtitles),
+      async (next) => {
+        await updateSettings({ privacy_mask_subtitles: next });
+        await draw();
+      },
+    );
+    grp.append(iconsChk.wrap, healthChk.wrap, maskSubChk.wrap);
+
+    const zeroNet = el("div", "", "setting-group");
+    zeroNet.append(
+      el("h3", "Zéro télémétrie"),
+      el(
+        "p",
+        "LocalVault ne collecte aucune donnée d'utilisation, ne contacte aucun serveur distant et stocke vos coffres uniquement dans la base chiffrée locale.",
+        "section-desc",
+      ),
+    );
+    pane.append(grp, el("div", "", "sec-divider"), zeroNet);
+    return;
+  }
+
   if (settingsTab === "browser") {
     const grp = el("div", "", "setting-group");
     grp.append(
@@ -4502,6 +5659,52 @@ function renderSettingsPane(pane, status, settings) {
       ),
     );
     pane.append(grp, authGrp);
+    return;
+  }
+
+  if (settingsTab === "autofill") {
+    const grp = el("div", "", "setting-group general-check-stack");
+    grp.append(el("h3", "Remplissage automatique dans le navigateur"));
+
+    const inlineChk = makeSettingCheckBlock(
+      "Afficher les suggestions de remplissage dans les formulaires",
+      "Affiche le menu LocalVault dans les champs d'identifiant et de mot de passe des pages web.",
+      settings.autofill_suggest_inline !== false,
+      async (next) => {
+        await updateSettings({ autofill_suggest_inline: next });
+        showToast("Suggestions de remplissage mises à jour.");
+      },
+    );
+    const savePromptChk = makeSettingCheckBlock(
+      "Proposer d'enregistrer les nouveaux identifiants",
+      "Affiche une bannière pour sauvegarder un nouvel identifiant ou un mot de passe modifié.",
+      settings.autofill_prompt_save !== false,
+      async (next) => {
+        await updateSettings({ autofill_prompt_save: next });
+        showToast("Proposition d'enregistrement mise à jour.");
+      },
+    );
+    const copyTotpChk = makeSettingCheckBlock(
+      "Copier automatiquement le code 2FA (TOTP) après le remplissage",
+      "Place le code à 6 chiffres dans le presse-papiers ou le remplit automatiquement dès qu'un champ 2FA apparaît.",
+      settings.autofill_copy_totp !== false,
+      async (next) => {
+        await updateSettings({ autofill_copy_totp: next });
+        showToast("Option TOTP automatique mise à jour.");
+      },
+    );
+    const autoSubmitChk = makeSettingCheckBlock(
+      "Soumettre automatiquement les formulaires de connexion",
+      "Valide le formulaire immédiatement après le remplissage quand un seul compte correspond.",
+      Boolean(settings.autofill_auto_submit),
+      async (next) => {
+        await updateSettings({ autofill_auto_submit: next });
+        showToast("Auto-soumission mise à jour.");
+      },
+    );
+
+    grp.append(inlineChk.wrap, savePromptChk.wrap, copyTotpChk.wrap, autoSubmitChk.wrap);
+    pane.append(grp);
     return;
   }
 
@@ -4575,6 +5778,50 @@ function renderSettingsPane(pane, status, settings) {
     return;
   }
 
+  if (settingsTab === "labs") {
+    const grp = el("div", "", "setting-group general-check-stack");
+    grp.append(
+      el("h3", "Fonctionnalités expérimentales"),
+      el(
+        "p",
+        "Activez ou désactivez les nouveautés locales en cours de déploiement dans l'application et l'extension navigateur.",
+        "section-desc",
+      ),
+    );
+
+    const qr2faChk = makeSettingCheckBlock(
+      "Détection automatique des codes QR 2FA dans le navigateur",
+      "Repère les codes QR d'authentification à deux facteurs sur les pages web et propose de les lier en un clic.",
+      settings.labs_qr_2fa_detect !== false,
+      async (next) => {
+        await updateSettings({ labs_qr_2fa_detect: next });
+        showToast("Détection QR 2FA mise à jour.");
+      },
+    );
+    const recoveryDetectChk = makeSettingCheckBlock(
+      "Capture automatique des codes de secours 2FA",
+      "Détecte les pages de codes de récupération et propose de les enregistrer dans l'élément associé.",
+      settings.labs_recovery_codes_detect !== false,
+      async (next) => {
+        await updateSettings({ labs_recovery_codes_detect: next });
+        showToast("Capture codes de secours mise à jour.");
+      },
+    );
+    const lanSyncChk = makeSettingCheckBlock(
+      "Synchronisation P2P Wi-Fi automatique entre appareils jumelés",
+      "Synchronise les modifications chiffrées sur le réseau local dès que deux appareils jumelés se voient.",
+      settings.labs_lan_auto_sync !== false,
+      async (next) => {
+        await updateSettings({ labs_lan_auto_sync: next });
+        showToast("Synchronisation LAN mise à jour.");
+      },
+    );
+
+    grp.append(qr2faChk.wrap, recoveryDetectChk.wrap, lanSyncChk.wrap);
+    pane.append(grp);
+    return;
+  }
+
   if (settingsTab === "advanced") {
     const backupGrp = el("div", "", "setting-group");
     backupGrp.append(
@@ -4608,12 +5855,37 @@ function renderSettingsPane(pane, status, settings) {
     row.append(exportBtn);
     backupGrp.append(pass, err, row);
 
+    const toolsGrp = el("div", "", "setting-group");
+    toolsGrp.append(el("h3", "Appareils, récupération et import"));
+    const toolsRow = el("div", "", "actions-row");
+    const pairBtn = el("button", "Configurer un autre appareil…", "btn btn-secondary btn-sm");
+    pairBtn.type = "button";
+    pairBtn.addEventListener("click", () => {
+      openPairDeviceModal().catch(() => {});
+    });
+    const recBtn = el("button", "Code de récupération…", "btn btn-secondary btn-sm");
+    recBtn.type = "button";
+    recBtn.addEventListener("click", () => {
+      settingsOpen = false;
+      recoveryModalOpen = true;
+      draw().catch(() => {});
+    });
+    const impBtn = el("button", "Importer (.1pux / CSV)…", "btn btn-secondary btn-sm");
+    impBtn.type = "button";
+    impBtn.addEventListener("click", () => {
+      settingsOpen = false;
+      activeView = "import";
+      draw().catch(() => {});
+    });
+    toolsRow.append(pairBtn, recBtn, impBtn);
+    toolsGrp.append(toolsRow);
+
     const pathGrp = el("div", "", "setting-group");
     pathGrp.append(
       el("h3", "Base locale"),
       el("pre", status.path || "~/.localvault/vault.db", "code-block"),
     );
-    pane.append(backupGrp, pathGrp);
+    pane.append(backupGrp, el("div", "", "sec-divider"), toolsGrp, el("div", "", "sec-divider"), pathGrp);
     return;
   }
 
@@ -4782,6 +6054,19 @@ document.addEventListener("keydown", (event) => {
       recoveryModalOpen = false;
       freshRecoveryCode = "";
       draw().catch(() => {});
+    } else if (pairDeviceModalOpen) {
+      pairDeviceModalOpen = false;
+      draw().catch(() => {});
+    } else if (collectionsModalOpen) {
+      collectionsModalOpen = false;
+      collectionDraft = null;
+      draw().catch(() => {});
+    } else if (profileModalOpen) {
+      profileModalOpen = false;
+      draw().catch(() => {});
+    } else if (accountsModalOpen) {
+      accountsModalOpen = false;
+      draw().catch(() => {});
     } else if (itemModalMode !== "closed") {
       itemModalMode = "closed";
       editorDraft = null;
@@ -4826,8 +6111,8 @@ if (tauriEvent?.listen) {
     freshRecoveryCode = "";
     presetMenuOpen = false;
     touchConfirmOpen = false;
-    settingsOpen = false;
-    accountMenuOpen = false;
+    closeTopModals();
+    pairDeviceQrData = null;
     gateRecoveryMode = false;
     initialViewApplied = false;
     draw().catch(() => {});
