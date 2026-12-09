@@ -55,6 +55,7 @@ pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
             },
             notes: Zeroizing::new(field(&record, notes_col).unwrap_or_default()),
             custom_fields: Vec::<CustomField>::new(),
+            favorite: false,
         });
     }
     Ok(items)

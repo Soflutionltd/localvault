@@ -319,6 +319,40 @@ impl Store {
         Ok(id)
     }
 
+    pub fn ensure_personal_vault(&mut self) -> Result<uuid::Uuid> {
+        if let Some(personal) = self
+            .list_vaults()?
+            .into_iter()
+            .find(|vault| vault.kind == VaultKind::Personal)
+        {
+            return Ok(personal.id);
+        }
+        self.create_vault("Personnel", VaultKind::Personal)
+    }
+
+    pub fn delete_vault(&mut self, vault_id: uuid::Uuid) -> Result<()> {
+        self.require_owner(vault_id)?;
+        let vault = self.vault_record(vault_id)?;
+        if vault.kind == VaultKind::Personal {
+            return Err(Error::Message(
+                "le coffre Personnel ne peut pas être supprimé".into(),
+            ));
+        }
+        let id = vault_id.as_bytes().as_slice();
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM ops_log WHERE vault_id = ?1", params![id])?;
+        tx.execute("DELETE FROM items WHERE vault_id = ?1", params![id])?;
+        tx.execute("DELETE FROM member_labels WHERE vault_id = ?1", params![id])?;
+        tx.execute("DELETE FROM wrapped_keys WHERE vault_id = ?1", params![id])?;
+        tx.execute("DELETE FROM members WHERE vault_id = ?1", params![id])?;
+        tx.execute("DELETE FROM vaults WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        if let Some(unlocked) = self.unlocked.as_mut() {
+            unlocked.deks.retain(|(vid, _), _| *vid != vault_id);
+        }
+        Ok(())
+    }
+
     pub fn list_vaults(&self) -> Result<Vec<VaultInfo>> {
         let actor = self.actor()?;
         let mut stmt = self.conn.prepare(
@@ -326,7 +360,7 @@ impl Store {
              FROM vaults v
              JOIN members m ON m.vault_id = v.id
              WHERE m.ed25519_pub = ?1 AND m.removed = 0
-             ORDER BY v.name",
+             ORDER BY CASE WHEN v.kind = 'personal' THEN 0 ELSE 1 END, v.name",
         )?;
         let rows = stmt.query_map(params![actor.as_slice()], |row| {
             Ok((
@@ -644,10 +678,26 @@ impl Store {
             totp_uri: draft.totp_uri,
             notes: draft.notes,
             custom_fields: draft.custom_fields,
+            favorite: draft.favorite,
             deleted: false,
             updated,
             key_version: version,
         };
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn set_favorite(&mut self, item_id: uuid::Uuid, favorite: bool) -> Result<Item> {
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.favorite = favorite;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
         self.commit_item(&item, ts, counter)?;
         Ok(item)
     }
@@ -683,7 +733,26 @@ impl Store {
             }
             items.push(self.decrypt_row(&row)?);
         }
-        items.sort_by(|left, right| left.title.cmp(&right.title).then(left.id.cmp(&right.id)));
+        items.sort_by(|left, right| {
+            left.title
+                .to_lowercase()
+                .cmp(&right.title.to_lowercase())
+                .then(left.id.cmp(&right.id))
+        });
+        Ok(items)
+    }
+
+    pub fn list_all_items(&self) -> Result<Vec<Item>> {
+        let mut items = Vec::new();
+        for vault in self.list_vaults()? {
+            items.extend(self.list_items(vault.id)?);
+        }
+        items.sort_by(|left, right| {
+            left.title
+                .to_lowercase()
+                .cmp(&right.title.to_lowercase())
+                .then(left.id.cmp(&right.id))
+        });
         Ok(items)
     }
 

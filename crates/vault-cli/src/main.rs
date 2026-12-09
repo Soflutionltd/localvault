@@ -206,6 +206,7 @@ fn run() -> vault_core::Result<()> {
                     totp_uri: totp.map(Zeroizing::new),
                     notes: Zeroizing::new(String::new()),
                     custom_fields: Vec::new(),
+                    favorite: false,
                 },
             )?;
             println!("{}", item.id);

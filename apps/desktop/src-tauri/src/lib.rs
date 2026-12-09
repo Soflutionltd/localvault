@@ -442,6 +442,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 totp_uri: None,
                 notes: Zeroizing::new(String::new()),
                 custom_fields: Vec::new(),
+                favorite: false,
             };
             let saved = ui(store.put_item(vault_id, draft))?;
             Ok(json!({ "id": saved.id }))

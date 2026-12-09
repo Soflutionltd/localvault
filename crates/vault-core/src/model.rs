@@ -95,6 +95,8 @@ pub struct ItemDraft {
     #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
     pub notes: Zeroizing<String>,
     pub custom_fields: Vec<CustomField>,
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +114,8 @@ pub struct Item {
     #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
     pub notes: Zeroizing<String>,
     pub custom_fields: Vec<CustomField>,
+    #[serde(default)]
+    pub favorite: bool,
     pub deleted: bool,
     pub updated: Hlc,
     pub key_version: u32,

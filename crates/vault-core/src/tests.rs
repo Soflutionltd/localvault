@@ -43,6 +43,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         totp_uri: None,
         notes: Zeroizing::new(String::new()),
         custom_fields: Vec::new(),
+        favorite: false,
     }
 }
 
@@ -304,4 +305,56 @@ fn invalid_email_is_rejected() {
 fn rfc6238_sha1_vector() {
     let code = crate::totp::totp_at("12345678901234567890", 8, 59).unwrap();
     assert_eq!(code, "94287082");
+}
+
+#[test]
+fn ensure_personal_vault_is_idempotent_and_cannot_be_deleted() {
+    let (_dir, mut store) = fresh("personal.db");
+    let first = store.ensure_personal_vault().unwrap();
+    let second = store.ensure_personal_vault().unwrap();
+    assert_eq!(first, second);
+    let vaults = store.list_vaults().unwrap();
+    assert_eq!(vaults.len(), 1);
+    assert_eq!(vaults[0].name, "Personnel");
+    assert_eq!(vaults[0].kind, VaultKind::Personal);
+    let err = store.delete_vault(first).unwrap_err();
+    assert!(matches!(err, Error::Message(_)));
+    assert_eq!(store.list_vaults().unwrap().len(), 1);
+}
+
+#[test]
+fn shared_vault_can_be_deleted_and_personal_stays_first() {
+    let (_dir, mut store) = fresh("delete.db");
+    let shared = store.create_vault("AAA Équipe", VaultKind::Shared).unwrap();
+    let personal = store.ensure_personal_vault().unwrap();
+    let vaults = store.list_vaults().unwrap();
+    assert_eq!(vaults[0].id, personal);
+    assert_eq!(vaults[1].id, shared);
+    store
+        .put_item(shared, login("Portail", "https://portail.example", "pw"))
+        .unwrap();
+    store.delete_vault(shared).unwrap();
+    let after = store.list_vaults().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, personal);
+}
+
+#[test]
+fn list_all_items_and_favorites_work_across_vaults() {
+    let (_dir, mut store) = fresh("all.db");
+    let personal = store.ensure_personal_vault().unwrap();
+    let shared = store.create_vault("Projet", VaultKind::Shared).unwrap();
+    let first = store
+        .put_item(personal, login("Zeta", "https://zeta.example", "1"))
+        .unwrap();
+    let second = store
+        .put_item(shared, login("Alpha", "https://alpha.example", "2"))
+        .unwrap();
+    let updated = store.set_favorite(first.id, true).unwrap();
+    assert!(updated.favorite);
+    let all = store.list_all_items().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].id, second.id);
+    assert_eq!(all[1].id, first.id);
+    assert!(all[1].favorite);
 }
