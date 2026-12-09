@@ -1082,6 +1082,19 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .unwrap_or_default(),
             };
 
+            let totp_uri = match request
+                .get("totp_uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(raw) => {
+                    let normalized = normalize_totp_uri(raw, &title, &username)?;
+                    Some(Zeroizing::new(normalized))
+                }
+                None => existing.as_ref().and_then(|item| item.totp_uri.clone()),
+            };
+
             let draft = ItemDraft {
                 id: existing.as_ref().map(|item| item.id),
                 kind,
@@ -1089,7 +1102,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 urls,
                 username,
                 password,
-                totp_uri: existing.as_ref().and_then(|item| item.totp_uri.clone()),
+                totp_uri,
                 notes,
                 custom_fields,
                 tags: existing
@@ -1099,7 +1112,13 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 favorite: existing.as_ref().is_some_and(|item| item.favorite),
             };
             let saved = ui(store.put_item(vault_id, draft))?;
-            Ok(json!({ "id": saved.id, "updated": existing.is_some() }))
+            let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
+            Ok(json!({
+                "id": saved.id,
+                "updated": existing.is_some(),
+                "totp": totp.as_ref().map(|c| c.code.clone()),
+                "totp_seconds": totp.as_ref().map(|c| c.seconds_remaining),
+            }))
         }),
         _ => Err("commande inconnue".to_string()),
     };
@@ -1484,6 +1503,56 @@ fn item_secret(item: &Item) -> Result<Value, String> {
         "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
         "totp_period": totp.as_ref().map(|code| code.period),
     }))
+}
+
+fn normalize_totp_uri(raw: &str, title: &str, username: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("clé 2FA vide".to_string());
+    }
+    let uri = if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        trimmed.to_string()
+    } else {
+        let cleaned: String = trimmed
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let valid_b32 = cleaned.len() >= 16
+            && cleaned
+                .chars()
+                .all(|c| matches!(c, 'A'..='Z' | '2'..='7' | '='));
+        if !valid_b32 {
+            return Err("clé 2FA invalide (format Base32 ou otpauth:// attendu)".to_string());
+        }
+        let issuer = if title.trim().is_empty() {
+            "LocalVault"
+        } else {
+            title.trim()
+        };
+        let account = if username.trim().is_empty() {
+            "Compte"
+        } else {
+            username.trim()
+        };
+        let enc_issuer = encode_uri_component(issuer);
+        let enc_account = encode_uri_component(account);
+        format!("otpauth://totp/{enc_issuer}:{enc_account}?secret={cleaned}&issuer={enc_issuer}")
+    };
+    totp_now(&uri).map_err(|_| "clé 2FA invalide".to_string())?;
+    Ok(uri)
+}
+
+fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn parse_vault_ids(request: &Value) -> Option<HashSet<Uuid>> {
@@ -2031,5 +2100,22 @@ mod tests {
         assert_eq!(filtered["cards"].as_array().unwrap().len(), 1);
         assert!(filtered["identities"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn normalize_totp_uri_accepts_base32_and_otpauth() {
+        let from_b32 = normalize_totp_uri("jbsw y3dp ehpk 3pxp", "MonApp", "alice@example.com")
+            .expect("Base32 valid");
+        assert!(from_b32.starts_with("otpauth://totp/MonApp:alice%40example.com?secret=JBSWY3DPEHPK3PXP"));
+        assert_eq!(totp_now(&from_b32).unwrap().code.len(), 6);
+
+        let from_uri = normalize_totp_uri(
+            "otpauth://totp/MonApp:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MonApp",
+            "MonApp",
+            "alice@example.com",
+        )
+        .expect("otpauth valid");
+        assert!(from_uri.starts_with("otpauth://totp/"));
+        assert!(normalize_totp_uri("pas-valide", "MonApp", "").is_err());
     }
 }
