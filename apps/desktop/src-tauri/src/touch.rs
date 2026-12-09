@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use robius_authentication::{
@@ -7,21 +8,46 @@ use security_framework::passwords::{
     PasswordOptions, delete_generic_password, generic_password, set_generic_password,
 };
 use tokio::sync::oneshot;
+use vault_native_host::localvault_dir;
 use zeroize::Zeroizing;
 
 const SERVICE: &str = "com.localvault.desktop";
 const ACCOUNT: &str = "master-password";
 
+fn marker_path() -> PathBuf {
+    localvault_dir().join("touchid.enabled")
+}
+
+pub fn is_enabled() -> bool {
+    marker_path().exists()
+}
+
 pub fn store_password(password: &str) -> Result<(), String> {
     let _ = delete_generic_password(SERVICE, ACCOUNT);
-    set_generic_password(SERVICE, ACCOUNT, password.as_bytes()).map_err(|err| err.to_string())
+    set_generic_password(SERVICE, ACCOUNT, password.as_bytes()).map_err(|err| err.to_string())?;
+    let marker = marker_path();
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(marker, b"1");
+    Ok(())
+}
+
+pub fn clear_password() {
+    let _ = delete_generic_password(SERVICE, ACCOUNT);
+    let _ = std::fs::remove_file(marker_path());
 }
 
 pub async fn load_password() -> Result<Zeroizing<String>, String> {
     authenticate().await?;
     let options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
-    let mut bytes = generic_password(options)
-        .map_err(|_| "aucun mot de passe enregistré pour Touch ID".to_string())?;
+    let mut bytes = match generic_password(options) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let _ = std::fs::remove_file(marker_path());
+            return Err("aucun mot de passe enregistré pour Touch ID".to_string());
+        }
+    };
     let text = String::from_utf8(bytes.clone())
         .map_err(|_| "mot de passe Touch ID illisible".to_string())?;
     bytes.fill(0);

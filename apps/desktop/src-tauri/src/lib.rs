@@ -190,9 +190,13 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
         } => {
             let password = Zeroizing::new(password);
             let value = open_vault(&state, Path::new(&path), &password, create).await?;
-            if remember_touch_id && let Err(err) = touch::store_password(&password) {
-                lock_session(&state).await;
-                return Err(err);
+            if remember_touch_id {
+                if let Err(err) = touch::store_password(&password) {
+                    lock_session(&state).await;
+                    return Err(err);
+                }
+            } else {
+                touch::clear_password();
             }
             Ok(value)
         }
@@ -540,6 +544,7 @@ fn status(state: &AppState) -> Value {
         "unlocked": session.is_some(),
         "path": session.as_ref().map(|session| session.path.display().to_string()).unwrap_or_else(|| path.display().to_string()),
         "exists": session.as_ref().map(|session| session.path.exists()).unwrap_or_else(|| path.exists()),
+        "touch_id": touch::is_enabled(),
         "pending_host": state.server.pending_key(),
         "host_path": suggested_host_path(),
     })
