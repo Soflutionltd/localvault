@@ -365,7 +365,7 @@ function isForeignFrame() {
       "line-height: 1",
     ].join(";");
     caretBtn.innerHTML =
-      '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" aria-hidden="true" style="transition:transform 0.15s ease;display:block;"><path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
     pill.append(logoBtn, divider, caretBtn);
 
@@ -383,6 +383,10 @@ function isForeignFrame() {
     logoBtn.addEventListener("mousedown", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (isPopupOpenFor(inputEl)) {
+        closePopup();
+        return;
+      }
       inputEl.focus();
       openSuggestionsForField(inputEl, { quickFillIfSingle: true });
     });
@@ -390,11 +394,37 @@ function isForeignFrame() {
     caretBtn.addEventListener("mousedown", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (isPopupOpenFor(inputEl)) {
+        closePopup();
+        return;
+      }
       inputEl.focus();
       openSuggestionsForField(inputEl, { quickFillIfSingle: false, forceOpen: true });
     });
 
     return pill;
+  }
+
+  function isPopupOpenFor(inputEl) {
+    return Boolean(
+      currentField === inputEl &&
+        popupHost.isConnected &&
+        popupShadow.querySelector("[data-popup]"),
+    );
+  }
+
+  function updateBadgeCaretStates() {
+    for (const [el, entry] of trackedFields.entries()) {
+      const open = isPopupOpenFor(el);
+      const caret = entry.btn.querySelector("button[data-lv-pill-part='caret']");
+      if (caret instanceof HTMLElement) {
+        caret.setAttribute("aria-expanded", open ? "true" : "false");
+        const svg = caret.querySelector("svg");
+        if (svg instanceof SVGElement) {
+          svg.style.transform = open ? "rotate(180deg)" : "rotate(0deg)";
+        }
+      }
+    }
   }
 
   function isLocalVaultOverlay(node) {
@@ -589,6 +619,7 @@ function isForeignFrame() {
     popupGeneratedPassword = "";
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
+    updateBadgeCaretStates();
   }
 
   function getFilteredPopupSuggestions() {
@@ -620,6 +651,7 @@ function isForeignFrame() {
       popupHost.style.top = `${Math.min(window.innerHeight - 60, rect.bottom + 6)}px`;
     }
     if (!popupHost.isConnected) document.documentElement.append(popupHost);
+    updateBadgeCaretStates();
   }
 
   function paintPopup() {
@@ -784,6 +816,7 @@ function isForeignFrame() {
 
       popup.append(toolsBody);
       popupShadow.replaceChildren(popup);
+      updateBadgeCaretStates();
       return;
     }
 
@@ -1029,6 +1062,7 @@ function isForeignFrame() {
     popup.append(footer);
 
     popupShadow.replaceChildren(popup);
+    updateBadgeCaretStates();
     if (keepSearchFocus) {
       const nextSearch = popupShadow.querySelector("input[data-lv-popup-search]");
       if (nextSearch instanceof HTMLInputElement) {
