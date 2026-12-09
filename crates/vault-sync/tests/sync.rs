@@ -340,6 +340,135 @@ async fn folder_sync_converges_concurrent_offline_edits() {
     node_b.shutdown().await;
 }
 
+#[tokio::test]
+async fn three_nodes_star_gossip_discovers_and_relays() {
+    let hub_dir = tempfile::tempdir().unwrap();
+    let bob_dir = tempfile::tempdir().unwrap();
+    let carol_dir = tempfile::tempdir().unwrap();
+
+    // Hub runs auto_sync so receiving ops from Bob immediately relays to Carol via poke.
+    let hub = {
+        let store =
+            Store::create(&hub_dir.path().join("hub.db"), PASSWORD, &KdfParams::testing()).unwrap();
+        let mut opts = NodeOptions::new("Hub", hub_dir.path().join("peers.db"));
+        opts.auto_sync = true;
+        Node::bind(store, opts).await.unwrap()
+    };
+    let bob = bind_node(bob_dir.path(), "bob.db", "Bob").await;
+    let carol = bind_node(carol_dir.path(), "carol.db", "Carol").await;
+
+    let vault_id = {
+        let mut guard = hub.store().lock().unwrap();
+        let personal = guard.ensure_personal_vault().unwrap();
+        guard
+            .put_item(personal, login("Initial", "https://init.test", "pw-0"))
+            .unwrap();
+        personal
+    };
+
+    // Bob and Carol both pair ONLY with Hub (never directly with each other).
+    let qr_bob = hub.pairing_payload().unwrap();
+    bob.connect_with_pairing(&qr_bob).await.unwrap();
+
+    let qr_carol = hub.pairing_payload().unwrap();
+    carol.connect_with_pairing(&qr_carol).await.unwrap();
+
+    // Carol should automatically discover Bob via cryptographically verified gossip from Hub!
+    assert!(
+        carol
+            .trusted_peers()
+            .unwrap()
+            .contains(&bob.endpoint_id()),
+        "Carol should discover Bob through verified gossip"
+    );
+
+    // Bob creates a new item and pushes ONLY to Hub.
+    {
+        let mut guard = bob.store().lock().unwrap();
+        guard
+            .put_item(vault_id, login("Relayed", "https://relayed.test", "pw-bob"))
+            .unwrap();
+    }
+    bob.sync_with(hub.endpoint_addr()).await.unwrap();
+
+    // Hub's apply_bundle pokes auto-sync, relaying "Relayed" to Carol without Carol pulling.
+    let mut carol_rx = carol.subscribe_changes();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    loop {
+        if titles(&carol, vault_id).contains(&"Relayed".to_string()) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Hub did not relay Bob's item to Carol in time; Carol titles: {:?}",
+            titles(&carol, vault_id)
+        );
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(250), carol_rx.changed())
+            .await;
+    }
+
+    // Carol can also sync directly with Bob now (without going through Hub).
+    {
+        let mut guard = carol.store().lock().unwrap();
+        guard
+            .put_item(vault_id, login("Direct", "https://direct.test", "pw-carol"))
+            .unwrap();
+    }
+    carol.sync_with(bob.endpoint_addr()).await.unwrap();
+    assert!(titles(&bob, vault_id).contains(&"Direct".to_string()));
+
+    hub.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_peer_triggers_backoff_while_online_peer_syncs_in_parallel() {
+    let hub_dir = tempfile::tempdir().unwrap();
+    let online_dir = tempfile::tempdir().unwrap();
+    let offline_dir = tempfile::tempdir().unwrap();
+
+    let hub = bind_node(hub_dir.path(), "hub.db", "Hub").await;
+    let online = bind_node(online_dir.path(), "online.db", "Online").await;
+    let offline = bind_node(offline_dir.path(), "offline.db", "Offline").await;
+
+    let vault_id = {
+        let mut guard = hub.store().lock().unwrap();
+        guard.ensure_personal_vault().unwrap()
+    };
+
+    let qr1 = hub.pairing_payload().unwrap();
+    online.connect_with_pairing(&qr1).await.unwrap();
+    let qr2 = hub.pairing_payload().unwrap();
+    offline.connect_with_pairing(&qr2).await.unwrap();
+
+    let online_id = online.endpoint_id();
+    let offline_id = offline.endpoint_id();
+    // Shut down the offline peer completely.
+    offline.shutdown().await;
+
+    {
+        let mut guard = hub.store().lock().unwrap();
+        guard
+            .put_item(vault_id, login("Parallel", "https://par.test", "pw-par"))
+            .unwrap();
+    }
+
+    hub.sync_now().await.unwrap();
+    assert_eq!(titles(&online, vault_id), vec!["Parallel".to_string()]);
+    assert!(
+        !hub.peer_backoff_active(&online_id),
+        "Online peer must not be in backoff"
+    );
+    assert!(
+        hub.peer_backoff_active(&offline_id),
+        "Offline peer must enter exponential backoff after failure"
+    );
+
+    hub.shutdown().await;
+    online.shutdown().await;
+}
+
 async fn bind_node(dir: &Path, file: &str, name: &str) -> Node {
     let store = Store::create(&dir.join(file), PASSWORD, &KdfParams::testing()).unwrap();
     let mut opts = NodeOptions::new(name, dir.join("peers.db"));

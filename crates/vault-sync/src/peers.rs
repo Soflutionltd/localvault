@@ -9,6 +9,17 @@ pub(crate) struct TrustedPeer {
     pub ed25519: [u8; 32],
     pub present_token: Option<String>,
     pub addrs: Vec<String>,
+    pub endpoint_signature: Option<String>,
+}
+
+pub(crate) struct PeerUpsert<'a> {
+    pub endpoint_id: &'a str,
+    pub device_name: &'a str,
+    pub x25519: &'a [u8; 32],
+    pub ed25519: &'a [u8; 32],
+    pub present_token: Option<&'a str>,
+    pub addrs: Option<&'a [String]>,
+    pub endpoint_signature: Option<&'a str>,
 }
 
 pub(crate) struct PeerDb {
@@ -28,7 +39,8 @@ impl PeerDb {
                 x25519 BLOB NOT NULL,
                 ed25519 BLOB NOT NULL,
                 present_token TEXT,
-                addrs_json TEXT
+                addrs_json TEXT,
+                endpoint_signature TEXT
             );
             CREATE TABLE IF NOT EXISTS issued_tokens (
                 token TEXT PRIMARY KEY,
@@ -55,40 +67,36 @@ impl PeerDb {
         )
         .map_err(|err| Error::Db(err.to_string()))?;
         let _ = conn.execute("ALTER TABLE trusted ADD COLUMN addrs_json TEXT", []);
+        let _ = conn.execute("ALTER TABLE trusted ADD COLUMN endpoint_signature TEXT", []);
         Ok(Self { conn })
     }
 
-    pub(crate) fn upsert(
-        &self,
-        endpoint_id: &str,
-        device_name: &str,
-        x25519: &[u8; 32],
-        ed25519: &[u8; 32],
-        present_token: Option<&str>,
-        addrs: Option<&[String]>,
-    ) -> Result<()> {
-        let addrs_json = addrs
+    pub(crate) fn upsert(&self, record: PeerUpsert<'_>) -> Result<()> {
+        let addrs_json = record
+            .addrs
             .filter(|list| !list.is_empty())
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| Error::Protocol)?;
         self.conn
             .execute(
-                "INSERT INTO trusted (endpoint_id, device_name, x25519, ed25519, present_token, addrs_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO trusted (endpoint_id, device_name, x25519, ed25519, present_token, addrs_json, endpoint_signature)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(endpoint_id) DO UPDATE SET
                     device_name = excluded.device_name,
                     x25519 = excluded.x25519,
                     ed25519 = excluded.ed25519,
                     present_token = COALESCE(excluded.present_token, trusted.present_token),
-                    addrs_json = COALESCE(excluded.addrs_json, trusted.addrs_json)",
+                    addrs_json = COALESCE(excluded.addrs_json, trusted.addrs_json),
+                    endpoint_signature = COALESCE(excluded.endpoint_signature, trusted.endpoint_signature)",
                 params![
-                    endpoint_id,
-                    device_name,
-                    x25519.as_slice(),
-                    ed25519.as_slice(),
-                    present_token,
-                    addrs_json
+                    record.endpoint_id,
+                    record.device_name,
+                    record.x25519.as_slice(),
+                    record.ed25519.as_slice(),
+                    record.present_token,
+                    addrs_json,
+                    record.endpoint_signature
                 ],
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -99,7 +107,7 @@ impl PeerDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT endpoint_id, device_name, x25519, ed25519, present_token, addrs_json
+                "SELECT endpoint_id, device_name, x25519, ed25519, present_token, addrs_json, endpoint_signature
                  FROM trusted WHERE endpoint_id = ?1",
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -112,11 +120,20 @@ impl PeerDb {
                     row.get::<_, Vec<u8>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })
             .optional()
             .map_err(|err| Error::Db(err.to_string()))?;
-        let Some((endpoint_id, device_name, x25519, ed25519, present_token, addrs_json)) = row
+        let Some((
+            endpoint_id,
+            device_name,
+            x25519,
+            ed25519,
+            present_token,
+            addrs_json,
+            endpoint_signature,
+        )) = row
         else {
             return Ok(None);
         };
@@ -127,6 +144,7 @@ impl PeerDb {
             ed25519: fixed(ed25519)?,
             present_token,
             addrs: decode_addrs(addrs_json),
+            endpoint_signature,
         }))
     }
 
@@ -134,7 +152,7 @@ impl PeerDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT endpoint_id, device_name, x25519, ed25519, present_token, addrs_json
+                "SELECT endpoint_id, device_name, x25519, ed25519, present_token, addrs_json, endpoint_signature
                  FROM trusted ORDER BY device_name",
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -147,13 +165,21 @@ impl PeerDb {
                     row.get::<_, Vec<u8>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(|err| Error::Db(err.to_string()))?;
         let mut out = Vec::new();
         for row in rows {
-            let (endpoint_id, device_name, x25519, ed25519, present_token, addrs_json) =
-                row.map_err(|err| Error::Db(err.to_string()))?;
+            let (
+                endpoint_id,
+                device_name,
+                x25519,
+                ed25519,
+                present_token,
+                addrs_json,
+                endpoint_signature,
+            ) = row.map_err(|err| Error::Db(err.to_string()))?;
             out.push(TrustedPeer {
                 endpoint_id,
                 device_name,
@@ -161,6 +187,7 @@ impl PeerDb {
                 ed25519: fixed(ed25519)?,
                 present_token,
                 addrs: decode_addrs(addrs_json),
+                endpoint_signature,
             });
         }
         Ok(out)

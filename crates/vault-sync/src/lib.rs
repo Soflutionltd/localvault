@@ -2,9 +2,10 @@ mod error;
 mod folder;
 mod peers;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 
@@ -12,14 +13,15 @@ use iroh::address_lookup::AddressLookupBuilder;
 use iroh::endpoint::{RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, Semaphore, watch};
+use tokio::task::JoinSet;
 use vault_core::{
     ApplyReport, IdentityPublic, Role, Store, SyncBundle, Watermark, decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
 };
 
 use crate::error::{Error, Result, net};
-use crate::peers::PeerDb;
+use crate::peers::{PeerDb, PeerUpsert};
 
 pub use crate::error::Error as SyncError;
 
@@ -29,6 +31,10 @@ const MAX_FRAME: usize = 8 * 1024 * 1024;
 const PAIRING_TTL_SECS: u64 = 300;
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_PEER_SYNCS: usize = 8;
+const MAX_GOSSIP_PEERS: usize = 64;
+const BACKOFF_BASE_SECS: u64 = 15;
+const BACKOFF_MAX_SECS: u64 = 300;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SyncMode {
@@ -92,6 +98,17 @@ pub fn parse_pairing_payload(qr: &str) -> Result<PairingPayload> {
     Ok(payload)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct GossipPeer {
+    endpoint_id: String,
+    device_name: String,
+    x25519: String,
+    ed25519: String,
+    #[serde(default)]
+    addrs: Vec<String>,
+    endpoint_signature: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Hello {
     endpoint_id: String,
@@ -99,6 +116,12 @@ struct Hello {
     x25519: String,
     ed25519: String,
     pairing_token: Option<String>,
+    #[serde(default)]
+    addrs: Vec<String>,
+    #[serde(default)]
+    endpoint_signature: Option<String>,
+    #[serde(default)]
+    known_peers: Vec<GossipPeer>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,6 +134,12 @@ struct Ack {
     ok: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PeerBackoff {
+    failures: u32,
+    next_attempt: Instant,
+}
+
 struct Inner {
     endpoint: Endpoint,
     peers: Mutex<PeerDb>,
@@ -119,6 +148,7 @@ struct Inner {
     poke: Notify,
     change_tx: watch::Sender<u64>,
     sync_folder: Mutex<Option<PathBuf>>,
+    backoff: Mutex<HashMap<String, PeerBackoff>>,
 }
 
 #[derive(Clone)]
@@ -141,6 +171,7 @@ impl Node {
             poke: Notify::new(),
             change_tx,
             sync_folder: Mutex::new(opts.sync_folder),
+            backoff: Mutex::new(HashMap::new()),
         });
         spawn_accept(inner.clone());
         if opts.auto_sync || has_sync_folder {
@@ -254,14 +285,15 @@ impl Node {
             store.share_bundle(vault_id, &member.ed25519)?
         };
         let card_addrs = (!card.addrs.is_empty()).then_some(card.addrs.as_slice());
-        lock_peers(&self.inner).upsert(
-            &card.endpoint_id,
-            &card.device_name,
-            &member.x25519,
-            &member.ed25519,
-            None,
-            card_addrs,
-        )?;
+        lock_peers(&self.inner).upsert(PeerUpsert {
+            endpoint_id: &card.endpoint_id,
+            device_name: &card.device_name,
+            x25519: &member.x25519,
+            ed25519: &member.ed25519,
+            present_token: None,
+            addrs: card_addrs,
+            endpoint_signature: None,
+        })?;
         let owner = lock_store(&self.inner).identity()?;
         let signature =
             lock_store(&self.inner).sign_endpoint(&self.inner.device_name, &self.endpoint_id())?;
@@ -303,14 +335,15 @@ impl Node {
         }
         lock_store(&self.inner).accept_share_bundle(&invite.bundle)?;
         let owner_addrs = (!invite.owner_addrs.is_empty()).then_some(invite.owner_addrs.as_slice());
-        lock_peers(&self.inner).upsert(
-            &invite.owner_endpoint_id,
-            &invite.owner_device_name,
-            &x25519,
-            &ed25519,
-            None,
-            owner_addrs,
-        )?;
+        lock_peers(&self.inner).upsert(PeerUpsert {
+            endpoint_id: &invite.owner_endpoint_id,
+            device_name: &invite.owner_device_name,
+            x25519: &x25519,
+            ed25519: &ed25519,
+            present_token: None,
+            addrs: owner_addrs,
+            endpoint_signature: Some(&invite.owner_signature),
+        })?;
         self.request_sync();
         Ok(())
     }
@@ -319,14 +352,15 @@ impl Node {
         let payload = parse_pairing_payload(qr)?;
         let x25519 = decode_public_key(&payload.x25519).map_err(|_| Error::BadToken)?;
         let ed25519 = decode_public_key(&payload.ed25519).map_err(|_| Error::BadToken)?;
-        lock_peers(&self.inner).upsert(
-            &payload.endpoint_id,
-            &payload.device_name,
-            &x25519,
-            &ed25519,
-            Some(&payload.token),
-            Some(&payload.addrs),
-        )
+        lock_peers(&self.inner).upsert(PeerUpsert {
+            endpoint_id: &payload.endpoint_id,
+            device_name: &payload.device_name,
+            x25519: &x25519,
+            ed25519: &ed25519,
+            present_token: Some(&payload.token),
+            addrs: Some(&payload.addrs),
+            endpoint_signature: None,
+        })
     }
 
     pub async fn connect_with_pairing(&self, qr: &str) -> Result<ApplyReport> {
@@ -358,7 +392,11 @@ impl Node {
     }
 
     pub async fn sync_now(&self) -> Result<Vec<ApplyReport>> {
-        sync_all(&self.inner).await
+        sync_all(&self.inner, false).await
+    }
+
+    pub fn peer_backoff_active(&self, endpoint_id: &str) -> bool {
+        should_skip_peer_backoff(&self.inner, endpoint_id)
     }
 
     pub async fn shutdown(&self) {
@@ -520,12 +558,12 @@ fn spawn_auto(inner: Arc<Inner>) {
             if inner.endpoint.is_closed() {
                 return;
             }
-            let _ = sync_all(&inner).await;
+            let _ = sync_all(&inner, true).await;
         }
     });
 }
 
-async fn sync_all(inner: &Inner) -> Result<Vec<ApplyReport>> {
+async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<ApplyReport>> {
     let mut reports = Vec::new();
     if let Ok(folder_report) = folder::sync_folder_once(inner)
         && (folder_report.applied_ops > 0 || !folder_report.conflicts.is_empty())
@@ -534,14 +572,41 @@ async fn sync_all(inner: &Inner) -> Result<Vec<ApplyReport>> {
     }
     let peers = lock_peers(inner).list_peers()?;
     let mine = inner.endpoint.id().to_string();
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_PEER_SYNCS));
+    let mut join_set = JoinSet::new();
+
     for peer in peers {
         if peer.endpoint_id == mine {
+            continue;
+        }
+        if respect_backoff && should_skip_peer_backoff(inner, &peer.endpoint_id) {
             continue;
         }
         let Ok(addr) = build_endpoint_addr(&peer.endpoint_id, &peer.addrs) else {
             continue;
         };
-        if let Ok(report) = sync_one(inner, addr).await {
+        let inner_clone = Arc::clone(inner);
+        let permit_sem = Arc::clone(&semaphore);
+        let peer_id = peer.endpoint_id;
+        join_set.spawn(async move {
+            let Ok(_permit) = permit_sem.acquire_owned().await else {
+                return None;
+            };
+            match sync_one(&inner_clone, addr).await {
+                Ok(report) => {
+                    record_peer_success(&inner_clone, &peer_id);
+                    Some(report)
+                }
+                Err(_) => {
+                    record_peer_failure(&inner_clone, &peer_id);
+                    None
+                }
+            }
+        });
+    }
+
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(Some(report)) = joined {
             reports.push(report);
         }
     }
@@ -571,11 +636,15 @@ async fn exchange(
     let hello = make_hello(inner, &remote);
     let peer_hello: Hello = roundtrip(&mut send, &mut recv, &hello).await?;
     let peer = authorize(inner, &remote, &peer_hello)?;
+    record_peer_success(inner, &remote.to_string());
     let marks = local_marks(inner, &peer.x25519)?;
     let their_marks: Marks = roundtrip(&mut send, &mut recv, &Marks { marks }).await?;
     let bundle = export_for(inner, &peer.x25519, &their_marks.marks)?;
     let their_bundle: SyncBundle = roundtrip(&mut send, &mut recv, &bundle).await?;
     let report = apply_bundle(inner, &their_bundle);
+    if report.is_ok() && !peer_hello.known_peers.is_empty() {
+        ingest_gossip_peers(inner, &peer_hello.known_peers);
+    }
     let ack = Ack { ok: report.is_ok() };
     let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack).await?;
     let _ = send.finish();
@@ -584,13 +653,43 @@ async fn exchange(
 }
 
 fn make_hello(inner: &Inner, remote: &EndpointId) -> Hello {
-    let identity = lock_store(inner).identity().ok();
-    let token = lock_peers(inner)
-        .present_token(&remote.to_string())
-        .ok()
-        .flatten();
+    let endpoint_id = inner.endpoint.id().to_string();
+    let (identity, endpoint_signature) = {
+        let store = lock_store(inner);
+        let id = store.identity().ok();
+        let sig = store
+            .sign_endpoint(&inner.device_name, &endpoint_id)
+            .ok()
+            .map(|bytes| encode_signature(&bytes));
+        (id, sig)
+    };
+    let (token, known_peers) = {
+        let peers = lock_peers(inner);
+        let remote_id = remote.to_string();
+        let token = peers.present_token(&remote_id).ok().flatten();
+        let gossip = peers
+            .list_peers()
+            .ok()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|peer| peer.endpoint_id != endpoint_id && peer.endpoint_id != remote_id)
+            .filter_map(|peer| {
+                let sig = peer.endpoint_signature?;
+                Some(GossipPeer {
+                    endpoint_id: peer.endpoint_id,
+                    device_name: peer.device_name,
+                    x25519: encode_public_key(&peer.x25519),
+                    ed25519: encode_public_key(&peer.ed25519),
+                    addrs: peer.addrs,
+                    endpoint_signature: sig,
+                })
+            })
+            .take(MAX_GOSSIP_PEERS)
+            .collect();
+        (token, gossip)
+    };
     Hello {
-        endpoint_id: inner.endpoint.id().to_string(),
+        endpoint_id,
         device_name: inner.device_name.clone(),
         x25519: identity
             .as_ref()
@@ -601,7 +700,23 @@ fn make_hello(inner: &Inner, remote: &EndpointId) -> Hello {
             .map(|id| encode_public_key(&id.ed25519))
             .unwrap_or_default(),
         pairing_token: token,
+        addrs: select_pairing_addrs(&inner.endpoint.addr()),
+        endpoint_signature,
+        known_peers,
     }
+}
+
+fn verify_optional_endpoint_sig(
+    ed25519: &[u8; 32],
+    x25519: &[u8; 32],
+    device_name: &str,
+    endpoint_id: &str,
+    sig_b64: Option<&str>,
+) -> Option<String> {
+    let raw = sig_b64?;
+    let sig = decode_signature(raw).ok()?;
+    verify_endpoint(ed25519, device_name, endpoint_id, x25519, &sig).ok()?;
+    Some(raw.to_string())
 }
 
 fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<IdentityPublic> {
@@ -611,6 +726,14 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
     let x25519 = decode_public_key(&hello.x25519).map_err(|_| Error::Untrusted)?;
     let ed25519 = decode_public_key(&hello.ed25519).map_err(|_| Error::Untrusted)?;
     let identity = IdentityPublic { x25519, ed25519 };
+    let verified_sig = verify_optional_endpoint_sig(
+        &ed25519,
+        &x25519,
+        &hello.device_name,
+        &hello.endpoint_id,
+        hello.endpoint_signature.as_deref(),
+    );
+    let hello_addrs = (!hello.addrs.is_empty()).then_some(hello.addrs.as_slice());
     let now = unix_now()?;
     let mut enrolled_by_token = false;
     {
@@ -624,6 +747,17 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
             {
                 enrolled_by_token = true;
             }
+            if hello_addrs.is_some() || verified_sig.is_some() {
+                let _ = peers.upsert(PeerUpsert {
+                    endpoint_id: &hello.endpoint_id,
+                    device_name: &hello.device_name,
+                    x25519: &x25519,
+                    ed25519: &ed25519,
+                    present_token: None,
+                    addrs: hello_addrs,
+                    endpoint_signature: verified_sig.as_deref(),
+                });
+            }
         } else {
             let Some(token) = &hello.pairing_token else {
                 return Err(Error::Untrusted);
@@ -631,14 +765,15 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
             if !peers.take_live_token(token, now)? {
                 return Err(Error::BadToken);
             }
-            peers.upsert(
-                &hello.endpoint_id,
-                &hello.device_name,
-                &x25519,
-                &ed25519,
-                None,
-                None,
-            )?;
+            peers.upsert(PeerUpsert {
+                endpoint_id: &hello.endpoint_id,
+                device_name: &hello.device_name,
+                x25519: &x25519,
+                ed25519: &ed25519,
+                present_token: None,
+                addrs: hello_addrs,
+                endpoint_signature: verified_sig.as_deref(),
+            })?;
             enrolled_by_token = true;
         }
     }
@@ -648,6 +783,133 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
         lock_store(inner).enroll_own_device(&identity)?;
     }
     Ok(identity)
+}
+
+fn is_active_shared_member(store: &Store, x25519: &[u8; 32], ed25519: &[u8; 32]) -> bool {
+    let Ok(vault_ids) = store.vaults_for_member(x25519) else {
+        return false;
+    };
+    for vault_id in vault_ids {
+        if let Ok(members) = store.list_members(vault_id)
+            && members
+                .iter()
+                .any(|member| !member.removed && &member.ed25519 == ed25519)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn ingest_gossip_peers(inner: &Inner, candidates: &[GossipPeer]) {
+    let mine = inner.endpoint.id().to_string();
+    let mut newly_added = false;
+    for candidate in candidates.iter().take(MAX_GOSSIP_PEERS) {
+        if candidate.endpoint_id.is_empty()
+            || candidate.endpoint_id == mine
+            || candidate.device_name.is_empty()
+        {
+            continue;
+        }
+        if candidate.endpoint_id.parse::<EndpointId>().is_err() {
+            continue;
+        }
+        let Ok(x25519) = decode_public_key(&candidate.x25519) else {
+            continue;
+        };
+        let Ok(ed25519) = decode_public_key(&candidate.ed25519) else {
+            continue;
+        };
+        let Ok(sig) = decode_signature(&candidate.endpoint_signature) else {
+            continue;
+        };
+        // Cryptographic check 1: the peer itself signed (device_name, endpoint_id, x25519).
+        if verify_endpoint(
+            &ed25519,
+            &candidate.device_name,
+            &candidate.endpoint_id,
+            &x25519,
+            &sig,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        // Cryptographic check 2: this exact (x25519, ed25519) pair is an active member
+        // of at least one locally verified vault.
+        let authorized_member = {
+            let store = lock_store(inner);
+            is_active_shared_member(&store, &x25519, &ed25519)
+        };
+        if !authorized_member {
+            continue;
+        }
+        let peers = lock_peers(inner);
+        let existing = peers.get(&candidate.endpoint_id).ok().flatten();
+        if let Some(known) = &existing
+            && (known.x25519 != x25519 || known.ed25519 != ed25519)
+        {
+            continue;
+        }
+        let addrs = (!candidate.addrs.is_empty()).then_some(candidate.addrs.as_slice());
+        if peers
+            .upsert(PeerUpsert {
+                endpoint_id: &candidate.endpoint_id,
+                device_name: &candidate.device_name,
+                x25519: &x25519,
+                ed25519: &ed25519,
+                present_token: None,
+                addrs,
+                endpoint_signature: Some(&candidate.endpoint_signature),
+            })
+            .is_ok()
+            && existing.is_none()
+        {
+            newly_added = true;
+        }
+    }
+    if newly_added {
+        inner.poke.notify_one();
+    }
+}
+
+fn record_peer_success(inner: &Inner, endpoint_id: &str) {
+    let mut map = inner
+        .backoff
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    map.remove(endpoint_id);
+}
+
+fn record_peer_failure(inner: &Inner, endpoint_id: &str) {
+    let mut map = inner
+        .backoff
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let failures = map
+        .get(endpoint_id)
+        .map(|entry| entry.failures.saturating_add(1))
+        .unwrap_or(1);
+    let exp = failures.saturating_sub(1).min(8);
+    let delay_secs = BACKOFF_BASE_SECS
+        .saturating_mul(1u64 << exp)
+        .min(BACKOFF_MAX_SECS);
+    map.insert(
+        endpoint_id.to_string(),
+        PeerBackoff {
+            failures,
+            next_attempt: Instant::now() + Duration::from_secs(delay_secs),
+        },
+    );
+}
+
+fn should_skip_peer_backoff(inner: &Inner, endpoint_id: &str) -> bool {
+    let map = inner
+        .backoff
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    map.get(endpoint_id)
+        .is_some_and(|entry| Instant::now() < entry.next_attempt)
 }
 
 fn local_marks(inner: &Inner, peer_x: &[u8; 32]) -> Result<Vec<Watermark>> {
@@ -667,11 +929,22 @@ fn export_for(inner: &Inner, peer_x: &[u8; 32], marks: &[Watermark]) -> Result<S
 }
 
 fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
-    let report = lock_store(inner).apply_remote_ops(bundle)?;
+    let (report, vault_added) = {
+        let mut store = lock_store(inner);
+        let before_vaults = store.list_vaults().map(|v| v.len()).unwrap_or(0);
+        let report = store.apply_remote_ops(bundle)?;
+        let after_vaults = store.list_vaults().map(|v| v.len()).unwrap_or(before_vaults);
+        (report, after_vaults > before_vaults)
+    };
     if report.applied_ops > 0 || !bundle.wrapped_keys.is_empty() {
         inner
             .change_tx
             .send_modify(|rev| *rev = rev.saturating_add(1));
+    }
+    if report.applied_ops > 0 || vault_added {
+        // Relay newly received changes immediately to other connected peers (strictly gated on
+        // real new ops/vaults to prevent ping-pong loops).
+        inner.poke.notify_one();
     }
     Ok(report)
 }
