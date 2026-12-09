@@ -226,3 +226,26 @@ test("recovery codes parser, page extractor, password strength and TOTP formatte
   assert.equal(detect.evaluatePasswordStrength("Ab3!kL9@mN2#pQ5$").label, "Fort");
   assert.equal(detect.evaluatePasswordStrength("abc").label, "Faible");
 });
+
+test("rankLoginMatchesForQuery prioritizes typed username prefix over older entries", () => {
+  const matches = [
+    { id: "1", title: "MonSite", username: "alex@example.com" },
+    { id: "2", title: "MonSite Pro", username: "team.giu@example.com" },
+    { id: "3", title: "MonSite", username: "giulia@example.com" },
+    { id: "4", title: "Giu Admin", username: "admin@example.com" },
+  ];
+
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(matches, "").map((m) => m.id),
+    ["1", "2", "3", "4"],
+  );
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(matches, "giu").map((m) => m.id),
+    ["3", "2", "4"],
+  );
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(matches, "GIULIA@EXAMPLE.COM").map((m) => m.id),
+    ["3"],
+  );
+  assert.deepEqual(detect.rankLoginMatchesForQuery(matches, "zzz"), []);
+});

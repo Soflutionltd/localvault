@@ -1097,6 +1097,29 @@
     return clean;
   }
 
+  function rankLoginMatchesForQuery(matches, query) {
+    if (!Array.isArray(matches)) return [];
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return matches.slice();
+
+    const scored = [];
+    for (let index = 0; index < matches.length; index += 1) {
+      const item = matches[index];
+      if (!item) continue;
+      const username = String(item.username || "").trim().toLowerCase();
+      const title = String(item.title || "").trim().toLowerCase();
+      let rank = -1;
+      if (username === needle) rank = 0;
+      else if (username.startsWith(needle)) rank = 1;
+      else if (username.includes(needle)) rank = 2;
+      else if (title.startsWith(needle)) rank = 3;
+      else if (title.includes(needle)) rank = 4;
+      if (rank >= 0) scored.push({ item, rank, index });
+    }
+    scored.sort((a, b) => a.rank - b.rank || a.index - b.index);
+    return scored.map((entry) => entry.item);
+  }
+
   return {
     PENDING_MS,
     classifyField,
@@ -1121,6 +1144,7 @@
     extractRecoveryCodesFromCandidates,
     evaluatePasswordStrength,
     formatTotpDisplay,
+    rankLoginMatchesForQuery,
     registrableDomain,
     isSignup,
     hasCaptcha,

@@ -58,6 +58,7 @@ function isForeignFrame() {
   let activeIndex = 0;
   let suggestions = [];
   let popupSearchQuery = "";
+  let fieldTypedQuery = "";
   let showGenerateOption = false;
   let pageExcluded = false;
 
@@ -65,6 +66,7 @@ function isForeignFrame() {
   let quickMatches = [];
   let quickExpanded = false;
   let quickSearchQuery = "";
+  let quickTypedQuery = "";
   let quickActiveIndex = 0;
   let quickDismissedKey = "";
   let quickCheckTimer = null;
@@ -379,6 +381,11 @@ function isForeignFrame() {
     }
 
     // Login / TOTP group (same-origin only)
+    fieldTypedQuery =
+      detailedKind === "username" && target instanceof HTMLInputElement ? target.value.trim() : "";
+    if (detailedKind === "username" && target instanceof HTMLInputElement) {
+      quickTypedQuery = fieldTypedQuery;
+    }
     ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
       suggestions = list.map((item) => ({ ...item, _type: "login" }));
@@ -394,18 +401,20 @@ function isForeignFrame() {
 
   function closePopup() {
     popupSearchQuery = "";
+    fieldTypedQuery = "";
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
   }
 
   function getFilteredPopupSuggestions() {
-    const q = popupSearchQuery.trim().toLowerCase();
-    if (!q || currentGroup !== "login") return suggestions;
-    return suggestions.filter(
-      (entry) =>
-        (entry.title || "").toLowerCase().includes(q) ||
-        (entry.username || "").toLowerCase().includes(q),
-    );
+    if (currentGroup !== "login") return suggestions;
+    const activeQuery = popupSearchQuery.trim()
+      ? popupSearchQuery
+      : currentDetailedKind === "username"
+        ? fieldTypedQuery
+        : "";
+    if (!activeQuery.trim()) return suggestions;
+    return detect.rankLoginMatchesForQuery(suggestions, activeQuery);
   }
 
   function placePopup(field) {
@@ -511,7 +520,10 @@ function isForeignFrame() {
       activeIndex = 0;
     }
 
-    if (!visibleSuggestions.length && popupSearchQuery.trim()) {
+    if (
+      !visibleSuggestions.length &&
+      (popupSearchQuery.trim() || (currentGroup === "login" && currentDetailedKind === "username" && fieldTypedQuery.trim()))
+    ) {
       const empty = document.createElement("div");
       empty.textContent = "Aucun identifiant correspondant.";
       empty.style.cssText = `font-size:12px;color:${sub};padding:8px 9px;`;
@@ -1643,13 +1655,7 @@ function isForeignFrame() {
   }
 
   function getFilteredQuickMatches() {
-    const q = quickSearchQuery.trim().toLowerCase();
-    if (!q) return quickMatches;
-    return quickMatches.filter(
-      (item) =>
-        (item.title || "").toLowerCase().includes(q) ||
-        (item.username || "").toLowerCase().includes(q),
-    );
+    return detect.rankLoginMatchesForQuery(quickMatches, quickSearchQuery);
   }
 
   function triggerQuickSignIn(item) {
@@ -1716,7 +1722,9 @@ function isForeignFrame() {
     ].join(";");
 
     if (!quickExpanded) {
-      const top = quickMatches[0];
+      const typed = quickTypedQuery.trim();
+      const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed);
+      const top = ranked[0] || null;
       const pill = document.createElement("div");
       pill.style.cssText = [
         "display:flex",
@@ -1724,7 +1732,7 @@ function isForeignFrame() {
         "gap:10px",
         `background:${bg}`,
         `color:${fg}`,
-        `border:1.5px solid ${accentBorder}`,
+        `border:1.5px solid ${top ? accentBorder : border}`,
         "border-radius:999px",
         "padding:7px 10px 7px 10px",
         "box-shadow:0 12px 32px rgba(0,0,0,0.18)",
@@ -1735,18 +1743,23 @@ function isForeignFrame() {
       meta.style.cssText =
         "min-width:120px;max-width:210px;display:flex;flex-direction:column;gap:1px;";
       const title = document.createElement("span");
-      title.textContent = top.title || location.hostname;
+      const user = document.createElement("span");
+      if (top) {
+        title.textContent = top.title || location.hostname;
+        user.textContent = top.username || "Identifiant enregistré";
+      } else {
+        title.textContent = `Aucun compte pour « ${typed} »`;
+        user.textContent = `${quickMatches.length} identifiant${quickMatches.length > 1 ? "s" : ""} sur ce site`;
+      }
       title.style.cssText =
         "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-      const user = document.createElement("span");
-      user.textContent = top.username || "Identifiant enregistré";
       user.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
       meta.append(title, user);
 
-      const signInBtn = document.createElement("button");
-      signInBtn.type = "button";
-      signInBtn.textContent = "Connexion";
-      signInBtn.style.cssText = [
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.textContent = top ? "Connexion" : "Voir tout";
+      actionBtn.style.cssText = [
         "border:0",
         "border-radius:999px",
         "padding:6px 13px",
@@ -1757,9 +1770,16 @@ function isForeignFrame() {
         "cursor:pointer",
         "white-space:nowrap",
       ].join(";");
-      signInBtn.addEventListener("click", (event) => {
+      actionBtn.addEventListener("click", (event) => {
         event.stopPropagation();
-        triggerQuickSignIn(top);
+        if (top) {
+          triggerQuickSignIn(top);
+        } else {
+          quickExpanded = true;
+          quickSearchQuery = "";
+          quickActiveIndex = 0;
+          paintQuickSignIn();
+        }
       });
 
       const dismissBtn = document.createElement("button");
@@ -1785,13 +1805,16 @@ function isForeignFrame() {
         closeQuickSignIn(true);
       });
 
-      pill.append(buildQuickSiteIcon(dark, 30), meta, signInBtn, dismissBtn);
+      pill.append(buildQuickSiteIcon(dark, 30), meta, actionBtn, dismissBtn);
       wrap.append(pill);
 
       if (quickMatches.length >= 2) {
         const moreTab = document.createElement("button");
         moreTab.type = "button";
-        moreTab.textContent = `Autres identifiants (${quickMatches.length}) ▾`;
+        moreTab.textContent =
+          typed && ranked.length > 0 && ranked.length < quickMatches.length
+            ? `Autres identifiants (${ranked.length}/${quickMatches.length}) ▾`
+            : `Autres identifiants (${quickMatches.length}) ▾`;
         moreTab.style.cssText = [
           "margin-top:-1px",
           `background:${bg}`,
@@ -1808,7 +1831,7 @@ function isForeignFrame() {
         moreTab.addEventListener("click", (event) => {
           event.stopPropagation();
           quickExpanded = true;
-          quickSearchQuery = "";
+          quickSearchQuery = ranked.length >= 2 ? typed : "";
           quickActiveIndex = 0;
           paintQuickSignIn();
         });
@@ -2025,6 +2048,8 @@ function isForeignFrame() {
         if (quickHost.isConnected) closeQuickSignIn(false);
         return;
       }
+      const nextTyped =
+        ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
       ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
         const list = response && Array.isArray(response.matches) ? response.matches : [];
         if (!list.length) {
@@ -2033,9 +2058,11 @@ function isForeignFrame() {
         }
         const same =
           quickHost.isConnected &&
+          quickTypedQuery === nextTyped &&
           quickMatches.length === list.length &&
           quickMatches[0]?.id === list[0]?.id;
         quickMatches = list;
+        quickTypedQuery = nextTyped;
         if (!same) paintQuickSignIn();
       });
     }, 260);
@@ -2087,6 +2114,45 @@ function isForeignFrame() {
     if (!(target instanceof HTMLInputElement)) return;
     openSuggestionsForField(target);
   });
+
+  document.addEventListener(
+    "input",
+    (event) => {
+      if (foreign || pageExcluded || !prefs.desktopIntegration) return;
+      if (Date.now() - filledAt < 1200) return;
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement)) return;
+      if (target.type === "password") return;
+
+      const detailedKind = detect.classifyDetailedField(target);
+      const isActiveUsername =
+        target === currentField && currentGroup === "login" && currentDetailedKind === "username";
+      let isLoginUsername = detailedKind === "username" || isActiveUsername;
+      if (!isLoginUsername && quickMatches.length > 0) {
+        const ctx = detectLoginPageContext();
+        if (ctx && ctx.usernameField === target) isLoginUsername = true;
+      }
+      if (!isLoginUsername) return;
+
+      const typed = target.value.trim();
+
+      if (quickTypedQuery !== typed) {
+        quickTypedQuery = typed;
+        if (quickMatches.length > 0 && quickHost.isConnected && !quickExpanded) {
+          paintQuickSignIn();
+        }
+      }
+
+      if (target === currentField && currentGroup === "login") {
+        fieldTypedQuery = typed;
+        if (popupHost.isConnected) {
+          activeIndex = 0;
+          paintPopup();
+        }
+      }
+    },
+    true,
+  );
 
   document.addEventListener("mousedown", (event) => {
     const target = event.target;
