@@ -1416,6 +1416,7 @@ impl Store {
             }
 
             return Ok(OnePuxImportReport {
+                account_name: parsed.account_name,
                 imported,
                 items_updated,
                 archived,
@@ -1450,6 +1451,7 @@ impl Store {
         }
 
         Ok(OnePuxImportReport {
+            account_name: parsed.account_name,
             imported,
             items_updated,
             archived,

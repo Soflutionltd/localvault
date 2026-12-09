@@ -45,6 +45,8 @@ pub struct OnePuxPreview {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnePuxImportReport {
+    #[serde(default)]
+    pub account_name: String,
     pub imported: u64,
     #[serde(default)]
     pub items_updated: u64,

@@ -7,6 +7,16 @@
     <link rel="stylesheet" href="app.css" />
   </head>
   <body>
+    <header class="window-titlebar" data-tauri-drag-region>
+      <div class="window-titlebar-brand" data-tauri-drag-region>
+        <span class="window-titlebar-icon" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M7 11V7a5 5 0 0 1 10 0v4M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z" />
+          </svg>
+        </span>
+        <span class="window-titlebar-name">LocalVault</span>
+      </div>
+    </header>
     <main id="app"></main>
     <script type="module" src="app.js"></script>
   </body>

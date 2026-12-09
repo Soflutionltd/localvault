@@ -970,10 +970,10 @@ function activeCollection(settings) {
  * @param {"sm" | "md" | "lg"} [size]
  */
 function accountAvatarNode(account, size = "md") {
-  const name = (account?.name || "LocalVault").trim();
+  const name = (account?.name || "Compte personnel").trim();
   const color = account?.color || "blue";
   const node = el("span", "", `profile-avatar profile-avatar-${size} pav-${color}`);
-  if (name === "LocalVault") {
+  if (!name || name === "LocalVault") {
     node.append(icon(ICONS.lock, size === "lg" ? 18 : size === "sm" ? 12 : 14));
   } else {
     node.textContent = initials(name);
@@ -987,7 +987,7 @@ function accountAvatarNode(account, size = "md") {
  */
 function profileAvatarNode(settings, size = "md") {
   return accountAvatarNode(
-    { name: settings?.profile_name || "LocalVault", color: settings?.profile_color || "blue" },
+    { name: settings?.profile_name || "Compte personnel", color: settings?.profile_color || "blue" },
     size,
   );
 }
@@ -1859,14 +1859,14 @@ async function drawShell(status) {
       accountAvatarNode(activeAccount, "md"),
       el("span", activeAccount.name, "account-name"),
     );
-  } else if (accounts.length > 1) {
+  } else if (!settings.active_account_id) {
     const allBadge = el("span", "", "menu-all-icon");
     allBadge.append(icon(ICONS.lock, 14));
     accountLeft.append(allBadge, el("span", "Tous les comptes", "account-name"));
   } else {
     accountLeft.append(
       profileAvatarNode(settings, "md"),
-      el("span", settings.profile_name || "LocalVault", "account-name"),
+      el("span", settings.profile_name || "Compte personnel", "account-name"),
     );
   }
   accountBtn.append(accountLeft, icon(ICONS.chevronDown, 14));
@@ -2165,7 +2165,12 @@ async function drawShell(status) {
   const queryInput = document.createElement("input");
   queryInput.id = "global-search";
   queryInput.className = "search-input";
-  queryInput.placeholder = "Rechercher dans LocalVault";
+  const searchScopeLabel = currentCol
+    ? currentCol.name
+    : activeAccount
+      ? activeAccount.name
+      : "LocalVault";
+  queryInput.placeholder = `Rechercher dans ${searchScopeLabel}`;
   queryInput.value = searchQuery;
   queryInput.autocomplete = "off";
 
@@ -2613,6 +2618,10 @@ function drawAccountMenu(status, vaults) {
 
   /* Keep vaults referenced for future actions */
   void vaults;
+  const triggerRect = document.querySelector(".account-trigger")?.getBoundingClientRect();
+  if (triggerRect) {
+    menu.style.top = `${Math.round(triggerRect.bottom + 6)}px`;
+  }
   app?.append(menu);
 }
 
@@ -2648,7 +2657,7 @@ function drawProfileModal(status) {
   const avatarHolder = el("div", "");
   const nameInput = document.createElement("input");
   nameInput.className = "input";
-  nameInput.value = settings.profile_name || "LocalVault";
+  nameInput.value = settings.profile_name || "Compte personnel";
   nameInput.placeholder = "Votre nom ou nom du profil";
 
   const emailInput = document.createElement("input");
@@ -2660,7 +2669,7 @@ function drawProfileModal(status) {
   function refreshPreview() {
     avatarHolder.replaceChildren(
       profileAvatarNode(
-        { profile_name: nameInput.value.trim() || "LocalVault", profile_color: selectedColor },
+        { profile_name: nameInput.value.trim() || "Compte personnel", profile_color: selectedColor },
         "lg",
       ),
     );
@@ -2721,7 +2730,7 @@ function drawProfileModal(status) {
   modal.addEventListener("submit", async (event) => {
     event.preventDefault();
     await updateSettings({
-      profile_name: nameInput.value.trim() || "LocalVault",
+      profile_name: nameInput.value.trim() || "Compte personnel",
       profile_email: emailInput.value.trim(),
       profile_color: selectedColor,
     });
@@ -2954,7 +2963,7 @@ function drawOwnerOnboardingModal(status, personalVault) {
 
       if (fullName || em) {
         await updateSettings({
-          profile_name: fullName || settings.profile_name || "LocalVault",
+          profile_name: fullName || settings.profile_name || "Compte personnel",
           profile_email: em || settings.profile_email || "",
         });
       }
@@ -3116,7 +3125,7 @@ function drawCollectionsModal(status, vaults) {
   parentRow.append(
     parentChk,
     profileAvatarNode(settings, "sm"),
-    el("span", settings.profile_name || "LocalVault", "collections-parent-name"),
+    el("span", settings.profile_name || "Compte personnel", "collections-parent-name"),
   );
   treeSection.append(parentRow);
 
@@ -4417,6 +4426,274 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
   await renderList();
 }
 
+/** @returns {HTMLElement} */
+function buildEmptyVaultIllustration() {
+  const wrap = el("div", "", "empty-illustration");
+  wrap.setAttribute("aria-hidden", "true");
+  const svgNs = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("viewBox", "0 0 240 240");
+  svg.setAttribute("fill", "none");
+
+  /**
+   * @param {string} tag
+   * @param {Record<string, string>} attrs
+   * @param {SVGElement} [parent]
+   */
+  function addSvg(tag, attrs, parent = svg) {
+    const node = document.createElementNS(svgNs, tag);
+    for (const [key, val] of Object.entries(attrs)) {
+      node.setAttribute(key, val);
+    }
+    parent.append(node);
+    return node;
+  }
+
+  /* Soft decorative rays above the vault */
+  const rays = [
+    ["120", "16", "120", "28"],
+    ["88", "24", "93", "35"],
+    ["152", "24", "147", "35"],
+    ["62", "44", "71", "52"],
+    ["178", "44", "169", "52"],
+  ];
+  for (const [x1, y1, x2, y2] of rays) {
+    addSvg("line", {
+      x1,
+      y1,
+      x2,
+      y2,
+      stroke: "currentColor",
+      "stroke-opacity": "0.18",
+      "stroke-width": "2.2",
+      "stroke-linecap": "round",
+    });
+  }
+
+  /* Top tilted padlock */
+  const lockGroup = addSvg("g", { transform: "translate(106 30) rotate(14 20 20)" });
+  addSvg(
+    "path",
+    {
+      d: "M12 18V12a8 8 0 0 1 16 0v6",
+      stroke: "currentColor",
+      "stroke-opacity": "0.2",
+      "stroke-width": "2.4",
+      "stroke-linecap": "round",
+    },
+    lockGroup,
+  );
+  addSvg(
+    "rect",
+    {
+      x: "4",
+      y: "18",
+      width: "32",
+      height: "26",
+      rx: "6",
+      fill: "currentColor",
+      "fill-opacity": "0.06",
+      stroke: "currentColor",
+      "stroke-opacity": "0.22",
+      "stroke-width": "2",
+    },
+    lockGroup,
+  );
+
+  /* Left tilted document / secure note */
+  const docGroup = addSvg("g", { transform: "translate(28 74) rotate(-26 22 26)" });
+  addSvg(
+    "rect",
+    {
+      x: "0",
+      y: "0",
+      width: "44",
+      height: "54",
+      rx: "6",
+      fill: "currentColor",
+      "fill-opacity": "0.05",
+      stroke: "currentColor",
+      "stroke-opacity": "0.22",
+      "stroke-width": "2",
+    },
+    docGroup,
+  );
+  addSvg(
+    "line",
+    {
+      x1: "10",
+      y1: "16",
+      x2: "30",
+      y2: "16",
+      stroke: "currentColor",
+      "stroke-opacity": "0.18",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+    },
+    docGroup,
+  );
+  addSvg(
+    "line",
+    {
+      x1: "10",
+      y1: "25",
+      x2: "34",
+      y2: "25",
+      stroke: "currentColor",
+      "stroke-opacity": "0.18",
+      "stroke-width": "2",
+      "stroke-linecap": "round",
+    },
+    docGroup,
+  );
+
+  /* Right tilted payment card */
+  const cardGroup = addSvg("g", { transform: "translate(160 112) rotate(24 28 18)" });
+  addSvg(
+    "rect",
+    {
+      x: "0",
+      y: "0",
+      width: "56",
+      height: "36",
+      rx: "6",
+      fill: "currentColor",
+      "fill-opacity": "0.05",
+      stroke: "currentColor",
+      "stroke-opacity": "0.22",
+      "stroke-width": "2",
+    },
+    cardGroup,
+  );
+  addSvg(
+    "rect",
+    {
+      x: "1",
+      y: "9",
+      width: "54",
+      height: "7",
+      fill: "currentColor",
+      "fill-opacity": "0.12",
+    },
+    cardGroup,
+  );
+
+  /* Upper-right small coin / token badge */
+  addSvg("circle", {
+    cx: "178",
+    cy: "82",
+    r: "16",
+    fill: "currentColor",
+    "fill-opacity": "0.05",
+    stroke: "currentColor",
+    "stroke-opacity": "0.22",
+    "stroke-width": "2",
+  });
+  addSvg("circle", {
+    cx: "178",
+    cy: "82",
+    r: "9",
+    stroke: "currentColor",
+    "stroke-opacity": "0.14",
+    "stroke-width": "1.6",
+  });
+
+  /* Subtle ground shadow */
+  addSvg("ellipse", {
+    cx: "120",
+    cy: "208",
+    rx: "68",
+    ry: "8",
+    fill: "currentColor",
+    "fill-opacity": "0.05",
+  });
+
+  /* Main circular vault door */
+  addSvg("circle", {
+    cx: "120",
+    cy: "132",
+    r: "68",
+    fill: "var(--bg-detail)",
+  });
+  addSvg("circle", {
+    cx: "120",
+    cy: "132",
+    r: "68",
+    fill: "currentColor",
+    "fill-opacity": "0.04",
+    stroke: "currentColor",
+    "stroke-opacity": "0.24",
+    "stroke-width": "2.4",
+  });
+  addSvg("circle", {
+    cx: "120",
+    cy: "132",
+    r: "56",
+    fill: "var(--bg-detail)",
+    stroke: "currentColor",
+    "stroke-opacity": "0.18",
+    "stroke-width": "2",
+  });
+
+  /* Four wheel spokes */
+  const spokes = [
+    ["88", "100", "105", "117"],
+    ["152", "100", "135", "117"],
+    ["88", "164", "105", "147"],
+    ["152", "164", "135", "147"],
+  ];
+  for (const [x1, y1, x2, y2] of spokes) {
+    addSvg("line", {
+      x1,
+      y1,
+      x2,
+      y2,
+      stroke: "currentColor",
+      "stroke-opacity": "0.24",
+      "stroke-width": "7",
+      "stroke-linecap": "round",
+    });
+    addSvg("line", {
+      x1,
+      y1,
+      x2,
+      y2,
+      stroke: "var(--bg-detail)",
+      "stroke-width": "3",
+      "stroke-linecap": "round",
+    });
+  }
+
+  /* Center lock hub + keyhole */
+  addSvg("circle", {
+    cx: "120",
+    cy: "132",
+    r: "22",
+    fill: "var(--bg-detail)",
+    stroke: "currentColor",
+    "stroke-opacity": "0.26",
+    "stroke-width": "2.4",
+  });
+  addSvg("circle", {
+    cx: "120",
+    cy: "132",
+    r: "15",
+    fill: "currentColor",
+    "fill-opacity": "0.07",
+    stroke: "currentColor",
+    "stroke-opacity": "0.14",
+    "stroke-width": "1.6",
+  });
+  addSvg("path", {
+    d: "M120 124a4 4 0 0 1 2.2 7.3l1.1 8.7h-6.6l1.1-8.7A4 4 0 0 1 120 124Z",
+    fill: "currentColor",
+    "fill-opacity": "0.34",
+  });
+
+  wrap.append(svg);
+  return wrap;
+}
+
 /**
  * @param {HTMLElement} inner
  * @param {any[]} vaults
@@ -4425,73 +4702,54 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
 async function drawItemView(inner, vaults, vaultMap) {
   if (!selectedItem) {
     const empty = el("div", "", "empty-state");
-    const ring = el("div", "", "empty-vault-ring");
-    ring.append(
-      icon(
-        navSection === "archived"
-          ? ICONS.archive
-          : navSection === "trash"
-            ? ICONS.minusCircle
-            : ICONS.lock,
-        40,
-      ),
-    );
     const activeVault = navSection === "vault" ? vaultMap.get(selectedVault) : null;
-    const emptyTitle =
-      navSection === "archived"
-        ? "Éléments archivés"
-        : navSection === "trash"
-          ? "Récemment supprimé"
-          : activeVault
-            ? activeVault.name
-            : "Sélectionnez un élément";
-    const emptyDesc =
-      navSection === "archived"
-        ? "Les éléments archivés restent chiffrés localement mais n'apparaissent plus dans vos coffres ni dans l'extension."
-        : navSection === "trash"
-          ? "Les éléments supprimés restent récupérables 30 jours avant d'être détruits définitivement."
-          : activeVault
-            ? activeVault.kind === "personal"
-              ? "Votre coffre Personnel est toujours disponible sur ce Mac."
-              : "Coffre partagé chiffré de bout en bout."
-            : "Choisissez un élément dans la liste ou créez-en un nouveau.";
+    empty.append(buildEmptyVaultIllustration());
 
-    empty.append(ring, el("h3", emptyTitle), el("p", emptyDesc));
-
-    if (navSection !== "archived" && navSection !== "trash") {
+    if (navSection === "archived") {
+      empty.append(
+        el("h3", "Éléments archivés"),
+        el(
+          "p",
+          "Les éléments archivés restent chiffrés localement mais n'apparaissent plus dans vos coffres ni dans l'extension.",
+        ),
+      );
+    } else if (navSection === "trash") {
+      empty.append(
+        el("h3", "Récemment supprimé"),
+        el(
+          "p",
+          "Les éléments supprimés restent récupérables 30 jours avant d'être détruits définitivement.",
+        ),
+      );
+    } else if (activeVault && activeVault.kind === "shared") {
+      empty.append(
+        el("h3", activeVault.name),
+        el("p", "Coffre partagé chiffré de bout en bout."),
+      );
       const actions = el("div", "", "actions-row");
-      const cta = el("button", "Nouvel élément", "btn btn-primary");
-      cta.type = "button";
-      cta.addEventListener("click", () => {
-        openNewItemPicker();
+      const shareBtn = el("button", "Partager ce coffre", "btn btn-secondary");
+      shareBtn.type = "button";
+      shareBtn.addEventListener("click", () => {
+        activeView = "share";
+        draw().catch(() => {});
       });
-      actions.append(cta);
+      actions.append(shareBtn);
 
-      if (activeVault && activeVault.kind === "shared") {
-        const shareBtn = el("button", "Partager ce coffre", "btn btn-secondary");
-        shareBtn.type = "button";
-        shareBtn.addEventListener("click", () => {
-          activeView = "share";
-          draw().catch(() => {});
+      if (activeVault.role === "owner") {
+        const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
+        delVault.type = "button";
+        delVault.addEventListener("click", async () => {
+          try {
+            await api({ cmd: "delete_vault", vault_id: activeVault.id });
+            selectedVault = vaults.find((v) => v.kind === "personal")?.id || "";
+            navSection = "all";
+            showToast("Coffre supprimé.");
+            await draw();
+          } catch (error) {
+            showToast(errorMessage(error));
+          }
         });
-        actions.append(shareBtn);
-
-        if (activeVault.role === "owner") {
-          const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
-          delVault.type = "button";
-          delVault.addEventListener("click", async () => {
-            try {
-              await api({ cmd: "delete_vault", vault_id: activeVault.id });
-              selectedVault = vaults.find((v) => v.kind === "personal")?.id || "";
-              navSection = "all";
-              showToast("Coffre supprimé.");
-              await draw();
-            } catch (error) {
-              showToast(errorMessage(error));
-            }
-          });
-          actions.append(delVault);
-        }
+        actions.append(delVault);
       }
       empty.append(actions);
     }

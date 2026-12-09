@@ -134,6 +134,8 @@ body {
   margin: 0;
   width: 100%;
   height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   overscroll-behavior: none;
   background: var(--bg-window);
@@ -145,9 +147,49 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+.window-titlebar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 14px 0 78px;
+  background: var(--bg-topbar);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.window-titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.window-titlebar-icon {
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 2px rgba(26, 109, 255, 0.25);
+  flex-shrink: 0;
+}
+
+.window-titlebar-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
 #app {
   width: 100%;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
   overscroll-behavior: none;
 }
@@ -629,9 +671,9 @@ textarea.input {
 
 .account-menu {
   position: fixed;
-  top: 52px;
+  top: 94px;
   left: 12px;
-  width: 248px;
+  width: 296px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1880,33 +1922,37 @@ textarea.input {
 }
 
 .empty-state {
-  min-height: 62vh;
+  min-height: calc(100vh - 140px);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  gap: 12px;
+  gap: 10px;
   color: var(--ink-secondary);
   padding: 24px;
 }
 
-.empty-vault-ring {
-  width: 112px;
-  height: 112px;
-  border-radius: 50%;
-  border: 2px solid var(--border);
-  background: var(--bg-surface);
+.empty-illustration {
+  width: 240px;
+  height: 240px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--ink-tertiary);
-  box-shadow: var(--shadow-sm);
+  user-select: none;
+  pointer-events: none;
+}
+
+.empty-illustration svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
 
 .empty-state h3 {
   margin: 4px 0 0;
-  font-size: 16.5px;
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--ink);
 }
@@ -1915,6 +1961,7 @@ textarea.input {
   margin: 0;
   max-width: 320px;
   font-size: 13px;
+  color: var(--ink-secondary);
 }
 
 .empty-list {
@@ -3386,7 +3433,7 @@ textarea.input {
 
 .pending-host-float {
   position: fixed;
-  top: 14px;
+  top: 48px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 98;
@@ -3545,7 +3592,7 @@ textarea.input {
 .pav-slate { background: linear-gradient(155deg, #334155 0%, #475569 100%); }
 
 .account-menu {
-  width: 276px;
+  width: 296px;
   padding: 7px;
 }
 

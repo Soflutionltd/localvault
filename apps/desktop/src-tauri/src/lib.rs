@@ -1723,21 +1723,54 @@ async fn api(
                 _ => return Err("mode d'import inconnu".into()),
             };
             let file_path = PathBuf::from(&path);
+            let mut imported_account_name: Option<String> = None;
+            let imported_account_id = resolve_account_id(&state, account_id.as_deref());
             let mut report = match (&import_mode, vault_id.as_deref()) {
                 (OnePuxImportMode::SingleVault(vid), _) => {
                     with_vault_store_mut(&state, *vid, |store| {
                         let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
+                        imported_account_name = Some(rep.account_name.clone());
                         Ok(json!(rep))
                     })?
                 }
                 _ => {
-                    let acc_id = resolve_account_id(&state, account_id.as_deref());
+                    let acc_id = imported_account_id.clone();
                     with_account_store_mut(&state, &acc_id, |store| {
                         let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
+                        imported_account_name = Some(rep.account_name.clone());
                         Ok(json!(rep))
                     })?
                 }
             };
+            if let Some(raw_name) = imported_account_name {
+                let candidate = raw_name.trim();
+                if !candidate.is_empty()
+                    && !candidate.contains(',')
+                    && let Ok(mut guard) = state.settings.lock()
+                {
+                    let mut changed = false;
+                    if imported_account_id == PRIMARY_ACCOUNT_ID {
+                        if settings::is_default_profile_name(&guard.profile_name) {
+                            guard.profile_name = candidate.to_string();
+                            changed = true;
+                        }
+                    } else if let Some(acc) = guard
+                        .accounts
+                        .iter_mut()
+                        .find(|a| a.id == imported_account_id)
+                        && settings::is_default_profile_name(&acc.name)
+                    {
+                        acc.name = candidate.to_string();
+                        changed = true;
+                    }
+                    if changed {
+                        let normalized = guard.clone().normalized();
+                        if normalized.save().is_ok() {
+                            *guard = normalized;
+                        }
+                    }
+                }
+            }
             let mut source_deleted = false;
             let mut delete_error: Option<String> = None;
             if delete_source

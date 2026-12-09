@@ -77,8 +77,45 @@ fn default_save_vault() -> String {
     "suggest".into()
 }
 
+pub fn is_default_profile_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("LocalVault")
+        || trimmed.eq_ignore_ascii_case("Compte personnel")
+}
+
+fn detect_system_full_name() -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(unix)]
+            {
+                let output = std::process::Command::new("id").arg("-F").output().ok()?;
+                if !output.status.success() {
+                    return None;
+                }
+                let full = String::from_utf8(output.stdout).ok()?.trim().to_string();
+                if full.is_empty()
+                    || full.eq_ignore_ascii_case("root")
+                    || full.eq_ignore_ascii_case("LocalVault")
+                {
+                    return None;
+                }
+                Some(full)
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        })
+        .clone()
+}
+
 fn default_profile_name() -> String {
-    "LocalVault".into()
+    detect_system_full_name().unwrap_or_else(|| "Compte personnel".into())
 }
 
 fn default_profile_color() -> String {
@@ -273,7 +310,9 @@ impl Default for Settings {
 impl Settings {
     pub fn normalized(mut self) -> Self {
         self.profile_name = self.profile_name.trim().to_string();
-        if self.profile_name.is_empty() {
+        if self.profile_name.is_empty()
+            || (!cfg!(test) && self.profile_name.eq_ignore_ascii_case("LocalVault"))
+        {
             self.profile_name = default_profile_name();
         }
         self.profile_email = self.profile_email.trim().to_string();
@@ -644,7 +683,7 @@ mod tests {
             ..Settings::default()
         }
         .normalized();
-        assert_eq!(normalized.profile_name, "LocalVault");
+        assert_eq!(normalized.profile_name, "Compte personnel");
         assert_eq!(normalized.profile_color, "blue");
         assert_eq!(normalized.menu_bar_click_action, "menu");
         assert_eq!(normalized.default_save_vault, "suggest");
