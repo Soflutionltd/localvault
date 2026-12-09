@@ -31,6 +31,10 @@ let freshRecoveryCode = "";
 /** @type {boolean} */
 let gateRecoveryMode = false;
 /** @type {boolean} */
+let autoTouchAttempted = false;
+/** @type {(() => void) | null} */
+let pendingAutoTouch = null;
+/** @type {boolean} */
 let presetMenuOpen = false;
 /** @type {boolean} */
 let touchConfirmOpen = false;
@@ -955,6 +959,8 @@ async function lockNow() {
   closeTopModals();
   pairDeviceQrData = null;
   gateRecoveryMode = false;
+  autoTouchAttempted = true;
+  pendingAutoTouch = null;
   initialViewApplied = false;
   await draw();
 }
@@ -990,8 +996,8 @@ function drawGate(status) {
       gateRecoveryMode
         ? "Saisissez votre code de récupération pour définir un nouveau mot de passe maître."
         : status.exists
-          ? "Votre coffre reste sur ce Mac."
-          : "Choisissez un mot de passe maître. Il reste sur ce Mac.",
+          ? "Votre coffre-fort universel local."
+          : "Votre coffre-fort universel local. Choisissez un mot de passe maître.",
       "gate-subtitle",
     ),
   );
@@ -1102,6 +1108,7 @@ function drawGate(status) {
   }
 
   const canDeviceUnlock = Boolean(status.exists && status.can_device_unlock);
+  pendingAutoTouch = null;
 
   const passField = el("div", "", "field");
   passField.append(el("label", "Mot de passe maître", "field-label"));
@@ -1110,9 +1117,7 @@ function drawGate(status) {
   password.type = "password";
   password.className = "input";
   password.autocomplete = status.exists ? "current-password" : "new-password";
-  password.placeholder = canDeviceUnlock
-    ? "Laissez vide pour Touch ID"
-    : "Votre mot de passe maître";
+  password.placeholder = "Votre mot de passe maître";
 
   const eyeBtn = el("button", "", "password-eye");
   eyeBtn.type = "button";
@@ -1133,15 +1138,18 @@ function drawGate(status) {
     { iconPath: ICONS.touch },
   );
 
-  const submit = el("button", "Continuer", "btn btn-primary btn-lg");
+  const submit = el(
+    "button",
+    canDeviceUnlock ? "Déverrouiller avec le mot de passe" : "Continuer",
+    canDeviceUnlock ? "btn btn-secondary btn-lg" : "btn btn-primary btn-lg",
+  );
   submit.type = "submit";
 
+  /** @type {HTMLButtonElement | null} */
+  let touchUnlockBtn = null;
   const hint = el("p", "", "gate-hint");
   function updateHint() {
-    if (canDeviceUnlock && touchSwitch.input.checked && !password.value) {
-      hint.textContent = "Continuer ouvrira avec Touch ID. Saisissez le mot de passe sinon.";
-      hint.hidden = false;
-    } else if (status.exists && status.device_unlock_reason && !password.value) {
+    if (status.exists && status.device_unlock_reason && !password.value) {
       hint.textContent = status.device_unlock_reason;
       hint.hidden = false;
     } else if (!status.exists) {
@@ -1156,14 +1164,56 @@ function drawGate(status) {
   touchSwitch.input.addEventListener("change", updateHint);
 
   let busy = false;
+
+  async function triggerTouchUnlock() {
+    if (busy || !canDeviceUnlock) return;
+    autoTouchAttempted = true;
+    pendingAutoTouch = null;
+    errorBox.hidden = true;
+    busy = true;
+    submit.disabled = true;
+    if (touchUnlockBtn) {
+      touchUnlockBtn.disabled = true;
+      touchUnlockBtn.lastChild && (touchUnlockBtn.lastChild.textContent = "Vérification Touch ID…");
+    }
+    try {
+      await api({ cmd: "unlock_touch_id", path: pathInput.value });
+      autoTouchAttempted = false;
+      await draw();
+    } catch (err) {
+      errorBox.textContent =
+        errorMessage(err) || "Touch ID annulé. Saisissez votre mot de passe maître.";
+      errorBox.hidden = false;
+      password.focus();
+    } finally {
+      busy = false;
+      submit.disabled = false;
+      if (touchUnlockBtn) {
+        touchUnlockBtn.disabled = false;
+        touchUnlockBtn.lastChild && (touchUnlockBtn.lastChild.textContent = "Déverrouiller avec Touch ID");
+      }
+    }
+  }
+
+  if (canDeviceUnlock) {
+    touchUnlockBtn = el("button", "", "btn btn-primary btn-lg btn-touch-unlock");
+    touchUnlockBtn.type = "button";
+    touchUnlockBtn.append(icon(ICONS.touch, 18), el("span", "Déverrouiller avec Touch ID"));
+    touchUnlockBtn.addEventListener("click", () => {
+      triggerTouchUnlock().catch(() => {});
+    });
+  }
+
   card.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (busy) return;
     errorBox.hidden = true;
 
-    const useTouchNow = canDeviceUnlock && touchSwitch.input.checked && !password.value;
-
-    if (!useTouchNow && !password.value) {
+    if (!password.value) {
+      if (canDeviceUnlock) {
+        await triggerTouchUnlock();
+        return;
+      }
       errorBox.textContent = "Saisissez votre mot de passe maître.";
       errorBox.hidden = false;
       password.focus();
@@ -1172,30 +1222,19 @@ function drawGate(status) {
 
     busy = true;
     submit.disabled = true;
-    submit.textContent = useTouchNow ? "Vérification Touch ID…" : "Déverrouillage…";
+    if (touchUnlockBtn) touchUnlockBtn.disabled = true;
+    submit.textContent = "Déverrouillage…";
 
     try {
-      if (useTouchNow) {
-        try {
-          await api({ cmd: "unlock_touch_id", path: pathInput.value });
-          await draw();
-          return;
-        } catch (err) {
-          errorBox.textContent = errorMessage(err) || "Touch ID annulé. Saisissez votre mot de passe maître.";
-          errorBox.hidden = false;
-          password.focus();
-          return;
-        }
-      }
-
       await api({
         cmd: "unlock",
         path: pathInput.value,
         password: password.value,
         create: !status.exists,
-        remember_touch_id: touchSwitch.input.checked,
+        remember_touch_id: canDeviceUnlock ? true : touchSwitch.input.checked,
       });
       password.value = "";
+      autoTouchAttempted = false;
       await draw();
     } catch (error) {
       errorBox.textContent = errorMessage(error);
@@ -1204,11 +1243,18 @@ function drawGate(status) {
     } finally {
       busy = false;
       submit.disabled = false;
-      submit.textContent = "Continuer";
+      if (touchUnlockBtn) touchUnlockBtn.disabled = false;
+      submit.textContent = canDeviceUnlock ? "Déverrouiller avec le mot de passe" : "Continuer";
     }
   });
 
-  card.append(head, passField, touchSwitch.row, submit, hint, errorBox);
+  if (canDeviceUnlock && touchUnlockBtn) {
+    const orSep = el("div", "", "gate-or-sep");
+    orSep.append(el("span", "ou avec votre mot de passe maître"));
+    card.append(head, touchUnlockBtn, orSep, passField, submit, hint, errorBox);
+  } else {
+    card.append(head, passField, touchSwitch.row, submit, hint, errorBox);
+  }
   if (status.exists && status.has_recovery_code) {
     const recLink = el("button", "Mot de passe oublié ? Utiliser un code de récupération", "gate-recovery-link");
     recLink.type = "button";
@@ -1221,7 +1267,24 @@ function drawGate(status) {
   card.append(details);
   screen.append(card);
   app?.append(screen);
-  if (!canDeviceUnlock) password.focus();
+
+  if (canDeviceUnlock && !autoTouchAttempted) {
+    if (document.hasFocus()) {
+      window.setTimeout(() => {
+        if (!autoTouchAttempted && !busy && document.hasFocus()) {
+          triggerTouchUnlock().catch(() => {});
+        }
+      }, 150);
+    } else {
+      pendingAutoTouch = () => {
+        if (!autoTouchAttempted && !busy) {
+          triggerTouchUnlock().catch(() => {});
+        }
+      };
+    }
+  } else if (!canDeviceUnlock) {
+    password.focus();
+  }
 }
 
 /** @param {any} status */
@@ -5896,7 +5959,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   about.append(
     emblem,
     el("h2", "LocalVault", "gate-title"),
-    el("p", `LocalVault pour Mac · version ${status.version || "0.1.0"}`, "detail-sub"),
+    el("p", `LocalVault · version ${status.version || "0.1.0"}`, "detail-sub"),
     el(
       "p",
       "Gestionnaire de mots de passe 100 % local écrit en Rust. Zéro compte, zéro cloud, zéro relais externe. Licence open source Apache-2.0.",
@@ -6090,6 +6153,14 @@ document.addEventListener("keyup", (event) => {
   }
 });
 
+window.addEventListener("focus", () => {
+  if (pendingAutoTouch && !autoTouchAttempted) {
+    const fn = pendingAutoTouch;
+    pendingAutoTouch = null;
+    window.setTimeout(fn, 120);
+  }
+});
+
 window.addEventListener("blur", () => {
   if (optionKeyHeld) {
     optionKeyHeld = false;
@@ -6114,6 +6185,8 @@ if (tauriEvent?.listen) {
     closeTopModals();
     pairDeviceQrData = null;
     gateRecoveryMode = false;
+    autoTouchAttempted = true;
+    pendingAutoTouch = null;
     initialViewApplied = false;
     draw().catch(() => {});
   });

@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use robius_authentication::{
-    AndroidText, BiometricStrength, Context, PolicyBuilder, Text, WindowsText,
+    AndroidText, BiometricStrength, Context, Error as AuthError, Policy, PolicyBuilder, Text,
+    WindowsText,
 };
 use security_framework::passwords::{
     PasswordOptions, delete_generic_password, generic_password, set_generic_password,
@@ -13,6 +14,7 @@ use zeroize::Zeroizing;
 
 const SERVICE: &str = "com.localvault.desktop";
 const ACCOUNT: &str = "master-password";
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
 fn marker_path() -> PathBuf {
     localvault_dir().join("touchid.enabled")
@@ -43,55 +45,130 @@ pub async fn load_password(
     allow_device_password: bool,
 ) -> Result<Zeroizing<String>, String> {
     if !allow_biometrics && !allow_device_password {
-        return Err("déverrouillage par appareil désactivé dans les réglages".to_string());
+        return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
     }
     authenticate(allow_biometrics, allow_device_password).await?;
     let options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
     let mut bytes = match generic_password(options) {
         Ok(bytes) => bytes,
-        Err(_) => {
+        Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
             let _ = std::fs::remove_file(marker_path());
-            return Err("aucun mot de passe enregistré pour Touch ID".to_string());
+            return Err(
+                "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe maître."
+                    .to_string(),
+            );
+        }
+        Err(err) => {
+            return Err(format!(
+                "Impossible de lire le Trousseau ({}) : {}. Saisissez votre mot de passe maître pour réenregistrer Touch ID.",
+                err.code(),
+                err
+            ));
         }
     };
     let text = String::from_utf8(bytes.clone())
-        .map_err(|_| "mot de passe Touch ID illisible".to_string())?;
+        .map_err(|_| "Mot de passe Touch ID illisible.".to_string())?;
     bytes.fill(0);
     Ok(Zeroizing::new(text))
 }
 
-async fn authenticate(allow_biometrics: bool, allow_device_password: bool) -> Result<(), String> {
-    let mut builder = PolicyBuilder::new();
+fn build_policy(allow_biometrics: bool, allow_device_password: bool) -> Option<Policy> {
+    if !allow_biometrics && !allow_device_password {
+        return None;
+    }
+    let mut builder = PolicyBuilder::new().companion(false);
     if allow_biometrics {
-        builder = builder.biometrics(Some(BiometricStrength::Strong));
+        builder = builder
+            .biometrics(Some(BiometricStrength::Strong))
+            .password(allow_device_password);
+    } else {
+        // On Apple platforms, robius-authentication maps password-only to None;
+        // DeviceOwnerAuthentication (biometrics + password) is the only system policy
+        // that allows unlocking with the macOS session password.
+        builder = builder
+            .biometrics(Some(BiometricStrength::Strong))
+            .password(true);
     }
-    if allow_device_password {
-        builder = builder.password(true);
+    builder.build()
+}
+
+fn format_auth_error(err: AuthError) -> String {
+    match err {
+        AuthError::UserCanceled | AuthError::AppCanceled | AuthError::SystemCanceled => {
+            "Touch ID annulé. Saisissez votre mot de passe maître.".to_string()
+        }
+        AuthError::UserFallback => {
+            "Saisissez votre mot de passe maître.".to_string()
+        }
+        AuthError::Authentication => {
+            "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe maître.".to_string()
+        }
+        AuthError::Exhausted => {
+            "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
+                .to_string()
+        }
+        AuthError::NotEnrolled | AuthError::NotConfigured => {
+            "Aucune empreinte Touch ID enregistrée sur cet appareil.".to_string()
+        }
+        AuthError::Unavailable | AuthError::BiometryDisconnected | AuthError::NotPaired => {
+            "Touch ID n'est pas disponible sur cet appareil (vérifiez le capteur ou activez le mot de passe Mac dans Réglages > Sécurité)."
+                .to_string()
+        }
+        AuthError::NotInteractive => {
+            "L'invite Touch ID ne peut pas s'afficher en arrière-plan. Cliquez sur la fenêtre LocalVault et réessayez."
+                .to_string()
+        }
+        AuthError::PasscodeNotSet => {
+            "Aucun mot de passe système n'est configuré sur cet appareil.".to_string()
+        }
+        other => format!("Échec de l'authentification système : {other}."),
     }
-    let policy = builder
-        .build()
-        .ok_or_else(|| "authentification système indisponible".to_string())?;
+}
+
+async fn authenticate(allow_biometrics: bool, allow_device_password: bool) -> Result<(), String> {
+    let policy = build_policy(allow_biometrics, allow_device_password)
+        .ok_or_else(|| "Authentification système indisponible.".to_string())?;
     let text = Text {
         android: AndroidText {
             title: "LocalVault",
             subtitle: None,
             description: None,
         },
-        apple: "ouvrir LocalVault",
+        apple: "déverrouiller LocalVault",
         windows: WindowsText::new_truncated("LocalVault", "Ouvrir le coffre"),
     };
     let (tx, rx) = oneshot::channel::<Result<(), String>>();
     let sender = Arc::new(Mutex::new(Some(tx)));
     Context::new(())
         .authenticate(text, &policy, move |result| {
-            let outcome = result.map_err(|_| "authentification annulée".to_string());
+            let outcome = result.map_err(format_auth_error);
             if let Ok(mut slot) = sender.lock()
                 && let Some(tx) = slot.take()
             {
                 let _ = tx.send(outcome);
             }
         })
-        .map_err(|_| "authentification système indisponible".to_string())?;
+        .map_err(format_auth_error)?;
     rx.await
-        .map_err(|_| "authentification système interrompue".to_string())?
+        .map_err(|_| "Authentification système interrompue.".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_builder_covers_all_combinations() {
+        assert!(build_policy(false, false).is_none());
+        assert!(build_policy(true, true).is_some());
+        assert!(build_policy(true, false).is_some());
+        assert!(build_policy(false, true).is_some());
+    }
+
+    #[test]
+    fn format_auth_error_produces_clear_messages() {
+        assert!(format_auth_error(AuthError::UserCanceled).contains("annulé"));
+        assert!(format_auth_error(AuthError::Unavailable).contains("disponible"));
+        assert!(format_auth_error(AuthError::NotInteractive).contains("arrière-plan"));
+    }
 }
