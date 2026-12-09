@@ -107,11 +107,19 @@ async function syncBrowserDefaultManager() {
 }
 
 const LOGIN_FLOW_TTL_MS = 90_000;
+const DRAFT_USERNAME_TTL_MS = 5 * 60_000;
+const PENDING_SAVE_TTL_MS = 3 * 60_000;
 /** @type {Map<number, { itemId: string, host: string, autoSubmit: boolean, expiresAt: number }>} */
 const loginFlows = new Map();
+/** @type {Map<number, { username: string, host: string, expiresAt: number }>} */
+const tabDraftUsernames = new Map();
+/** @type {Map<number, { title: string, username: string, password: string, url: string, host: string, createdAt: number, expiresAt: number }>} */
+const tabPendingSaves = new Map();
 
 chrome.tabs.onRemoved?.addListener((tabId) => {
   loginFlows.delete(tabId);
+  tabDraftUsernames.delete(tabId);
+  tabPendingSaves.delete(tabId);
 });
 
 function baseHost(urlStr) {
@@ -326,8 +334,73 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.cmd === "remember-typed-username") {
+    const tabId = sender.tab?.id;
+    const username = String(message.username || "").trim();
+    if (tabId && username) {
+      tabDraftUsernames.set(tabId, {
+        username,
+        host: baseHost(message.url || sender.tab?.url || ""),
+        expiresAt: Date.now() + DRAFT_USERNAME_TTL_MS,
+      });
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (message.cmd === "save-candidate") {
-    chrome.storage.session.set({ pendingSave: message });
+    const tabId = sender.tab?.id;
+    const candidateHost = baseHost(message.url || sender.tab?.url || "");
+    let username = String(message.username || "").trim();
+    if (!username && tabId) {
+      const draft = tabDraftUsernames.get(tabId);
+      if (draft && draft.expiresAt > Date.now() && (!draft.host || !candidateHost || draft.host === candidateHost)) {
+        username = draft.username;
+      }
+    }
+    const now = Date.now();
+    const enriched = {
+      title: String(message.title || "").trim(),
+      username,
+      password: String(message.password || ""),
+      url: String(message.url || sender.tab?.url || ""),
+      host: candidateHost,
+      createdAt: now,
+      expiresAt: now + PENDING_SAVE_TTL_MS,
+    };
+    if (enriched.password) {
+      if (tabId) {
+        tabPendingSaves.set(tabId, enriched);
+      }
+      chrome.storage.session.set({ pendingSave: enriched });
+    }
+    sendResponse({ ok: true, candidate: enriched });
+    return false;
+  }
+
+  if (message.cmd === "get-pending-save") {
+    const tabId = sender.tab?.id;
+    if (!tabId) {
+      sendResponse({ pending: null });
+      return false;
+    }
+    const pending = tabPendingSaves.get(tabId);
+    if (!pending || pending.expiresAt < Date.now()) {
+      tabPendingSaves.delete(tabId);
+      sendResponse({ pending: null });
+      return false;
+    }
+    sendResponse({ pending });
+    return false;
+  }
+
+  if (message.cmd === "clear-pending-save") {
+    const tabId = sender.tab?.id;
+    if (tabId) {
+      tabPendingSaves.delete(tabId);
+      tabDraftUsernames.delete(tabId);
+    }
+    chrome.storage.session.remove("pendingSave").catch(() => {});
     sendResponse({ ok: true });
     return false;
   }

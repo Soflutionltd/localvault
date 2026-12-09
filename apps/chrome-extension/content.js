@@ -94,6 +94,9 @@ function isForeignFrame() {
               browser_autofill_only: Boolean(st.browser_autofill_only),
               browser_hide_page_eye: Boolean(st.browser_hide_page_eye),
             };
+            if (st.unlocked && prefs.showSaveBanner && !hostStatus.browser_autofill_only) {
+              checkPendingSaveForTab();
+            }
           }
         });
       }
@@ -1298,26 +1301,100 @@ function isForeignFrame() {
     element.dispatchEvent(new Event("blur", { bubbles: true }));
   }
 
+  let activeSaveBannerKey = "";
+
+  function dismissSaveFloatingBanner(clearPending = true) {
+    activeSaveBannerKey = "";
+    bannerShadow.replaceChildren();
+    if (bannerHost.isConnected) bannerHost.remove();
+    if (clearPending) {
+      ext.runtime.sendMessage({ cmd: "clear-pending-save" });
+    }
+  }
+
+  function showSaveToast(message) {
+    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const toast = document.createElement("div");
+    toast.textContent = message;
+    toast.style.cssText = [
+      `background:${dark ? "#1c1c1e" : "#1d1d1f"}`,
+      "color:#ffffff",
+      "border-radius:10px",
+      "padding:10px 14px",
+      "font:600 12.5px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      "box-shadow:0 12px 28px rgba(0,0,0,0.28)",
+    ].join(";");
+    bannerShadow.replaceChildren(toast);
+    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+    setTimeout(() => {
+      if (bannerShadow.firstChild === toast) {
+        bannerShadow.replaceChildren();
+        if (bannerHost.isConnected) bannerHost.remove();
+      }
+    }, 2400);
+  }
+
+  function checkPendingSaveForTab() {
+    if (foreign || !prefs.showSaveBanner || hostStatus.browser_autofill_only) return;
+    ext.runtime.sendMessage({ cmd: "get-pending-save" }, (res) => {
+      const pending = res && res.pending;
+      if (!pending || !pending.password) return;
+      maybePromptSaveOrUpdate(pending);
+    });
+  }
+
   function maybePromptSaveOrUpdate(candidate) {
-    if (foreign || !candidate.password || hostStatus.browser_autofill_only) return;
-    ext.runtime.sendMessage({ cmd: "matches", url: candidate.url }, (response) => {
-      const list = response && Array.isArray(response.matches) ? response.matches : [];
+    if (foreign || !candidate || !candidate.password || hostStatus.browser_autofill_only) return;
+    const targetUrl = candidate.url || location.href;
+    const key = `${targetUrl}|${candidate.username || ""}|${candidate.password.length}`;
+    if (activeSaveBannerKey === key && bannerHost.isConnected) return;
+    activeSaveBannerKey = key;
+
+    ext.runtime.sendMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
+      const list = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
       const existing = list.find(
         (m) =>
           m.username &&
           candidate.username &&
           m.username.toLowerCase() === candidate.username.toLowerCase(),
       );
-      showSaveFloatingBanner(candidate, existing || null);
+
+      ext.runtime.sendMessage({ cmd: "vaults" }, (vaultRes) => {
+        const vaults =
+          vaultRes && Array.isArray(vaultRes.vaults)
+            ? vaultRes.vaults.filter((v) => !v.autofill_only)
+            : [];
+
+        if (existing) {
+          ext.runtime.sendMessage({ cmd: "reveal", itemId: existing.id }, (revealed) => {
+            if (revealed && revealed.ok !== false && revealed.password === candidate.password) {
+              // Exact password already saved: stay silent and clear pending save
+              dismissSaveFloatingBanner(true);
+              return;
+            }
+            showSaveFloatingBanner(candidate, existing, vaults);
+          });
+          return;
+        }
+        showSaveFloatingBanner(candidate, null, vaults);
+      });
     });
   }
 
-  function showSaveFloatingBanner(candidate, existingItem) {
+  function showSaveFloatingBanner(candidate, existingItem, vaults = []) {
     const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const bg = dark ? "#1c1c1e" : "#ffffff";
     const fg = dark ? "#f5f5f7" : "#1d1d1f";
     const sub = dark ? "#a1a1a6" : "#6e6e73";
+    const fieldBg = dark ? "#2c2c2e" : "#f5f5f7";
     const border = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)";
+
+    let defaultHost = location.hostname;
+    try {
+      defaultHost = new URL(candidate.url || location.href).hostname.replace(/^www\./, "");
+    } catch {
+      // keep location.hostname
+    }
 
     const card = document.createElement("div");
     card.style.cssText = [
@@ -1326,20 +1403,23 @@ function isForeignFrame() {
       `border:1px solid ${border}`,
       "border-radius:14px",
       "padding:14px",
-      "width:316px",
-      "box-shadow:0 18px 42px rgba(0,0,0,0.26)",
+      "width:340px",
+      "box-shadow:0 20px 48px rgba(0,0,0,0.28)",
       "font:13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
       "display:flex",
       "flex-direction:column",
       "gap:10px",
+      "transform:translateY(-12px)",
+      "opacity:0",
+      "transition:transform 0.18s cubic-bezier(0.22,1,0.36,1), opacity 0.18s ease",
     ].join(";");
 
     const head = document.createElement("div");
     head.style.cssText = "display:flex;align-items:center;gap:10px;";
     const icon = document.createElement("img");
     icon.src = ICON_URL;
-    icon.alt = "";
-    icon.style.cssText = "width:26px;height:26px;border-radius:7px;";
+    icon.alt = "LocalVault";
+    icon.style.cssText = "width:26px;height:26px;border-radius:7px;flex:0 0 auto;";
     const titleWrap = document.createElement("div");
     titleWrap.style.cssText = "min-width:0;flex:1;";
     const heading = document.createElement("div");
@@ -1348,49 +1428,164 @@ function isForeignFrame() {
       : "Enregistrer dans LocalVault ?";
     heading.style.cssText = "font-weight:700;font-size:13.5px;";
     const subline = document.createElement("div");
-    subline.textContent = candidate.username || new URL(candidate.url).hostname;
-    subline.style.cssText = `font-size:12px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+    subline.textContent = existingItem
+      ? "Un nouveau mot de passe a été détecté pour cet identifiant."
+      : defaultHost;
+    subline.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
     titleWrap.append(heading, subline);
-    head.append(icon, titleWrap);
+
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.textContent = "×";
+    xBtn.title = "Fermer";
+    xBtn.style.cssText = `border:0;background:transparent;color:${sub};font-size:18px;line-height:1;width:26px;height:26px;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:0 0 auto;`;
+    xBtn.addEventListener("click", () => dismissSaveFloatingBanner(true));
+    head.append(icon, titleWrap, xBtn);
+
+    const fieldStyle = [
+      "width:100%",
+      "box-sizing:border-box",
+      `background:${fieldBg}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:8px",
+      "padding:7px 9px",
+      "font:12.5px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      "outline:none",
+    ].join(";");
+
+    const makeFieldRow = (labelText, control) => {
+      const wrap = document.createElement("label");
+      wrap.style.cssText = "display:flex;flex-direction:column;gap:3px;";
+      const lbl = document.createElement("span");
+      lbl.textContent = labelText;
+      lbl.style.cssText = `font-size:11px;font-weight:600;color:${sub};`;
+      wrap.append(lbl, control);
+      return wrap;
+    };
+
+    const titleInput = document.createElement("input");
+    titleInput.type = "text";
+    titleInput.value = existingItem?.title || defaultHost || candidate.title || "Connexion";
+    titleInput.style.cssText = fieldStyle;
+
+    const userInput = document.createElement("input");
+    userInput.type = "text";
+    userInput.value = candidate.username || existingItem?.username || "";
+    userInput.placeholder = "Adresse e-mail ou identifiant";
+    userInput.style.cssText = fieldStyle;
+
+    const pwWrap = document.createElement("div");
+    pwWrap.style.cssText = "position:relative;display:flex;align-items:center;";
+    const pwInput = document.createElement("input");
+    pwInput.type = "password";
+    pwInput.value = candidate.password || "";
+    pwInput.style.cssText = `${fieldStyle};padding-right:34px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;`;
+    const eyeBtn = document.createElement("button");
+    eyeBtn.type = "button";
+    eyeBtn.textContent = "👁";
+    eyeBtn.title = "Afficher / masquer le mot de passe";
+    eyeBtn.style.cssText = `position:absolute;right:6px;border:0;background:transparent;color:${sub};cursor:pointer;font-size:13px;padding:2px 4px;`;
+    eyeBtn.addEventListener("click", () => {
+      pwInput.type = pwInput.type === "password" ? "text" : "password";
+    });
+    pwWrap.append(pwInput, eyeBtn);
+
+    const formBox = document.createElement("div");
+    formBox.style.cssText = "display:flex;flex-direction:column;gap:7px;";
+    formBox.append(
+      makeFieldRow("Titre", titleInput),
+      makeFieldRow("Identifiant", userInput),
+      makeFieldRow("Mot de passe", pwWrap),
+    );
+
+    let vaultSelect = null;
+    if (vaults.length > 0) {
+      vaultSelect = document.createElement("select");
+      vaultSelect.style.cssText = `${fieldStyle};cursor:pointer;`;
+      const preferredVaultId =
+        existingItem?.vault_id ||
+        vaults.find((v) => v.kind === "personal")?.id ||
+        vaults[0]?.id ||
+        "";
+      for (const v of vaults) {
+        const opt = document.createElement("option");
+        opt.value = v.id;
+        opt.textContent = v.account_name ? `${v.name} (${v.account_name})` : v.name;
+        if (v.id === preferredVaultId) opt.selected = true;
+        vaultSelect.append(opt);
+      }
+      formBox.append(makeFieldRow("Coffre", vaultSelect));
+    }
+
+    const performSave = (asNew) => {
+      const selectedVaultId = vaultSelect ? vaultSelect.value : existingItem?.vault_id;
+      const selectedVaultName =
+        vaultSelect && vaultSelect.selectedOptions[0]
+          ? vaultSelect.selectedOptions[0].textContent
+          : "LocalVault";
+      const isUpdate = Boolean(existingItem && !asNew);
+      ext.runtime.sendMessage(
+        {
+          cmd: "save",
+          itemId: isUpdate ? existingItem.id : undefined,
+          vaultId: isUpdate ? existingItem.vault_id : selectedVaultId || undefined,
+          kind: "login",
+          title: titleInput.value.trim() || defaultHost,
+          username: userInput.value.trim(),
+          password: pwInput.value,
+          url: candidate.url || location.href,
+        },
+        (res) => {
+          dismissSaveFloatingBanner(true);
+          if (res && res.ok !== false) {
+            showSaveToast(
+              isUpdate
+                ? "Mot de passe mis à jour dans LocalVault."
+                : `Enregistré dans ${selectedVaultName}.`,
+            );
+          } else {
+            showSaveToast(res?.error || "Impossible d'enregistrer dans LocalVault.");
+          }
+        },
+      );
+    };
 
     const actions = document.createElement("div");
-    actions.style.cssText = "display:flex;gap:8px;";
+    actions.style.cssText = "display:flex;gap:8px;margin-top:2px;";
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
     saveBtn.textContent = existingItem ? "Mettre à jour" : "Enregistrer";
     saveBtn.style.cssText = `flex:1;border:0;border-radius:9px;padding:8px 12px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
-    saveBtn.addEventListener("click", () => {
-      ext.runtime.sendMessage(
-        {
-          cmd: "save",
-          itemId: existingItem?.id,
-          kind: "login",
-          title: existingItem?.title || candidate.title || new URL(candidate.url).hostname,
-          username: candidate.username,
-          password: candidate.password,
-          url: candidate.url,
-        },
-        () => {
-          bannerShadow.replaceChildren();
-          if (bannerHost.isConnected) bannerHost.remove();
-        },
-      );
-    });
+    saveBtn.addEventListener("click", () => performSave(false));
+
+    actions.append(saveBtn);
+
+    if (existingItem) {
+      const saveAsNewBtn = document.createElement("button");
+      saveAsNewBtn.type = "button";
+      saveAsNewBtn.textContent = "Nouveau";
+      saveAsNewBtn.title = "Créer un nouvel élément dans le coffre sélectionné";
+      saveAsNewBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 10px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
+      saveAsNewBtn.addEventListener("click", () => performSave(true));
+      actions.append(saveAsNewBtn);
+    }
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.textContent = "Plus tard";
-    closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
-    closeBtn.addEventListener("click", () => {
-      bannerShadow.replaceChildren();
-      if (bannerHost.isConnected) bannerHost.remove();
-    });
+    closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 11px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
+    closeBtn.addEventListener("click", () => dismissSaveFloatingBanner(true));
 
-    actions.append(saveBtn, closeBtn);
-    card.append(head, actions);
+    actions.append(closeBtn);
+    card.append(head, formBox, actions);
     bannerShadow.replaceChildren(card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+    requestAnimationFrame(() => {
+      card.style.transform = "translateY(0)";
+      card.style.opacity = "1";
+    });
   }
 
   // --- 2FA QR Code automatic detection & linking (top frame only) ---
@@ -2618,27 +2813,168 @@ function isForeignFrame() {
   document.addEventListener("keydown", scheduleRepositionBadges, true);
 
   if (!foreign) {
+    /** @type {{ title: string, username: string, password: string, url: string, capturedAt: number } | null} */
+    let lastTypedSaveCandidate = null;
+    let samePagePromptTimer = null;
+
+    function extractUsernameFromScope(scope) {
+      const root = scope || document;
+      const visibleInputs = [
+        ...root.querySelectorAll('input[type="email"], input[type="text"], input[name*="user" i], input[name*="login" i], input[name*="mail" i]'),
+      ];
+      for (const el of visibleInputs) {
+        if (el instanceof HTMLInputElement && el.value.trim()) {
+          const val = el.value.trim();
+          if (val.length >= 2 && val.length <= 160) return val;
+        }
+      }
+      // Also check hidden username inputs used in multi-step flows (e.g. Microsoft loginfmt)
+      const hiddenLogin = root.querySelector(
+        'input[type="hidden"][name*="login" i], input[type="hidden"][name*="user" i], input[type="hidden"][name*="email" i]',
+      );
+      if (hiddenLogin instanceof HTMLInputElement && hiddenLogin.value.trim()) {
+        return hiddenLogin.value.trim();
+      }
+      // Fallback: displayed email badge on step 2 (e.g. Microsoft #displayName)
+      const displayEmail = root.querySelector("#displayName, [data-testid='displayName'], [id*='displayName' i]");
+      const displayText = (displayEmail?.textContent || "").trim();
+      if (displayText && displayText.includes("@") && displayText.length <= 160) {
+        return displayText;
+      }
+      return "";
+    }
+
+    function captureCurrentCredentials(scope) {
+      const root = scope || document;
+      const passwords = [...root.querySelectorAll('input[type="password"]')].filter(
+        (el) => el instanceof HTMLInputElement && el.value.length > 0,
+      );
+      const pwEl = passwords[0];
+      if (!(pwEl instanceof HTMLInputElement) || !pwEl.value) return null;
+      const username = extractUsernameFromScope(pwEl.form || root);
+      return {
+        title: document.title || location.hostname,
+        username,
+        password: pwEl.value,
+        url: location.href,
+        capturedAt: Date.now(),
+      };
+    }
+
+    function commitSaveCandidate(candidate, promptIfNoRedirect) {
+      if (!candidate || !candidate.password || hostStatus.browser_autofill_only) return;
+      if (Date.now() - filledAt < 1800) return;
+      ext.runtime.sendMessage({ cmd: "save-candidate", ...candidate }, (res) => {
+        const finalCandidate = (res && res.candidate) || candidate;
+        if (promptIfNoRedirect && prefs.showSaveBanner) {
+          if (samePagePromptTimer) clearTimeout(samePagePromptTimer);
+          samePagePromptTimer = setTimeout(() => {
+            samePagePromptTimer = null;
+            maybePromptSaveOrUpdate(finalCandidate);
+          }, 700);
+        }
+      });
+    }
+
     document.addEventListener(
-      "submit",
+      "input",
       (event) => {
-        if (hostStatus.browser_autofill_only) return;
-        if (Date.now() - filledAt < 2000) return;
-        const form = event.target;
-        if (!(form instanceof HTMLFormElement)) return;
-        const password = form.querySelector('input[type="password"]');
-        if (!(password instanceof HTMLInputElement) || !password.value) return;
-        const username = form.querySelector('input[type="email"], input[type="text"]');
-        const candidate = {
-          title: document.title || location.hostname,
-          username: username instanceof HTMLInputElement ? username.value : "",
-          password: password.value,
-          url: location.href,
-        };
-        ext.runtime.sendMessage({ cmd: "save-candidate", ...candidate });
-        if (prefs.showSaveBanner) maybePromptSaveOrUpdate(candidate);
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement)) return;
+        const { detailedKind } = getFieldContext(target);
+        if (detailedKind === "username" || detailedKind === "email") {
+          const val = target.value.trim();
+          if (val.length >= 2) {
+            ext.runtime.sendMessage({
+              cmd: "remember-typed-username",
+              username: val,
+              url: location.href,
+            });
+          }
+        } else if (target.type === "password" && target.value) {
+          lastTypedSaveCandidate = captureCurrentCredentials(target.form || document);
+        }
       },
       true,
     );
+
+    document.addEventListener(
+      "submit",
+      (event) => {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        const usernameOnly = extractUsernameFromScope(form);
+        if (usernameOnly) {
+          ext.runtime.sendMessage({
+            cmd: "remember-typed-username",
+            username: usernameOnly,
+            url: location.href,
+          });
+        }
+        const candidate = captureCurrentCredentials(form) || lastTypedSaveCandidate;
+        if (candidate) {
+          commitSaveCandidate(candidate, true);
+        }
+      },
+      true,
+    );
+
+    document.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLElement)) return;
+        const btn = target.closest('button, input[type="submit"], [role="button"]');
+        if (!btn) return;
+        const scope = btn.closest("form") || document;
+        const usernameOnly = extractUsernameFromScope(scope);
+        if (usernameOnly) {
+          ext.runtime.sendMessage({
+            cmd: "remember-typed-username",
+            username: usernameOnly,
+            url: location.href,
+          });
+        }
+        const candidate = captureCurrentCredentials(scope);
+        if (candidate) {
+          lastTypedSaveCandidate = candidate;
+          const btnType = btn.getAttribute("type");
+          const btnText = ((btn.textContent || btn.getAttribute("value") || "").trim()).toLowerCase();
+          if (
+            btnType === "submit" ||
+            /(sign in|log in|se connecter|connexion|suivant|next|continue|continuer|valider|envoyer|submit|register|inscrire|créer)/.test(
+              btnText,
+            )
+          ) {
+            commitSaveCandidate(candidate, true);
+          }
+        }
+      },
+      true,
+    );
+
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Enter") return;
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement)) return;
+        if (target.type === "password" && target.value) {
+          const candidate = captureCurrentCredentials(target.form || document);
+          if (candidate) {
+            lastTypedSaveCandidate = candidate;
+            commitSaveCandidate(candidate, true);
+          }
+        }
+      },
+      true,
+    );
+
+    window.addEventListener("pagehide", () => {
+      if (lastTypedSaveCandidate && Date.now() - lastTypedSaveCandidate.capturedAt < 60_000) {
+        commitSaveCandidate(lastTypedSaveCandidate, false);
+      }
+    });
   }
 
   document.addEventListener("keydown", (event) => {
