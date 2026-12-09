@@ -1,5 +1,37 @@
 // @ts-check
 
+import { detectBrand, makeBrandOrMonogramBadge } from "./brands.js";
+
+const BRAND_ELIGIBLE_KINDS = new Set([
+  "login",
+  "password",
+  "api_credential",
+  "email_account",
+  "server",
+  "database",
+  "software_license",
+]);
+
+/**
+ * Returns a local brand logo or colored monogram badge when website icons are enabled,
+ * falling back to the category badge for other item types.
+ * @param {{ kind?: string, title?: string, urls?: string[] }} item
+ * @param {"md"|"lg"} size
+ * @returns {HTMLElement}
+ */
+function makeItemIcon(item, size) {
+  const kind = item.kind || "login";
+  if (currentSettings?.show_website_icons !== false) {
+    if (kind === "login") {
+      return makeBrandOrMonogramBadge(item, size);
+    }
+    if (BRAND_ELIGIBLE_KINDS.has(kind) && detectBrand(item)) {
+      return makeBrandOrMonogramBadge(item, size);
+    }
+  }
+  return makeCategoryBadge(kind, size);
+}
+
 const app = document.querySelector("#app");
 
 /** @type {"all" | "favorites" | "developer" | "vault" | "tag" | "archived" | "trash"} */
@@ -3747,10 +3779,7 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       const row = el("button", "", "item-row");
       row.type = "button";
       if (item.id === selectedItem && activeView === "item") row.classList.add("active");
-      const av =
-        item.kind === "login" && currentSettings?.show_website_icons !== false
-          ? el("span", initials(item.title), "avatar")
-          : makeCategoryBadge(item.kind, "md");
+      const av = makeItemIcon(item, "md");
       const meta = el("span", "", "item-meta");
       const rawSub = item.username || item.urls?.[0] || kindLabel(item.kind);
       const subText =
@@ -3987,7 +4016,7 @@ async function drawItemView(inner, vaults, vaultMap) {
 
   const head = el("div", "", "detail-head");
   const identity = el("div", "", "detail-identity");
-  identity.append(makeCategoryBadge(item.kind, "lg"));
+  identity.append(makeItemIcon(item, "lg"));
   const titleWrap = el("div");
   titleWrap.append(el("h2", item.title || "Sans titre", "detail-title"));
   if (item.urls?.[0]) {
@@ -5026,7 +5055,7 @@ function drawItemModal(vaults) {
 
     /* Title row with category icon */
     const titleRow = el("div", "", "editor-title-row");
-    titleRow.append(makeCategoryBadge(draft.kind, "lg"));
+    titleRow.append(makeItemIcon(draft, "lg"));
     const titleInput = document.createElement("input");
     titleInput.className = "editor-title-input";
     titleInput.placeholder = `Titre (${kindLabel(draft.kind)})`;
@@ -7331,8 +7360,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     grp.append(el("h3", "Confidentialité locale"));
 
     const iconsChk = makeSettingCheckBlock(
-      "Afficher les badges d'initiales des sites web",
-      "Affiche les initiales générées localement dans la liste des connexions (aucune requête réseau externe).",
+      "Afficher les logos de marques et initiales des sites web",
+      "Affiche localement les logos des services reconnus (Microsoft, Google, Instagram, Cloudflare…) et des initiales colorées pour les autres, sans aucune requête réseau externe.",
       settings.show_website_icons !== false,
       async (next) => {
         await updateSettings({ show_website_icons: next });
