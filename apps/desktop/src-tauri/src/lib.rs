@@ -2,6 +2,7 @@ mod macos;
 mod settings;
 mod touch;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,8 +15,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use vault_core::{
-    Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Role, Store,
-    VaultKind, encode_public_key, generate_password, preview_1password_1pux_file, totp_now,
+    CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Role,
+    Store, VaultKind, encode_public_key, generate_password, preview_1password_1pux_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, load_or_create_host_key, load_trusted_hosts, localvault_dir,
@@ -869,6 +870,27 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         }
     }
 
+    if cmd == "lock" {
+        state
+            .keep_awake
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .stop();
+        let taken = state
+            .session
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(session) = taken
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                session.node.shutdown().await;
+            });
+        }
+        return Ok(json!({ "id": id, "ok": true, "unlocked": false }));
+    }
+
     if state
         .session
         .lock()
@@ -879,6 +901,8 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             json!({ "id": id, "ok": false, "unlocked": false, "error": "coffre verrouillé" }),
         );
     }
+
+    let vault_ids = parse_vault_ids(&request);
 
     let result = match cmd {
         "status" => Ok(json!({ "unlocked": true })),
@@ -906,6 +930,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 };
                 let filtered: Vec<Item> = items
                     .into_iter()
+                    .filter(|item| vault_allowed(item.vault_id, vault_ids.as_ref()))
                     .filter(|item| !favorites_only || item.favorite)
                     .filter(|item| match kind_filter.as_deref() {
                         Some(raw) if !raw.is_empty() => ItemKind::parse(raw)
@@ -916,6 +941,10 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 Ok(json!({ "items": items_public(&filtered) }))
             })
         }
+        "autofill_profiles" => with_store(state, |store| {
+            let items = ui(store.list_all_items())?;
+            Ok(autofill_profiles_json(&items, vault_ids.as_ref()))
+        }),
         "search" => {
             let query = request
                 .get("query")
@@ -923,7 +952,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .unwrap_or("")
                 .to_string();
             with_store(state, |store| {
-                let items = search_items(store, &query)?;
+                let items = search_items_filtered(store, &query, vault_ids.as_ref())?;
                 Ok(json!({ "items": items }))
             })
         }
@@ -934,7 +963,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .unwrap_or("")
                 .to_string();
             with_store(state, |store| {
-                let matches = search_items(store, &url)?;
+                let matches = search_items_filtered(store, &url, vault_ids.as_ref())?;
                 Ok(json!({ "matches": matches }))
             })
         }
@@ -953,43 +982,124 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             })
         }
         "save" => with_store_mut(state, |store| {
+            let existing = match request.get("item_id").and_then(Value::as_str) {
+                Some(raw) if !raw.is_empty() => Some(ui(store.get_item(parse_uuid(raw)?))?),
+                _ => None,
+            };
             let vault_id = match request.get("vault_id").and_then(Value::as_str) {
                 Some(value) if !value.is_empty() => parse_uuid(value)?,
-                _ => ui(store.ensure_personal_vault())?,
+                _ => match existing.as_ref() {
+                    Some(item) => item.vault_id,
+                    None => ui(store.ensure_personal_vault())?,
+                },
             };
-            let draft = ItemDraft {
-                id: None,
-                kind: ItemKind::Login,
-                title: request
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Site")
-                    .to_string(),
-                urls: request
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(|url| vec![url.to_string()])
+            let kind = request
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(ItemKind::parse)
+                .or_else(|| existing.as_ref().map(|item| item.kind))
+                .unwrap_or(ItemKind::Login);
+
+            let title = request
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|item| item.title.clone()))
+                .unwrap_or_else(|| "Site".to_string());
+
+            let urls = if let Some(url) = request
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+            {
+                let mut list = existing
+                    .as_ref()
+                    .map(|item| item.urls.clone())
+                    .unwrap_or_default();
+                if !list.iter().any(|u| u == url) {
+                    list.push(url.to_string());
+                }
+                list
+            } else {
+                existing
+                    .as_ref()
+                    .map(|item| item.urls.clone())
+                    .unwrap_or_default()
+            };
+
+            let username = request
+                .get("username")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|item| item.username.clone()))
+                .unwrap_or_default();
+
+            let password = request
+                .get("password")
+                .and_then(Value::as_str)
+                .map(|value| Zeroizing::new(value.to_string()))
+                .or_else(|| existing.as_ref().map(|item| item.password.clone()))
+                .unwrap_or_else(|| Zeroizing::new(String::new()));
+
+            let notes = request
+                .get("notes")
+                .and_then(Value::as_str)
+                .map(|value| Zeroizing::new(value.to_string()))
+                .or_else(|| existing.as_ref().map(|item| item.notes.clone()))
+                .unwrap_or_else(|| Zeroizing::new(String::new()));
+
+            let custom_fields = match request.get("custom_fields").and_then(Value::as_array) {
+                Some(entries) => entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let name = entry.get("name").and_then(Value::as_str)?.trim();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let value = entry.get("value").and_then(Value::as_str).unwrap_or("");
+                        let field_kind = entry
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("text")
+                            .to_string();
+                        let section = entry
+                            .get("section")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        Some(CustomField {
+                            name: name.to_string(),
+                            value: Zeroizing::new(value.to_string()),
+                            kind: field_kind,
+                            section,
+                        })
+                    })
+                    .collect(),
+                None => existing
+                    .as_ref()
+                    .map(|item| item.custom_fields.clone())
                     .unwrap_or_default(),
-                username: request
-                    .get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                password: Zeroizing::new(
-                    request
-                        .get("password")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                ),
-                totp_uri: None,
-                notes: Zeroizing::new(String::new()),
-                custom_fields: Vec::new(),
-                tags: Vec::new(),
-                favorite: false,
+            };
+
+            let draft = ItemDraft {
+                id: existing.as_ref().map(|item| item.id),
+                kind,
+                title,
+                urls,
+                username,
+                password,
+                totp_uri: existing.as_ref().and_then(|item| item.totp_uri.clone()),
+                notes,
+                custom_fields,
+                tags: existing
+                    .as_ref()
+                    .map(|item| item.tags.clone())
+                    .unwrap_or_default(),
+                favorite: existing.as_ref().is_some_and(|item| item.favorite),
             };
             let saved = ui(store.put_item(vault_id, draft))?;
-            Ok(json!({ "id": saved.id }))
+            Ok(json!({ "id": saved.id, "updated": existing.is_some() }))
         }),
         _ => Err("commande inconnue".to_string()),
     };
@@ -1376,15 +1486,189 @@ fn item_secret(item: &Item) -> Result<Value, String> {
     }))
 }
 
+fn parse_vault_ids(request: &Value) -> Option<HashSet<Uuid>> {
+    let list = request.get("vault_ids").and_then(Value::as_array)?;
+    let parsed: HashSet<Uuid> = list
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|raw| Uuid::parse_str(raw).ok())
+        .collect();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+fn vault_allowed(vault_id: Uuid, allowed: Option<&HashSet<Uuid>>) -> bool {
+    match allowed {
+        Some(set) => set.contains(&vault_id),
+        None => true,
+    }
+}
+
+fn card_brand_from_digits(digits: &str) -> &'static str {
+    if digits.starts_with('4') {
+        "Visa"
+    } else if digits.starts_with("34") || digits.starts_with("37") {
+        "Amex"
+    } else if digits.starts_with("51")
+        || digits.starts_with("52")
+        || digits.starts_with("53")
+        || digits.starts_with("54")
+        || digits.starts_with("55")
+        || digits
+            .get(0..4)
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|n| (2221..=2720).contains(&n))
+    {
+        "Mastercard"
+    } else if digits.starts_with("6011") || digits.starts_with("65") {
+        "Discover"
+    } else {
+        "Carte"
+    }
+}
+
+fn find_field_value<'a>(item: &'a Item, patterns: &[&str], exclude: &[&str]) -> Option<&'a str> {
+    let matches_field = |name: &str, exact_only: bool| -> bool {
+        if exclude.iter().any(|ex| name.contains(ex)) {
+            return false;
+        }
+        if exact_only {
+            patterns.contains(&name)
+        } else {
+            patterns.iter().any(|p| name.contains(p))
+        }
+    };
+    item.custom_fields
+        .iter()
+        .find(|field| matches_field(&field.name.trim().to_lowercase(), true))
+        .or_else(|| {
+            item.custom_fields
+                .iter()
+                .find(|field| matches_field(&field.name.trim().to_lowercase(), false))
+        })
+        .map(|field| field.value.as_str().trim())
+        .filter(|value| !value.is_empty())
+}
+
+fn autofill_profiles_json(items: &[Item], allowed_vaults: Option<&HashSet<Uuid>>) -> Value {
+    let mut identities = Vec::new();
+    let mut cards = Vec::new();
+    for item in items {
+        if item.archived || item.deleted || !vault_allowed(item.vault_id, allowed_vaults) {
+            continue;
+        }
+        match item.kind {
+            ItemKind::Identity => {
+                let first =
+                    find_field_value(item, &["prénom", "prenom", "first name", "given"], &[]);
+                let last = find_field_value(
+                    item,
+                    &["nom", "nom de famille", "last name", "family", "surname"],
+                    &["prénom", "prenom", "first", "utilisateur", "user", "titulaire"],
+                );
+                let email = find_field_value(item, &["e-mail", "email", "courriel", "mail"], &[])
+                    .or_else(|| {
+                        let u = item.username.trim();
+                        (!u.is_empty()).then_some(u)
+                    });
+                let full_name = match (first, last) {
+                    (Some(f), Some(l)) if f != l => format!("{f} {l}"),
+                    (Some(f), _) => f.to_string(),
+                    (_, Some(l)) => l.to_string(),
+                    (None, None) => String::new(),
+                };
+                let subtitle = if let Some(mail) = email {
+                    if !full_name.is_empty() && full_name != item.title {
+                        format!("{full_name} · {mail}")
+                    } else {
+                        mail.to_string()
+                    }
+                } else {
+                    full_name
+                };
+                identities.push(json!({
+                    "id": item.id,
+                    "vault_id": item.vault_id,
+                    "kind": "identity",
+                    "title": item.title,
+                    "subtitle": subtitle,
+                    "favorite": item.favorite,
+                }));
+            }
+            ItemKind::Card => {
+                let number = find_field_value(
+                    item,
+                    &["numéro", "numero", "number", "ccnum", "card number"],
+                    &["vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin"],
+                )
+                .unwrap_or("");
+                let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+                let last4 = if digits.len() >= 4 {
+                    digits[digits.len() - 4..].to_string()
+                } else {
+                    String::new()
+                };
+                let explicit_brand =
+                    find_field_value(item, &["type", "réseau", "brand", "network"], &[]);
+                let brand = explicit_brand
+                    .unwrap_or_else(|| card_brand_from_digits(&digits))
+                    .to_string();
+                let expiry = find_field_value(
+                    item,
+                    &["expiration", "expiry", "expire", "exp"],
+                    &[],
+                )
+                .unwrap_or("");
+                let subtitle = if !last4.is_empty() && !expiry.is_empty() {
+                    format!("{brand} •••• {last4} · {expiry}")
+                } else if !last4.is_empty() {
+                    format!("{brand} •••• {last4}")
+                } else {
+                    brand.clone()
+                };
+                cards.push(json!({
+                    "id": item.id,
+                    "vault_id": item.vault_id,
+                    "kind": "card",
+                    "title": item.title,
+                    "brand": brand,
+                    "last4": last4,
+                    "subtitle": subtitle,
+                    "favorite": item.favorite,
+                }));
+            }
+            _ => {}
+        }
+    }
+    json!({
+        "identities": identities,
+        "cards": cards,
+    })
+}
+
 fn search_items(store: &Store, query: &str) -> Result<Vec<Value>, String> {
+    search_items_filtered(store, query, None)
+}
+
+fn search_items_filtered(
+    store: &Store,
+    query: &str,
+    allowed_vaults: Option<&HashSet<Uuid>>,
+) -> Result<Vec<Value>, String> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
     }
     if query.contains('.') || query.contains("://") {
-        let domain_matches = store
+        let domain_matches: Vec<Item> = store
             .search_by_domain(query)
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .filter(|item| vault_allowed(item.vault_id, allowed_vaults))
+            .collect();
         if !domain_matches.is_empty() {
             return Ok(items_public(&domain_matches));
         }
@@ -1392,6 +1676,9 @@ fn search_items(store: &Store, query: &str) -> Result<Vec<Value>, String> {
     let needle = query.to_lowercase();
     let mut found = Vec::new();
     for item in store.list_all_items().map_err(|err| err.to_string())? {
+        if !vault_allowed(item.vault_id, allowed_vaults) {
+            continue;
+        }
         if item.title.to_lowercase().contains(&needle)
             || item.username.to_lowercase().contains(&needle)
             || item
@@ -1422,7 +1709,12 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or("dossier personnel introuvable")?;
-    let targets = ["Google/Chrome", "Chromium", "Microsoft Edge"];
+    let targets = [
+        "Google/Chrome",
+        "BraveSoftware/Brave-Browser",
+        "Chromium",
+        "Microsoft Edge",
+    ];
     let mut wrote = false;
     for browser in targets {
         let dir = home
@@ -1632,5 +1924,112 @@ mod tests {
             serde_json::from_value::<Command>(payload.clone())
                 .unwrap_or_else(|err| panic!("échec désérialisation {payload}: {err}"));
         }
+    }
+
+    #[test]
+    fn autofill_profiles_redacts_secrets_and_filters_vaults() {
+        let db_path =
+            std::env::temp_dir().join(format!("localvault-profiles-{}.db", Uuid::new_v4()));
+        let mut store = Store::create(
+            &db_path,
+            "mot-de-passe-test",
+            &KdfParams {
+                memory_kib: 8 * 1024,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let other = store.create_vault("Équipe", VaultKind::Shared).unwrap();
+        store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Card,
+                    title: "Carte Principale".into(),
+                    urls: Vec::new(),
+                    username: String::new(),
+                    password: Zeroizing::new(String::new()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: vec![
+                        CustomField {
+                            name: "Numéro".into(),
+                            value: Zeroizing::new("4111 2222 3333 4242".into()),
+                            kind: "text".into(),
+                            section: String::new(),
+                        },
+                        CustomField {
+                            name: "N° de vérification".into(),
+                            value: Zeroizing::new("987".into()),
+                            kind: "password".into(),
+                            section: String::new(),
+                        },
+                        CustomField {
+                            name: "Date d'expiration".into(),
+                            value: Zeroizing::new("08 / 2029".into()),
+                            kind: "text".into(),
+                            section: String::new(),
+                        },
+                    ],
+                    tags: Vec::new(),
+                    favorite: true,
+                },
+            )
+            .unwrap();
+        store
+            .put_item(
+                other,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Identity,
+                    title: "Profil Demo".into(),
+                    urls: Vec::new(),
+                    username: String::new(),
+                    password: Zeroizing::new(String::new()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: vec![
+                        CustomField {
+                            name: "Prénom".into(),
+                            value: Zeroizing::new("Alex".into()),
+                            kind: "text".into(),
+                            section: String::new(),
+                        },
+                        CustomField {
+                            name: "Nom".into(),
+                            value: Zeroizing::new("Martin".into()),
+                            kind: "text".into(),
+                            section: String::new(),
+                        },
+                        CustomField {
+                            name: "E-mail".into(),
+                            value: Zeroizing::new("alex@example.com".into()),
+                            kind: "email".into(),
+                            section: String::new(),
+                        },
+                    ],
+                    tags: Vec::new(),
+                    favorite: false,
+                },
+            )
+            .unwrap();
+
+        let all = store.list_all_items().unwrap();
+        let profiles = autofill_profiles_json(&all, None);
+        let serialized = profiles.to_string();
+        assert!(!serialized.contains("4111 2222"));
+        assert!(!serialized.contains("987"));
+        assert_eq!(profiles["cards"][0]["brand"], "Visa");
+        assert_eq!(profiles["cards"][0]["last4"], "4242");
+        assert_eq!(profiles["identities"][0]["subtitle"], "Alex Martin · alex@example.com");
+
+        let only_personal: HashSet<Uuid> = [personal].into_iter().collect();
+        let filtered = autofill_profiles_json(&all, Some(&only_personal));
+        assert_eq!(filtered["cards"].as_array().unwrap().len(), 1);
+        assert!(filtered["identities"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_file(&db_path);
     }
 }
