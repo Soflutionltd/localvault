@@ -16,7 +16,7 @@ const BRAND_ELIGIBLE_KINDS = new Set([
  * Returns a local brand logo or colored monogram badge when website icons are enabled,
  * falling back to the category badge for other item types.
  * @param {{ kind?: string, title?: string, urls?: string[] }} item
- * @param {"md"|"lg"} size
+ * @param {"sm"|"md"|"lg"} size
  * @returns {HTMLElement}
  */
 function makeItemIcon(item, size) {
@@ -31,6 +31,121 @@ function makeItemIcon(item, size) {
   }
   return makeCategoryBadge(kind, size);
 }
+
+/** @param {string} raw */
+function normalizeSearchText(raw) {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/** @param {string} raw */
+function stripUrlPrefix(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/^www\./i, "");
+}
+
+/** @param {string} raw */
+function extractHostClean(raw) {
+  const stripped = stripUrlPrefix(raw);
+  return stripped.split(/[/?#:]/)[0].toLowerCase();
+}
+
+/** @param {string} raw */
+function shortUrlDisplay(raw) {
+  const clean = stripUrlPrefix(raw).replace(/\/+$/, "");
+  return clean.length > 34 ? `${clean.slice(0, 33)}…` : clean;
+}
+
+/**
+ * Compute relevance score for a vault item against a search query.
+ * Higher is more relevant; 0 means no match across tokens.
+ * @param {any} item
+ * @param {string} query
+ * @returns {number}
+ */
+function scoreItemForSearch(item, query) {
+  const tokens = normalizeSearchText(query).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return 0;
+
+  const title = normalizeSearchText(item?.title || "");
+  const titleClean = stripUrlPrefix(title);
+  const titleWords = titleClean.split(/[^a-z0-9]+/).filter(Boolean);
+  const user = normalizeSearchText(item?.username || "");
+  const urls = Array.isArray(item?.urls) ? item.urls : [];
+  const tags = Array.isArray(item?.tags) ? item.tags.map(normalizeSearchText) : [];
+
+  let total = 0;
+  for (const token of tokens) {
+    let best = 0;
+    if (title) {
+      if (title === token || titleClean === token) best = Math.max(best, 1000);
+      else if (title.startsWith(token) || titleClean.startsWith(token)) best = Math.max(best, 880);
+      else if (titleWords.some((w) => w.startsWith(token))) best = Math.max(best, 640);
+      else if (title.includes(token)) best = Math.max(best, 460);
+    }
+    for (const rawUrl of urls) {
+      const host = extractHostClean(rawUrl);
+      const rootLabel = host.split(".")[0] || "";
+      if (host) {
+        if (host === token || rootLabel === token) best = Math.max(best, 960);
+        else if (host.startsWith(token) || rootLabel.startsWith(token)) best = Math.max(best, 820);
+        else if (host.includes(token)) best = Math.max(best, 580);
+        else if (normalizeSearchText(rawUrl).includes(token)) best = Math.max(best, 320);
+      }
+    }
+    if (user) {
+      if (user === token) best = Math.max(best, 520);
+      else if (user.startsWith(token)) best = Math.max(best, 380);
+      else if (user.includes(token)) best = Math.max(best, 260);
+    }
+    for (const tag of tags) {
+      if (tag === token) best = Math.max(best, 300);
+      else if (tag.startsWith(token)) best = Math.max(best, 220);
+      else if (tag.includes(token)) best = Math.max(best, 140);
+    }
+    if (best === 0) return 0;
+    total += best;
+  }
+  if (item?.favorite) total += 20;
+  return total;
+}
+
+/**
+ * Filter and rank items by relevance (1Password-style).
+ * @param {any[]} items
+ * @param {string} query
+ * @returns {any[]}
+ */
+function rankItemsForSearch(items, query) {
+  /** @type {Array<{ score: number, item: any }>} */
+  const scored = [];
+  for (const item of items) {
+    const score = scoreItemForSearch(item, query);
+    if (score > 0) scored.push({ score, item });
+  }
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.item.title || "").localeCompare(b.item.title || "", "fr", { sensitivity: "base" });
+  });
+  return scored.map((entry) => entry.item);
+}
+
+function closeSearchPopover() {
+  document.querySelector(".search-popover")?.remove();
+}
+
+document.addEventListener("pointerdown", (event) => {
+  const target = /** @type {HTMLElement | null} */ (event.target);
+  if (!target) return;
+  if (target.closest(".topbar-search") || target.closest(".search-popover")) return;
+  closeSearchPopover();
+});
+window.addEventListener("resize", closeSearchPopover);
 
 const app = document.querySelector("#app");
 
@@ -1268,6 +1383,7 @@ function syncPendingHostBanner(pendingKey) {
 
 async function draw() {
   if (!app) return;
+  closeSearchPopover();
   if (totpTimer) window.clearInterval(totpTimer);
   secretRowUpdaters = [];
   const status = await api({ cmd: "status" });
@@ -2027,7 +2143,192 @@ async function drawShell(status) {
   queryInput.className = "search-input";
   queryInput.placeholder = "Rechercher dans LocalVault";
   queryInput.value = searchQuery;
-  searchWrap.append(searchIc, queryInput);
+  queryInput.autocomplete = "off";
+
+  const clearSearchBtn = el("button", "×", "search-clear");
+  clearSearchBtn.type = "button";
+  clearSearchBtn.title = "Effacer la recherche";
+  clearSearchBtn.setAttribute("aria-label", "Effacer la recherche");
+  clearSearchBtn.hidden = !searchQuery;
+
+  searchWrap.append(searchIc, queryInput, clearSearchBtn);
+
+  /** @type {any[]} */
+  let popMatches = [];
+  let popActiveIdx = 0;
+
+  /** @param {any} item */
+  function openItemFromSearch(item) {
+    closeSearchPopover();
+    selectedItem = item.id;
+    activeView = "item";
+    if (navSection === "developer" || navSection === "archived" || navSection === "trash") {
+      navSection = "all";
+    }
+    draw().catch(() => {});
+  }
+
+  function showAllMatchesFromSearch() {
+    closeSearchPopover();
+    if (isSinglePane) {
+      navSection = "all";
+      activeView = "item";
+      draw().catch(() => {});
+    }
+  }
+
+  function renderSearchPopover() {
+    const q = queryInput.value.trim();
+    clearSearchBtn.hidden = !queryInput.value;
+    closeSearchPopover();
+    if (!q || document.activeElement !== queryInput) {
+      popMatches = [];
+      return;
+    }
+
+    const pool =
+      navSection === "archived"
+        ? archivedItems
+        : navSection === "trash"
+          ? deletedItems
+          : scopedItems;
+    const ranked = rankItemsForSearch(pool, q);
+    const totalCount = ranked.length;
+    popMatches = ranked.slice(0, 8);
+    if (popActiveIdx >= popMatches.length + 1) popActiveIdx = 0;
+    if (popActiveIdx < 0) popActiveIdx = 0;
+
+    const rect = searchWrap.getBoundingClientRect();
+    const pop = el("div", "", "search-popover");
+    const popWidth = Math.max(rect.width, Math.min(540, window.innerWidth - 32));
+    const popLeft = Math.max(16, Math.min(rect.left, window.innerWidth - popWidth - 16));
+    pop.style.left = `${popLeft}px`;
+    pop.style.top = `${rect.bottom + 6}px`;
+    pop.style.width = `${popWidth}px`;
+
+    if (!popMatches.length) {
+      pop.append(el("div", `Aucun résultat pour « ${q} »`, "search-pop-empty"));
+      document.body.append(pop);
+      return;
+    }
+
+    /** @type {HTMLElement[]} */
+    const rowEls = [];
+    popMatches.forEach((item, idx) => {
+      const row = el("button", "", `search-pop-row${idx === popActiveIdx ? " active" : ""}`);
+      row.type = "button";
+      const badge = makeItemIcon(item, "sm");
+      const text = el("span", "", "search-pop-text");
+      const titleSpan = el("span", item.title || "Sans titre", "search-pop-title");
+      const parts = [];
+      if (item.username) {
+        parts.push(currentSettings?.privacy_mask_subtitles ? "••••••••" : item.username);
+      }
+      if (Array.isArray(item.urls) && item.urls[0]) {
+        parts.push(shortUrlDisplay(item.urls[0]));
+      }
+      text.append(titleSpan);
+      if (parts.length) {
+        text.append(el("span", `· ${parts.join(" · ")}`, "search-pop-meta"));
+      }
+      const enterHint = el("span", "↵", "search-pop-enter");
+      row.append(badge, text, enterHint);
+
+      row.addEventListener("mouseenter", () => {
+        popActiveIdx = idx;
+        rowEls.forEach((node, i) => node.classList.toggle("active", i === popActiveIdx));
+      });
+      row.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        openItemFromSearch(item);
+      });
+      rowEls.push(row);
+      pop.append(row);
+    });
+
+    pop.append(el("div", "", "search-pop-sep"));
+    const footer = el(
+      "button",
+      "",
+      `search-pop-footer${popActiveIdx === popMatches.length ? " active" : ""}`,
+    );
+    footer.type = "button";
+    footer.append(
+      icon(ICONS.search, 13),
+      document.createTextNode(
+        `${q} : afficher tous les éléments correspondants (${totalCount})`,
+      ),
+    );
+    footer.addEventListener("mouseenter", () => {
+      popActiveIdx = popMatches.length;
+      rowEls.forEach((node, i) => node.classList.toggle("active", i === popActiveIdx));
+    });
+    footer.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      showAllMatchesFromSearch();
+    });
+    rowEls.push(footer);
+    pop.append(footer);
+
+    document.body.append(pop);
+  }
+
+  clearSearchBtn.addEventListener("click", () => {
+    queryInput.value = "";
+    searchQuery = "";
+    clearSearchBtn.hidden = true;
+    closeSearchPopover();
+    queryInput.dispatchEvent(new Event("input"));
+    queryInput.focus();
+  });
+
+  queryInput.addEventListener("focus", () => {
+    if (queryInput.value.trim()) {
+      popActiveIdx = 0;
+      renderSearchPopover();
+    }
+  });
+
+  queryInput.addEventListener("keydown", (event) => {
+    const pop = document.querySelector(".search-popover");
+    if (event.key === "Escape") {
+      if (pop) {
+        event.preventDefault();
+        closeSearchPopover();
+      } else if (queryInput.value) {
+        event.preventDefault();
+        queryInput.value = "";
+        searchQuery = "";
+        clearSearchBtn.hidden = true;
+        queryInput.dispatchEvent(new Event("input"));
+      }
+      return;
+    }
+    if (!pop || !popMatches.length) return;
+    const totalRows = popMatches.length + 1;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      popActiveIdx = (popActiveIdx + 1) % totalRows;
+      renderSearchPopover();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      popActiveIdx = (popActiveIdx - 1 + totalRows) % totalRows;
+      renderSearchPopover();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (popActiveIdx >= 0 && popActiveIdx < popMatches.length) {
+        openItemFromSearch(popMatches[popActiveIdx]);
+      } else {
+        showAllMatchesFromSearch();
+      }
+    }
+  });
+
+  queryInput.addEventListener("input", () => {
+    searchQuery = queryInput.value;
+    popActiveIdx = 0;
+    renderSearchPopover();
+  });
 
   const newBtn = el("button", "", "btn btn-primary");
   newBtn.type = "button";
@@ -2057,15 +2358,6 @@ async function drawShell(status) {
       await drawToolWorkspace(inner, status, vaults);
     }
     mainArea.append(single);
-
-    queryInput.addEventListener("input", () => {
-      searchQuery = queryInput.value;
-      if (searchQuery.trim()) {
-        navSection = "all";
-        activeView = "item";
-        draw().catch(() => {});
-      }
-    });
   } else {
     const split = el("div", "", "content-split");
     const itemsCol = el("section", "", "items-col");
@@ -3713,29 +4005,25 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
   }
 
   const list = el("div", "", "items-list");
+  let searchSeq = 0;
 
   async function renderList() {
+    const seq = ++searchSeq;
     const q = queryInput.value.trim();
     let items;
     if (navSection === "archived") {
-      items = q
-        ? archivedItems.filter((item) =>
-            `${item.title} ${item.username} ${(item.urls || []).join(" ")}`.toLowerCase().includes(q.toLowerCase()),
-          )
-        : [...archivedItems];
+      items = q ? rankItemsForSearch(archivedItems, q) : [...archivedItems];
     } else if (navSection === "trash") {
-      items = q
-        ? deletedItems.filter((item) =>
-            `${item.title} ${item.username} ${(item.urls || []).join(" ")}`.toLowerCase().includes(q.toLowerCase()),
-          )
-        : [...deletedItems];
+      items = q ? rankItemsForSearch(deletedItems, q) : [...deletedItems];
     } else if (q) {
       items = await api({ cmd: "search", query: q });
+      if (seq !== searchSeq) return;
       if (allowedVaultSet) {
         items = items.filter((/** @type {any} */ item) => allowedVaultSet.has(item.vault_id));
       }
     } else if (navSection === "vault" && selectedVault) {
       items = await api({ cmd: "list_items", vault_id: selectedVault });
+      if (seq !== searchSeq) return;
     } else if (navSection === "favorites") {
       items = allItems.filter((item) => item.favorite);
     } else if (navSection === "tag" && selectedTag) {
@@ -3748,10 +4036,19 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       items = items.filter((/** @type {any} */ item) => item.kind === categoryFilter);
     }
 
-    items.sort((/** @type {any} */ a, /** @type {any} */ b) => {
-      const cmp = (a.title || "").localeCompare(b.title || "", "fr", { sensitivity: "base" });
-      return sortOrder === "asc" ? cmp : -cmp;
-    });
+    if (q) {
+      items.sort((/** @type {any} */ a, /** @type {any} */ b) => {
+        const diff = scoreItemForSearch(b, q) - scoreItemForSearch(a, q);
+        if (diff !== 0) return diff;
+        const cmp = (a.title || "").localeCompare(b.title || "", "fr", { sensitivity: "base" });
+        return sortOrder === "asc" ? cmp : -cmp;
+      });
+    } else {
+      items.sort((/** @type {any} */ a, /** @type {any} */ b) => {
+        const cmp = (a.title || "").localeCompare(b.title || "", "fr", { sensitivity: "base" });
+        return sortOrder === "asc" ? cmp : -cmp;
+      });
+    }
 
     list.replaceChildren();
     if (!items.length) {

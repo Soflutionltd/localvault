@@ -695,13 +695,18 @@ export function detectBrand(item) {
 /**
  * Render either a local SVG brand logo or a soft colored monogram badge.
  * @param {{ title?: string, urls?: string[] }} item
- * @param {"md" | "lg"} [size]
+ * @param {"sm" | "md" | "lg"} [size]
  * @returns {HTMLElement}
  */
 export function makeBrandOrMonogramBadge(item, size = "md") {
   const brand = detectBrand(item);
   const el = document.createElement("span");
-  const sizeClass = size === "lg" ? "brand-badge-lg" : "brand-badge-md";
+  const sizeClass =
+    size === "lg"
+      ? "brand-badge-lg"
+      : size === "sm"
+        ? "brand-badge-sm"
+        : "brand-badge-md";
 
   if (brand) {
     el.className = `brand-badge ${sizeClass}`;

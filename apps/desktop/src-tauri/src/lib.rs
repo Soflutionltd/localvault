@@ -4113,6 +4113,128 @@ struct SearchPolicy<'a> {
     autofill_vaults: &'a HashSet<Uuid>,
 }
 
+fn strip_url_prefix(raw: &str) -> &str {
+    let s = raw.trim();
+    let s = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    s.strip_prefix("www.").unwrap_or(s)
+}
+
+fn extract_host_clean(raw: &str) -> String {
+    let stripped = strip_url_prefix(raw);
+    stripped
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+fn score_token_against_item(item: &Item, token: &str) -> u32 {
+    let title = item.title.trim().to_lowercase();
+    let title_clean = strip_url_prefix(&title);
+    let mut best: u32 = 0;
+
+    if !title.is_empty() {
+        if title == token || title_clean == token {
+            best = best.max(1000);
+        } else if title.starts_with(token) || title_clean.starts_with(token) {
+            best = best.max(880);
+        } else if title_clean
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| !word.is_empty() && word.starts_with(token))
+        {
+            best = best.max(640);
+        } else if title.contains(token) {
+            best = best.max(460);
+        }
+    }
+
+    for raw_url in &item.urls {
+        let host = extract_host_clean(raw_url);
+        let root_label = host.split('.').next().unwrap_or("");
+        if !host.is_empty() {
+            if host == token || root_label == token {
+                best = best.max(960);
+            } else if host.starts_with(token) || root_label.starts_with(token) {
+                best = best.max(820);
+            } else if host.contains(token) {
+                best = best.max(580);
+            } else if raw_url.to_lowercase().contains(token) {
+                best = best.max(320);
+            }
+        }
+    }
+
+    let user = item.username.trim().to_lowercase();
+    if !user.is_empty() {
+        if user == token {
+            best = best.max(520);
+        } else if user.starts_with(token) {
+            best = best.max(380);
+        } else if user.contains(token) {
+            best = best.max(260);
+        }
+    }
+
+    for tag in &item.tags {
+        let t = tag.trim().to_lowercase();
+        if t == token {
+            best = best.max(300);
+        } else if t.starts_with(token) {
+            best = best.max(220);
+        } else if t.contains(token) {
+            best = best.max(140);
+        }
+    }
+
+    for field in &item.custom_fields {
+        let name = field.name.trim().to_lowercase();
+        if name.contains(token) {
+            best = best.max(40);
+        }
+    }
+
+    best
+}
+
+fn score_item_for_query(item: &Item, query: &str) -> Option<u32> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|part| part.trim().to_lowercase())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut total: u32 = 0;
+    for token in &tokens {
+        let score = score_token_against_item(item, token);
+        if score == 0 {
+            return None;
+        }
+        total = total.saturating_add(score);
+    }
+    if item.favorite {
+        total = total.saturating_add(20);
+    }
+    Some(total)
+}
+
+fn rank_search_items(items: Vec<Item>, query: &str) -> Vec<Item> {
+    let mut scored: Vec<(u32, Item)> = items
+        .into_iter()
+        .filter_map(|item| score_item_for_query(&item, query).map(|score| (score, item)))
+        .collect();
+    scored.sort_by(|(score_a, a), (score_b, b)| {
+        score_b
+            .cmp(score_a)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    scored.into_iter().map(|(_, item)| item).collect()
+}
+
 fn search_items_with_policy(
     store: &Store,
     query: &str,
@@ -4140,30 +4262,13 @@ fn search_items_with_policy(
             ));
         }
     }
-    let needle = query.to_lowercase();
-    let mut found = Vec::new();
-    for item in store.list_all_items().map_err(|err| err.to_string())? {
-        if !vault_allowed(item.vault_id, policy.allowed_vaults) {
-            continue;
-        }
-        if item.title.to_lowercase().contains(&needle)
-            || item.username.to_lowercase().contains(&needle)
-            || item
-                .urls
-                .iter()
-                .any(|url| url.to_lowercase().contains(&needle))
-            || item
-                .tags
-                .iter()
-                .any(|tag| tag.to_lowercase().contains(&needle))
-            || item
-                .custom_fields
-                .iter()
-                .any(|field| field.name.to_lowercase().contains(&needle))
-        {
-            found.push(item);
-        }
-    }
+    let allowed_items: Vec<Item> = store
+        .list_all_items()
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .filter(|item| vault_allowed(item.vault_id, policy.allowed_vaults))
+        .collect();
+    let found = rank_search_items(allowed_items, query);
     Ok(items_public_with_policy(
         &found,
         policy.account_id,
@@ -4365,30 +4470,13 @@ fn search_items_filtered_for(
             ));
         }
     }
-    let needle = query.to_lowercase();
-    let mut found = Vec::new();
-    for item in store.list_all_items().map_err(|err| err.to_string())? {
-        if !vault_allowed(item.vault_id, allowed_vaults) {
-            continue;
-        }
-        if item.title.to_lowercase().contains(&needle)
-            || item.username.to_lowercase().contains(&needle)
-            || item
-                .urls
-                .iter()
-                .any(|url| url.to_lowercase().contains(&needle))
-            || item
-                .tags
-                .iter()
-                .any(|tag| tag.to_lowercase().contains(&needle))
-            || item
-                .custom_fields
-                .iter()
-                .any(|field| field.name.to_lowercase().contains(&needle))
-        {
-            found.push(item);
-        }
-    }
+    let allowed_items: Vec<Item> = store
+        .list_all_items()
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .filter(|item| vault_allowed(item.vault_id, allowed_vaults))
+        .collect();
+    let found = rank_search_items(allowed_items, query);
     Ok(items_public_for(
         &found,
         account_id,
@@ -5316,6 +5404,88 @@ mod tests {
         assert_eq!(ok["unlocked"], true);
 
         lock_account(&state, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_ranking_prioritizes_title_and_host_over_weak_matches() {
+        let dir = std::env::temp_dir().join(format!("lv-search-rank-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::create(
+            &dir.join("vault.db"),
+            "test-password",
+            &KdfParams {
+                memory_kib: 8 * 1024,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+
+        let make_draft = |title: &str, url: &str, user: &str, field_name: &str| ItemDraft {
+            id: None,
+            kind: ItemKind::Login,
+            title: title.into(),
+            urls: if url.is_empty() {
+                Vec::new()
+            } else {
+                vec![url.into()]
+            },
+            username: user.into(),
+            password: Zeroizing::new("secret".into()),
+            totp_uri: None,
+            notes: Zeroizing::new(String::new()),
+            custom_fields: if field_name.is_empty() {
+                Vec::new()
+            } else {
+                vec![CustomField {
+                    name: field_name.into(),
+                    value: Zeroizing::new("val".into()),
+                    kind: "text".into(),
+                    section: String::new(),
+                }]
+            },
+            attachments: Vec::new(),
+            tags: Vec::new(),
+            favorite: false,
+        };
+
+        store
+            .put_item(
+                personal,
+                make_draft("global · Setup", "https://example.org", "u1", "Installation"),
+            )
+            .unwrap();
+        store
+            .put_item(
+                personal,
+                make_draft("http://alpha.example", "https://alpha.example/install", "u2", ""),
+            )
+            .unwrap();
+        store
+            .put_item(
+                personal,
+                make_draft("www.instagram.com", "https://www.instagram.com", "compte2", ""),
+            )
+            .unwrap();
+        store
+            .put_item(
+                personal,
+                make_draft("Instagram", "https://instagram.com/login", "compte1", ""),
+            )
+            .unwrap();
+
+        let all = store.list_all_items().unwrap();
+        let ranked = rank_search_items(all, "insta");
+        let titles: Vec<String> = ranked.into_iter().map(|it| it.title).collect();
+
+        assert_eq!(titles.len(), 4);
+        assert_eq!(titles[0], "Instagram");
+        assert_eq!(titles[1], "www.instagram.com");
+        assert_eq!(titles[2], "http://alpha.example");
+        assert_eq!(titles[3], "global · Setup");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
