@@ -15,5 +15,8 @@ dist
 *.log
 endpoint.key
 host.key
+mcp.key
+mcp.pub
 *.p8
 *.dmg
+/apps/desktop/src-tauri/binaries/

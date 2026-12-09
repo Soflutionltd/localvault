@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "identifier": "com.localvault.desktop",
   "build": {
+    "beforeBuildCommand": "sh scripts/prepare-sidecars.sh",
     "frontendDist": "../ui"
   },
   "app": {
@@ -25,6 +26,11 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg"],
+    "externalBin": [
+      "binaries/vault-mcp",
+      "binaries/vault-native-host",
+      "binaries/vault-cli"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
