@@ -54,6 +54,7 @@ struct AppState {
     ipc_unlock_failures: Mutex<Vec<Instant>>,
     touch_unlock_lock: tokio::sync::Mutex<()>,
     app_handle: Mutex<Option<AppHandle>>,
+    persist_settings: bool,
     keep_awake: Mutex<macos::KeepAwake>,
 }
 
@@ -82,6 +83,7 @@ pub fn run() {
         ipc_unlock_failures: Mutex::new(Vec::new()),
         touch_unlock_lock: tokio::sync::Mutex::new(()),
         app_handle: Mutex::new(None),
+        persist_settings: true,
         keep_awake: Mutex::new(macos::KeepAwake::default()),
     });
     let ipc_state = state.clone();
@@ -2363,9 +2365,14 @@ async fn bind_account_store(
         let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
         (s.remote_relay_sync, s.labs_lan_auto_sync)
     };
-    let mut options = NodeOptions::new(device_name(), account_peers_path(account_id));
-    options.auto_sync = lan_auto_sync || remote_relay_sync;
-    options.mode = if remote_relay_sync {
+    let peers_path = if state.persist_settings {
+        account_peers_path(account_id)
+    } else {
+        path.with_extension("peers.db")
+    };
+    let mut options = NodeOptions::new(device_name(), peers_path);
+    options.auto_sync = state.persist_settings && (lan_auto_sync || remote_relay_sync);
+    options.mode = if state.persist_settings && remote_relay_sync {
         SyncMode::Relay
     } else {
         SyncMode::LocalOnly
@@ -2410,7 +2417,9 @@ async fn bind_account_store(
         let now = now_epoch_secs();
         let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
         current.last_master_unlock_epoch = now;
-        let _ = current.save();
+        if state.persist_settings {
+            let _ = current.save();
+        }
     }
     touch(state);
     Ok(status(state))
@@ -3663,6 +3672,7 @@ mod tests {
             ipc_unlock_failures: Mutex::new(Vec::new()),
             touch_unlock_lock: tokio::sync::Mutex::new(()),
             app_handle: Mutex::new(None),
+            persist_settings: false,
             keep_awake: Mutex::new(macos::KeepAwake::default()),
         }
     }
@@ -4298,7 +4308,16 @@ mod tests {
 
         // Create vault then lock it
         {
-            let mut store = Store::create(&db_path, "mon-mdp-maitre", &KdfParams::testing()).unwrap();
+            let mut store = Store::create(
+                &db_path,
+                "mon-mdp-maitre",
+                &KdfParams {
+                    memory_kib: 8 * 1024,
+                    iterations: 1,
+                    parallelism: 1,
+                },
+            )
+            .unwrap();
             let _ = store.ensure_personal_vault().unwrap();
         }
 
