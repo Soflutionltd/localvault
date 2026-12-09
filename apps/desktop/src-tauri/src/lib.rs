@@ -1371,12 +1371,19 @@ async fn api(
         }
         Command::ListItems { vault_id } => {
             let vid = parse_uuid(&vault_id)?;
-            let (acc_id, items) = with_vault_store(&state, vid, |acc_id, store| {
+            let (acc_id, items, created) = with_vault_store(&state, vid, |acc_id, store| {
                 let list = ui(store.list_items(vid))?;
-                Ok((acc_id.to_string(), list))
+                let created = store.item_created_timestamps().unwrap_or_default();
+                Ok((acc_id.to_string(), list, created))
             })?;
             let (acc_name, acc_color) = account_meta(&state, &acc_id);
-            Ok(json!(items_public_for(&items, &acc_id, &acc_name, &acc_color)))
+            Ok(json!(items_public_for_with_dates(
+                &items,
+                &acc_id,
+                &acc_name,
+                &acc_color,
+                Some(&created)
+            )))
         }
         Command::ListAllItems => {
             let ids = ordered_unlocked_account_ids(&state);
@@ -1388,7 +1395,14 @@ async fn api(
                 let (acc_name, acc_color) = account_meta(&state, &acc_id);
                 let list = with_account_store(&state, &acc_id, |store| {
                     let items = ui(store.list_all_items())?;
-                    Ok(items_public_for(&items, &acc_id, &acc_name, &acc_color))
+                    let created = store.item_created_timestamps().unwrap_or_default();
+                    Ok(items_public_for_with_dates(
+                        &items,
+                        &acc_id,
+                        &acc_name,
+                        &acc_color,
+                        Some(&created),
+                    ))
                 })?;
                 all.extend(list);
             }
@@ -1404,7 +1418,14 @@ async fn api(
                 let (acc_name, acc_color) = account_meta(&state, &acc_id);
                 let list = with_account_store(&state, &acc_id, |store| {
                     let items = ui(store.list_archived_items())?;
-                    Ok(items_public_for(&items, &acc_id, &acc_name, &acc_color))
+                    let created = store.item_created_timestamps().unwrap_or_default();
+                    Ok(items_public_for_with_dates(
+                        &items,
+                        &acc_id,
+                        &acc_name,
+                        &acc_color,
+                        Some(&created),
+                    ))
                 })?;
                 all.extend(list);
             }
@@ -1420,7 +1441,14 @@ async fn api(
                 let (acc_name, acc_color) = account_meta(&state, &acc_id);
                 let list = with_account_store(&state, &acc_id, |store| {
                     let items = ui(store.list_deleted_items())?;
-                    Ok(items_public_for(&items, &acc_id, &acc_name, &acc_color))
+                    let created = store.item_created_timestamps().unwrap_or_default();
+                    Ok(items_public_for_with_dates(
+                        &items,
+                        &acc_id,
+                        &acc_name,
+                        &acc_color,
+                        Some(&created),
+                    ))
                 })?;
                 all.extend(list);
             }
@@ -3786,15 +3814,20 @@ fn vaults_json_for(
         .collect())
 }
 
-fn items_public_for(
+fn items_public_for_with_dates(
     items: &[Item],
     account_id: &str,
     account_name: &str,
     account_color: &str,
+    created_map: Option<&HashMap<Uuid, u64>>,
 ) -> Vec<Value> {
     items
         .iter()
         .map(|item| {
+            let updated_at = item.updated.ts;
+            let created_at = created_map
+                .and_then(|map| map.get(&item.id).copied())
+                .unwrap_or(updated_at);
             json!({
                 "id": item.id,
                 "vault_id": item.vault_id,
@@ -3810,6 +3843,8 @@ fn items_public_for(
                 "archived": item.archived,
                 "deleted": item.deleted,
                 "deleted_at": item.deleted_at,
+                "updated_at": updated_at,
+                "created_at": created_at,
                 "has_password": !item.password.is_empty(),
                 "has_totp": item.totp_uri.is_some()
             })
@@ -4028,6 +4063,7 @@ fn items_public_with_policy(
                 "archived": item.archived,
                 "deleted": item.deleted,
                 "deleted_at": item.deleted_at,
+                "updated_at": item.updated.ts,
                 "has_password": !item.password.is_empty(),
                 "has_totp": item.totp_uri.is_some(),
                 "attachment_count": item.attachments.len(),
@@ -4454,6 +4490,7 @@ fn search_items_filtered_for(
     if query.is_empty() {
         return Ok(Vec::new());
     }
+    let created = store.item_created_timestamps().unwrap_or_default();
     if query.contains('.') || query.contains("://") {
         let domain_matches: Vec<Item> = store
             .search_by_domain(query)
@@ -4462,11 +4499,12 @@ fn search_items_filtered_for(
             .filter(|item| vault_allowed(item.vault_id, allowed_vaults))
             .collect();
         if !domain_matches.is_empty() {
-            return Ok(items_public_for(
+            return Ok(items_public_for_with_dates(
                 &domain_matches,
                 account_id,
                 account_name,
                 account_color,
+                Some(&created),
             ));
         }
     }
@@ -4477,11 +4515,12 @@ fn search_items_filtered_for(
         .filter(|item| vault_allowed(item.vault_id, allowed_vaults))
         .collect();
     let found = rank_search_items(allowed_items, query);
-    Ok(items_public_for(
+    Ok(items_public_for_with_dates(
         &found,
         account_id,
         account_name,
         account_color,
+        Some(&created),
     ))
 }
 

@@ -2051,6 +2051,23 @@ impl Store {
         Ok(())
     }
 
+    pub fn item_created_timestamps(&self) -> Result<HashMap<uuid::Uuid, u64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT item_id, MIN(hlc_ts) FROM ops_log GROUP BY item_id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, get_u64(row, 1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id_bytes, ts) = row?;
+            if let Ok(id) = uuid_of(id_bytes) {
+                out.insert(id, ts);
+            }
+        }
+        Ok(out)
+    }
+
     fn observe_own_history(&mut self) -> Result<()> {
         let actor = self.actor()?;
         let row = self

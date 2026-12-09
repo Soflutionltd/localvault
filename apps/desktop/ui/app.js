@@ -197,8 +197,31 @@ let secretRowUpdaters = [];
 let searchQuery = "";
 /** @type {string} */
 let categoryFilter = "all";
-/** @type {"asc" | "desc"} */
-let sortOrder = "asc";
+/** @type {"updated_desc" | "updated_asc" | "created_desc" | "created_asc" | "title_asc" | "title_desc" | "favorites_first"} */
+let sortMode = (() => {
+  try {
+    const saved = localStorage.getItem("lv_sort_mode");
+    const allowed = [
+      "updated_desc",
+      "updated_asc",
+      "created_desc",
+      "created_asc",
+      "title_asc",
+      "title_desc",
+      "favorites_first",
+    ];
+    if (saved && allowed.includes(saved)) return /** @type {any} */ (saved);
+  } catch {
+    // Ignore storage errors
+  }
+  return "updated_desc";
+})();
+/** @type {boolean} */
+let inlineFilterOpen = false;
+/** @type {string} */
+let inlineFilterQuery = "";
+/** @type {(() => void) | null} */
+let activeColumnPopoverCleanup = null;
 /** @type {boolean} */
 let showNewVault = false;
 /** @type {boolean} */
@@ -357,6 +380,7 @@ const ICONS = {
   search: "M21 21l-4.3-4.3M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z",
   plus: "M12 5v14M5 12h14",
   sort: "M3 6h13M3 12h9M3 18h5M17 8v12m0 0-3-3m3 3 3-3",
+  filterList: "M3 6h14M3 12h10M3 18h6M16 17a3 3 0 1 0 6 0 3 3 0 0 0-6 0Zm5.2 2.2 1.8 1.8",
   share: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm11 1v6m-3-3h6",
   wifi: "M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M12 20h.01M2 8.8a15 15 0 0 1 20 0",
   globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z",
@@ -3957,38 +3981,296 @@ function drawPairDeviceModal() {
  * @param {any[]} deletedItems
  * @param {Set<string> | null} [allowedVaultSet]
  */
-async function drawItemsColumn(container, queryInput, allItems, archivedItems, deletedItems, allowedVaultSet = null) {
-  const bar = el("div", "", "items-bar");
-  const catSelect = document.createElement("select");
-  catSelect.className = "cat-select";
-  catSelect.setAttribute("aria-label", "Filtrer par catégorie");
-  const cats = [
-    { value: "all", label: "Toutes les catégories" },
-    ...CATEGORIES.map((c) => ({ value: c.id, label: c.plural })),
-  ];
-  for (const cat of cats) {
-    const opt = document.createElement("option");
-    opt.value = cat.value;
-    opt.textContent = cat.label;
-    opt.selected = categoryFilter === cat.value;
-    catSelect.append(opt);
-  }
-  catSelect.addEventListener("change", () => {
-    categoryFilter = catSelect.value;
-    renderList().catch(() => {});
-  });
+const SORT_MODES = [
+  { id: "updated_desc", label: "Date de modification (récent → ancien)", groupBy: "updated" },
+  { id: "updated_asc", label: "Date de modification (ancien → récent)", groupBy: "updated" },
+  { id: "created_desc", label: "Date de création (récent → ancien)", groupBy: "created" },
+  { id: "created_asc", label: "Date de création (ancien → récent)", groupBy: "created" },
+  { id: "title_asc", label: "Titre (A → Z)", groupBy: null },
+  { id: "title_desc", label: "Titre (Z → A)", groupBy: null },
+  { id: "favorites_first", label: "Favoris en premier", groupBy: null },
+];
 
+const MONTH_FORMATTER = new Intl.DateTimeFormat("fr-FR", { month: "long", year: "numeric" });
+
+function itemTimestampForSort(item, field) {
+  const primary = field === "created" ? Number(item?.created_at || 0) : Number(item?.updated_at || 0);
+  if (Number.isFinite(primary) && primary > 0) return primary;
+  const fallback = Number(item?.updated_at || item?.created_at || 0);
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
+}
+
+function formatMonthBucket(tsMs) {
+  if (!Number.isFinite(tsMs) || tsMs <= 0) {
+    return { key: "none", label: "SANS DATE" };
+  }
+  const date = new Date(tsMs);
+  if (Number.isNaN(date.getTime())) {
+    return { key: "none", label: "SANS DATE" };
+  }
+  const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  return { key, label: MONTH_FORMATTER.format(date).toUpperCase() };
+}
+
+function compareDesktopItems(a, b, mode) {
+  const titleCmp = (a?.title || "").localeCompare(b?.title || "", "fr", { sensitivity: "base" });
+  if (mode === "title_asc") return titleCmp;
+  if (mode === "title_desc") return -titleCmp;
+  if (mode === "favorites_first") {
+    const favDiff = (b?.favorite ? 1 : 0) - (a?.favorite ? 1 : 0);
+    return favDiff !== 0 ? favDiff : titleCmp;
+  }
+  const isCreated = mode === "created_desc" || mode === "created_asc";
+  const isDesc = mode === "updated_desc" || mode === "created_desc";
+  const ta = itemTimestampForSort(a, isCreated ? "created" : "updated");
+  const tb = itemTimestampForSort(b, isCreated ? "created" : "updated");
+  if (ta !== tb) return isDesc ? tb - ta : ta - tb;
+  return titleCmp;
+}
+
+function matchesInlineListFilter(item, query) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const hay = [
+    item?.title || "",
+    item?.username || "",
+    ...(Array.isArray(item?.urls) ? item.urls : []),
+    ...(Array.isArray(item?.tags) ? item.tags : []),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return hay.includes(needle);
+}
+
+function closeColumnPopover() {
+  if (activeColumnPopoverCleanup) {
+    const fn = activeColumnPopoverCleanup;
+    activeColumnPopoverCleanup = null;
+    fn();
+  }
+}
+
+async function drawItemsColumn(container, queryInput, allItems, archivedItems, deletedItems, allowedVaultSet = null) {
+  closeColumnPopover();
+
+  const bar = el("div", "", "items-bar");
+  const catWrap = el("div", "", "col-popover-anchor");
+  const catTrigger = el("button", "", "cat-trigger");
+  catTrigger.type = "button";
+  catTrigger.setAttribute("aria-haspopup", "menu");
+  catTrigger.setAttribute("aria-expanded", "false");
+
+  const actions = el("div", "", "items-bar-actions");
+
+  const filterToggleBtn = el("button", "", `btn-icon${inlineFilterOpen || inlineFilterQuery.trim() ? " active" : ""}`);
+  filterToggleBtn.type = "button";
+  filterToggleBtn.title = "Filtrer la liste affichée";
+  filterToggleBtn.setAttribute("aria-label", "Filtrer la liste affichée");
+  filterToggleBtn.append(icon(ICONS.filterList, 15));
+
+  const sortWrap = el("div", "", "col-popover-anchor");
   const sortBtn = el("button", "", "btn-icon");
   sortBtn.type = "button";
-  sortBtn.title = sortOrder === "asc" ? "Tri A → Z" : "Tri Z → A";
+  sortBtn.setAttribute("aria-haspopup", "menu");
+  sortBtn.setAttribute("aria-expanded", "false");
+  const updateSortTitle = () => {
+    const meta = SORT_MODES.find((m) => m.id === sortMode) || SORT_MODES[0];
+    sortBtn.title = `Tri : ${meta.label}`;
+    sortBtn.setAttribute("aria-label", sortBtn.title);
+  };
+  updateSortTitle();
   sortBtn.append(icon(ICONS.sort, 15));
+  sortWrap.append(sortBtn);
+
+  actions.append(filterToggleBtn, sortWrap);
+  catWrap.append(catTrigger);
+  bar.append(catWrap, actions);
+
+  const inlineFilterRow = el("div", "", `inline-filter-row${inlineFilterOpen || inlineFilterQuery.trim() ? "" : " hidden"}`);
+  const inlineFilterIcon = el("span", "", "inline-filter-icon");
+  inlineFilterIcon.append(icon(ICONS.search, 13));
+  const inlineFilterInput = document.createElement("input");
+  inlineFilterInput.type = "text";
+  inlineFilterInput.className = "inline-filter-input";
+  inlineFilterInput.placeholder = "Filtrer cette liste…";
+  inlineFilterInput.value = inlineFilterQuery;
+  const inlineClearBtn = el("button", "", `inline-filter-clear${inlineFilterQuery ? "" : " hidden"}`);
+  inlineClearBtn.type = "button";
+  inlineClearBtn.title = "Effacer le filtre";
+  inlineClearBtn.append(icon(ICONS.close, 12));
+  inlineFilterRow.append(inlineFilterIcon, inlineFilterInput, inlineClearBtn);
+
+  /** @type {any[]} */
+  let lastScopeItems = [];
+
+  function paintCatTrigger() {
+    catTrigger.replaceChildren();
+    if (categoryFilter === "all") {
+      const badge = el("span", "", "cat-trigger-ico cat-all");
+      badge.append(icon(ICONS.grid, 13));
+      catTrigger.append(badge, el("span", "Toutes les catégories", "cat-trigger-label"));
+    } else {
+      const cat = CATEGORIES.find((c) => c.id === categoryFilter);
+      const badge = el("span", "", `cat-trigger-ico ${cat?.tone || ""}`);
+      badge.append(icon(cat?.icon || ICONS.grid, 13));
+      catTrigger.append(badge, el("span", cat?.plural || categoryFilter, "cat-trigger-label"));
+    }
+    const chev = el("span", "", "cat-trigger-chev");
+    chev.append(icon(ICONS.chevronDown, 13));
+    catTrigger.append(chev);
+  }
+  paintCatTrigger();
+
+  function openPopover(anchorWrap, triggerBtn, popoverEl) {
+    const alreadyOpen = anchorWrap.querySelector(".col-popover");
+    closeColumnPopover();
+    if (alreadyOpen) return;
+
+    anchorWrap.append(popoverEl);
+    triggerBtn.setAttribute("aria-expanded", "true");
+
+    const onOutsideDown = (/** @type {MouseEvent} */ event) => {
+      if (!anchorWrap.contains(/** @type {Node} */ (event.target))) {
+        closeColumnPopover();
+      }
+    };
+    const onKeyDown = (/** @type {KeyboardEvent} */ event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        closeColumnPopover();
+      }
+    };
+    document.addEventListener("mousedown", onOutsideDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    activeColumnPopoverCleanup = () => {
+      popoverEl.remove();
+      triggerBtn.setAttribute("aria-expanded", "false");
+      document.removeEventListener("mousedown", onOutsideDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }
+
+  catTrigger.addEventListener("click", () => {
+    const counts = new Map();
+    for (const item of lastScopeItems) {
+      counts.set(item.kind, (counts.get(item.kind) || 0) + 1);
+    }
+    const pop = el("div", "", "col-popover");
+    pop.setAttribute("role", "menu");
+
+    const entries = [
+      { id: "all", label: "Toutes les catégories", iconPath: ICONS.grid, tone: "cat-all", count: lastScopeItems.length },
+      ...CATEGORIES.map((c) => ({
+        id: c.id,
+        label: c.plural,
+        iconPath: c.icon,
+        tone: c.tone,
+        count: counts.get(c.id) || 0,
+      })),
+    ];
+
+    for (const entry of entries) {
+      const btn = el("button", "", `col-popover-item${categoryFilter === entry.id ? " active" : ""}`);
+      btn.type = "button";
+      btn.setAttribute("role", "menuitemradio");
+      btn.setAttribute("aria-checked", String(categoryFilter === entry.id));
+
+      const ico = el("span", "", `col-popover-ico ${entry.tone}`);
+      ico.append(icon(entry.iconPath, 14));
+      const lbl = el("span", entry.label, "col-popover-label");
+      const cnt = el("span", String(entry.count), "col-popover-count");
+      btn.append(ico, lbl, cnt);
+      if (categoryFilter === entry.id) {
+        const chk = el("span", "", "col-popover-check");
+        chk.append(icon(ICONS.check, 13));
+        btn.append(chk);
+      }
+      btn.addEventListener("click", () => {
+        categoryFilter = entry.id;
+        paintCatTrigger();
+        closeColumnPopover();
+        renderList().catch(() => {});
+      });
+      pop.append(btn);
+    }
+    openPopover(catWrap, catTrigger, pop);
+  });
+
   sortBtn.addEventListener("click", () => {
-    sortOrder = sortOrder === "asc" ? "desc" : "asc";
-    sortBtn.title = sortOrder === "asc" ? "Tri A → Z" : "Tri Z → A";
+    const pop = el("div", "", "col-popover col-popover-right");
+    pop.setAttribute("role", "menu");
+    pop.append(el("div", "Trier par", "col-popover-head"));
+    for (const mode of SORT_MODES) {
+      const active = sortMode === mode.id;
+      const btn = el("button", "", `col-popover-item${active ? " active" : ""}`);
+      btn.type = "button";
+      btn.setAttribute("role", "menuitemradio");
+      btn.setAttribute("aria-checked", String(active));
+      const lbl = el("span", mode.label, "col-popover-label");
+      btn.append(lbl);
+      if (active) {
+        const chk = el("span", "", "col-popover-check");
+        chk.append(icon(ICONS.check, 13));
+        btn.append(chk);
+      }
+      btn.addEventListener("click", () => {
+        sortMode = /** @type {any} */ (mode.id);
+        try {
+          localStorage.setItem("lv_sort_mode", sortMode);
+        } catch {
+          // Ignore storage errors
+        }
+        updateSortTitle();
+        closeColumnPopover();
+        renderList().catch(() => {});
+      });
+      pop.append(btn);
+    }
+    openPopover(sortWrap, sortBtn, pop);
+  });
+
+  filterToggleBtn.addEventListener("click", () => {
+    inlineFilterOpen = !inlineFilterOpen;
+    if (!inlineFilterOpen) {
+      inlineFilterQuery = "";
+      inlineFilterInput.value = "";
+      inlineClearBtn.classList.add("hidden");
+      inlineFilterRow.classList.add("hidden");
+      filterToggleBtn.classList.remove("active");
+      renderList().catch(() => {});
+    } else {
+      inlineFilterRow.classList.remove("hidden");
+      filterToggleBtn.classList.add("active");
+      inlineFilterInput.focus();
+    }
+  });
+
+  inlineFilterInput.addEventListener("input", () => {
+    inlineFilterQuery = inlineFilterInput.value;
+    inlineClearBtn.classList.toggle("hidden", !inlineFilterQuery);
+    filterToggleBtn.classList.toggle("active", inlineFilterOpen || Boolean(inlineFilterQuery.trim()));
     renderList().catch(() => {});
   });
 
-  bar.append(catSelect, sortBtn);
+  inlineFilterInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      inlineFilterQuery = "";
+      inlineFilterInput.value = "";
+      inlineFilterOpen = false;
+      inlineClearBtn.classList.add("hidden");
+      inlineFilterRow.classList.add("hidden");
+      filterToggleBtn.classList.remove("active");
+      renderList().catch(() => {});
+    }
+  });
+
+  inlineClearBtn.addEventListener("click", () => {
+    inlineFilterQuery = "";
+    inlineFilterInput.value = "";
+    inlineClearBtn.classList.add("hidden");
+    inlineFilterInput.focus();
+    renderList().catch(() => {});
+  });
 
   const trashBanner = el("div", "", "trash-bar");
   if (navSection === "trash" && deletedItems.length > 0) {
@@ -4032,22 +4314,25 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       items = [...allItems];
     }
 
+    lastScopeItems = items;
+
     if (categoryFilter !== "all") {
       items = items.filter((/** @type {any} */ item) => item.kind === categoryFilter);
+    }
+
+    const inlineQ = inlineFilterQuery.trim();
+    if (inlineQ) {
+      items = items.filter((/** @type {any} */ item) => matchesInlineListFilter(item, inlineQ));
     }
 
     if (q) {
       items.sort((/** @type {any} */ a, /** @type {any} */ b) => {
         const diff = scoreItemForSearch(b, q) - scoreItemForSearch(a, q);
         if (diff !== 0) return diff;
-        const cmp = (a.title || "").localeCompare(b.title || "", "fr", { sensitivity: "base" });
-        return sortOrder === "asc" ? cmp : -cmp;
+        return compareDesktopItems(a, b, sortMode);
       });
     } else {
-      items.sort((/** @type {any} */ a, /** @type {any} */ b) => {
-        const cmp = (a.title || "").localeCompare(b.title || "", "fr", { sensitivity: "base" });
-        return sortOrder === "asc" ? cmp : -cmp;
-      });
+      items.sort((/** @type {any} */ a, /** @type {any} */ b) => compareDesktopItems(a, b, sortMode));
     }
 
     list.replaceChildren();
@@ -4055,7 +4340,7 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       list.append(
         el(
           "div",
-          q
+          q || inlineQ
             ? "Aucun résultat."
             : navSection === "favorites"
               ? "Aucun favori pour le moment."
@@ -4072,7 +4357,20 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       return;
     }
 
+    const activeSortMeta = SORT_MODES.find((m) => m.id === sortMode);
+    const groupByField = !q && activeSortMeta?.groupBy ? activeSortMeta.groupBy : null;
+    let lastBucketKey = "";
+
     for (const item of items) {
+      if (groupByField) {
+        const ts = itemTimestampForSort(item, groupByField);
+        const bucket = formatMonthBucket(ts);
+        if (bucket.key !== lastBucketKey) {
+          lastBucketKey = bucket.key;
+          list.append(el("div", bucket.label, "month-header"));
+        }
+      }
+
       const row = el("button", "", "item-row");
       row.type = "button";
       if (item.id === selectedItem && activeView === "item") row.classList.add("active");
@@ -4113,7 +4411,7 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
     renderList().catch(() => {});
   });
 
-  container.append(bar);
+  container.append(bar, inlineFilterRow);
   if (navSection === "trash" && deletedItems.length > 0) container.append(trashBanner);
   container.append(list);
   await renderList();
