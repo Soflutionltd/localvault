@@ -281,6 +281,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.cmd === "scan-recovery-tab") {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      if (!tab || !tab.id) {
+        sendResponse({ ok: false, error: "Aucun onglet actif." });
+        return;
+      }
+      chrome.tabs.sendMessage(tab.id, { cmd: "scan-recovery-on-page" }, { frameId: 0 }, (reply) => {
+        if (chrome.runtime.lastError) {
+          sendResponse({ ok: false, error: "Rechargez cette page pour capturer les codes." });
+          return;
+        }
+        sendResponse(reply || { ok: false, error: "Aucun code de secours détecté sur cette page." });
+      });
+    });
+    return true;
+  }
+
   if (message.cmd === "fill-totp-tab") {
     chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
       if (!tab || !tab.id) {
@@ -369,6 +386,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       username: message.username,
       password: message.password,
       totp_uri: message.totpUri,
+      clear_totp: message.clearTotp,
+      recovery_codes: message.recoveryCodes,
+      favorite: message.favorite,
+      archived: message.archived,
       notes: message.notes,
       custom_fields: message.customFields,
     };

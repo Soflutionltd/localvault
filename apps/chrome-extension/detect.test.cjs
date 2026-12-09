@@ -193,3 +193,36 @@ test("cross-origin frames are refused and the remembered item expires", () => {
   assert.equal(detect.readRemembered(pending, 1_000 + detect.PENDING_MS), "item-1");
   assert.equal(detect.readRemembered(pending, 1_001 + detect.PENDING_MS), null);
 });
+
+test("recovery codes parser, page extractor, password strength and TOTP formatter", () => {
+  const fromText = detect.parseRecoveryCodes("AA111-BB222\nCC333-DD444\nAA111-BB222");
+  assert.equal(fromText.length, 2);
+  assert.deepEqual(fromText[0], { code: "AA111-BB222", used: false });
+
+  const json = detect.serializeRecoveryCodes([{ code: "AA111-BB222", used: true }]);
+  assert.deepEqual(detect.parseRecoveryCodes(json), [{ code: "AA111-BB222", used: true }]);
+
+  const sampleCandidates = [
+    "Copier les codes",
+    "AA111-BB222",
+    "CC333-DD444",
+    "EE555-FF666",
+    "GG777-HH888",
+    "JJ999-KK000",
+    "2026-12-09",
+  ];
+  assert.equal(
+    detect.extractRecoveryCodesFromCandidates("Page normale sans contexte", sampleCandidates).length,
+    0,
+  );
+  const extracted = detect.extractRecoveryCodesFromCandidates(
+    "2FA activée. Conservez ces codes de secours en lieu sûr.",
+    sampleCandidates,
+  );
+  assert.equal(extracted.length, 5);
+  assert.equal(extracted[0].code, "AA111-BB222");
+
+  assert.equal(detect.formatTotpDisplay("222050"), "222 • 050");
+  assert.equal(detect.evaluatePasswordStrength("Ab3!kL9@mN2#pQ5$").label, "Fort");
+  assert.equal(detect.evaluatePasswordStrength("abc").label, "Faible");
+});

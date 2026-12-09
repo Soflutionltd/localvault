@@ -66,6 +66,7 @@ function isForeignFrame() {
     if (!pageExcluded && prefs.desktopIntegration) {
       scheduleScan();
       scheduleQrScan();
+      scheduleRecoveryScan();
     }
   });
 
@@ -761,7 +762,10 @@ function isForeignFrame() {
   // --- 2FA QR Code automatic detection & linking (top frame only) ---
   const scannedQrNodes = new WeakMap();
   const handledOtpSecrets = new Set();
+  const handledRecoveryKeys = new Set();
+  let lastLinkedItemId = null;
   let qrScanTimer = null;
+  let recoveryScanTimer = null;
   let qrScanBusy = false;
   let qrDetectorPromise = null;
 
@@ -1141,6 +1145,7 @@ function isForeignFrame() {
         }
 
         const code = res.totp || "";
+        lastLinkedItemId = res.item_id || (isNew ? null : select.value);
         const filled = code ? fillTotpOnPage(code) : false;
         statusLine.style.display = "block";
         statusLine.style.color = "#16a34a";
@@ -1162,6 +1167,185 @@ function isForeignFrame() {
 
     actions.append(confirmBtn, closeBtn);
     card.append(head, selectLabel, newFieldsWrap, statusLine, actions);
+    bannerShadow.replaceChildren(card);
+    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+  }
+
+  // --- 2FA Recovery Codes automatic detection & saving (top frame only) ---
+  function collectRecoveryCodesOnPage({ requireContext = true } = {}) {
+    if (foreign || !document.body) return [];
+    const pageText = document.body.innerText || "";
+    if (requireContext && !detect.hasRecoveryContext(pageText)) return [];
+
+    const candidates = [];
+    const nodes = document.body.querySelectorAll("code, pre, li, span, div, p, td, kbd");
+    for (const node of nodes) {
+      if (node.children.length > 0 && node.tagName !== "PRE") continue;
+      if (node.closest("script, style, noscript, nav, footer, header")) continue;
+      const text = (node.textContent || "").trim();
+      if (text.length < 6 || text.length > 60) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 10) continue;
+      candidates.push(text);
+    }
+    return detect.extractRecoveryCodesFromCandidates(pageText, candidates, { requireContext });
+  }
+
+  function scheduleRecoveryScan() {
+    if (foreign || pageExcluded || !prefs.desktopIntegration || prefs.showSaveBanner === false) return;
+    if (recoveryScanTimer) clearTimeout(recoveryScanTimer);
+    recoveryScanTimer = setTimeout(async () => {
+      recoveryScanTimer = null;
+      const codes = collectRecoveryCodesOnPage({ requireContext: true });
+      if (!codes.length) return;
+      const signature = codes.map((c) => c.code).join("|");
+      if (handledRecoveryKeys.has(signature)) return;
+
+      const matchRes = await new Promise((resolve) => {
+        ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
+      });
+      if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
+
+      handledRecoveryKeys.add(signature);
+      const accounts = Array.isArray(matchRes.matches) ? matchRes.matches : [];
+      showRecoveryCodesBanner(codes, accounts);
+    }, 600);
+  }
+
+  function showRecoveryCodesBanner(codes, accounts) {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const bg = dark ? "#1c1c1e" : "#ffffff";
+    const surface = dark ? "#2c2c2e" : "#f4f6fa";
+    const fg = dark ? "#f5f5f7" : "#111827";
+    const sub = dark ? "#a1a1aa" : "#6b7280";
+    const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+
+    const card = document.createElement("div");
+    card.style.cssText = [
+      `background:${bg}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:14px",
+      "padding:14px 16px",
+      "width:356px",
+      "box-shadow:0 16px 42px rgba(0,0,0,0.24)",
+      'font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif',
+      "display:flex",
+      "flex-direction:column",
+      "gap:10px",
+    ].join(";");
+
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;gap:10px;";
+    const icon = document.createElement("img");
+    icon.src = ICON_URL;
+    icon.alt = "";
+    icon.style.cssText = "width:28px;height:28px;border-radius:8px;flex:0 0 auto;";
+    const titleWrap = document.createElement("div");
+    titleWrap.style.cssText = "min-width:0;flex:1;";
+    const heading = document.createElement("div");
+    heading.textContent = `${codes.length} codes de secours 2FA détectés`;
+    heading.style.cssText = "font-weight:700;font-size:13.5px;";
+    const subline = document.createElement("div");
+    subline.textContent = location.hostname.replace(/^www\./, "");
+    subline.style.cssText = `font-size:12px;color:${sub};`;
+    titleWrap.append(heading, subline);
+    head.append(icon, titleWrap);
+
+    const preview = document.createElement("div");
+    preview.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:5px;";
+    for (const entry of codes.slice(0, 6)) {
+      const pill = document.createElement("div");
+      pill.textContent = `${entry.code.slice(0, 2)}••••${entry.code.slice(-2)}`;
+      pill.style.cssText = `background:${surface};border:1px solid ${border};border-radius:7px;padding:4px 7px;text-align:center;font:600 11.5px ui-monospace,Menlo,monospace;color:${fg};`;
+      preview.append(pill);
+    }
+    if (codes.length > 6) {
+      const more = document.createElement("div");
+      more.textContent = `+ ${codes.length - 6} autres codes`;
+      more.style.cssText = `grid-column:1 / -1;text-align:center;font-size:11.5px;color:${sub};`;
+      preview.append(more);
+    }
+
+    const selectLabel = document.createElement("label");
+    selectLabel.textContent = "Associer à l'identifiant LocalVault";
+    selectLabel.style.cssText = `font-size:11.5px;font-weight:600;color:${sub};display:flex;flex-direction:column;gap:4px;`;
+    const select = document.createElement("select");
+    select.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:9px;padding:7px 9px;font-size:12.5px;width:100%;`;
+
+    const preferredId = lastLinkedItemId || detect.readRemembered(remembered, Date.now());
+    for (const acc of accounts) {
+      const opt = document.createElement("option");
+      opt.value = acc.id;
+      opt.textContent = acc.username ? `${acc.title} (${acc.username})` : acc.title;
+      if (preferredId && acc.id === preferredId) opt.selected = true;
+      select.append(opt);
+    }
+    const newOpt = document.createElement("option");
+    newOpt.value = "__new__";
+    newOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
+    if (!accounts.length) newOpt.selected = true;
+    select.append(newOpt);
+    selectLabel.append(select);
+
+    const statusLine = document.createElement("div");
+    statusLine.style.cssText = `font-size:12px;color:${sub};display:none;`;
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.textContent = `Enregistrer les ${codes.length} codes`;
+    saveBtn.style.cssText = `flex:1;border:0;border-radius:9px;padding:8px 12px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "Ignorer";
+    closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
+
+    closeBtn.addEventListener("click", () => {
+      bannerShadow.replaceChildren();
+      if (bannerHost.isConnected) bannerHost.remove();
+    });
+
+    saveBtn.addEventListener("click", () => {
+      saveBtn.disabled = true;
+      const isNew = select.value === "__new__";
+      const payload = isNew
+        ? {
+            cmd: "save",
+            kind: "login",
+            title: document.title || location.hostname.replace(/^www\./, ""),
+            url: location.href,
+            recoveryCodes: codes,
+          }
+        : {
+            cmd: "save",
+            itemId: select.value,
+            recoveryCodes: codes,
+          };
+
+      ext.runtime.sendMessage(payload, (res) => {
+        if (!res || res.ok === false) {
+          saveBtn.disabled = false;
+          statusLine.style.display = "block";
+          statusLine.style.color = "#ef4444";
+          statusLine.textContent = res?.error || "Impossible d'enregistrer les codes de secours.";
+          return;
+        }
+        statusLine.style.display = "block";
+        statusLine.style.color = "#16a34a";
+        statusLine.textContent = `${codes.length} codes de secours enregistrés dans LocalVault.`;
+        actions.remove();
+        setTimeout(() => {
+          bannerShadow.replaceChildren();
+          if (bannerHost.isConnected) bannerHost.remove();
+        }, 2200);
+      });
+    });
+
+    actions.append(saveBtn, closeBtn);
+    card.append(head, preview, selectLabel, statusLine, actions);
     bannerShadow.replaceChildren(card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
@@ -1319,6 +1503,13 @@ function isForeignFrame() {
       return true;
     }
 
+    if (message.cmd === "scan-recovery-on-page") {
+      const codes = collectRecoveryCodesOnPage({ requireContext: false });
+      if (codes.length) sendResponse({ ok: true, codes });
+      else sendResponse({ ok: false, error: "Aucun code de secours détecté sur cette page." });
+      return false;
+    }
+
     if (message.cmd === "shortcut-autofill") {
       const target = findPreferredField("login");
       if (!target) return false;
@@ -1367,6 +1558,7 @@ function isForeignFrame() {
   const observer = new MutationObserver(() => {
     scheduleScan();
     scheduleQrScan();
+    scheduleRecoveryScan();
   });
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });

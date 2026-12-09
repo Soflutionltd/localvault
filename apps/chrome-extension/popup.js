@@ -18,6 +18,14 @@ let selectedId = null;
 let selectedDetail = null;
 let revealedFields = new Set();
 let showTotpSetup = false;
+let showRecoverySetup = false;
+let showRecoveryCodes = false;
+let showMenu = false;
+let confirmDelete = false;
+let pendingReplaceTotp = null;
+let currentAutosubmit = false;
+let editMode = false;
+let totpInterval = null;
 let createKind = "login";
 
 let genMode = "random"; // random | memorable | pin
@@ -151,11 +159,30 @@ async function selectItem(itemId, redraw = true) {
   rightMode = "detail";
   revealedFields = new Set();
   showTotpSetup = false;
+  showRecoverySetup = false;
+  showRecoveryCodes = false;
+  showMenu = false;
+  confirmDelete = false;
+  pendingReplaceTotp = null;
+  editMode = false;
+  if (totpInterval) {
+    clearInterval(totpInterval);
+    totpInterval = null;
+  }
   const detail = await send({ cmd: "reveal", itemId });
   selectedDetail =
     detail && detail.ok !== false
-      ? { ...detail, id: detail.item_id || itemId }
+      ? {
+          ...detail,
+          id: detail.item_id || itemId,
+          _totpExpiresAt: detail.totp
+            ? Date.now() + Math.max(1, Number(detail.totp_seconds || 30)) * 1000
+            : 0,
+        }
       : null;
+  if (pageInfo.domain) {
+    currentAutosubmit = Boolean(await send({ cmd: "autosubmit", domain: pageInfo.domain }));
+  }
   if (redraw) renderPanesOnly();
 }
 
@@ -521,12 +548,18 @@ function renderDetailPane(right) {
   }
 
   const item = selectedDetail;
+
+  if (editMode) {
+    renderEditItemPane(right, item);
+    return;
+  }
+
   const head = el("div", "", "detail-head");
   const avatarText = item.kind === "card" ? "💳" : item.kind === "identity" ? "🪪" : initials(item.title);
   head.append(el("div", avatarText, `row-avatar ${item.kind || ""}`));
-  const meta = el("div", "");
+  const meta = el("div", "", "detail-meta");
   meta.append(
-    el("h2", item.title || "Sans titre", "detail-title"),
+    el("h2", `${item.favorite ? "★ " : ""}${item.title || "Sans titre"}`, "detail-title"),
     el(
       "p",
       item.kind === "card" ? "Carte bancaire" : item.kind === "identity" ? "Identité" : item.urls?.[0] || "Connexion",
@@ -534,32 +567,158 @@ function renderDetailPane(right) {
     ),
   );
   head.append(meta);
-  right.append(head);
 
-  if (pageInfo.url && (item.kind === "login" || item.kind === "card" || item.kind === "identity")) {
-    const actions = el("div", "", "detail-actions");
-    const fillBtn = el("button", "Remplir sur cette page", "btn");
+  // Action bar with "Remplir automatiquement" + ⋮ menu (1Password style)
+  const actionsBar = el("div", "", "detail-actions detail-topbar");
+  if (pageInfo.url && (!item.kind || item.kind === "login" || item.kind === "card" || item.kind === "identity")) {
+    const fillBtn = el("button", "Remplir automatiquement", "btn btn-outline-accent");
     fillBtn.type = "button";
     fillBtn.style.flex = "1";
     fillBtn.addEventListener("click", async () => {
-      const res = await send({ cmd: "fill-tab", itemId: item.id, kind: item.kind });
+      const res = await send({ cmd: "fill-tab", itemId: item.id, kind: item.kind || "login" });
       if (res && res.ok === false) showToast(res.error || "Remplissage impossible");
       else window.close();
     });
-    actions.append(fillBtn);
-    right.append(actions);
+    actionsBar.append(fillBtn);
+  }
+
+  const menuWrap = el("div", "", "menu-wrap");
+  const menuBtn = el("button", "⋮", `icon-btn${showMenu ? " active" : ""}`);
+  menuBtn.type = "button";
+  menuBtn.title = "Plus d'actions";
+  menuBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    showMenu = !showMenu;
+    renderPanesOnly();
+  });
+  menuWrap.append(menuBtn);
+
+  if (showMenu) {
+    menuWrap.append(buildItemActionsMenu(item));
+  }
+  actionsBar.append(menuWrap);
+  right.append(actionsBar, head);
+
+  if (pendingReplaceTotp) {
+    const warn = el("div", "", "pending-banner");
+    warn.append(
+      el("strong", "Remplacer la 2FA existante ?"),
+      el("span", "Un code à usage unique est déjà configuré sur cet identifiant.", "note"),
+    );
+    const bar = el("div", "", "detail-actions");
+    const yesBtn = el("button", "Remplacer", "btn btn-sm");
+    yesBtn.type = "button";
+    yesBtn.addEventListener("click", async () => {
+      const uri = pendingReplaceTotp;
+      pendingReplaceTotp = null;
+      await saveTotpForItem(item, uri);
+    });
+    const noBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+    noBtn.type = "button";
+    noBtn.addEventListener("click", () => {
+      pendingReplaceTotp = null;
+      renderPanesOnly();
+    });
+    bar.append(yesBtn, noBtn);
+    warn.append(bar);
+    right.append(warn);
+  }
+
+  if (confirmDelete) {
+    const delBox = el("div", "", "pending-banner danger-banner");
+    delBox.append(
+      el("strong", "Déplacer vers la corbeille ?"),
+      el("span", "Récupérable pendant 30 jours dans LocalVault.", "note"),
+    );
+    const bar = el("div", "", "detail-actions");
+    const yesBtn = el("button", "Supprimer", "btn btn-danger btn-sm");
+    yesBtn.type = "button";
+    yesBtn.addEventListener("click", async () => {
+      const res = await send({ cmd: "delete_item", itemId: item.id });
+      confirmDelete = false;
+      if (res && res.ok !== false) {
+        showToast("Élément déplacé vers la corbeille");
+        selectedId = null;
+        selectedDetail = null;
+        await loadState();
+        draw();
+      } else {
+        showToast(res?.error || "Suppression impossible");
+      }
+    });
+    const noBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+    noBtn.type = "button";
+    noBtn.addEventListener("click", () => {
+      confirmDelete = false;
+      renderPanesOnly();
+    });
+    bar.append(yesBtn, noBtn);
+    delBox.append(bar);
+    right.append(delBox);
   }
 
   const card = el("div", "", "field-card");
-  if (item.username) appendFieldRow(card, "Identifiant", item.username);
-  if (item.password) appendFieldRow(card, "Mot de passe", item.password, { secret: true, mono: true });
+  if (item.username) appendFieldRow(card, "Nom d'utilisateur", item.username);
+  if (item.password) {
+    const strength = detect.evaluatePasswordStrength(item.password);
+    const row = el("div", "", "field-row");
+    const info = el("div", "", "field-info");
+    const labelLine = el("div", "", "field-label-line");
+    labelLine.append(el("span", "Mot de passe", "field-label"));
+    if (strength.label) {
+      labelLine.append(el("span", strength.label, `strength-pill ${strength.tone}`));
+    }
+    const shown = revealedFields.has("Mot de passe");
+    info.append(
+      labelLine,
+      el("div", shown ? item.password : "••••••••••••", "field-value mono"),
+    );
+    const btnGroup = el("div", "", "field-actions");
+    const toggle = el("button", shown ? "Masquer" : "Voir", "btn btn-secondary btn-sm");
+    toggle.type = "button";
+    toggle.addEventListener("click", () => {
+      if (shown) revealedFields.delete("Mot de passe");
+      else revealedFields.add("Mot de passe");
+      renderPanesOnly();
+    });
+    const copy = el("button", "Copier", "btn btn-secondary btn-sm");
+    copy.type = "button";
+    copy.addEventListener("click", () => copyText(item.password, "Mot de passe"));
+    btnGroup.append(toggle, copy);
+    row.append(info, btnGroup);
+    card.append(row);
+  }
   if (item.totp) {
     const row = el("div", "", "field-row");
     const info = el("div", "", "field-info");
-    info.append(
-      el("div", `Code 2FA (${item.totp_seconds || 30}s)`, "field-label"),
-      el("div", item.totp, "totp-code"),
-    );
+    const getRemaining = () =>
+      item._totpExpiresAt
+        ? Math.max(0, Math.ceil((item._totpExpiresAt - Date.now()) / 1000))
+        : Math.max(1, Number(item.totp_seconds || 30));
+    const labelNode = el("div", `Mot de passe à usage unique (${getRemaining()}s)`, "field-label");
+    const codeNode = el("div", detect.formatTotpDisplay(item.totp), "totp-code");
+    codeNode.title = "Cliquer pour copier";
+    codeNode.style.cursor = "pointer";
+    codeNode.addEventListener("click", () => copyText(item.totp, "Code 2FA"));
+    info.append(labelNode, codeNode);
+
+    if (totpInterval) clearInterval(totpInterval);
+    totpInterval = setInterval(async () => {
+      if (!selectedDetail || selectedDetail.id !== item.id || rightMode !== "detail" || editMode) {
+        clearInterval(totpInterval);
+        totpInterval = null;
+        return;
+      }
+      const left = getRemaining();
+      if (left <= 0) {
+        clearInterval(totpInterval);
+        totpInterval = null;
+        await selectItem(item.id, true);
+        return;
+      }
+      labelNode.textContent = `Mot de passe à usage unique (${left}s)`;
+    }, 1000);
+
     const btnGroup = el("div", "", "field-actions");
     if (pageInfo.url) {
       const fillCode = el("button", "Remplir", "btn btn-sm");
@@ -581,9 +740,15 @@ function renderDetailPane(right) {
     row.append(info, btnGroup);
     card.append(row);
   }
+
+  let recoveryEntries = [];
   if (Array.isArray(item.custom_fields)) {
     for (const field of item.custom_fields) {
       if (!field.value) continue;
+      if (field.kind === "recovery_codes") {
+        recoveryEntries = detect.parseRecoveryCodes(field.value);
+        continue;
+      }
       const isSecret = field.kind === "password" || /cvv|cvc|pin|vérification|secret/i.test(field.name);
       appendFieldRow(card, field.name, field.value, {
         secret: isSecret,
@@ -594,7 +759,32 @@ function renderDetailPane(right) {
   }
   if (card.childElementCount > 0) right.append(card);
 
-  if ((!item.kind || item.kind === "login") && !item.totp) {
+  if (Array.isArray(item.urls) && item.urls.length > 0) {
+    const urlCard = el("div", "", "field-card");
+    for (const url of item.urls) {
+      const row = el("div", "", "field-row");
+      const info = el("div", "", "field-info");
+      info.append(el("div", "Site web", "field-label"));
+      const link = document.createElement("a");
+      link.href = url;
+      link.textContent = url;
+      link.className = "field-link";
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        ext.tabs.create({ url });
+      });
+      info.append(link);
+      row.append(info);
+      urlCard.append(row);
+    }
+    right.append(urlCard);
+  }
+
+  if (recoveryEntries.length > 0 || showRecoverySetup) {
+    renderRecoveryCodesCard(right, item, recoveryEntries);
+  }
+
+  if ((!item.kind || item.kind === "login") && (!item.totp || showTotpSetup)) {
     renderTotpSetupSection(right, item);
   }
 
@@ -603,6 +793,387 @@ function renderDetailPane(right) {
     appendFieldRow(notesCard, "Notes", item.notes);
     right.append(notesCard);
   }
+}
+
+async function saveTotpForItem(item, rawValue) {
+  const normalized = detect.normalizeTotpInput(rawValue, {
+    issuer: item.title || pageInfo.domain || "LocalVault",
+    account: item.username || "",
+  });
+  if (!normalized) {
+    showToast("Clé 2FA invalide (Base32 ou otpauth://)");
+    return;
+  }
+  const res = await send({
+    cmd: "save",
+    itemId: item.id,
+    totpUri: normalized,
+  });
+  if (!res || res.ok === false) {
+    showToast(res?.error || "Impossible d'enregistrer la 2FA");
+    return;
+  }
+  let filled = false;
+  if (res.totp && pageInfo.url) {
+    const fillRes = await send({ cmd: "fill-totp-tab", code: res.totp });
+    filled = Boolean(fillRes && fillRes.filled);
+  }
+  showTotpSetup = false;
+  await selectItem(item.id, false);
+  renderPanesOnly();
+  showToast(filled ? `2FA activée · code ${res.totp} rempli` : "2FA enregistrée");
+}
+
+function buildItemActionsMenu(item) {
+  const menu = el("div", "", "actions-menu");
+  const isLogin = !item.kind || item.kind === "login";
+
+  function addMenuItem(icon, label, onClick, { danger = false } = {}) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `menu-item${danger ? " danger" : ""}`;
+    btn.append(el("span", icon, "menu-icon"), el("span", label, "menu-label"));
+    btn.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      showMenu = false;
+      await onClick();
+    });
+    menu.append(btn);
+  }
+
+  function addDivider() {
+    menu.append(el("div", "", "menu-divider"));
+  }
+
+  addMenuItem("✎", "Modifier", () => {
+    editMode = true;
+    renderPanesOnly();
+  });
+
+  addMenuItem(item.favorite ? "★" : "☆", item.favorite ? "Retirer des favoris" : "Ajouter aux favoris", async () => {
+    const res = await send({ cmd: "set_favorite", itemId: item.id, favorite: !item.favorite });
+    if (res && res.ok !== false) {
+      showToast(item.favorite ? "Retiré des favoris" : "Ajouté aux favoris");
+      await loadState();
+      await selectItem(item.id, false);
+      draw();
+    } else {
+      showToast(res?.error || "Action impossible");
+    }
+  });
+
+  if (isLogin) {
+    addDivider();
+    if (pageInfo.url) {
+      addMenuItem("⊞", "Scanner le code QR de l'authentification à deux facteurs", async () => {
+        const scanRes = await send({ cmd: "scan-qr-tab" });
+        if (!scanRes || !scanRes.ok || !scanRes.otp?.uri) {
+          showToast(scanRes?.error || "Aucun QR code 2FA détecté");
+          renderPanesOnly();
+          return;
+        }
+        if (item.totp) {
+          pendingReplaceTotp = scanRes.otp.uri;
+          renderPanesOnly();
+          return;
+        }
+        await saveTotpForItem(item, scanRes.otp.uri);
+      });
+    }
+
+    addMenuItem("🔑", "Saisir une clé 2FA manuellement", () => {
+      showTotpSetup = true;
+      renderPanesOnly();
+    });
+
+    addMenuItem("🛡", pageInfo.url ? "Capturer / ajouter des codes de secours 2FA" : "Ajouter des codes de secours 2FA", async () => {
+      if (pageInfo.url) {
+        const scanRes = await send({ cmd: "scan-recovery-tab" });
+        if (scanRes && scanRes.ok && Array.isArray(scanRes.codes) && scanRes.codes.length) {
+          const saveRes = await send({
+            cmd: "save",
+            itemId: item.id,
+            recoveryCodes: scanRes.codes,
+          });
+          if (saveRes && saveRes.ok !== false) {
+            await selectItem(item.id, false);
+            showRecoveryCodes = true;
+            renderPanesOnly();
+            showToast(`${scanRes.codes.length} codes de secours enregistrés`);
+            return;
+          }
+        }
+      }
+      showRecoverySetup = true;
+      renderPanesOnly();
+    });
+
+    addMenuItem("↻", "Modifier le mot de passe", async () => {
+      const nextPwd = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true });
+      const res = await send({ cmd: "save", itemId: item.id, password: nextPwd });
+      if (res && res.ok !== false) {
+        await navigator.clipboard.writeText(nextPwd).catch(() => {});
+        await selectItem(item.id, false);
+        revealedFields.add("Mot de passe");
+        renderPanesOnly();
+        showToast("Nouveau mot de passe enregistré et copié");
+      } else {
+        showToast(res?.error || "Mise à jour impossible");
+      }
+    });
+
+    if (pageInfo.domain) {
+      addDivider();
+      addMenuItem(
+        "⚙",
+        currentAutosubmit ? "Ne pas se connecter automatiquement" : "Se connecter automatiquement",
+        async () => {
+          currentAutosubmit = !currentAutosubmit;
+          await send({ cmd: "set-autosubmit", domain: pageInfo.domain, enabled: currentAutosubmit });
+          showToast(currentAutosubmit ? "Connexion auto activée" : "Connexion auto désactivée");
+          renderPanesOnly();
+        },
+      );
+    }
+  }
+
+  addDivider();
+  addMenuItem("▤", "Archiver", async () => {
+    const res = await send({ cmd: "archive_item", itemId: item.id, archived: true });
+    if (res && res.ok !== false) {
+      showToast("Élément archivé");
+      selectedId = null;
+      selectedDetail = null;
+      await loadState();
+      draw();
+    } else {
+      showToast(res?.error || "Archivage impossible");
+    }
+  });
+
+  addMenuItem(
+    "🗑",
+    "Supprimer",
+    () => {
+      confirmDelete = true;
+      renderPanesOnly();
+    },
+    { danger: true },
+  );
+
+  return menu;
+}
+
+function renderRecoveryCodesCard(right, item, entries) {
+  const card = el("div", "", "totp-setup-card");
+  const available = entries.filter((e) => !e.used).length;
+
+  const head = el("div", "", "detail-actions");
+  const titleText = entries.length
+    ? `Codes de secours 2FA (${available}/${entries.length})`
+    : "Codes de secours 2FA";
+  head.append(el("strong", titleText));
+
+  const headActions = el("div", "", "field-actions");
+  headActions.style.marginLeft = "auto";
+
+  if (entries.length > 0 && !showRecoverySetup) {
+    const toggleVis = el("button", showRecoveryCodes ? "Masquer" : "Afficher", "btn btn-secondary btn-sm");
+    toggleVis.type = "button";
+    toggleVis.addEventListener("click", () => {
+      showRecoveryCodes = !showRecoveryCodes;
+      renderPanesOnly();
+    });
+    const copyAll = el("button", "Copier", "btn btn-secondary btn-sm");
+    copyAll.type = "button";
+    copyAll.addEventListener("click", () => {
+      const remainingCodes = entries.filter((e) => !e.used).map((e) => e.code);
+      copyText((remainingCodes.length ? remainingCodes : entries.map((e) => e.code)).join("\n"), "Codes de secours");
+    });
+    const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
+    editBtn.type = "button";
+    editBtn.addEventListener("click", () => {
+      showRecoverySetup = true;
+      renderPanesOnly();
+    });
+    headActions.append(toggleVis, copyAll, editBtn);
+  } else if (showRecoverySetup) {
+    const cancelBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => {
+      showRecoverySetup = false;
+      renderPanesOnly();
+    });
+    headActions.append(cancelBtn);
+  }
+  head.append(headActions);
+  card.append(head);
+
+  if (showRecoverySetup) {
+    if (pageInfo.url) {
+      const scanBtn = el("button", "Capturer les codes affichés sur cette page", "btn btn-secondary btn-sm");
+      scanBtn.type = "button";
+      scanBtn.addEventListener("click", async () => {
+        const res = await send({ cmd: "scan-recovery-tab" });
+        if (res && res.ok && Array.isArray(res.codes) && res.codes.length) {
+          area.value = res.codes.map((c) => c.code).join("\n");
+          showToast(`${res.codes.length} codes détectés`);
+        } else {
+          showToast(res?.error || "Aucun code de secours détecté");
+        }
+      });
+      card.append(scanBtn);
+    }
+
+    const area = document.createElement("textarea");
+    area.className = "text-input recovery-textarea";
+    area.rows = 5;
+    area.placeholder = "Collez vos codes de secours (un par ligne, ou tout le bloc copié)…";
+    area.value = entries.map((e) => e.code).join("\n");
+
+    const saveBtn = el("button", "Enregistrer les codes de secours", "btn btn-sm");
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", async () => {
+      const parsed = detect.parseRecoveryCodes(area.value);
+      const res = await send({
+        cmd: "save",
+        itemId: item.id,
+        recoveryCodes: parsed,
+      });
+      if (!res || res.ok === false) {
+        showToast(res?.error || "Enregistrement impossible");
+        return;
+      }
+      showRecoverySetup = false;
+      showRecoveryCodes = true;
+      await selectItem(item.id, false);
+      renderPanesOnly();
+      showToast(parsed.length ? `${parsed.length} codes enregistrés` : "Codes de secours supprimés");
+    });
+    card.append(area, saveBtn);
+    right.append(card);
+    return;
+  }
+
+  const grid = el("div", "", "recovery-grid");
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const pill = el("div", "", `recovery-pill${entry.used ? " used" : ""}`);
+    const codeBtn = document.createElement("button");
+    codeBtn.type = "button";
+    codeBtn.className = "recovery-code-btn";
+    codeBtn.textContent = showRecoveryCodes ? entry.code : `${entry.code.slice(0, 2)}••••${entry.code.slice(-2)}`;
+    codeBtn.title = "Cliquer pour copier";
+    codeBtn.addEventListener("click", () => copyText(entry.code, "Code de secours"));
+
+    const toggleUsed = document.createElement("button");
+    toggleUsed.type = "button";
+    toggleUsed.className = "recovery-used-btn";
+    toggleUsed.textContent = entry.used ? "↺" : "✓";
+    toggleUsed.title = entry.used ? "Marquer comme disponible" : "Marquer comme utilisé";
+    toggleUsed.addEventListener("click", async () => {
+      const next = entries.map((itemEntry, idx) =>
+        idx === i ? { ...itemEntry, used: !itemEntry.used } : itemEntry,
+      );
+      const res = await send({ cmd: "save", itemId: item.id, recoveryCodes: next });
+      if (res && res.ok !== false) {
+        const wasShown = showRecoveryCodes;
+        await selectItem(item.id, false);
+        showRecoveryCodes = wasShown;
+        renderPanesOnly();
+      }
+    });
+
+    pill.append(codeBtn, toggleUsed);
+    grid.append(pill);
+  }
+  card.append(grid);
+  right.append(card);
+}
+
+function renderEditItemPane(right, item) {
+  const head = el("div", "", "detail-actions");
+  head.append(el("strong", "Modifier l'élément"));
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+  cancelBtn.type = "button";
+  cancelBtn.style.marginLeft = "auto";
+  cancelBtn.addEventListener("click", () => {
+    editMode = false;
+    renderPanesOnly();
+  });
+  head.append(cancelBtn);
+  right.append(head);
+
+  const form = document.createElement("form");
+  form.className = "form-stack";
+  const inputs = {};
+
+  function addField(key, label, value = "", type = "text", placeholder = "") {
+    const wrap = el("div", "", "form-field");
+    wrap.append(el("label", label));
+    const inp = type === "textarea" ? document.createElement("textarea") : document.createElement("input");
+    if (type !== "textarea") inp.type = type;
+    else inp.rows = 3;
+    inp.className = "text-input";
+    inp.value = value;
+    inp.placeholder = placeholder;
+    inputs[key] = inp;
+    wrap.append(inp);
+    form.append(wrap);
+  }
+
+  addField("title", "Titre", item.title || "");
+  if (!item.kind || item.kind === "login") {
+    addField("url", "Site web", item.urls?.[0] || "", "url");
+    addField("username", "Nom d'utilisateur", item.username || "");
+    addField("password", "Mot de passe", item.password || "");
+    addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "");
+  }
+  addField("notes", "Notes", item.notes || "", "textarea");
+
+  const saveBtn = el("button", "Enregistrer les modifications", "btn");
+  saveBtn.type = "submit";
+  form.append(saveBtn);
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const payload = {
+      cmd: "save",
+      itemId: item.id,
+      title: inputs.title.value.trim() || item.title,
+      notes: inputs.notes.value,
+    };
+    if (!item.kind || item.kind === "login") {
+      payload.url = inputs.url.value.trim();
+      payload.username = inputs.username.value.trim();
+      payload.password = inputs.password.value;
+      const rawTotp = inputs.totp.value.trim();
+      if (rawTotp) {
+        const normalized = detect.normalizeTotpInput(rawTotp, {
+          issuer: payload.title,
+          account: payload.username,
+        });
+        if (!normalized) {
+          showToast("Clé 2FA invalide");
+          return;
+        }
+        payload.totpUri = normalized;
+      } else if (item.totp_uri) {
+        payload.clearTotp = true;
+      }
+    }
+    const res = await send(payload);
+    if (res && res.ok !== false) {
+      editMode = false;
+      showToast("Modifications enregistrées");
+      await loadState();
+      await selectItem(item.id, false);
+      draw();
+    } else {
+      showToast(res?.error || "Échec de la mise à jour");
+    }
+  });
+  right.append(form);
 }
 
 function renderTotpSetupSection(right, item) {
@@ -637,35 +1208,6 @@ function renderTotpSetupSection(right, item) {
   secretInput.autocomplete = "off";
   secretInput.spellcheck = false;
 
-  async function saveTotpUri(rawValue) {
-    const normalized = detect.normalizeTotpInput(rawValue, {
-      issuer: item.title || pageInfo.domain || "LocalVault",
-      account: item.username || "",
-    });
-    if (!normalized) {
-      showToast("Clé 2FA invalide (Base32 ou otpauth://)");
-      return;
-    }
-    const res = await send({
-      cmd: "save",
-      itemId: item.id,
-      totpUri: normalized.uri,
-    });
-    if (!res || res.ok === false) {
-      showToast(res?.error || "Impossible d'enregistrer la 2FA");
-      return;
-    }
-    let filled = false;
-    if (res.totp && pageInfo.url) {
-      const fillRes = await send({ cmd: "fill-totp-tab", code: res.totp });
-      filled = Boolean(fillRes && fillRes.filled);
-    }
-    showTotpSetup = false;
-    await selectItem(item.id, false);
-    renderPanesOnly();
-    showToast(filled ? `2FA activée · code ${res.totp} rempli` : "2FA enregistrée");
-  }
-
   if (pageInfo.url) {
     const scanBtn = el("button", "Scanner le QR code sur cette page", "btn btn-secondary");
     scanBtn.type = "button";
@@ -675,7 +1217,7 @@ function renderTotpSetupSection(right, item) {
       scanBtn.disabled = false;
       if (scanRes && scanRes.ok && scanRes.otp?.uri) {
         secretInput.value = scanRes.otp.uri;
-        await saveTotpUri(scanRes.otp.uri);
+        await saveTotpForItem(item, scanRes.otp.uri);
       } else {
         showToast(scanRes?.error || "Aucun QR code 2FA détecté");
       }
@@ -692,7 +1234,7 @@ function renderTotpSetupSection(right, item) {
   form.append(fieldWrap, saveBtn);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    await saveTotpUri(secretInput.value);
+    await saveTotpForItem(item, secretInput.value);
   });
 
   box.append(form);
@@ -800,7 +1342,7 @@ function renderCreatePane(right) {
           showToast("Clé 2FA invalide (Base32 ou otpauth://)");
           return;
         }
-        totpUri = normalized.uri;
+        totpUri = normalized;
       }
       payload = {
         cmd: "save",
@@ -928,3 +1470,9 @@ function draw() {
 }
 
 loadState().then(() => draw());
+document.addEventListener("click", () => {
+  if (showMenu) {
+    showMenu = false;
+    renderPanesOnly();
+  }
+});
