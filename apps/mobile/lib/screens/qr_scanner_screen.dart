@@ -4,13 +4,14 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 class QrScannerScreen extends StatefulWidget {
   final String title;
-  final String subtitle;
+  final String stepOne;
+  final String stepTwo;
 
   const QrScannerScreen({
     super.key,
-    this.title = 'Scanner le QR code',
-    this.subtitle =
-        'Sur votre Mac, ouvrez LocalVault > Réglages > Général > Afficher le QR code de connexion.',
+    this.title = 'Scanner le code QR',
+    this.stepOne = 'Ouvrez LocalVault sur votre Mac > Réglages > Général.',
+    this.stepTwo = 'Utilisez cet appareil photo pour scanner le code QR affiché.',
   });
 
   @override
@@ -89,107 +90,225 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF16181D) : Colors.white;
+
     return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(widget.title),
-        actions: [
-          IconButton(
-            tooltip: _torchOn ? 'Éteindre la torche' : 'Allumer la torche',
-            icon: Icon(_torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded),
-            onPressed: () async {
-              await _controller.toggleTorch();
-              if (mounted) setState(() => _torchOn = !_torchOn);
-            },
-          ),
-        ],
-      ),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-            errorBuilder: (context, error) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.videocam_off_rounded, color: Colors.white70, size: 48),
-                      const SizedBox(height: 12),
-                      Text(
-                        'Appareil photo indisponible (${error.errorCode.name}).',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.white, fontSize: 15),
-                      ),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: _pasteManually,
-                        icon: const Icon(Icons.paste_rounded),
-                        label: const Text('Coller le code à la place'),
-                      ),
-                    ],
+      backgroundColor: bg,
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Top bar matching iOS sheet style with pill Cancel button
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Text(
+                    widget.title,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                   ),
-                ),
-              );
-            },
-          ),
-          IgnorePointer(
-            child: Center(
-              child: Container(
-                width: 250,
-                height: 250,
-                decoration: BoxDecoration(
-                  border: Border.all(color: scheme.primary, width: 3),
-                  borderRadius: BorderRadius.circular(22),
-                ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      style: TextButton.styleFrom(
+                        backgroundColor: isDark
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : Colors.black.withValues(alpha: 0.05),
+                        foregroundColor: scheme.onSurface,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        shape: const StadiumBorder(),
+                      ),
+                      child: const Text('Annuler', style: TextStyle(fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-          Positioned(
-            left: 20,
-            right: 20,
-            bottom: 24,
-            child: SafeArea(
-              top: false,
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.78),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white24),
-                ),
+
+            // Square camera viewport with bold white corner viewfinder brackets
+            AspectRatio(
+              aspectRatio: 1.0,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ColoredBox(
+                    color: Colors.black,
+                    child: MobileScanner(
+                      controller: _controller,
+                      onDetect: _onDetect,
+                      errorBuilder: (context, error) {
+                        return Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.videocam_off_rounded, color: Colors.white70, size: 44),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Accès caméra indisponible (${error.errorCode.name}).',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                                ),
+                                const SizedBox(height: 14),
+                                FilledButton.icon(
+                                  onPressed: _pasteManually,
+                                  icon: const Icon(Icons.paste_rounded, size: 18),
+                                  label: const Text('Coller le code'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  IgnorePointer(
+                    child: Padding(
+                      padding: const EdgeInsets.all(42),
+                      child: CustomPaint(painter: _CornerBracketsPainter()),
+                    ),
+                  ),
+                  Positioned(
+                    right: 12,
+                    bottom: 12,
+                    child: IconButton.filledTonal(
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black.withValues(alpha: 0.55),
+                        foregroundColor: Colors.white,
+                      ),
+                      tooltip: _torchOn ? 'Éteindre la torche' : 'Allumer la torche',
+                      icon: Icon(_torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded, size: 20),
+                      onPressed: () async {
+                        await _controller.toggleTorch();
+                        if (mounted) setState(() => _torchOn = !_torchOn);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Clean instructions below camera
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      widget.subtitle,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white, fontSize: 13.5, height: 1.35),
+                      widget.title,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
                     ),
+                    const SizedBox(height: 16),
+                    _StepRow(number: '1', text: widget.stepOne, scheme: scheme),
                     const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _pasteManually,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white38),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    _StepRow(number: '2', text: widget.stepTwo, scheme: scheme),
+                    const SizedBox(height: 20),
+                    Center(
+                      child: TextButton.icon(
+                        onPressed: _pasteManually,
+                        icon: const Icon(Icons.paste_rounded, size: 18),
+                        label: const Text('Coller le code manuellement'),
                       ),
-                      icon: const Icon(Icons.paste_rounded, size: 18),
-                      label: const Text('Coller un code manuellement'),
                     ),
                   ],
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
+}
+
+class _StepRow extends StatelessWidget {
+  final String number;
+  final String text;
+  final ColorScheme scheme;
+
+  const _StepRow({required this.number, required this.text, required this.scheme});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: scheme.primary.withValues(alpha: 0.14),
+            shape: BoxShape.circle,
+          ),
+          child: Text(
+            number,
+            style: TextStyle(
+              color: scheme.primary,
+              fontWeight: FontWeight.w700,
+              fontSize: 13,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 15, height: 1.35, color: scheme.onSurface),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CornerBracketsPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const len = 36.0;
+    const radius = 8.0;
+    final shadowPaint = Paint()
+      ..color = Colors.black.withValues(alpha: 0.35)
+      ..strokeWidth = 8.5
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    final whitePaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 5.5
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+
+    final path = Path()
+      // Top-left
+      ..moveTo(0, len)
+      ..lineTo(0, radius)
+      ..quadraticBezierTo(0, 0, radius, 0)
+      ..lineTo(len, 0)
+      // Top-right
+      ..moveTo(size.width - len, 0)
+      ..lineTo(size.width - radius, 0)
+      ..quadraticBezierTo(size.width, 0, size.width, radius)
+      ..lineTo(size.width, len)
+      // Bottom-left
+      ..moveTo(0, size.height - len)
+      ..lineTo(0, size.height - radius)
+      ..quadraticBezierTo(0, size.height, radius, size.height)
+      ..lineTo(len, size.height)
+      // Bottom-right
+      ..moveTo(size.width - len, size.height)
+      ..lineTo(size.width - radius, size.height)
+      ..quadraticBezierTo(size.width, size.height, size.width, size.height - radius)
+      ..lineTo(size.width, size.height - len);
+
+    canvas.drawPath(path, shadowPaint);
+    canvas.drawPath(path, whitePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

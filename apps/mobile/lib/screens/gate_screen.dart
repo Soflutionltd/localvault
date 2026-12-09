@@ -1,10 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/theme.dart';
 
-enum _OnboardingMode { choose, link, create }
+enum _GateFlow { welcome, link, create, unlock, recovery, postBiometric, postLockPolicy, postAutofill }
 
 class GateScreen extends StatefulWidget {
   final String vaultPath;
@@ -21,25 +23,27 @@ class GateScreen extends StatefulWidget {
 }
 
 class _GateScreenState extends State<GateScreen> {
+  final _pageCtrl = PageController();
   final _passwordCtrl = TextEditingController();
   final _confirmCtrl = TextEditingController();
   final _recoveryCtrl = TextEditingController();
 
   bool _loading = true;
   bool _busy = false;
-  bool _exists = false;
   bool _hasRecovery = false;
   bool _biometricAvailable = false;
   bool _biometricSaved = false;
-  bool _enableBiometric = true;
-  bool _recoveryMode = false;
   bool _obscure = true;
+  int _slideIndex = 0;
   String? _error;
   String? _busyMessage;
 
-  _OnboardingMode _onboardingMode = _OnboardingMode.choose;
+  _GateFlow _flow = _GateFlow.welcome;
   String? _pairingPayload;
   MobilePairingPreview? _pairingPreview;
+  String _freshMasterPassword = '';
+  LockPolicy _lockPolicy = LockPolicy.balanced;
+  bool _autoPromptedBio = false;
 
   @override
   void initState() {
@@ -49,6 +53,7 @@ class _GateScreenState extends State<GateScreen> {
 
   @override
   void dispose() {
+    _pageCtrl.dispose();
     _passwordCtrl.dispose();
     _confirmCtrl.dispose();
     _recoveryCtrl.dispose();
@@ -57,24 +62,45 @@ class _GateScreenState extends State<GateScreen> {
 
   Future<void> _bootstrap() async {
     final exists = await vaultExists(path: widget.vaultPath);
+    if (!exists) {
+      await AutofillBridge.clearIndex();
+    }
     final hasRec = exists ? await hasRecoveryCodeOnDisk(path: widget.vaultPath) : false;
     final bioAvail = await BiometricStore.canUseBiometrics();
     final bioSaved = exists && bioAvail ? await BiometricStore.hasSavedSecret() : false;
+    final policy = await BiometricStore.readLockPolicy();
     if (!mounted) return;
     setState(() {
-      _exists = exists;
       _hasRecovery = hasRec;
       _biometricAvailable = bioAvail;
       _biometricSaved = bioSaved;
-      _enableBiometric = bioAvail;
+      _lockPolicy = policy;
+      _flow = exists ? _GateFlow.unlock : _GateFlow.welcome;
       _loading = false;
     });
+    if (exists && bioSaved && !_autoPromptedBio) {
+      _autoPromptedBio = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_busy) _unlockBiometric();
+      });
+    }
+  }
+
+  Future<void> _handleSignInTap() async {
+    final choice = await showSignInMethodSheet(context);
+    if (!mounted || choice == null) return;
+    if (choice == SignInChoice.scanQr) {
+      await _openQrScanner();
+    } else {
+      await _openPasteCodeDialog();
+    }
   }
 
   Future<void> _openQrScanner() async {
     setState(() => _error = null);
     final scanned = await Navigator.of(context).push<String>(
       MaterialPageRoute(
+        fullscreenDialog: true,
         builder: (_) => const QrScannerScreen(),
       ),
     );
@@ -135,13 +161,14 @@ class _GateScreenState extends State<GateScreen> {
       setState(() {
         _pairingPayload = raw;
         _pairingPreview = preview;
-        _onboardingMode = _OnboardingMode.link;
+        _flow = _GateFlow.link;
         _passwordCtrl.clear();
         _confirmCtrl.clear();
       });
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = _cleanError(err));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_cleanError(err))));
     } finally {
       if (mounted) {
         setState(() {
@@ -152,12 +179,34 @@ class _GateScreenState extends State<GateScreen> {
     }
   }
 
+  Future<void> _beginPostOnboarding(String password) async {
+    _freshMasterPassword = password;
+    await AutofillBridge.syncFromVault();
+    final done = await BiometricStore.isPostSetupDone();
+    if (!mounted) return;
+    if (done) {
+      widget.onUnlocked();
+      return;
+    }
+    if (_biometricAvailable) {
+      setState(() => _flow = _GateFlow.postBiometric);
+    } else {
+      setState(() => _flow = _GateFlow.postLockPolicy);
+    }
+  }
+
+  Future<void> _finishPostSetup() async {
+    await BiometricStore.markPostSetupDone();
+    _freshMasterPassword = '';
+    if (mounted) widget.onUnlocked();
+  }
+
   Future<void> _submitLinkDevice() async {
     final payload = _pairingPayload;
     if (payload == null) return;
     final password = _passwordCtrl.text;
     if (password.length < 10) {
-      setState(() => _error = 'Utilisez au moins 10 caractères (ex. votre mot de passe maître du Mac).');
+      setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe maître.');
       return;
     }
     if (password != _confirmCtrl.text) {
@@ -166,7 +215,7 @@ class _GateScreenState extends State<GateScreen> {
     }
     setState(() {
       _busy = true;
-      _busyMessage = 'Connexion à ${_pairingPreview?.deviceName ?? 'votre appareil'} et récupération des coffres…';
+      _busyMessage = 'Connexion à ${_pairingPreview?.deviceName ?? 'votre appareil'}…';
       _error = null;
     });
     try {
@@ -176,12 +225,9 @@ class _GateScreenState extends State<GateScreen> {
         deviceName: BiometricStore.deviceDisplayName(),
         qrPayload: payload,
       );
-      if (_biometricAvailable && _enableBiometric) {
-        await BiometricStore.saveSecret(password);
-      }
       _passwordCtrl.clear();
       _confirmCtrl.clear();
-      if (mounted) widget.onUnlocked();
+      await _beginPostOnboarding(password);
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = _cleanError(err));
@@ -195,41 +241,57 @@ class _GateScreenState extends State<GateScreen> {
     }
   }
 
-  Future<void> _submitPassword() async {
+  Future<void> _submitCreate() async {
     final password = _passwordCtrl.text;
-    if (password.isEmpty) {
-      setState(() => _error = 'Saisissez votre mot de passe maître.');
+    if (password.length < 10) {
+      setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe maître.');
       return;
     }
-    if (!_exists) {
-      if (password.length < 10) {
-        setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe maître.');
-        return;
-      }
-      if (password != _confirmCtrl.text) {
-        setState(() => _error = 'Les deux mots de passe ne correspondent pas.');
-        return;
-      }
+    if (password != _confirmCtrl.text) {
+      setState(() => _error = 'Les deux mots de passe ne correspondent pas.');
+      return;
     }
-
     setState(() {
       _busy = true;
-      _busyMessage = null;
       _error = null;
     });
-
     try {
       await unlockOrCreate(
         path: widget.vaultPath,
         password: password,
         deviceName: BiometricStore.deviceDisplayName(),
-        create: !_exists,
+        create: true,
       );
-      if (_biometricAvailable && _enableBiometric) {
-        await BiometricStore.saveSecret(password);
-      }
       _passwordCtrl.clear();
       _confirmCtrl.clear();
+      await _beginPostOnboarding(password);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = _cleanError(err));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submitUnlock() async {
+    final password = _passwordCtrl.text;
+    if (password.isEmpty) {
+      setState(() => _error = 'Entrez votre mot de passe maître.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await unlockOrCreate(
+        path: widget.vaultPath,
+        password: password,
+        deviceName: BiometricStore.deviceDisplayName(),
+        create: false,
+      );
+      await AutofillBridge.syncFromVault();
+      _passwordCtrl.clear();
       if (mounted) widget.onUnlocked();
     } catch (err) {
       if (!mounted) return;
@@ -242,7 +304,6 @@ class _GateScreenState extends State<GateScreen> {
   Future<void> _unlockBiometric() async {
     setState(() {
       _busy = true;
-      _busyMessage = null;
       _error = null;
     });
     try {
@@ -257,6 +318,7 @@ class _GateScreenState extends State<GateScreen> {
         deviceName: BiometricStore.deviceDisplayName(),
         create: false,
       );
+      await AutofillBridge.syncFromVault();
       if (mounted) widget.onUnlocked();
     } catch (err) {
       if (!mounted) return;
@@ -270,7 +332,7 @@ class _GateScreenState extends State<GateScreen> {
     final code = _recoveryCtrl.text.trim();
     final newPw = _passwordCtrl.text;
     if (code.isEmpty || newPw.length < 10) {
-      setState(() => _error = 'Saisissez le code LV-… et un nouveau mot de passe d\'au moins 10 caractères.');
+      setState(() => _error = 'Saisissez le code LV-… et un nouveau mot de passe (10 car. min).');
       return;
     }
     if (newPw != _confirmCtrl.text) {
@@ -279,7 +341,6 @@ class _GateScreenState extends State<GateScreen> {
     }
     setState(() {
       _busy = true;
-      _busyMessage = null;
       _error = null;
     });
     try {
@@ -289,9 +350,10 @@ class _GateScreenState extends State<GateScreen> {
         newPassword: newPw,
         deviceName: BiometricStore.deviceDisplayName(),
       );
-      if (_biometricAvailable && _enableBiometric) {
+      if (_biometricSaved) {
         await BiometricStore.saveSecret(newPw);
       }
+      await AutofillBridge.syncFromVault();
       _recoveryCtrl.clear();
       _passwordCtrl.clear();
       _confirmCtrl.clear();
@@ -312,99 +374,403 @@ class _GateScreenState extends State<GateScreen> {
     return raw;
   }
 
-  Widget _buildOnboardingChoose(ColorScheme scheme) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Se connecter à votre coffre',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Ouvrez LocalVault sur votre Mac > Réglages > Général > Afficher le QR code de connexion (sur le même Wi-Fi).',
-                  style: TextStyle(fontSize: 13.5, color: scheme.onSurfaceVariant, height: 1.35),
-                ),
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(_error!, style: TextStyle(color: scheme.error, fontSize: 13)),
-                ],
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _openQrScanner,
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    switch (_flow) {
+      case _GateFlow.postBiometric:
+        return BiometricSetupScreen(
+          masterPassword: _freshMasterPassword,
+          onContinue: () => setState(() => _flow = _GateFlow.postLockPolicy),
+        );
+      case _GateFlow.postLockPolicy:
+        return LockPolicyScreen(
+          initialPolicy: _lockPolicy,
+          standalone: false,
+          onSaved: (policy) async {
+            _lockPolicy = policy;
+            final supported = await AutofillBridge.isSupported();
+            if (!mounted) return;
+            if (supported) {
+              setState(() => _flow = _GateFlow.postAutofill);
+            } else {
+              await _finishPostSetup();
+            }
+          },
+        );
+      case _GateFlow.postAutofill:
+        return AutofillSetupScreen(onDone: _finishPostSetup);
+      case _GateFlow.welcome:
+        return _buildWelcomeCarousel(context);
+      case _GateFlow.unlock:
+        return _buildMinimalUnlock(context);
+      case _GateFlow.link:
+        return _buildLinkForm(context);
+      case _GateFlow.create:
+        return _buildCreateForm(context);
+      case _GateFlow.recovery:
+        return _buildRecoveryForm(context);
+    }
+  }
+
+  Widget _buildWelcomeCarousel(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bottomBg = isDark ? const Color(0xFF111216) : Colors.white;
+    const slides = [
+      (
+        icon: Icons.shield_rounded,
+        badgeColor: Color(0xFFFFFFFF),
+        iconColor: LocalVaultTheme.heroBlue,
+        overline: 'Bienvenue sur',
+        title: 'LocalVault',
+        subtitle: 'Vos mots de passe chiffrés en Rust sur vos appareils, sans cloud ni abonnement.',
+      ),
+      (
+        icon: Icons.credit_card_rounded,
+        badgeColor: Color(0xFF38BDF8),
+        iconColor: Color(0xFF002366),
+        overline: '',
+        title: 'Plus que de simples mots de passe',
+        subtitle: 'Cartes bancaires, clés SSH, notes sécurisées, identités, Wi-Fi et codes 2FA.',
+      ),
+      (
+        icon: Icons.wifi_tethering_rounded,
+        badgeColor: Color(0xFF34D399),
+        iconColor: Color(0xFF064E3B),
+        overline: '',
+        title: 'Synchro directe par QR code',
+        subtitle: 'Connectez votre Mac et votre iPhone sur le même Wi-Fi en un scan, sans serveur tiers.',
+      ),
+      (
+        icon: Icons.verified_user_rounded,
+        badgeColor: Color(0xFFFBBF24),
+        iconColor: Color(0xFF451A03),
+        overline: '',
+        title: 'Sécurisé par conception',
+        subtitle: 'Argon2id + XChaCha20-Poly1305, Face ID et remplissage automatique natif iOS.',
+      ),
+    ];
+
+    return Scaffold(
+      backgroundColor: bottomBg,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            flex: 11,
+            child: ClipPath(
+              clipper: _BottomCurveClipper(),
+              child: Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [LocalVaultTheme.heroBlue, LocalVaultTheme.heroBlueDeep],
                   ),
-                  icon: const Icon(Icons.qr_code_scanner_rounded),
-                  label: const Text('Scanner le QR code', style: TextStyle(fontWeight: FontWeight.w600)),
                 ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _openPasteCodeDialog,
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                child: SafeArea(
+                  bottom: false,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: PageView.builder(
+                          controller: _pageCtrl,
+                          itemCount: slides.length,
+                          onPageChanged: (i) => setState(() => _slideIndex = i),
+                          itemBuilder: (_, idx) {
+                            final s = slides[idx];
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 32),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Container(
+                                    width: 92,
+                                    height: 92,
+                                    decoration: BoxDecoration(
+                                      color: s.badgeColor,
+                                      borderRadius: BorderRadius.circular(26),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.25),
+                                          blurRadius: 24,
+                                          offset: const Offset(0, 10),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Icon(s.icon, size: 48, color: s.iconColor),
+                                  ),
+                                  const SizedBox(height: 28),
+                                  if (s.overline.isNotEmpty) ...[
+                                    Text(
+                                      s.overline,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                  ],
+                                  Text(
+                                    s.title,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 30,
+                                      fontWeight: FontWeight.w800,
+                                      height: 1.15,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    s.subtitle,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 15.5,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 36),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: List.generate(slides.length, (i) {
+                            final active = i == _slideIndex;
+                            return AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              margin: const EdgeInsets.symmetric(horizontal: 4),
+                              width: active ? 9 : 8,
+                              height: active ? 9 : 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: active ? Colors.white : Colors.transparent,
+                                border: Border.all(color: Colors.white, width: 1.4),
+                              ),
+                            );
+                          }),
+                        ),
+                      ),
+                    ],
                   ),
-                  icon: const Icon(Icons.paste_rounded, size: 18),
-                  label: const Text('Coller un code de connexion'),
                 ),
-              ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 14),
-        TextButton(
-          onPressed: _busy
-              ? null
-              : () => setState(() {
-                    _onboardingMode = _OnboardingMode.create;
-                    _error = null;
-                  }),
-          child: const Text('Première utilisation ? Créer un nouveau coffre'),
-        ),
-      ],
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 18, 24, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  FilledButton(
+                    onPressed: _busy ? null : _handleSignInTap,
+                    child: const Text(
+                      'S\'identifier (Scanner le QR Mac)',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                              _flow = _GateFlow.create;
+                              _error = null;
+                            }),
+                    child: const Text(
+                      'Créer un nouveau coffre',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _buildOnboardingLink(ColorScheme scheme) {
-    final deviceName = _pairingPreview?.deviceName ?? 'Votre appareil';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: scheme.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
+  /// Minimalist daily lock screen modeled on 1Password iOS (medallion + single field + inline Face ID icon).
+  Widget _buildMinimalUnlock(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      backgroundColor: isDark ? LocalVaultTheme.surfaceDark : Colors.white,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 380),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 88,
+                      height: 88,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            scheme.primary.withValues(alpha: 0.2),
+                            scheme.primary,
+                          ],
+                        ),
+                        border: Border.all(
+                          color: isDark ? Colors.white24 : Colors.black12,
+                          width: 4,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: scheme.primary.withValues(alpha: 0.22),
+                            blurRadius: 20,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: const Center(
+                        child: CircleAvatar(
+                          radius: 24,
+                          backgroundColor: Colors.white,
+                          child: Icon(Icons.key_rounded, color: Color(0xFF0B1220), size: 28),
+                        ),
+                      ),
+                    ),
                   ),
+                  const SizedBox(height: 22),
+                  const Text(
+                    'LocalVault',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 26),
+                  TextField(
+                    controller: _passwordCtrl,
+                    obscureText: _obscure,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _submitUnlock(),
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Entrez votre mot de passe',
+                      suffixIcon: _busy
+                          ? const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                            )
+                          : _passwordCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  icon: Icon(Icons.arrow_circle_right_rounded, color: scheme.primary, size: 28),
+                                  onPressed: _submitUnlock,
+                                )
+                              : _biometricSaved
+                                  ? IconButton(
+                                      tooltip: 'Déverrouiller avec Face ID',
+                                      icon: Icon(Icons.face_rounded, color: scheme.primary, size: 26),
+                                      onPressed: _unlockBiometric,
+                                    )
+                                  : IconButton(
+                                      icon: Icon(
+                                        _obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                                      ),
+                                      onPressed: () => setState(() => _obscure = !_obscure),
+                                    ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_error != null)
+                    Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: scheme.error, fontSize: 13.5),
+                    )
+                  else
+                    Text(
+                      'LocalVault est verrouillé.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14),
+                    ),
+                  if (_hasRecovery) ...[
+                    const SizedBox(height: 18),
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() {
+                                _flow = _GateFlow.recovery;
+                                _error = null;
+                              }),
+                      child: const Text('Mot de passe oublié ? Code de récupération'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLinkForm(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final deviceName = _pairingPreview?.deviceName ?? 'Votre appareil';
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          onPressed: _busy ? null : () => setState(() => _flow = _GateFlow.welcome),
+        ),
+        title: const Text('Connecter un appareil', style: TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
                   child: Row(
                     children: [
-                      Icon(Icons.laptop_mac_rounded, color: scheme.primary, size: 22),
-                      const SizedBox(width: 10),
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: scheme.primary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.laptop_mac_rounded, color: scheme.primary),
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Appareil prêt à se connecter',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                            Text(
+                              'Appareil détecté',
+                              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                             ),
                             Text(
                               deviceName,
-                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                             ),
                           ],
                         ),
@@ -416,288 +782,205 @@ class _GateScreenState extends State<GateScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 14),
-                Text(
-                  'Choisissez le mot de passe maître qui protégera votre coffre sur cet appareil (vous pouvez utiliser le même que sur votre Mac).',
-                  style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _passwordCtrl,
-                  obscureText: _obscure,
-                  decoration: InputDecoration(
-                    labelText: 'Mot de passe maître',
-                    suffixIcon: IconButton(
-                      icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                      onPressed: () => setState(() => _obscure = !_obscure),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _confirmCtrl,
-                  obscureText: _obscure,
-                  decoration: const InputDecoration(
-                    labelText: 'Confirmer le mot de passe maître',
-                  ),
-                  onSubmitted: (_) => _submitLinkDevice(),
-                ),
-                if (_biometricAvailable) ...[
-                  const SizedBox(height: 8),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Activer Face ID / Biométrie', style: TextStyle(fontSize: 14)),
-                    value: _enableBiometric,
-                    onChanged: _busy ? null : (val) => setState(() => _enableBiometric = val),
-                  ),
-                ],
-                if (_busyMessage != null) ...[
-                  const SizedBox(height: 8),
-                  Text(_busyMessage!, style: TextStyle(fontSize: 12.5, color: scheme.primary)),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 8),
-                  Text(_error!, style: TextStyle(color: scheme.error, fontSize: 13)),
-                ],
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _submitLinkDevice,
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  icon: _busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.sync_rounded),
-                  label: Text(
-                    _busy ? 'Synchronisation…' : 'Connecter et récupérer mes coffres',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        TextButton(
-          onPressed: _busy
-              ? null
-              : () => setState(() {
-                    _onboardingMode = _OnboardingMode.choose;
-                    _error = null;
-                  }),
-          child: const Text('Retour'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildVaultForm(ColorScheme scheme) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_recoveryMode) ...[
-                  TextField(
-                    controller: _recoveryCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Code de récupération',
-                      hintText: 'LV-XXXX-XXXX-…',
-                    ),
-                    autocorrect: false,
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                TextField(
-                  controller: _passwordCtrl,
-                  obscureText: _obscure,
-                  decoration: InputDecoration(
-                    labelText: _recoveryMode
-                        ? 'Nouveau mot de passe maître'
-                        : 'Mot de passe maître',
-                    suffixIcon: IconButton(
-                      icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                      onPressed: () => setState(() => _obscure = !_obscure),
-                    ),
-                  ),
-                  onSubmitted: (_) => _recoveryMode ? _submitRecovery() : _submitPassword(),
-                ),
-                if (!_exists || _recoveryMode) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _confirmCtrl,
-                    obscureText: _obscure,
-                    decoration: InputDecoration(
-                      labelText: _recoveryMode
-                          ? 'Confirmer le nouveau mot de passe'
-                          : 'Confirmer le mot de passe maître',
-                    ),
-                    onSubmitted: (_) => _recoveryMode ? _submitRecovery() : _submitPassword(),
-                  ),
-                ],
-                if (_biometricAvailable) ...[
-                  const SizedBox(height: 8),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Activer Face ID / Biométrie', style: TextStyle(fontSize: 14)),
-                    value: _enableBiometric,
-                    onChanged: _busy ? null : (val) => setState(() => _enableBiometric = val),
-                  ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    _error!,
-                    style: TextStyle(color: scheme.error, fontSize: 13),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                FilledButton(
-                  onPressed: _busy
-                      ? null
-                      : (_recoveryMode ? _submitRecovery : _submitPassword),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: _busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : Text(
-                          _recoveryMode
-                              ? 'Récupérer le coffre'
-                              : _exists
-                                  ? 'Déverrouiller'
-                                  : 'Créer mon coffre',
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                ),
-                if (_exists && _biometricSaved && !_recoveryMode) ...[
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _unlockBiometric,
-                    icon: const Icon(Icons.fingerprint_rounded),
-                    label: const Text('Déverrouiller avec Face ID / Biométrie'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 13),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        if (!_exists) ...[
-          const SizedBox(height: 10),
-          TextButton.icon(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                      _onboardingMode = _OnboardingMode.choose;
-                      _error = null;
-                    }),
-            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-            label: const Text('Déjà sur Mac ? Connecter avec un QR code'),
-          ),
-        ],
-        if (_exists && _hasRecovery) ...[
-          const SizedBox(height: 12),
-          TextButton(
-            onPressed: _busy
-                ? null
-                : () => setState(() {
-                      _recoveryMode = !_recoveryMode;
-                      _error = null;
-                    }),
-            child: Text(
-              _recoveryMode
-                  ? 'Revenir au mot de passe maître'
-                  : 'Mot de passe oublié ? Utiliser un code de récupération',
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
-
-    final subtitle = _recoveryMode
-        ? 'Réinitialisez votre mot de passe maître grâce à votre code de récupération.'
-        : _exists
-            ? 'Chiffrement local Rust · zéro cloud'
-            : _onboardingMode == _OnboardingMode.choose
-                ? 'Connectez votre coffre Mac par QR code ou créez un nouveau coffre local.'
-                : _onboardingMode == _OnboardingMode.link
-                    ? 'Synchronisation chiffrée directe en Wi-Fi local.'
-                    : 'Créez un nouveau coffre chiffré local sur cet appareil.';
-
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 68,
-                      height: 68,
-                      decoration: BoxDecoration(
-                        color: scheme.primary.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Icon(Icons.shield_rounded, size: 36, color: scheme.primary),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'LocalVault',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    subtitle,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                  const SizedBox(height: 24),
-                  if (!_exists && _onboardingMode == _OnboardingMode.choose)
-                    _buildOnboardingChoose(scheme)
-                  else if (!_exists && _onboardingMode == _OnboardingMode.link)
-                    _buildOnboardingLink(scheme)
-                  else
-                    _buildVaultForm(scheme),
-                ],
               ),
-            ),
+              const SizedBox(height: 18),
+              Text(
+                'Choisissez le mot de passe maître qui protégera votre coffre sur cet appareil (vous pouvez utiliser le même que sur votre Mac).',
+                style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant, height: 1.4),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _passwordCtrl,
+                obscureText: _obscure,
+                decoration: InputDecoration(
+                  labelText: 'Mot de passe maître',
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _confirmCtrl,
+                obscureText: _obscure,
+                decoration: const InputDecoration(labelText: 'Confirmer le mot de passe maître'),
+                onSubmitted: (_) => _submitLinkDevice(),
+              ),
+              if (_busyMessage != null) ...[
+                const SizedBox(height: 12),
+                Text(_busyMessage!, style: TextStyle(color: scheme.primary, fontSize: 13.5)),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: TextStyle(color: scheme.error, fontSize: 13.5)),
+              ],
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: _busy ? null : _submitLinkDevice,
+                icon: _busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.sync_rounded),
+                label: Text(
+                  _busy ? 'Synchronisation…' : 'Connexion',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
+
+  Widget _buildCreateForm(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          onPressed: _busy ? null : () => setState(() => _flow = _GateFlow.welcome),
+        ),
+        title: const Text('Créer un nouveau coffre', style: TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Choisissez un mot de passe maître robuste (10 caractères minimum). Il chiffre votre coffre en local avec Argon2id + XChaCha20-Poly1305.',
+                style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant, height: 1.4),
+              ),
+              const SizedBox(height: 18),
+              TextField(
+                controller: _passwordCtrl,
+                obscureText: _obscure,
+                decoration: InputDecoration(
+                  labelText: 'Mot de passe maître',
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _confirmCtrl,
+                obscureText: _obscure,
+                decoration: const InputDecoration(labelText: 'Confirmer le mot de passe maître'),
+                onSubmitted: (_) => _submitCreate(),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: TextStyle(color: scheme.error, fontSize: 13.5)),
+              ],
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: _busy ? null : _submitCreate,
+                child: _busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Créer mon coffre', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: _busy ? null : _handleSignInTap,
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                label: const Text('Déjà sur Mac ? S\'identifier par QR code'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecoveryForm(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded),
+          onPressed: _busy ? null : () => setState(() => _flow = _GateFlow.unlock),
+        ),
+        title: const Text('Code de récupération', style: TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _recoveryCtrl,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: 'Code de récupération',
+                  hintText: 'LV-XXXX-XXXX-…',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _passwordCtrl,
+                obscureText: _obscure,
+                decoration: InputDecoration(
+                  labelText: 'Nouveau mot de passe maître',
+                  suffixIcon: IconButton(
+                    icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _confirmCtrl,
+                obscureText: _obscure,
+                decoration: const InputDecoration(labelText: 'Confirmer le nouveau mot de passe'),
+                onSubmitted: (_) => _submitRecovery(),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: TextStyle(color: scheme.error, fontSize: 13.5)),
+              ],
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: _busy ? null : _submitRecovery,
+                child: _busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Text('Récupérer le coffre', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomCurveClipper extends CustomClipper<Path> {
+  @override
+  Path getClip(Size size) {
+    final path = Path()
+      ..lineTo(0, size.height - 28)
+      ..quadraticBezierTo(size.width / 2, size.height + 16, size.width, size.height - 28)
+      ..lineTo(size.width, 0)
+      ..close();
+    return path;
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

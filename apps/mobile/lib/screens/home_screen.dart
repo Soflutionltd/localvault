@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
+import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
+import 'package:mobile/screens/search_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -19,25 +23,35 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
-  int _tabIndex = 0;
-  String _section = 'all';
+  int _tab = 0; // 0: Accueil, 1: Éléments, 2: Sécurité
+  List<MobileVault> _vaults = [];
+  List<MobileItemSummary> _allItems = [];
+  List<MobileItemSummary> _filteredItems = [];
+  List<MobilePeer> _peers = [];
+  MobileSecurityAudit? _audit;
   String? _selectedVaultId;
-  String _query = '';
+  String _section = 'all';
+  String _categoryFilter = 'all';
   bool _loading = true;
-
-  List<MobileVault> _vaults = const [];
-  List<MobileItemSummary> _items = const [];
-  List<MobilePeer> _peers = const [];
-  String _pairingPayload = '';
   bool _hasRecovery = false;
+  bool _autofillEnabled = false;
+  bool _autofillSupported = false;
+  LockPolicy _lockPolicy = LockPolicy.balanced;
 
+  bool _showFavorites = true;
+  bool _showRecent = true;
+  bool _showVaults = true;
+
+  // Password generator state
   int _genLength = 20;
   bool _genDigits = true;
   bool _genSymbols = true;
   String _generatedPassword = '';
 
-  final _searchCtrl = TextEditingController();
+  // Pairing state (generated strictly on demand)
+  String _pairingPayload = '';
   final _pairInputCtrl = TextEditingController();
+
   DateTime? _pausedAt;
 
   @override
@@ -45,13 +59,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refreshAll();
-    _regeneratePassword();
+    _regenPassword();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _searchCtrl.dispose();
     _pairInputCtrl.dispose();
     super.dispose();
   }
@@ -59,14 +72,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
-      _pausedAt = DateTime.now();
+      if (_lockPolicy == LockPolicy.strict) {
+        _lockNow(clearAutofill: true);
+      } else {
+        _pausedAt = DateTime.now();
+      }
     } else if (state == AppLifecycleState.resumed && _pausedAt != null) {
       final elapsed = DateTime.now().difference(_pausedAt!);
       _pausedAt = null;
-      if (elapsed.inSeconds >= 120) {
+      if (elapsed.inMinutes >= 10) {
         _lockNow();
+      } else {
+        _refreshAutofillState();
       }
     }
+  }
+
+  Future<void> _refreshAutofillState() async {
+    final supported = await AutofillBridge.isSupported();
+    final enabled = supported ? await AutofillBridge.isEnabled() : false;
+    if (!mounted) return;
+    setState(() {
+      _autofillSupported = supported;
+      _autofillEnabled = enabled;
+    });
   }
 
   Future<void> _refreshAll() async {
@@ -74,16 +103,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final vaults = await listVaults();
       final status = await currentStatus();
-      final items = _query.trim().isNotEmpty
-          ? await searchItems(query: _query.trim())
+      final allItems = await listItems(vaultId: _selectedVaultId, section: 'all');
+      final sectionItems = _section == 'all'
+          ? allItems
           : await listItems(vaultId: _selectedVaultId, section: _section);
       final peers = await listPeers();
+      final audit = await securityAudit();
+      final policy = await BiometricStore.readLockPolicy();
+      final supported = await AutofillBridge.isSupported();
+      final enabled = supported ? await AutofillBridge.isEnabled() : false;
+
+      unawaited(AutofillBridge.syncFromVault());
+
       if (!mounted) return;
       setState(() {
         _vaults = vaults;
-        _items = items;
+        _allItems = allItems;
+        _filteredItems = sectionItems;
         _peers = peers;
+        _audit = audit;
         _hasRecovery = status.hasRecoveryCode;
+        _lockPolicy = policy;
+        _autofillSupported = supported;
+        _autofillEnabled = enabled;
         _loading = false;
       });
     } catch (err) {
@@ -94,19 +136,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _reloadItems() async {
+  Future<void> _reloadSection() async {
     try {
-      final items = _query.trim().isNotEmpty
-          ? await searchItems(query: _query.trim())
-          : await listItems(vaultId: _selectedVaultId, section: _section);
+      final items = await listItems(vaultId: _selectedVaultId, section: _section);
       if (!mounted) return;
-      setState(() => _items = items);
+      setState(() => _filteredItems = items);
     } catch (err) {
-      _snack('Impossible de charger les éléments : $err');
+      if (mounted) _snack('Impossible de charger les éléments : $err');
     }
   }
 
-  Future<void> _regeneratePassword() async {
+  Future<void> _regenPassword() async {
     try {
       final pw = await generatePassword(
         length: BigInt.from(_genLength),
@@ -115,37 +155,116 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       if (mounted) setState(() => _generatedPassword = pw);
     } catch (err) {
-      _snack('Générateur indisponible : $err');
+      if (mounted) _snack('Erreur générateur : $err');
     }
   }
 
-  Future<void> _lockNow() async {
-    await lockVault();
+  Future<void> _lockNow({bool clearAutofill = false}) async {
+    if (clearAutofill) {
+      await AutofillBridge.clearIndex();
+    }
+    try {
+      await lockVault();
+    } catch (_) {}
     if (mounted) widget.onLocked();
   }
 
   void _snack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
     );
   }
 
-  Future<void> _openCreateItem() async {
-    if (_vaults.isEmpty) return;
-    final defaultVault = _selectedVaultId ??
-        _vaults.firstWhere((v) => v.kind == 'personal', orElse: () => _vaults.first).id;
-    final created = await Navigator.of(context).push<bool>(
+  String get _currentScopeLabel {
+    if (_selectedVaultId == null) return 'Tous les coffres';
+    return _vaults.where((v) => v.id == _selectedVaultId).map((v) => v.name).firstOrNull ?? 'LocalVault';
+  }
+
+  Future<void> _openItem(String itemId) async {
+    final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => ItemEditorScreen(vaults: _vaults, initialVaultId: defaultVault),
+        builder: (_) => ItemDetailScreen(itemId: itemId, vaults: _vaults),
       ),
     );
-    if (created == true) {
-      await _refreshAll();
-    }
+    if (changed == true) await _refreshAll();
   }
 
-  Future<void> _promptNewVault() async {
+  Future<void> _createNewItem() async {
+    if (_vaults.isEmpty) return;
+    final targetVault = _selectedVaultId ?? _vaults.first.id;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ItemEditorScreen(initialVaultId: targetVault, vaults: _vaults),
+      ),
+    );
+    if (saved == true) await _refreshAll();
+  }
+
+  Future<void> _openSearch() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SearchScreen(scopeLabel: _currentScopeLabel, vaults: _vaults),
+      ),
+    );
+    await _refreshAll();
+  }
+
+  Future<void> _showVaultSwitcher() async {
+    final scheme = Theme.of(context).colorScheme;
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: Text('Coffres', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+            ),
+            ListTile(
+              leading: Icon(Icons.all_inclusive_rounded, color: scheme.primary),
+              title: const Text('Tous les coffres', style: TextStyle(fontWeight: FontWeight.w600)),
+              trailing: _selectedVaultId == null ? Icon(Icons.check_rounded, color: scheme.primary) : null,
+              onTap: () => Navigator.of(ctx).pop('__ALL__'),
+            ),
+            for (final v in _vaults)
+              ListTile(
+                leading: Icon(v.kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded),
+                title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('${v.itemCount} élément(s)'),
+                trailing: _selectedVaultId == v.id ? Icon(Icons.check_rounded, color: scheme.primary) : null,
+                onTap: () => Navigator.of(ctx).pop(v.id),
+              ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.add_rounded),
+              title: const Text('Nouveau coffre'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _showCreateVaultDialog();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.file_upload_outlined),
+              title: const Text('Importer un fichier 1Password (.1pux)'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _import1Pux();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null) return;
+    setState(() => _selectedVaultId = chosen == '__ALL__' ? null : chosen);
+    await _refreshAll();
+  }
+
+  Future<void> _showCreateVaultDialog() async {
     final ctrl = TextEditingController();
     final name = await showDialog<String>(
       context: context,
@@ -154,11 +273,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         content: TextField(
           controller: ctrl,
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'Ex. Travail, Famille…'),
+          decoration: const InputDecoration(labelText: 'Nom du coffre', hintText: 'Travail, Famille…'),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Créer')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Annuler')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()), child: const Text('Créer')),
         ],
       ),
     );
@@ -173,15 +292,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _pickAndImport1Pux() async {
-    final files = await FilePicker.pickFiles(
+  Future<void> _import1Pux() async {
+    final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['1pux'],
     );
-    final path = files.isNotEmpty ? files.first.path : null;
-    if (path == null || path.isEmpty) return;
+    final filePath = picked.firstOrNull?.path;
+    if (filePath == null) return;
     try {
-      final prev = await preview1Pux(path: path);
+      final preview = await preview1Pux(path: filePath);
       if (!mounted) return;
       final confirm = await showDialog<bool>(
         context: context,
@@ -191,539 +310,1143 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('${prev.totalItems} élément(s) détecté(s) dans ${prev.vaults.length} coffre(s).'),
-              if (prev.totalArchived > BigInt.zero)
-                Text('${prev.totalArchived} élément(s) archivé(s).'),
-              if (prev.attachmentsSkipped.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    'Remarque : ${prev.attachmentsSkipped.length} pièce(s) jointe(s) ne seront pas importées.',
-                    style: const TextStyle(fontSize: 12, color: Colors.orange),
-                  ),
-                ),
+              Text('Coffres détectés : ${preview.vaults.length}'),
+              Text('Éléments actifs : ${preview.totalItems}'),
+              if (preview.totalArchived > BigInt.zero) Text('Éléments archivés : ${preview.totalArchived}'),
+              if (preview.attachmentsSkipped.isNotEmpty)
+                Text('Pièces jointes ignorées : ${preview.attachmentsSkipped.length}'),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Importer')),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Importer')),
           ],
         ),
       );
       if (confirm != true) return;
-      final report = await import1Pux(path: path, preserveVaults: true);
-      _snack('${report.imported} élément(s) importé(s) depuis 1Password.');
+      final report = await import1Pux(path: filePath, preserveVaults: true);
+      _snack('${report.imported} élément(s) importé(s), ${report.vaultsCreated.length} coffre(s) créé(s).');
       await _refreshAll();
     } catch (err) {
-      _snack('Erreur d\'import : $err');
+      _snack('Import impossible : $err');
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          switch (_tabIndex) {
-            0 => 'Éléments',
-            1 => 'Coffres',
-            2 => 'Générateur',
-            _ => 'Synchro & Sécurité',
-          },
-          style: const TextStyle(fontWeight: FontWeight.w700),
+  Future<void> _showRecoveryDialog() async {
+    try {
+      final code = await createRecoveryCode();
+      if (!mounted) return;
+      setState(() => _hasRecovery = true);
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Code de récupération'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Conservez ce code hors ligne. Il permet de réinitialiser votre mot de passe maître sans perdre vos données.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              SelectableText(
+                code,
+                style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: code));
+                _snack('Code copié.');
+              },
+              child: const Text('Copier'),
+            ),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('J\'ai noté')),
+          ],
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.lock_outline_rounded),
+      );
+    } catch (err) {
+      _snack(err.toString());
+    }
+  }
+
+  Future<void> _showAuditItemsSheet(String title, List<String> ids) async {
+    final matching = _allItems.where((it) => ids.contains(it.id)).toList();
+    if (matching.isEmpty) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          maxChildSize: 0.9,
+          builder: (_, scrollCtrl) => ListView(
+            controller: scrollCtrl,
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            children: [
+              Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+              for (final item in matching) ...[
+                _buildItemTile(item),
+                const SizedBox(height: 8),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar() {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final title = ['Accueil', 'Éléments', 'Sécurité'][_tab];
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Row(
+        children: [
+          // Vault selector pill on left (1Password style)
+          InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: _showVaultSwitcher,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(Icons.shield_rounded, color: scheme.primary, size: 19),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: scheme.onSurfaceVariant),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+          ),
+          _CircleHeaderButton(
+            icon: Icons.lock_outline_rounded,
             tooltip: 'Verrouiller',
-            onPressed: _lockNow,
+            isDark: isDark,
+            onTap: () => _lockNow(clearAutofill: true),
+          ),
+          const SizedBox(width: 8),
+          _CircleHeaderButton(
+            icon: Icons.add_rounded,
+            tooltip: 'Nouvel élément',
+            isDark: isDark,
+            onTap: _createNewItem,
           ),
         ],
       ),
-      floatingActionButton: _tabIndex == 0
-          ? FloatingActionButton(
-              onPressed: _openCreateItem,
-              child: const Icon(Icons.add_rounded),
-            )
-          : null,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.key_outlined), selectedIcon: Icon(Icons.key_rounded), label: 'Éléments'),
-          NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder_rounded), label: 'Coffres'),
-          NavigationDestination(icon: Icon(Icons.password_outlined), selectedIcon: Icon(Icons.password_rounded), label: 'Générateur'),
-          NavigationDestination(icon: Icon(Icons.sync_rounded), label: 'Synchro'),
-        ],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : IndexedStack(
-              index: _tabIndex,
+    );
+  }
+
+  Widget _buildItemTile(MobileItemSummary item, {bool showFavBadge = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    final cat = categoryMetaOf(item.kind);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _openItem(item.id),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
               children: [
-                _buildItemsTab(),
-                _buildVaultsTab(),
-                _buildGeneratorTab(),
-                _buildSyncSecurityTab(),
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: cat.color.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Icon(cat.icon, color: cat.color, size: 20),
+                ),
+                if (showFavBadge || item.favorite)
+                  Positioned(
+                    right: -3,
+                    bottom: -3,
+                    child: Container(
+                      width: 16,
+                      height: 16,
+                      decoration: const BoxDecoration(color: Colors.amber, shape: BoxShape.circle),
+                      child: const Icon(Icons.star_rounded, size: 11, color: Colors.white),
+                    ),
+                  ),
               ],
             ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    item.username.isNotEmpty
+                        ? item.username
+                        : (item.urls.isNotEmpty ? item.urls.first : cat.label),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            if (item.hasTotp)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Icon(Icons.timer_outlined, size: 17, color: scheme.primary),
+              ),
+            Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHomeTab() {
+    final scheme = Theme.of(context).colorScheme;
+    final favorites = _allItems.where((i) => i.favorite).toList();
+    final recent = [..._allItems]..sort((a, b) => b.updatedMs.compareTo(a.updatedMs));
+    final recentTop = recent.take(6).toList();
+
+    return RefreshIndicator(
+      onRefresh: _refreshAll,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 12),
+            child: Text(
+              _currentScopeLabel,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+
+          // Quick action card if iOS AutoFill isn't enabled yet
+          if (_autofillSupported && !_autofillEnabled) ...[
+            Card(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AutofillSetupScreen()),
+                  );
+                  await _refreshAutofillState();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Activer le remplissage automatique',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: scheme.primary,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Text(
+                          '1 étape',
+                          style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // Favorites collapsible card (exact 1Password Home card layout)
+          _CollapsibleSectionCard(
+            icon: Icons.star_rounded,
+            badgeBg: const Color(0xFFF6C667),
+            badgeFg: const Color(0xFFB45309),
+            title: 'Favoris',
+            count: favorites.length,
+            expanded: _showFavorites,
+            onToggle: () => setState(() => _showFavorites = !_showFavorites),
+            emptyLabel: 'Épinglez vos éléments clés en favoris pour un accès instantané.',
+            children: [
+              for (int i = 0; i < favorites.length; i++) ...[
+                if (i > 0) Divider(height: 1, indent: 66, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+                _buildItemTile(favorites[i], showFavBadge: true),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Recently created / modified card
+          _CollapsibleSectionCard(
+            icon: Icons.history_rounded,
+            badgeBg: const Color(0xFF7CC4FA),
+            badgeFg: const Color(0xFF003D82),
+            title: 'Récemment créé',
+            count: recentTop.length,
+            expanded: _showRecent,
+            onToggle: () => setState(() => _showRecent = !_showRecent),
+            emptyLabel: 'Vos derniers éléments apparaîtront ici.',
+            children: [
+              for (int i = 0; i < recentTop.length; i++) ...[
+                if (i > 0) Divider(height: 1, indent: 66, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+                _buildItemTile(recentTop[i]),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Vaults & 1Password import card
+          _CollapsibleSectionCard(
+            icon: Icons.folder_rounded,
+            badgeBg: const Color(0xFF86EFAC),
+            badgeFg: const Color(0xFF065F46),
+            title: 'Coffres',
+            count: _vaults.length,
+            expanded: _showVaults,
+            onToggle: () => setState(() => _showVaults = !_showVaults),
+            emptyLabel: 'Aucun coffre.',
+            children: [
+              for (int i = 0; i < _vaults.length; i++) ...[
+                if (i > 0) Divider(height: 1, indent: 66, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+                ListTile(
+                  leading: Icon(
+                    _vaults[i].kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded,
+                    color: scheme.primary,
+                  ),
+                  title: Text(_vaults[i].name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('${_vaults[i].itemCount} élément(s)'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () {
+                    setState(() {
+                      _selectedVaultId = _vaults[i].id;
+                      _tab = 1;
+                    });
+                    _refreshAll();
+                  },
+                ),
+              ],
+              Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              ListTile(
+                leading: Icon(Icons.file_upload_outlined, color: scheme.primary),
+                title: const Text('Importer 1Password (.1pux)', style: TextStyle(fontWeight: FontWeight.w600)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _import1Pux,
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
   Widget _buildItemsTab() {
-    final filters = [
-      ('all', 'Tous'),
-      ('favorites', 'Favoris'),
-      ('archived', 'Archivé'),
-      ('trash', 'Corbeille'),
-    ];
+    final displayed = _categoryFilter == 'all'
+        ? _filteredItems
+        : _filteredItems.where((it) => it.kind == _categoryFilter).toList();
+
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: TextField(
-            controller: _searchCtrl,
-            decoration: InputDecoration(
-              hintText: 'Rechercher un mot de passe, site, tag…',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: _query.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.close_rounded),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(() => _query = '');
-                        _reloadItems();
-                      },
-                    )
-                  : null,
-            ),
-            onChanged: (val) {
-              setState(() => _query = val);
-              _reloadItems();
-            },
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          child: Row(
+            children: [
+              _filterChip('Tous', 'all', isSection: true),
+              _filterChip('Favoris', 'favorites', isSection: true),
+              _filterChip('Archivé', 'archived', isSection: true),
+              _filterChip('Corbeille', 'trash', isSection: true),
+            ],
           ),
         ),
-        SizedBox(
-          height: 40,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+        if (_section == 'all')
+          SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            itemCount: filters.length + (_selectedVaultId != null ? 1 : 0),
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (_, idx) {
-              if (_selectedVaultId != null && idx == 0) {
-                final vName = _vaults
-                    .firstWhere((v) => v.id == _selectedVaultId, orElse: () => _vaults.first)
-                    .name;
-                return InputChip(
-                  label: Text('Coffre : $vName'),
-                  selected: true,
-                  onDeleted: () {
-                    setState(() {
-                      _selectedVaultId = null;
-                      _section = 'all';
-                    });
-                    _reloadItems();
-                  },
-                );
-              }
-              final filter = filters[_selectedVaultId != null ? idx - 1 : idx];
-              final selected = _selectedVaultId == null && _section == filter.$1;
-              return ChoiceChip(
-                label: Text(filter.$2),
-                selected: selected,
-                onSelected: (_) {
-                  setState(() {
-                    _selectedVaultId = null;
-                    _section = filter.$1;
-                  });
-                  _reloadItems();
-                },
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: _refreshAll,
-            child: _items.isEmpty
-                ? ListView(
-                    children: const [
-                      SizedBox(height: 100),
-                      Center(child: Text('Aucun élément ici.')),
-                    ],
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
-                    itemCount: _items.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (_, idx) {
-                      final item = _items[idx];
-                      final meta = categoryMetaOf(item.kind);
-                      return Card(
-                        child: ListTile(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          leading: Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: meta.color.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(11),
-                            ),
-                            child: Icon(meta.icon, color: meta.color, size: 22),
-                          ),
-                          title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(
-                            item.username.isNotEmpty ? item.username : meta.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (item.hasTotp)
-                                const Padding(
-                                  padding: EdgeInsets.only(right: 6),
-                                  child: Icon(Icons.timer_outlined, size: 17),
-                                ),
-                              if (item.favorite)
-                                const Icon(Icons.star_rounded, size: 18, color: Colors.amber),
-                            ],
-                          ),
-                          onTap: () async {
-                            final changed = await Navigator.of(context).push<bool>(
-                              MaterialPageRoute(
-                                builder: (_) => ItemDetailScreen(itemId: item.id, vaults: _vaults),
-                              ),
-                            );
-                            if (changed == true) await _refreshAll();
-                          },
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildVaultsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        for (final vault in _vaults) ...[
-          Card(
-            child: ListTile(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-              leading: Icon(
-                vault.kind == 'personal' ? Icons.person_outline_rounded : Icons.folder_shared_outlined,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${vault.itemCount} élément(s)'),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                setState(() {
-                  _selectedVaultId = vault.id;
-                  _section = 'vault';
-                  _tabIndex = 0;
-                });
-                _reloadItems();
-              },
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
-        FilledButton.tonalIcon(
-          onPressed: _promptNewVault,
-          icon: const Icon(Icons.create_new_folder_outlined),
-          label: const Text('Créer un nouveau coffre'),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.file_download_outlined),
-            title: const Text('Importer depuis 1Password (.1pux)', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Importe tous vos coffres, catégories, tags et codes 2FA en local.'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: _pickAndImport1Pux,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildGeneratorTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
               children: [
-                SelectableText(
-                  _generatedPassword,
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, fontFamily: 'monospace'),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Text('Longueur : $_genLength'),
-                    Expanded(
-                      child: Slider(
-                        min: 12,
-                        max: 48,
-                        divisions: 36,
-                        value: _genLength.toDouble(),
-                        onChanged: (val) {
-                          setState(() => _genLength = val.round());
-                          _regeneratePassword();
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Chiffres (0-9)'),
-                  value: _genDigits,
-                  onChanged: (val) {
-                    setState(() => _genDigits = val);
-                    _regeneratePassword();
-                  },
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Symboles (!@#…)'),
-                  value: _genSymbols,
-                  onChanged: (val) {
-                    setState(() => _genSymbols = val);
-                    _regeneratePassword();
-                  },
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () async {
-                          await Clipboard.setData(ClipboardData(text: _generatedPassword));
-                          _snack('Mot de passe copié');
-                        },
-                        icon: const Icon(Icons.copy_rounded),
-                        label: const Text('Copier'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    OutlinedButton.icon(
-                      onPressed: _regeneratePassword,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text('Nouveau'),
-                    ),
-                  ],
-                ),
+                _catChip('Toutes catégories', 'all'),
+                for (final cat in kCategories) _catChip(cat.label, cat.id),
               ],
             ),
           ),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : displayed.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.lock_open_rounded, size: 48, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                            const SizedBox(height: 10),
+                            const Text('Aucun élément ici', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
+                            const SizedBox(height: 10),
+                            FilledButton.icon(
+                              onPressed: _createNewItem,
+                              icon: const Icon(Icons.add_rounded),
+                              label: const Text('Nouvel élément'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _refreshAll,
+                      child: ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+                        itemCount: displayed.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, idx) => Card(child: _buildItemTile(displayed[idx])),
+                      ),
+                    ),
         ),
       ],
     );
   }
 
-  Widget _buildSyncSecurityTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text('Synchronisation Wi-Fi P2P (Rust / iroh)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                const SizedBox(height: 6),
-                Text(
-                  'Appairez votre téléphone et votre Mac sur le même Wi-Fi, sans serveur tiers.',
-                  style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
+  Widget _filterChip(String label, String value, {required bool isSection}) {
+    final selected = _section == value;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) {
+          setState(() => _section = value);
+          _reloadSection();
+        },
+      ),
+    );
+  }
+
+  Widget _catChip(String label, String value) {
+    final selected = _categoryFilter == value;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: FilterChip(
+        label: Text(label, style: const TextStyle(fontSize: 12.5)),
+        selected: selected,
+        onSelected: (_) => setState(() => _categoryFilter = value),
+      ),
+    );
+  }
+
+  Widget _buildSecurityTab() {
+    final scheme = Theme.of(context).colorScheme;
+    final audit = _audit;
+
+    return RefreshIndicator(
+      onRefresh: _refreshAll,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+        children: [
+          // Local Watchtower security score
+          if (audit != null) ...[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: (audit.score >= 80 ? Colors.green : Colors.orange).withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '${audit.score}',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              color: audit.score >= 80 ? Colors.green.shade700 : Colors.orange.shade800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Bilan de sécurité local', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                              Text(
+                                '${audit.totalLogins} identifiant(s) analysé(s) en Rust sur cet appareil',
+                                style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _AuditRow(
+                      icon: Icons.warning_amber_rounded,
+                      color: Colors.red.shade600,
+                      label: 'Mots de passe faibles',
+                      count: audit.weakIds.length,
+                      onTap: audit.weakIds.isEmpty
+                          ? null
+                          : () => _showAuditItemsSheet('Mots de passe faibles', audit.weakIds),
+                    ),
+                    _AuditRow(
+                      icon: Icons.copy_all_rounded,
+                      color: Colors.orange.shade700,
+                      label: 'Mots de passe réutilisés',
+                      count: audit.reusedIds.length,
+                      onTap: audit.reusedIds.isEmpty
+                          ? null
+                          : () => _showAuditItemsSheet('Mots de passe réutilisés', audit.reusedIds),
+                    ),
+                    _AuditRow(
+                      icon: Icons.timer_off_outlined,
+                      color: scheme.primary,
+                      label: 'Connexions sans code 2FA',
+                      count: audit.noTotpIds.length,
+                      onTap: audit.noTotpIds.isEmpty
+                          ? null
+                          : () => _showAuditItemsSheet('Sans code 2FA', audit.noTotpIds),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    try {
-                      final pairing = await getPairingPayload();
-                      if (mounted) setState(() => _pairingPayload = pairing);
-                    } catch (err) {
-                      _snack(err.toString());
-                    }
-                  },
-                  icon: const Icon(Icons.qr_code_2_rounded),
-                  label: Text(
-                    _pairingPayload.isEmpty
-                        ? 'Afficher mon QR code de connexion'
-                        : 'Générer un nouveau QR code',
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+
+          // Wi-Fi P2P sync card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Synchronisation Wi-Fi P2P (Rust)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Synchronisez votre Mac et votre iPhone sur le même Wi-Fi, sans serveur cloud.',
+                    style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                   ),
-                ),
-                if (_pairingPayload.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  Center(
-                    child: Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
-                      child: QrImageView(data: _pairingPayload, version: QrVersions.auto, size: 170),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            try {
+                              final n = await syncNow();
+                              _snack('Synchro terminée ($n appareil(s)).');
+                              await _refreshAll();
+                            } catch (err) {
+                              _snack(err.toString());
+                            }
+                          },
+                          icon: const Icon(Icons.sync_rounded, size: 18),
+                          label: const Text('Synchroniser'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            final scanned = await Navigator.of(context).push<String>(
+                              MaterialPageRoute(
+                                fullscreenDialog: true,
+                                builder: (_) => const QrScannerScreen(title: 'Scanner un appareil'),
+                              ),
+                            );
+                            if (scanned == null || scanned.trim().isEmpty) return;
+                            try {
+                              await acceptPairing(payload: scanned.trim());
+                              _snack('Appareil connecté et synchronisé.');
+                              await _refreshAll();
+                            } catch (err) {
+                              _snack(err.toString());
+                            }
+                          },
+                          icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                          label: const Text('Scanner QR'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        final pairing = await getPairingPayload();
+                        if (mounted) setState(() => _pairingPayload = pairing);
+                      } catch (err) {
+                        _snack(err.toString());
+                      }
+                    },
+                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                    label: Text(
+                      _pairingPayload.isEmpty
+                          ? 'Afficher mon QR code de connexion'
+                          : 'Générer un nouveau QR code',
+                    ),
+                  ),
+                  if (_pairingPayload.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+                        child: QrImageView(data: _pairingPayload, version: QrVersions.auto, size: 170),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: _pairingPayload));
+                        _snack('Code de connexion copié.');
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copier le code texte'),
+                    ),
+                  ],
+                  if (_peers.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Appareils connectés (${_peers.length})',
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    for (final p in _peers)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text('• ${p.deviceName}', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Rust Password Generator card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Générateur de mot de passe', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: SelectableText(
+                      _generatedPassword,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 15.5, fontWeight: FontWeight.w600),
                     ),
                   ),
                   const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: _pairingPayload));
-                      _snack('Code de connexion copié');
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copier mon code de connexion'),
+                  Row(
+                    children: [
+                      Text('Longueur : $_genLength', style: const TextStyle(fontSize: 13)),
+                      Expanded(
+                        child: Slider(
+                          value: _genLength.toDouble(),
+                          min: 12,
+                          max: 40,
+                          divisions: 28,
+                          onChanged: (v) {
+                            setState(() => _genLength = v.round());
+                            _regenPassword();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Chiffres', style: TextStyle(fontSize: 13)),
+                          value: _genDigits,
+                          onChanged: (v) {
+                            setState(() => _genDigits = v ?? true);
+                            _regenPassword();
+                          },
+                        ),
+                      ),
+                      Expanded(
+                        child: CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Symboles', style: TextStyle(fontSize: 13)),
+                          value: _genSymbols,
+                          onChanged: (v) {
+                            setState(() => _genSymbols = v ?? true);
+                            _regenPassword();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _regenPassword,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Régénérer'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: _generatedPassword));
+                            _snack('Mot de passe copié.');
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          label: const Text('Copier'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final scanned = await Navigator.of(context).push<String>(
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Device security settings card
+          Card(
+            child: Column(
+              children: [
+                if (_autofillSupported) ...[
+                  ListTile(
+                    leading: Icon(
+                      Icons.password_rounded,
+                      color: _autofillEnabled ? Colors.green.shade700 : scheme.primary,
+                    ),
+                    title: const Text('Remplissage automatique iOS'),
+                    subtitle: Text(_autofillEnabled ? 'Activé dans Safari et les apps' : 'Appuyez pour activer'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const AutofillSetupScreen()),
+                      );
+                      await _refreshAutofillState();
+                    },
+                  ),
+                  const Divider(height: 1),
+                ],
+                ListTile(
+                  leading: const Icon(Icons.lock_clock_rounded),
+                  title: const Text('Mode de verrouillage'),
+                  subtitle: Text(_lockPolicy == LockPolicy.strict ? 'Strict (immédiat)' : 'Équilibré (10 minutes)'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    await Navigator.of(context).push(
                       MaterialPageRoute(
-                        builder: (_) => const QrScannerScreen(
-                          title: 'Scanner un appareil',
-                          subtitle:
-                              'Scannez le code QR affiché dans LocalVault sur votre Mac ou autre appareil.',
+                        builder: (ctx) => LockPolicyScreen(
+                          initialPolicy: _lockPolicy,
+                          onSaved: (policy) {
+                            setState(() => _lockPolicy = policy);
+                            Navigator.of(ctx).pop();
+                            _snack('Mode de verrouillage enregistré.');
+                          },
                         ),
                       ),
                     );
-                    if (scanned == null || scanned.trim().isEmpty) return;
-                    try {
-                      await acceptPairing(payload: scanned.trim());
-                      _snack('Appareil connecté et synchronisé.');
-                      await _refreshAll();
-                    } catch (err) {
-                      _snack(err.toString());
-                    }
                   },
-                  icon: const Icon(Icons.qr_code_scanner_rounded),
-                  label: const Text('Scanner le QR code d\'un autre appareil'),
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _pairInputCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Ou coller le code d\'appairage du Mac',
-                  ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.vpn_key_rounded),
+                  title: const Text('Code de récupération (160 bits)'),
+                  subtitle: Text(_hasRecovery ? 'Actif' : 'Non généré'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _showRecoveryDialog,
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () async {
-                          final payload = _pairInputCtrl.text.trim();
-                          if (payload.isEmpty) return;
-                          try {
-                            await acceptPairing(payload: payload);
-                            _pairInputCtrl.clear();
-                            _snack('Appareil appairé.');
-                            await _refreshAll();
-                          } catch (err) {
-                            _snack(err.toString());
-                          }
-                        },
-                        child: const Text('Appairer'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () async {
-                          try {
-                            final n = await syncNow();
-                            _snack('Synchro terminée ($n appareil(s)).');
-                            await _refreshAll();
-                          } catch (err) {
-                            _snack(err.toString());
-                          }
-                        },
-                        icon: const Icon(Icons.sync_rounded),
-                        label: const Text('Synchroniser'),
-                      ),
-                    ),
-                  ],
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.lock_rounded, color: scheme.error),
+                  title: Text('Verrouiller LocalVault', style: TextStyle(color: scheme.error, fontWeight: FontWeight.w600)),
+                  onTap: () => _lockNow(clearAutofill: true),
                 ),
-                if (_peers.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text('Appareils de confiance (${_peers.length})', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                  for (final p in _peers)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text('• ${p.deviceName}', style: const TextStyle(fontSize: 12.5)),
-                    ),
-                ],
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 14),
-        Card(
-          child: Column(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.key_rounded),
-                title: Text(_hasRecovery ? 'Renouveler le code de récupération' : 'Créer un code de récupération'),
-                subtitle: const Text('Code cryptographique 160 bits pour récupérer le coffre en cas d\'oubli.'),
-                onTap: () async {
-                  try {
-                    final code = await createRecoveryCode();
-                    if (!mounted) return;
-                    await showDialog<void>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Code de récupération'),
-                        content: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Text('Conservez ce code en lieu sûr. Il ne sera plus réaffiché.'),
-                            const SizedBox(height: 12),
-                            SelectableText(code, style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700)),
-                          ],
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () async {
-                              await Clipboard.setData(ClipboardData(text: code));
-                              _snack('Code copié');
-                            },
-                            child: const Text('Copier'),
-                          ),
-                          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Noté')),
-                        ],
-                      ),
-                    );
-                    await _refreshAll();
-                  } catch (err) {
-                    _snack(err.toString());
-                  }
-                },
+        ],
+      ),
+    );
+  }
+
+  /// Floating iOS 26 pill navigation bar + separate circular Search button on the right.
+  Widget _buildFloatingBottomBar() {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final pillBg = isDark ? const Color(0xEE1D2028) : const Color(0xF5FFFFFF);
+    final borderCol = isDark ? Colors.white.withValues(alpha: 0.12) : Colors.black.withValues(alpha: 0.08);
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+        child: Row(
+          children: [
+            Expanded(
+              child: Container(
+                height: 62,
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: pillBg,
+                  borderRadius: BorderRadius.circular(34),
+                  border: Border.all(color: borderCol),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.1),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    _PillTabItem(
+                      icon: Icons.home_rounded,
+                      label: 'Accueil',
+                      selected: _tab == 0,
+                      scheme: scheme,
+                      isDark: isDark,
+                      onTap: () => setState(() => _tab = 0),
+                    ),
+                    _PillTabItem(
+                      icon: Icons.view_agenda_rounded,
+                      label: 'Éléments',
+                      selected: _tab == 1,
+                      scheme: scheme,
+                      isDark: isDark,
+                      onTap: () => setState(() => _tab = 1),
+                    ),
+                    _PillTabItem(
+                      icon: Icons.security_rounded,
+                      label: 'Sécurité',
+                      selected: _tab == 2,
+                      scheme: scheme,
+                      isDark: isDark,
+                      onTap: () => setState(() => _tab = 2),
+                    ),
+                  ],
+                ),
               ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.fingerprint_rounded),
-                title: const Text('Effacer la clé biométrique locale'),
-                subtitle: const Text('Exigera le mot de passe maître au prochain déverrouillage.'),
-                onTap: () async {
-                  await BiometricStore.clearSecret();
-                  _snack('Clé biométrique effacée.');
-                },
+            ),
+            const SizedBox(width: 12),
+            Container(
+              width: 62,
+              height: 62,
+              decoration: BoxDecoration(
+                color: pillBg,
+                shape: BoxShape.circle,
+                border: Border.all(color: borderCol),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.1),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Material(
+                color: Colors.transparent,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: _openSearch,
+                  child: const Icon(Icons.search_rounded, size: 28),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      _buildHomeTab(),
+      _buildItemsTab(),
+      _buildSecurityTab(),
+    ];
+
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                _buildTopBar(),
+                Expanded(child: pages[_tab]),
+              ],
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _buildFloatingBottomBar(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CircleHeaderButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _CircleHeaderButton({
+    required this.icon,
+    required this.tooltip,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: isDark ? const Color(0xFF1F222A) : Colors.white,
+        shape: CircleBorder(
+          side: BorderSide(
+            color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08),
+          ),
+        ),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(icon, size: 20),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollapsibleSectionCard extends StatelessWidget {
+  final IconData icon;
+  final Color badgeBg;
+  final Color badgeFg;
+  final String title;
+  final int count;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final String emptyLabel;
+  final List<Widget> children;
+
+  const _CollapsibleSectionCard({
+    required this.icon,
+    required this.badgeBg,
+    required this.badgeFg,
+    required this.title,
+    required this.count,
+    required this.expanded,
+    required this.onToggle,
+    required this.emptyLabel,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(color: badgeBg, shape: BoxShape.circle),
+                    child: Icon(icon, color: badgeFg, size: 19),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                  ),
+                  if (count > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text('$count', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13.5)),
+                    ),
+                  Icon(
+                    expanded ? Icons.keyboard_arrow_down_rounded : Icons.chevron_right_rounded,
+                    color: scheme.primary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            if (children.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Text(emptyLabel, style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+              )
+            else
+              ...children,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PillTabItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final ColorScheme scheme;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _PillTabItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.scheme,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(28),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          decoration: BoxDecoration(
+            color: selected
+                ? (isDark ? Colors.white.withValues(alpha: 0.12) : Colors.black.withValues(alpha: 0.07))
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(28),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 22, color: selected ? scheme.primary : scheme.onSurface),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? scheme.primary : scheme.onSurface,
+                ),
               ),
             ],
           ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+class _AuditRow extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String label;
+  final int count;
+  final VoidCallback? onTap;
+
+  const _AuditRow({
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.count,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon, color: count > 0 ? color : Colors.green.shade600, size: 20),
+      title: Text(label, style: const TextStyle(fontSize: 14)),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$count',
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              color: count > 0 ? color : Colors.green.shade700,
+            ),
+          ),
+          if (onTap != null) Icon(Icons.chevron_right_rounded, size: 18, color: scheme.onSurfaceVariant),
+        ],
+      ),
+      onTap: onTap,
     );
   }
 }

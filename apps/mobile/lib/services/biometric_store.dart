@@ -1,11 +1,20 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:mobile/src/rust/api/vault.dart';
 import 'package:path_provider/path_provider.dart';
+
+enum LockPolicy {
+  balanced, // Auto-lock after 10 minutes in background
+  strict, // Auto-lock immediately when leaving the app
+}
 
 class BiometricStore {
   static const _masterKey = 'localvault_master_secret_v1';
+  static const _lockPolicyKey = 'localvault_lock_policy_v1';
+  static const _setupDoneKey = 'localvault_post_setup_done_v1';
   static const _storage = FlutterSecureStorage();
   static final _auth = LocalAuthentication();
 
@@ -55,5 +64,84 @@ class BiometricStore {
     );
     if (!authenticated) return null;
     return _storage.read(key: _masterKey);
+  }
+
+  static Future<LockPolicy> readLockPolicy() async {
+    try {
+      final raw = await _storage.read(key: _lockPolicyKey);
+      return raw == 'strict' ? LockPolicy.strict : LockPolicy.balanced;
+    } catch (_) {
+      return LockPolicy.balanced;
+    }
+  }
+
+  static Future<void> saveLockPolicy(LockPolicy policy) async {
+    await _storage.write(
+      key: _lockPolicyKey,
+      value: policy == LockPolicy.strict ? 'strict' : 'balanced',
+    );
+  }
+
+  static Future<bool> isPostSetupDone() async {
+    try {
+      return await _storage.read(key: _setupDoneKey) == '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> markPostSetupDone() async {
+    await _storage.write(key: _setupDoneKey, value: '1');
+  }
+}
+
+class AutofillBridge {
+  static const MethodChannel _channel = MethodChannel('com.soflution.localvault/autofill');
+
+  static Future<bool> isSupported() async => Platform.isIOS;
+
+  static Future<bool> isEnabled() async {
+    if (!Platform.isIOS) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('isEnabled');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<int> syncFromVault() async {
+    if (!Platform.isIOS) return 0;
+    try {
+      final entries = await listAutofillEntries();
+      final payload = entries
+          .map((e) => {
+                'id': e.id,
+                'title': e.title,
+                'domain': e.domain,
+                'username': e.username,
+                'password': e.password,
+                if (e.totpUri != null) 'totp_secret': e.totpUri,
+              })
+          .toList();
+      final count = await _channel.invokeMethod<int>('syncEntries', {'entries': payload});
+      return count ?? entries.length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<void> clearIndex() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('clearEntries');
+    } catch (_) {}
+  }
+
+  static Future<void> openSystemSettings() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('openSettings');
+    } catch (_) {}
   }
 }
