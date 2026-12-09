@@ -190,13 +190,14 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
         } => {
             let password = Zeroizing::new(password);
             let value = open_vault(&state, Path::new(&path), &password, create).await?;
-            if remember_touch_id {
-                touch::store_password(&password)?;
+            if remember_touch_id && let Err(err) = touch::store_password(&password) {
+                lock_session(&state).await;
+                return Err(err);
             }
             Ok(value)
         }
         Command::UnlockTouchId { path } => {
-            let password = touch::load_password()?;
+            let password = touch::load_password().await?;
             open_vault(&state, Path::new(&path), &password, false).await
         }
         Command::Lock => {
