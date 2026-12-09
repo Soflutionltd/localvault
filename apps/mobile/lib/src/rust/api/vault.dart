@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `parse_uuid`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveSession`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<bool> vaultExists({required String path}) =>
     RustLib.instance.api.crateApiVaultVaultExists(path: path);
@@ -155,6 +155,12 @@ Future<List<MobilePeer>> listPeers() =>
 
 Future<int> syncNow() => RustLib.instance.api.crateApiVaultSyncNow();
 
+Future<MobileSecurityAudit> securityAudit() =>
+    RustLib.instance.api.crateApiVaultSecurityAudit();
+
+Future<List<MobileAutofillEntry>> listAutofillEntries() =>
+    RustLib.instance.api.crateApiVaultListAutofillEntries();
+
 class Mobile1PuxPreview {
   final String accountName;
   final List<Mobile1PuxVaultPreview> vaults;
@@ -258,6 +264,45 @@ class Mobile1PuxVaultPreview {
           vaultType == other.vaultType &&
           activeCount == other.activeCount &&
           archivedCount == other.archivedCount;
+}
+
+class MobileAutofillEntry {
+  final String id;
+  final String title;
+  final String domain;
+  final String username;
+  final String password;
+  final String? totpUri;
+
+  const MobileAutofillEntry({
+    required this.id,
+    required this.title,
+    required this.domain,
+    required this.username,
+    required this.password,
+    this.totpUri,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      domain.hashCode ^
+      username.hashCode ^
+      password.hashCode ^
+      totpUri.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileAutofillEntry &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          domain == other.domain &&
+          username == other.username &&
+          password == other.password &&
+          totpUri == other.totpUri;
 }
 
 class MobileCustomField {
@@ -443,6 +488,7 @@ class MobileItemSummary {
   final bool deleted;
   final bool hasPassword;
   final bool hasTotp;
+  final BigInt updatedMs;
 
   const MobileItemSummary({
     required this.id,
@@ -457,6 +503,7 @@ class MobileItemSummary {
     required this.deleted,
     required this.hasPassword,
     required this.hasTotp,
+    required this.updatedMs,
   });
 
   @override
@@ -472,7 +519,8 @@ class MobileItemSummary {
       archived.hashCode ^
       deleted.hashCode ^
       hasPassword.hashCode ^
-      hasTotp.hashCode;
+      hasTotp.hashCode ^
+      updatedMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -490,7 +538,8 @@ class MobileItemSummary {
           archived == other.archived &&
           deleted == other.deleted &&
           hasPassword == other.hasPassword &&
-          hasTotp == other.hasTotp;
+          hasTotp == other.hasTotp &&
+          updatedMs == other.updatedMs;
 }
 
 class MobilePairingPreview {
@@ -540,6 +589,41 @@ class MobilePeer {
           runtimeType == other.runtimeType &&
           deviceName == other.deviceName &&
           endpointId == other.endpointId;
+}
+
+class MobileSecurityAudit {
+  final int totalLogins;
+  final int score;
+  final List<String> weakIds;
+  final List<String> reusedIds;
+  final List<String> noTotpIds;
+
+  const MobileSecurityAudit({
+    required this.totalLogins,
+    required this.score,
+    required this.weakIds,
+    required this.reusedIds,
+    required this.noTotpIds,
+  });
+
+  @override
+  int get hashCode =>
+      totalLogins.hashCode ^
+      score.hashCode ^
+      weakIds.hashCode ^
+      reusedIds.hashCode ^
+      noTotpIds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileSecurityAudit &&
+          runtimeType == other.runtimeType &&
+          totalLogins == other.totalLogins &&
+          score == other.score &&
+          weakIds == other.weakIds &&
+          reusedIds == other.reusedIds &&
+          noTotpIds == other.noTotpIds;
 }
 
 class MobileStatus {

@@ -66,6 +66,26 @@ pub struct MobileItemSummary {
     pub deleted: bool,
     pub has_password: bool,
     pub has_totp: bool,
+    pub updated_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileSecurityAudit {
+    pub total_logins: u32,
+    pub score: u32,
+    pub weak_ids: Vec<String>,
+    pub reused_ids: Vec<String>,
+    pub no_totp_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileAutofillEntry {
+    pub id: String,
+    pub title: String,
+    pub domain: String,
+    pub username: String,
+    pub password: String,
+    pub totp_uri: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -745,6 +765,151 @@ pub fn sync_now() -> Result<u32, String> {
     Ok(reports.len() as u32)
 }
 
+pub fn security_audit() -> Result<MobileSecurityAudit, String> {
+    with_store(|store, _| {
+        let items = store.list_all_items().map_err(|e| e.to_string())?;
+        let mut pw_counts: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut total_logins = 0u32;
+        let mut weak_ids = Vec::new();
+        let mut no_totp_ids = Vec::new();
+
+        for item in items {
+            if item.archived || item.deleted {
+                continue;
+            }
+            if item.kind != ItemKind::Login && item.password.is_empty() {
+                continue;
+            }
+            total_logins += 1;
+            let id = item.id.to_string();
+            let pw = item.password.as_str();
+            if !pw.is_empty() {
+                if is_weak_password(pw) {
+                    weak_ids.push(id.clone());
+                }
+                pw_counts.entry(pw.to_string()).or_default().push(id.clone());
+            } else {
+                weak_ids.push(id.clone());
+            }
+            if item.kind == ItemKind::Login && item.totp_uri.is_none() {
+                no_totp_ids.push(id);
+            }
+        }
+
+        let mut reused_ids = Vec::new();
+        for ids in pw_counts.values() {
+            if ids.len() > 1 {
+                reused_ids.extend(ids.iter().cloned());
+            }
+        }
+        reused_ids.sort();
+        reused_ids.dedup();
+
+        let weak_pen = (weak_ids.len() as u32 * 45)
+            .checked_div(total_logins)
+            .unwrap_or(0);
+        let reuse_pen = (reused_ids.len() as u32 * 40)
+            .checked_div(total_logins)
+            .unwrap_or(0);
+        let totp_pen = (no_totp_ids.len() as u32 * 15)
+            .checked_div(total_logins)
+            .unwrap_or(0);
+        let score = 100u32.saturating_sub(weak_pen + reuse_pen + totp_pen);
+
+        Ok(MobileSecurityAudit {
+            total_logins,
+            score,
+            weak_ids,
+            reused_ids,
+            no_totp_ids,
+        })
+    })
+}
+
+pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
+    with_store(|store, _| {
+        let items = store.list_all_items().map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for item in items {
+            if item.archived || item.deleted {
+                continue;
+            }
+            if item.password.is_empty() && item.totp_uri.is_none() {
+                continue;
+            }
+            let domains: Vec<String> = item
+                .urls
+                .iter()
+                .filter_map(|u| normalize_domain(u))
+                .collect();
+            if domains.is_empty() {
+                out.push(MobileAutofillEntry {
+                    id: item.id.to_string(),
+                    title: item.title.clone(),
+                    domain: String::new(),
+                    username: item.username.clone(),
+                    password: item.password.as_str().to_string(),
+                    totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
+                });
+            } else {
+                for domain in domains {
+                    out.push(MobileAutofillEntry {
+                        id: item.id.to_string(),
+                        title: item.title.clone(),
+                        domain,
+                        username: item.username.clone(),
+                        password: item.password.as_str().to_string(),
+                        totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
+fn is_weak_password(pw: &str) -> bool {
+    if pw.chars().count() < 12 {
+        return true;
+    }
+    let has_lower = pw.chars().any(|c| c.is_ascii_lowercase());
+    let has_upper = pw.chars().any(|c| c.is_ascii_uppercase());
+    let has_digit = pw.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = pw.chars().any(|c| !c.is_ascii_alphanumeric());
+    let classes = [has_lower, has_upper, has_digit, has_symbol]
+        .into_iter()
+        .filter(|b| *b)
+        .count();
+    classes < 3
+}
+
+fn normalize_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let no_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let host_port = no_scheme.split('/').next().unwrap_or("");
+    let host = host_port
+        .split('@')
+        .next_back()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    if host.is_empty() || !host.contains('.') {
+        return None;
+    }
+    Some(host)
+}
+
 fn with_store<T>(run: impl FnOnce(&Store, &Path) -> Result<T, String>) -> Result<T, String> {
     let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.as_ref().ok_or("coffre verrouillé")?;
@@ -785,6 +950,7 @@ fn to_summary(item: &Item) -> MobileItemSummary {
         deleted: item.deleted,
         has_password: !item.password.is_empty(),
         has_totp: item.totp_uri.is_some(),
+        updated_ms: item.updated.ts,
     }
 }
 
@@ -892,6 +1058,14 @@ mod tests {
         let items = list_items(None, "all".into()).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Compte Mac");
+
+        let audit = security_audit().unwrap();
+        assert_eq!(audit.total_logins, 1);
+        assert_eq!(audit.no_totp_ids.len(), 1);
+
+        let autofill = list_autofill_entries().unwrap();
+        assert_eq!(autofill.len(), 1);
+        assert_eq!(autofill[0].domain, "mac.test");
 
         lock_vault().unwrap();
         rt.block_on(mac_node.shutdown());

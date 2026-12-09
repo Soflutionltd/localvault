@@ -41,6 +41,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileAutofillEntry> dco_decode_list_mobile_autofill_entry(dynamic raw);
+
+  @protected
   List<MobileCustomField> dco_decode_list_mobile_custom_field(dynamic raw);
 
   @protected
@@ -65,6 +68,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Mobile1PuxVaultPreview dco_decode_mobile_1_pux_vault_preview(dynamic raw);
 
   @protected
+  MobileAutofillEntry dco_decode_mobile_autofill_entry(dynamic raw);
+
+  @protected
   MobileCustomField dco_decode_mobile_custom_field(dynamic raw);
 
   @protected
@@ -81,6 +87,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobilePeer dco_decode_mobile_peer(dynamic raw);
+
+  @protected
+  MobileSecurityAudit dco_decode_mobile_security_audit(dynamic raw);
 
   @protected
   MobileStatus dco_decode_mobile_status(dynamic raw);
@@ -129,6 +138,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileAutofillEntry> sse_decode_list_mobile_autofill_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobileCustomField> sse_decode_list_mobile_custom_field(
     SseDeserializer deserializer,
   );
@@ -161,6 +175,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobileAutofillEntry sse_decode_mobile_autofill_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MobileCustomField sse_decode_mobile_custom_field(
     SseDeserializer deserializer,
   );
@@ -183,6 +202,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobilePeer sse_decode_mobile_peer(SseDeserializer deserializer);
+
+  @protected
+  MobileSecurityAudit sse_decode_mobile_security_audit(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MobileStatus sse_decode_mobile_status(SseDeserializer deserializer);
@@ -236,6 +260,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_autofill_entry(
+    List<MobileAutofillEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_custom_field(
     List<MobileCustomField> self,
     SseSerializer serializer,
@@ -284,6 +314,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mobile_autofill_entry(
+    MobileAutofillEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_custom_field(
     MobileCustomField self,
     SseSerializer serializer,
@@ -315,6 +351,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_mobile_peer(MobilePeer self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mobile_security_audit(
+    MobileSecurityAudit self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_mobile_status(MobileStatus self, SseSerializer serializer);
