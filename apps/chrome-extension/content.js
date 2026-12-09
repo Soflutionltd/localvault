@@ -349,6 +349,40 @@ function isForeignFrame() {
     return pill;
   }
 
+  function isLocalVaultOverlay(node) {
+    return (
+      node === popupHost ||
+      node === badgesHost ||
+      node === bannerHost ||
+      node === quickHost
+    );
+  }
+
+  function isBadgeOccluded(inputEl, left, top, pillWidth) {
+    if (typeof document.elementsFromPoint !== "function") return false;
+    const cy = top + 12;
+    const samplePoints = [
+      [left + 4, cy],
+      [left + pillWidth - 4, cy],
+    ];
+    for (const [x, y] of samplePoints) {
+      if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
+        return true;
+      }
+      const stack = document.elementsFromPoint(x, y);
+      const topEl = stack.find((node) => !isLocalVaultOverlay(node));
+      if (!topEl) continue;
+      if (topEl === inputEl || inputEl.contains(topEl) || topEl.contains(inputEl)) {
+        continue;
+      }
+      if (topEl instanceof HTMLLabelElement && topEl.control === inputEl) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   function positionInlineBadge(inputEl, btn) {
     const rect = inputEl.getBoundingClientRect();
     const inView =
@@ -364,16 +398,30 @@ function isForeignFrame() {
     }
     const compact = rect.width < 126;
     const pillWidth = compact ? 24 : 42;
+    const rightOffset = inputEl.type === "password" ? 32 : 6;
+    const left = Math.max(rect.left + 4, rect.right - pillWidth - rightOffset);
+    const top = rect.top + (rect.height - 24) / 2;
+    if (isBadgeOccluded(inputEl, left, top, pillWidth)) {
+      btn.style.display = "none";
+      return;
+    }
     btn.style.width = `${pillWidth}px`;
     btn.querySelectorAll("[data-lv-pill-part='caret']").forEach((node) => {
       if (node instanceof HTMLElement) node.style.display = compact ? "none" : "flex";
     });
     btn.style.display = "flex";
-    const rightOffset = inputEl.type === "password" ? 32 : 6;
-    const left = Math.max(rect.left + 4, rect.right - pillWidth - rightOffset);
-    const top = rect.top + (rect.height - 24) / 2;
     btn.style.left = `${left}px`;
     btn.style.top = `${top}px`;
+  }
+
+  let repositionScheduled = false;
+  function scheduleRepositionBadges() {
+    if (repositionScheduled || trackedFields.size === 0) return;
+    repositionScheduled = true;
+    requestAnimationFrame(() => {
+      repositionScheduled = false;
+      repositionAllBadges();
+    });
   }
 
   function repositionAllBadges() {
@@ -2465,8 +2513,12 @@ function isForeignFrame() {
     closePopup();
   });
 
-  window.addEventListener("scroll", repositionAllBadges, true);
-  window.addEventListener("resize", repositionAllBadges);
+  window.addEventListener("scroll", scheduleRepositionBadges, true);
+  window.addEventListener("resize", scheduleRepositionBadges);
+  document.addEventListener("click", scheduleRepositionBadges, true);
+  document.addEventListener("focusin", scheduleRepositionBadges, true);
+  document.addEventListener("focusout", scheduleRepositionBadges, true);
+  document.addEventListener("keydown", scheduleRepositionBadges, true);
 
   if (!foreign) {
     document.addEventListener(
