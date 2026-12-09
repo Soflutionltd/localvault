@@ -641,6 +641,7 @@ textarea.input {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overscroll-behavior: contain;
 }
 
 .menu-entry {
@@ -2408,6 +2409,7 @@ textarea.input {
 .editor-body {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 22px 28px;
   display: flex;
   flex-direction: column;
@@ -2589,6 +2591,7 @@ textarea.input {
   z-index: 90;
   max-height: 290px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2757,6 +2760,7 @@ textarea.input {
   gap: 2px;
   max-height: 300px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .vault-picker-heading {
@@ -2869,6 +2873,7 @@ textarea.input {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overscroll-behavior: contain;
 }
 
 .preset-opt {
@@ -4359,6 +4364,7 @@ textarea.input {
   gap: 12px;
   max-height: 360px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modal-form-stack {
@@ -4391,6 +4397,7 @@ textarea.input {
   gap: 6px;
   max-height: 280px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .copy-vault-option {

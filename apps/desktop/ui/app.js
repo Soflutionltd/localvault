@@ -8649,6 +8649,47 @@ function drawRecoveryModal(status) {
 }
 
 /* Global interactions & keyboard shortcuts */
+const SCROLL_CONTAINED_POPOVER_SELECTOR =
+  ".field-type-menu, .vault-picker-popover, .search-popover, .col-popover, .preset-popover, .account-menu, .copy-vault-list, .accounts-list-stack";
+
+document.addEventListener(
+  "wheel",
+  (event) => {
+    if (event.ctrlKey) return;
+    const targetEl = event.target instanceof Element ? event.target : event.target?.parentElement;
+    const container = targetEl?.closest(SCROLL_CONTAINED_POPOVER_SELECTOR);
+    if (!container) return;
+
+    const maxScrollTop = container.scrollHeight - container.clientHeight;
+    if (maxScrollTop <= 0) {
+      event.preventDefault();
+      return;
+    }
+
+    const deltaPx =
+      event.deltaMode === 1
+        ? event.deltaY * 40
+        : event.deltaMode === 2
+          ? event.deltaY * container.clientHeight
+          : event.deltaY;
+
+    if (deltaPx === 0) {
+      if (event.deltaX !== 0) event.preventDefault();
+      return;
+    }
+
+    const nextScrollTop = container.scrollTop + deltaPx;
+    if (deltaPx < 0 && nextScrollTop <= 0) {
+      container.scrollTop = 0;
+      event.preventDefault();
+    } else if (deltaPx > 0 && nextScrollTop >= maxScrollTop) {
+      container.scrollTop = maxScrollTop;
+      event.preventDefault();
+    }
+  },
+  { passive: false },
+);
+
 document.addEventListener("click", () => {
   let dirty = false;
   if (accountMenuOpen) {
