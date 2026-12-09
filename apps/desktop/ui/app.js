@@ -138,12 +138,25 @@ function createInitialImportState() {
 let importState = createInitialImportState();
 
 /** @param {Record<string, unknown>} command */
-async function api(command) {
+/**
+ * @param {string} commandName
+ * @param {Record<string, unknown>} [args]
+ * @returns {Promise<any>}
+ */
+async function invokeTauri(commandName, args) {
   const tauri = /** @type {any} */ (window).__TAURI__;
   if (!tauri?.core?.invoke) {
     throw new Error("Pont Tauri introuvable.");
   }
-  return /** @type {any} */ (await tauri.core.invoke("api", { command }));
+  return /** @type {any} */ (await tauri.core.invoke(commandName, args));
+}
+
+/**
+ * @param {any} command
+ * @returns {Promise<any>}
+ */
+async function api(command) {
+  return invokeTauri("api", { command });
 }
 
 /**
@@ -2120,7 +2133,7 @@ function drawProfileModal(status) {
     sw.setAttribute("aria-label", label);
     sw.addEventListener("click", () => {
       selectedColor = key;
-      for (const child of swatches.children) child.classList.remove("active");
+      for (const child of Array.from(swatches.children)) child.classList.remove("active");
       sw.classList.add("active");
       refreshPreview();
     });
@@ -2628,7 +2641,7 @@ function drawAddAccountModal() {
     sw.setAttribute("aria-label", col);
     sw.addEventListener("click", () => {
       chosenColor = col;
-      for (const node of swatches.querySelectorAll(".color-swatch")) {
+      for (const node of Array.from(swatches.querySelectorAll(".color-swatch"))) {
         node.classList.remove("active");
       }
       sw.classList.add("active");
@@ -6957,15 +6970,30 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   const about = el("div", "", "about-hero");
   const emblem = el("div", "", "gate-emblem");
   emblem.append(icon(ICONS.lock, 26));
+  const updateRow = el("div", "", "about-update-row");
+  const checkUpdateBtn = el("button", "Rechercher des mises à jour", "btn btn-secondary");
+  checkUpdateBtn.type = "button";
+  checkUpdateBtn.addEventListener("click", async () => {
+    checkUpdateBtn.disabled = true;
+    checkUpdateBtn.textContent = "Vérification…";
+    try {
+      await checkForUpdates({ manual: true, currentVersion: status.version || "" });
+    } finally {
+      checkUpdateBtn.disabled = false;
+      checkUpdateBtn.textContent = "Rechercher des mises à jour";
+    }
+  });
+  updateRow.append(checkUpdateBtn);
   about.append(
     emblem,
     el("h2", "LocalVault", "gate-title"),
     el("p", `LocalVault · version ${status.version || "0.1.0"}`, "detail-sub"),
     el(
       "p",
-      "Gestionnaire de mots de passe 100 % local écrit en Rust. Zéro compte, zéro cloud, zéro relais externe. Licence open source Apache-2.0.",
+      "Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence open source Apache-2.0.",
       "section-desc",
     ),
+    updateRow,
   );
   pane.append(about);
 }
@@ -7244,6 +7272,232 @@ window.setInterval(() => {
     .then((res) => syncPendingHostBanner(res?.public_key || null))
     .catch(() => {});
 }, 1500);
+
+/* ── Auto-update pop-up (Tauri updater) ─────────────────────────────────── */
+const UPDATE_AUTO_RETRIES = 2;
+const UPDATE_RETRY_DELAY_MS = 15_000;
+const UPDATE_FOCUS_THROTTLE_MS = 60_000;
+const UPDATE_POLL_INTERVAL_MS = 3 * 60_000;
+
+/** @type {string} */
+let updateDismissedVersion = "";
+/** @type {boolean} */
+let updateInProgress = false;
+/** @type {number} */
+let updateRetryCount = 0;
+/** @type {number} */
+let lastUpdateCheckAt = 0;
+
+/**
+ * @param {{ manual?: boolean, currentVersion?: string }} [options]
+ */
+async function checkForUpdates(options = {}) {
+  if (updateInProgress) return;
+  try {
+    lastUpdateCheckAt = Date.now();
+    const info = await invokeTauri("check_for_update");
+    if (info && typeof info.version === "string" && info.version) {
+      if (options.manual) {
+        updateDismissedVersion = "";
+      }
+      showUpdateToast(info);
+    } else if (options.manual) {
+      const ver = options.currentVersion ? ` (v${options.currentVersion})` : "";
+      showToast(`LocalVault est à jour${ver}.`);
+    }
+  } catch {
+    if (options.manual) {
+      showToast("Impossible de vérifier les mises à jour (hors ligne).");
+    }
+  }
+}
+
+function maybeCheckForUpdates() {
+  if (updateInProgress) return;
+  if (Date.now() - lastUpdateCheckAt < UPDATE_FOCUS_THROTTLE_MS) return;
+  void checkForUpdates();
+}
+
+/**
+ * @param {{ version: string, current_version?: string, notes?: string | null }} info
+ */
+function showUpdateToast(info) {
+  if (!info || !info.version) return;
+  if (updateDismissedVersion === info.version) return;
+
+  const existing = document.getElementById("lv-update-toast");
+  if (existing) {
+    if (existing.dataset.version !== info.version) {
+      existing.dataset.version = info.version;
+      const sub = existing.querySelector(".lv-update-toast-sub");
+      if (sub && !updateInProgress) {
+        sub.textContent = `LocalVault ${info.version} est prêt à être installé.`;
+      }
+    }
+    return;
+  }
+
+  updateRetryCount = 0;
+  const toast = el("div", "", "lv-update-toast");
+  toast.id = "lv-update-toast";
+  toast.setAttribute("role", "alert");
+  toast.dataset.version = info.version;
+
+  const closeBtn = el("button", "", "lv-update-toast-close");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Ignorer");
+  closeBtn.title = "Ignorer jusqu’au prochain lancement";
+  closeBtn.append(icon(ICONS.close, 15));
+  closeBtn.addEventListener("click", () => dismissUpdateToast(toast));
+
+  const body = el("div", "", "lv-update-toast-body");
+  const iconWrap = el("span", "", "lv-update-toast-icon");
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.append(icon(ICONS.importIcon, 18));
+
+  const textWrap = el("div", "", "lv-update-toast-text");
+  const titleEl = el("div", "Mise à jour disponible", "lv-update-toast-title");
+  const subEl = el("div", `LocalVault ${info.version} est prêt à être installé.`, "lv-update-toast-sub");
+  textWrap.append(titleEl, subEl);
+  if (typeof info.notes === "string" && info.notes.trim()) {
+    const cleanNotes = info.notes.trim().replace(/\s+/g, " ").slice(0, 140);
+    textWrap.append(el("div", cleanNotes, "lv-update-toast-notes"));
+  }
+  body.append(iconWrap, textWrap);
+
+  const actions = el("div", "", "lv-update-toast-actions");
+  const laterBtn = el("button", "Plus tard", "lv-update-later");
+  laterBtn.type = "button";
+  laterBtn.addEventListener("click", () => dismissUpdateToast(toast));
+
+  const nowBtn = el("button", "Mettre à jour", "lv-update-now");
+  nowBtn.type = "button";
+  nowBtn.addEventListener("click", () => void startUpdateInstall(toast));
+  actions.append(laterBtn, nowBtn);
+
+  const progress = el("div", "", "lv-update-progress");
+  progress.hidden = true;
+  const bar = el("div", "", "lv-update-progress-bar");
+  progress.append(bar);
+
+  toast.append(closeBtn, body, actions, progress);
+  document.body.append(toast);
+  window.requestAnimationFrame(() => toast.classList.add("is-visible"));
+}
+
+/** @param {HTMLElement} toast */
+function dismissUpdateToast(toast) {
+  if (toast.dataset.version) {
+    updateDismissedVersion = toast.dataset.version;
+  }
+  toast.classList.remove("is-visible");
+  window.setTimeout(() => toast.remove(), 280);
+}
+
+/** @param {HTMLElement} toast */
+function showUpdateRetryButton(toast) {
+  let actions = toast.querySelector(".lv-update-toast-actions");
+  if (!actions) {
+    actions = el("div", "", "lv-update-toast-actions");
+    const progress = toast.querySelector(".lv-update-progress");
+    if (progress) {
+      toast.insertBefore(actions, progress);
+    } else {
+      toast.append(actions);
+    }
+  }
+  actions.textContent = "";
+
+  const laterBtn = el("button", "Plus tard", "lv-update-later");
+  laterBtn.type = "button";
+  laterBtn.addEventListener("click", () => dismissUpdateToast(toast));
+
+  const retryBtn = el("button", "Réessayer", "lv-update-now");
+  retryBtn.type = "button";
+  retryBtn.addEventListener("click", () => {
+    updateRetryCount = 0;
+    void startUpdateInstall(toast);
+  });
+
+  actions.append(laterBtn, retryBtn);
+}
+
+/** @param {HTMLElement} toast */
+async function startUpdateInstall(toast) {
+  if (updateInProgress) return;
+  updateInProgress = true;
+
+  const actions = toast.querySelector(".lv-update-toast-actions");
+  const closeBtn = toast.querySelector(".lv-update-toast-close");
+  const sub = toast.querySelector(".lv-update-toast-sub");
+  const progress = /** @type {HTMLElement | null} */ (toast.querySelector(".lv-update-progress"));
+  const bar = /** @type {HTMLElement | null} */ (toast.querySelector(".lv-update-progress-bar"));
+
+  actions?.remove();
+  closeBtn?.remove();
+  if (progress) progress.hidden = false;
+  if (bar) bar.style.width = "6%";
+  if (sub) sub.textContent = "Sauvegarde locale et téléchargement…";
+
+  /** @type {(() => void) | null} */
+  let unlisten = null;
+  if (tauriEvent?.listen) {
+    unlisten = await tauriEvent.listen(
+      "localvault-update-progress",
+      (/** @type {any} */ event) => {
+        const payload = event?.payload || {};
+        if (payload.total && bar) {
+          const pct = Math.min(100, Math.max(6, Math.round((payload.downloaded / payload.total) * 100)));
+          bar.style.width = `${pct}%`;
+        }
+      },
+    );
+  }
+
+  try {
+    await invokeTauri("install_update");
+  } catch {
+    updateInProgress = false;
+    if (typeof unlisten === "function") unlisten();
+    if (progress) progress.hidden = true;
+    if (bar) bar.style.width = "0%";
+
+    if (updateRetryCount < UPDATE_AUTO_RETRIES) {
+      updateRetryCount += 1;
+      const secs = Math.round(UPDATE_RETRY_DELAY_MS / 1000);
+      if (sub) sub.textContent = `Échec du téléchargement. Nouvelle tentative dans ${secs} s…`;
+      window.setTimeout(() => {
+        if (document.body.contains(toast)) {
+          void startUpdateInstall(toast);
+        }
+      }, UPDATE_RETRY_DELAY_MS);
+      return;
+    }
+
+    if (sub) sub.textContent = "Échec de la mise à jour. Vos données locales sont intactes.";
+    showUpdateRetryButton(toast);
+  }
+}
+
+if (tauriEvent?.listen) {
+  tauriEvent.listen("localvault-update-available", (/** @type {any} */ event) => {
+    const info = event?.payload;
+    if (info && typeof info.version === "string" && info.version) {
+      showUpdateToast(info);
+    }
+  });
+}
+
+window.setTimeout(() => {
+  void checkForUpdates();
+}, 3500);
+window.setInterval(() => {
+  void checkForUpdates();
+}, UPDATE_POLL_INTERVAL_MS);
+window.addEventListener("focus", maybeCheckForUpdates);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) maybeCheckForUpdates();
+});
 
 draw().catch((error) => {
   if (!app) return;

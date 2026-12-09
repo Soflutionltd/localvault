@@ -8,12 +8,26 @@ BIN_DIR="$REPO_ROOT/apps/desktop/src-tauri/binaries"
 
 mkdir -p "$BIN_DIR"
 
-(
-  cd "$REPO_ROOT"
-  cargo build --release -p vault-mcp -p vault-native-host -p vault-cli
-)
-
-for bin in vault-mcp vault-native-host vault-cli; do
-  cp "$REPO_ROOT/target/release/$bin" "$BIN_DIR/$bin-$TARGET_TRIPLE"
-  chmod 755 "$BIN_DIR/$bin-$TARGET_TRIPLE"
-done
+if [ "$TARGET_TRIPLE" = "universal-apple-darwin" ]; then
+  (
+    cd "$REPO_ROOT"
+    cargo build --release --target aarch64-apple-darwin -p vault-mcp -p vault-native-host -p vault-cli
+    cargo build --release --target x86_64-apple-darwin -p vault-mcp -p vault-native-host -p vault-cli
+  )
+  for bin in vault-mcp vault-native-host vault-cli; do
+    lipo -create \
+      "$REPO_ROOT/target/aarch64-apple-darwin/release/$bin" \
+      "$REPO_ROOT/target/x86_64-apple-darwin/release/$bin" \
+      -output "$BIN_DIR/$bin-$TARGET_TRIPLE"
+    chmod 755 "$BIN_DIR/$bin-$TARGET_TRIPLE"
+  done
+else
+  (
+    cd "$REPO_ROOT"
+    cargo build --release --target "$TARGET_TRIPLE" -p vault-mcp -p vault-native-host -p vault-cli
+  )
+  for bin in vault-mcp vault-native-host vault-cli; do
+    cp "$REPO_ROOT/target/$TARGET_TRIPLE/release/$bin" "$BIN_DIR/$bin-$TARGET_TRIPLE"
+    chmod 755 "$BIN_DIR/$bin-$TARGET_TRIPLE"
+  done
+fi

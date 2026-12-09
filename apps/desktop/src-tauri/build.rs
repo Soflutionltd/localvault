@@ -5,8 +5,13 @@ const SIDECARS: &[&str] = &["vault-mcp", "vault-native-host", "vault-cli"];
 fn main() {
     ensure_dev_sidecar_stubs();
     tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(&["api"])),
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "api",
+                "check_for_update",
+                "install_update",
+            ]),
+        ),
     )
     .expect("configuration Tauri");
 }

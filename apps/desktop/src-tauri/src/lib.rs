@@ -1,6 +1,7 @@
 mod macos;
 mod settings;
 mod touch;
+mod updater;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -93,8 +94,10 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(move |app| {
+            updater::start_background_checks(app.handle().clone());
             setup_tray(
                 app,
                 tray_state.clone(),
@@ -176,7 +179,11 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![api])
+        .invoke_handler(tauri::generate_handler![
+            api,
+            updater::check_for_update,
+            updater::install_update
+        ])
         .build(tauri::generate_context!())
         .expect("fenêtre LocalVault");
 

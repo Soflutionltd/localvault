@@ -2,5 +2,11 @@
   "identifier": "default",
   "description": "Fenêtre principale de LocalVault",
   "windows": ["main"],
-  "permissions": ["core:default", "allow-api"]
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "allow-api",
+    "allow-check-for-update",
+    "allow-install-update"
+  ]
 }
