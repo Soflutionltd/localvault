@@ -283,6 +283,8 @@ fn file_invite_delivers_then_revoke_hides() {
         bob.get_item(item.id).unwrap_err(),
         Error::NoVaultKey
     ));
+    bob.accept_share_bundle(&bundle).unwrap();
+    assert!(bob.list_vaults().unwrap().is_empty());
 }
 
 #[test]

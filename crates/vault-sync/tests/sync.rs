@@ -100,6 +100,10 @@ async fn file_invite_trusts_without_pairing_token() {
     let invite = alice
         .share_invite(vault_id, &card, "cliente@example.com", Role::ReadOnly)
         .unwrap();
+    let mut tampered: serde_json::Value = serde_json::from_str(&invite).unwrap();
+    tampered["owner_endpoint_id"] = serde_json::json!("autre-appareil");
+    let altered = bob.accept_share(&tampered.to_string()).unwrap_err();
+    assert!(altered.to_string().contains("altérée"), "{altered}");
     let rejected = alice
         .share_invite(vault_id, &card, "pas un email", Role::ReadOnly)
         .unwrap_err();

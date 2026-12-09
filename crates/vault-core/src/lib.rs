@@ -23,6 +23,28 @@ pub fn encode_public_key(bytes: &[u8]) -> String {
     codec::encode_hex(bytes)
 }
 
+pub fn encode_signature(bytes: &[u8; 64]) -> String {
+    codec::encode_hex(bytes)
+}
+
+pub fn decode_signature(text: &str) -> Result<[u8; 64]> {
+    codec::decode_fixed(text)
+}
+
+pub fn verify_endpoint(
+    ed25519: &[u8; 32],
+    device_name: &str,
+    endpoint_id: &str,
+    x25519: &[u8; 32],
+    signature: &[u8; 64],
+) -> Result<()> {
+    crypto::verify(
+        ed25519,
+        &model::endpoint_message(device_name, endpoint_id, x25519, ed25519),
+        signature,
+    )
+}
+
 pub fn decode_public_key(text: &str) -> Result<[u8; 32]> {
     codec::decode_fixed(text)
 }

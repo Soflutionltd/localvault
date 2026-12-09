@@ -269,6 +269,16 @@ impl Store {
         })
     }
 
+    pub fn sign_endpoint(&self, device_name: &str, endpoint_id: &str) -> Result<[u8; 64]> {
+        let identity = self.identity()?;
+        self.sign_bytes(&crate::model::endpoint_message(
+            device_name,
+            endpoint_id,
+            &identity.x25519,
+            &identity.ed25519,
+        ))
+    }
+
     pub fn create_vault(&mut self, name: &str, kind: VaultKind) -> Result<uuid::Uuid> {
         let name = name.trim();
         if name.is_empty() {
@@ -819,6 +829,9 @@ impl Store {
             let signers = trusted.get(&member.vault_id).ok_or(Error::AccessDenied)?;
             if !signers.contains(&member.signer_ed25519) {
                 return Err(Error::AccessDenied);
+            }
+            if stale_reactivation(&tx, bundle, member)? {
+                continue;
             }
             insert_member(&tx, member)?;
         }
@@ -1822,6 +1835,35 @@ fn ensure_labels(conn: &Connection) -> Result<()> {
         );",
     )?;
     Ok(())
+}
+
+fn stale_reactivation(
+    tx: &Transaction<'_>,
+    bundle: &SyncBundle,
+    member: &MemberRecord,
+) -> Result<bool> {
+    let Some(existing) = load_member(tx, member.vault_id, &member.ed25519)? else {
+        return Ok(false);
+    };
+    if !existing.removed || member.removed {
+        return Ok(false);
+    }
+    let local_version = load_vault(tx, member.vault_id)?
+        .map(|vault| vault.key_version)
+        .unwrap_or(0);
+    let incoming_version = bundle
+        .vaults
+        .iter()
+        .find(|vault| vault.id == member.vault_id)
+        .map(|vault| vault.key_version)
+        .unwrap_or(0);
+    let has_current_wrap = incoming_version >= local_version
+        && bundle.wrapped_keys.iter().any(|wrap| {
+            wrap.vault_id == member.vault_id
+                && wrap.key_version == incoming_version
+                && wrap.member_x25519 == member.x25519
+        });
+    Ok(!has_current_wrap)
 }
 
 fn trusted_owner(member: &MemberRecord, vault: &VaultRecord) -> bool {

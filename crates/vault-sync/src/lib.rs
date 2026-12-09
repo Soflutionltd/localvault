@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use vault_core::{
     ApplyReport, IdentityPublic, Role, Store, SyncBundle, Watermark, decode_public_key,
-    encode_public_key, member_email,
+    decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
 };
 
 use crate::error::{Error, Result, net};
@@ -191,6 +191,8 @@ impl Node {
             None,
         )?;
         let owner = lock_store(&self.inner).identity()?;
+        let signature =
+            lock_store(&self.inner).sign_endpoint(&self.inner.device_name, &self.endpoint_id())?;
         let invite = ShareInvite {
             kind: INVITE_KIND.into(),
             label: email,
@@ -198,6 +200,7 @@ impl Node {
             owner_endpoint_id: self.endpoint_id(),
             owner_x25519: encode_public_key(&owner.x25519),
             owner_ed25519: encode_public_key(&owner.ed25519),
+            owner_signature: encode_signature(&signature),
             bundle,
         };
         serde_json::to_string(&invite).map_err(|_| Error::Protocol)
@@ -208,9 +211,23 @@ impl Node {
         if invite.kind != INVITE_KIND || invite.owner_endpoint_id.is_empty() {
             return Err(Error::BadToken);
         }
-        lock_store(&self.inner).accept_share_bundle(&invite.bundle)?;
         let x25519 = decode_public_key(&invite.owner_x25519).map_err(|_| Error::BadToken)?;
         let ed25519 = decode_public_key(&invite.owner_ed25519).map_err(|_| Error::BadToken)?;
+        let signature = decode_signature(&invite.owner_signature).map_err(|_| Error::BadToken)?;
+        verify_endpoint(
+            &ed25519,
+            &invite.owner_device_name,
+            &invite.owner_endpoint_id,
+            &x25519,
+            &signature,
+        )
+        .map_err(|_| Error::Core(vault_core::Error::Message("invitation altérée".into())))?;
+        if !invite.bundle.members.iter().any(|member| {
+            member.ed25519 == ed25519 && !member.removed && member.role == Role::Owner
+        }) {
+            return Err(Error::Untrusted);
+        }
+        lock_store(&self.inner).accept_share_bundle(&invite.bundle)?;
         lock_peers(&self.inner).upsert(
             &invite.owner_endpoint_id,
             &invite.owner_device_name,
@@ -276,6 +293,7 @@ struct ShareInvite {
     owner_endpoint_id: String,
     owner_x25519: String,
     owner_ed25519: String,
+    owner_signature: String,
     bundle: SyncBundle,
 }
 

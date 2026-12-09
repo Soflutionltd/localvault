@@ -240,6 +240,27 @@ pub struct ApplyReport {
     pub conflicts: Vec<Conflict>,
 }
 
+pub fn endpoint_message(
+    device_name: &str,
+    endpoint_id: &str,
+    x25519: &[u8; 32],
+    ed25519: &[u8; 32],
+) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-endpoint-v1");
+    push_str(&mut msg, device_name);
+    push_str(&mut msg, endpoint_id);
+    msg.extend_from_slice(x25519);
+    msg.extend_from_slice(ed25519);
+    msg
+}
+
+fn push_str(msg: &mut Vec<u8>, value: &str) {
+    let length = u32::try_from(value.len()).unwrap_or(u32::MAX);
+    msg.extend_from_slice(&length.to_be_bytes());
+    msg.extend_from_slice(value.as_bytes());
+}
+
 pub fn label_message(record: &MemberLabel) -> Vec<u8> {
     let mut msg = Vec::new();
     msg.extend_from_slice(b"localvault-label-v1");
