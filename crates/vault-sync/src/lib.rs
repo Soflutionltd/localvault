@@ -489,6 +489,9 @@ fn spawn_accept(inner: Arc<Inner>) {
                     exchange(&inner, remote, send, recv),
                 )
                 .await;
+                // Wait briefly for the initiator to finish reading our final Ack and close
+                // before sending CONNECTION_CLOSE, avoiding QUIC premature connection-lost races.
+                let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
                 conn.close(VarInt::from_u32(0), b"done");
             });
         }
@@ -575,6 +578,7 @@ async fn exchange(
     let report = apply_bundle(inner, &their_bundle);
     let ack = Ack { ok: report.is_ok() };
     let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack).await?;
+    let _ = send.finish();
     let _ = lock_peers(inner).clear_present_token(&remote.to_string());
     report
 }
