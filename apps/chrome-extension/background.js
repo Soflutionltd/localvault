@@ -252,6 +252,57 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.cmd === "capture-tab-qr") {
+    const winId = sender.tab?.windowId ?? null;
+    chrome.tabs.captureVisibleTab(winId, { format: "png" }, (dataUrl) => {
+      if (chrome.runtime.lastError || !dataUrl) {
+        sendResponse({ ok: false, error: chrome.runtime.lastError?.message || "Capture impossible." });
+        return;
+      }
+      sendResponse({ ok: true, dataUrl });
+    });
+    return true;
+  }
+
+  if (message.cmd === "scan-qr-tab") {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      if (!tab || !tab.id) {
+        sendResponse({ ok: false, error: "Aucun onglet actif." });
+        return;
+      }
+      chrome.tabs.sendMessage(tab.id, { cmd: "scan-qr-on-page" }, { frameId: 0 }, (reply) => {
+        if (chrome.runtime.lastError) {
+          sendResponse({ ok: false, error: "Rechargez cette page pour scanner le QR code." });
+          return;
+        }
+        sendResponse(reply || { ok: false, error: "Aucun QR code 2FA détecté sur cette page." });
+      });
+    });
+    return true;
+  }
+
+  if (message.cmd === "fill-totp-tab") {
+    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+      if (!tab || !tab.id) {
+        sendResponse({ ok: false, error: "Aucun onglet actif." });
+        return;
+      }
+      chrome.tabs.sendMessage(
+        tab.id,
+        { cmd: "fill-totp-code", code: message.code },
+        { frameId: 0 },
+        (reply) => {
+          if (chrome.runtime.lastError) {
+            sendResponse({ ok: false, filled: false });
+            return;
+          }
+          sendResponse(reply || { ok: true, filled: false });
+        },
+      );
+    });
+    return true;
+  }
+
   if (message.cmd === "fill-tab") {
     chrome.tabs.query({ active: true, currentWindow: true }, async ([tab]) => {
       if (!tab || !tab.id) {
@@ -317,6 +368,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       title: message.title,
       username: message.username,
       password: message.password,
+      totp_uri: message.totpUri,
       notes: message.notes,
       custom_fields: message.customFields,
     };

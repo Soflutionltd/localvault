@@ -54,10 +54,41 @@ test("classifies credit card fields including Stripe/Adyen patterns and ignores 
   assert.equal(detect.isPaymentFieldKind("password"), false);
 });
 
-test("detects split 6-digit OTP inputs and new-password signup fields", () => {
+test("detects split 6-digit OTP inputs, French 6-digit labels and new-password signup fields", () => {
   assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "one-time-code", maxLength: 1 }), "totp-digit");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code à 6 chiffres", placeholder: "0 0 0 0 0 0" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", placeholder: "000000" }), "totp");
   assert.equal(detect.classifyDetailedField({ type: "password", autocomplete: "new-password" }), "new-password");
   assert.equal(detect.classifyDetailedField({ type: "password", label: "Nouveau mot de passe" }), "new-password");
+});
+
+test("parseOtpAuthUri, normalizeTotpInput and matchAccountForOtp handle QR and manual Base32 secrets", () => {
+  const otp = detect.parseOtpAuthUri(
+    "otpauth://totp/MonApp:alice%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=MonApp&digits=6&period=30",
+  );
+  assert.equal(otp.issuer, "MonApp");
+  assert.equal(otp.account, "alice@example.com");
+  assert.equal(otp.secret, "JBSWY3DPEHPK3PXP");
+
+  const fromManual = detect.normalizeTotpInput("jbsw y3dp ehpk 3pxp", {
+    issuer: "MonApp",
+    account: "alice@example.com",
+  });
+  assert.match(fromManual, /^otpauth:\/\/totp\/MonApp:alice%40example\.com\?secret=JBSWY3DPEHPK3PXP&issuer=MonApp$/);
+  assert.equal(detect.normalizeTotpInput("not-valid!"), null);
+
+  assert.equal(detect.isQrCandidateRect(220, 220), true);
+  assert.equal(detect.isQrCandidateRect(40, 40), false);
+  assert.equal(detect.isQrCandidateRect(400, 120), false);
+
+  const picked = detect.matchAccountForOtp(
+    [
+      { id: "1", username: "bob@example.com" },
+      { id: "2", username: "alice@example.com" },
+    ],
+    otp,
+  );
+  assert.equal(picked.id, "2");
 });
 
 test("detectFieldGroup routes email to identity in checkout forms and login in auth forms", () => {

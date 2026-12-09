@@ -17,6 +17,7 @@ let rightMode = "detail"; // detail | generator | create
 let selectedId = null;
 let selectedDetail = null;
 let revealedFields = new Set();
+let showTotpSetup = false;
 let createKind = "login";
 
 let genMode = "random"; // random | memorable | pin
@@ -149,6 +150,7 @@ async function selectItem(itemId, redraw = true) {
   selectedId = itemId;
   rightMode = "detail";
   revealedFields = new Set();
+  showTotpSetup = false;
   const detail = await send({ cmd: "reveal", itemId });
   selectedDetail = detail && detail.ok !== false ? detail : null;
   if (redraw) renderPanesOnly();
@@ -555,10 +557,25 @@ function renderDetailPane(right) {
       el("div", `Code 2FA (${item.totp_seconds || 30}s)`, "field-label"),
       el("div", item.totp, "totp-code"),
     );
+    const btnGroup = el("div", "", "field-actions");
+    if (pageInfo.url) {
+      const fillCode = el("button", "Remplir", "btn btn-sm");
+      fillCode.type = "button";
+      fillCode.addEventListener("click", async () => {
+        const res = await send({ cmd: "fill-totp-tab", code: item.totp });
+        if (res && res.filled) {
+          window.close();
+        } else {
+          await copyText(item.totp, "Code 2FA");
+        }
+      });
+      btnGroup.append(fillCode);
+    }
     const copy = el("button", "Copier", "btn btn-secondary btn-sm");
     copy.type = "button";
     copy.addEventListener("click", () => copyText(item.totp, "Code 2FA"));
-    row.append(info, copy);
+    btnGroup.append(copy);
+    row.append(info, btnGroup);
     card.append(row);
   }
   if (Array.isArray(item.custom_fields)) {
@@ -574,11 +591,109 @@ function renderDetailPane(right) {
   }
   if (card.childElementCount > 0) right.append(card);
 
+  if ((!item.kind || item.kind === "login") && !item.totp) {
+    renderTotpSetupSection(right, item);
+  }
+
   if (item.notes) {
     const notesCard = el("div", "", "field-card");
     appendFieldRow(notesCard, "Notes", item.notes);
     right.append(notesCard);
   }
+}
+
+function renderTotpSetupSection(right, item) {
+  if (!showTotpSetup) {
+    const addTotpBtn = el("button", "+ Ajouter la double authentification (2FA)", "btn btn-secondary");
+    addTotpBtn.type = "button";
+    addTotpBtn.addEventListener("click", () => {
+      showTotpSetup = true;
+      renderPanesOnly();
+    });
+    right.append(addTotpBtn);
+    return;
+  }
+
+  const box = el("div", "", "totp-setup-card");
+  const header = el("div", "", "detail-actions");
+  header.append(el("strong", "Configurer la 2FA"));
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+  cancelBtn.type = "button";
+  cancelBtn.style.marginLeft = "auto";
+  cancelBtn.addEventListener("click", () => {
+    showTotpSetup = false;
+    renderPanesOnly();
+  });
+  header.append(cancelBtn);
+  box.append(header);
+
+  const secretInput = document.createElement("input");
+  secretInput.type = "text";
+  secretInput.className = "text-input";
+  secretInput.placeholder = "Clé manuelle Base32 ou lien otpauth://…";
+  secretInput.autocomplete = "off";
+  secretInput.spellcheck = false;
+
+  async function saveTotpUri(rawValue) {
+    const normalized = detect.normalizeTotpInput(rawValue, {
+      issuer: item.title || pageInfo.domain || "LocalVault",
+      account: item.username || "",
+    });
+    if (!normalized) {
+      showToast("Clé 2FA invalide (Base32 ou otpauth://)");
+      return;
+    }
+    const res = await send({
+      cmd: "save",
+      itemId: item.id,
+      totpUri: normalized.uri,
+    });
+    if (!res || res.ok === false) {
+      showToast(res?.error || "Impossible d'enregistrer la 2FA");
+      return;
+    }
+    let filled = false;
+    if (res.totp && pageInfo.url) {
+      const fillRes = await send({ cmd: "fill-totp-tab", code: res.totp });
+      filled = Boolean(fillRes && fillRes.filled);
+    }
+    showTotpSetup = false;
+    await selectItem(item.id, false);
+    renderPanesOnly();
+    showToast(filled ? `2FA activée · code ${res.totp} rempli` : "2FA enregistrée");
+  }
+
+  if (pageInfo.url) {
+    const scanBtn = el("button", "Scanner le QR code sur cette page", "btn btn-secondary");
+    scanBtn.type = "button";
+    scanBtn.addEventListener("click", async () => {
+      scanBtn.disabled = true;
+      const scanRes = await send({ cmd: "scan-qr-tab" });
+      scanBtn.disabled = false;
+      if (scanRes && scanRes.ok && scanRes.otp?.uri) {
+        secretInput.value = scanRes.otp.uri;
+        await saveTotpUri(scanRes.otp.uri);
+      } else {
+        showToast(scanRes?.error || "Aucun QR code 2FA détecté");
+      }
+    });
+    box.append(scanBtn);
+  }
+
+  const form = document.createElement("form");
+  form.className = "form-stack";
+  const fieldWrap = el("div", "", "form-field");
+  fieldWrap.append(el("label", "Ou collez la clé manuelle (Base32)"), secretInput);
+  const saveBtn = el("button", "Enregistrer et remplir le code", "btn");
+  saveBtn.type = "submit";
+  form.append(fieldWrap, saveBtn);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    await saveTotpUri(secretInput.value);
+  });
+
+  box.append(form);
+  right.append(box);
 }
 
 function renderCreatePane(right) {
@@ -627,6 +742,27 @@ function renderCreatePane(right) {
     addInput("url", "Adresse du site", pageInfo.url || "", "url", "https://exemple.fr");
     addInput("username", "Identifiant / e-mail", "", "text", "nom@exemple.fr");
     addInput("password", "Mot de passe", generatedPassword, "text");
+    addInput("totp", "Clé 2FA (optionnel : Base32 ou otpauth://)", "", "text", "Ex. JBSW Y3DP EHPK 3PXP");
+    if (pageInfo.url) {
+      const scanCreateBtn = el("button", "Scanner le QR 2FA de la page", "btn btn-secondary btn-sm");
+      scanCreateBtn.type = "button";
+      scanCreateBtn.addEventListener("click", async () => {
+        const scanRes = await send({ cmd: "scan-qr-tab" });
+        if (scanRes && scanRes.ok && scanRes.otp?.uri) {
+          inputs.totp.value = scanRes.otp.uri;
+          if (!inputs.username.value.trim() && scanRes.otp.account) {
+            inputs.username.value = scanRes.otp.account;
+          }
+          if (!inputs.title.value.trim() && scanRes.otp.issuer) {
+            inputs.title.value = scanRes.otp.issuer;
+          }
+          showToast("QR code 2FA détecté");
+        } else {
+          showToast(scanRes?.error || "Aucun QR code 2FA détecté");
+        }
+      });
+      form.append(scanCreateBtn);
+    }
   } else if (createKind === "identity") {
     addInput("title", "Nom de la fiche", "", "text", "Ex. Identité personnelle");
     addInput("firstName", "Prénom");
@@ -650,6 +786,19 @@ function renderCreatePane(right) {
     event.preventDefault();
     let payload;
     if (createKind === "login") {
+      const rawTotp = inputs.totp.value.trim();
+      let totpUri;
+      if (rawTotp) {
+        const normalized = detect.normalizeTotpInput(rawTotp, {
+          issuer: inputs.title.value.trim() || pageInfo.domain || "Site",
+          account: inputs.username.value.trim(),
+        });
+        if (!normalized) {
+          showToast("Clé 2FA invalide (Base32 ou otpauth://)");
+          return;
+        }
+        totpUri = normalized.uri;
+      }
       payload = {
         cmd: "save",
         kind: "login",
@@ -657,6 +806,7 @@ function renderCreatePane(right) {
         url: inputs.url.value.trim(),
         username: inputs.username.value.trim(),
         password: inputs.password.value,
+        totpUri,
       };
     } else if (createKind === "identity") {
       payload = {
@@ -686,6 +836,9 @@ function renderCreatePane(right) {
     }
     const res = await send(payload);
     if (res && res.ok !== false) {
+      if (res.totp && pageInfo.url) {
+        await send({ cmd: "fill-totp-tab", code: res.totp });
+      }
       showToast("Enregistré dans LocalVault");
       rightMode = "detail";
       await loadState();

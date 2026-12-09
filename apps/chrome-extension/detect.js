@@ -229,12 +229,14 @@
 
     // 3. One-time codes / 2FA / TOTP
     if (
-      /(^|\b)(otp|totp|2fa|mfa|one.?time|passcode|auth.?code|verification.?code|code de verification|code 2fa|code a usage unique)(\b|$)/.test(
+      /(^|\b)(otp|totp|2fa|mfa|one.?time|passcode|auth.?code|verification.?code|code de verification|code 2fa|code a usage unique|code a 6 chiffres|6.?digit.?code|six.?digit|authenticator)(\b|$)/.test(
         blob,
-      ) &&
-      (field.maxLength === undefined || field.maxLength <= 8)
+      ) ||
+      /^0(\s*0){5}$/.test(norm(field.placeholder || ""))
     ) {
-      return field.maxLength === 1 ? "totp-digit" : "totp";
+      if (field.maxLength === undefined || field.maxLength <= 12) {
+        return field.maxLength === 1 ? "totp-digit" : "totp";
+      }
     }
 
     // 4. Credit card fields (Stripe, Adyen, Braintree, PayPal, French & English checkouts)
@@ -893,6 +895,76 @@
     return pending.itemId;
   }
 
+  function parseOtpAuthUri(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!/^otpauth:\/\/totp\//i.test(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      const secret = (parsed.searchParams.get("secret") || "")
+        .replace(/[\s-]+/g, "")
+        .toUpperCase();
+      if (!secret || secret.length < 8 || !/^[A-Z2-7]+=*$/.test(secret)) return null;
+      const rawLabel = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+      let issuer = (parsed.searchParams.get("issuer") || "").trim();
+      let account = rawLabel.trim();
+      const colonIdx = rawLabel.indexOf(":");
+      if (colonIdx !== -1) {
+        if (!issuer) issuer = rawLabel.slice(0, colonIdx).trim();
+        account = rawLabel.slice(colonIdx + 1).trim();
+      }
+      const digits = parseInt(parsed.searchParams.get("digits") || "6", 10) || 6;
+      const period = parseInt(parsed.searchParams.get("period") || "30", 10) || 30;
+      return {
+        uri: trimmed,
+        issuer,
+        account,
+        secret,
+        digits,
+        period,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function normalizeTotpInput(raw, { issuer = "", account = "" } = {}) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return null;
+    if (/^otpauth:\/\//i.test(trimmed)) {
+      const parsed = parseOtpAuthUri(trimmed);
+      return parsed ? parsed.uri : null;
+    }
+    const cleanSecret = trimmed.replace(/[\s-]+/g, "").toUpperCase();
+    if (cleanSecret.length < 16 || !/^[A-Z2-7]+=*$/.test(cleanSecret)) return null;
+    const safeIssuer = String(issuer || "LocalVault").trim() || "LocalVault";
+    const safeAccount = String(account || "Compte").trim() || "Compte";
+    const label = `${encodeURIComponent(safeIssuer)}:${encodeURIComponent(safeAccount)}`;
+    return `otpauth://totp/${label}?secret=${cleanSecret}&issuer=${encodeURIComponent(safeIssuer)}`;
+  }
+
+  function isQrCandidateRect(width, height) {
+    if (!width || !height) return false;
+    if (width < 80 || height < 80 || width > 560 || height > 560) return false;
+    const ratio = width / height;
+    return ratio >= 0.78 && ratio <= 1.28;
+  }
+
+  function matchAccountForOtp(matches, otp) {
+    if (!Array.isArray(matches) || !matches.length) return null;
+    const targetAccount = norm(otp?.account || "");
+    if (targetAccount) {
+      const exact = matches.find((m) => norm(m.username) === targetAccount);
+      if (exact) return exact;
+      const partial = matches.find(
+        (m) =>
+          (m.username && targetAccount.includes(norm(m.username))) ||
+          (m.username && norm(m.username).includes(targetAccount)),
+      );
+      if (partial) return partial;
+    }
+    return matches[0];
+  }
+
   return {
     PENDING_MS,
     classifyField,
@@ -907,6 +979,10 @@
     formatCardValueForField,
     matchSelectOption,
     generateSmartPassword,
+    parseOtpAuthUri,
+    normalizeTotpInput,
+    isQrCandidateRect,
+    matchAccountForOtp,
     registrableDomain,
     isSignup,
     hasCaptcha,

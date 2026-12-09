@@ -481,6 +481,23 @@ body {
   letter-spacing: 0.08em;
 }
 
+.field-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.totp-setup-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
 /* Quick create form */
 .form-stack {
   display: flex;

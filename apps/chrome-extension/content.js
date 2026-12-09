@@ -65,6 +65,7 @@ function isForeignFrame() {
     }
     if (!pageExcluded && prefs.desktopIntegration) {
       scheduleScan();
+      scheduleQrScan();
     }
   });
 
@@ -97,6 +98,13 @@ function isForeignFrame() {
     if (!labelText && el.parentElement) {
       const nearestLabel = el.parentElement.closest("label");
       if (nearestLabel) labelText = nearestLabel.textContent || "";
+    }
+    if (!labelText) {
+      const prev = el.previousElementSibling || el.parentElement?.previousElementSibling;
+      if (prev && !(prev instanceof HTMLInputElement || prev instanceof HTMLButtonElement)) {
+        const candidate = (prev.textContent || "").trim();
+        if (candidate && candidate.length <= 60) labelText = candidate;
+      }
     }
     return {
       tagName: el.tagName.toLowerCase(),
@@ -568,22 +576,32 @@ function isForeignFrame() {
       filledAt = Date.now();
       remembered = detect.remember(itemId, Date.now());
       closePopup();
-      maybeSubmit(field);
+      if (!totpStep) maybeSubmit(field);
     });
   }
 
   function fillTotpIntoStructured(structured, code) {
     const digits = String(code || "").replace(/\D/g, "");
-    if (!digits) return;
+    if (!digits) return false;
     if (structured.login.totp) {
       setControlValue(structured.login.totp.element, digits);
-      return;
+      return true;
     }
     if (structured.login.totpDigits.length >= digits.length) {
       for (let i = 0; i < digits.length; i += 1) {
         setControlValue(structured.login.totpDigits[i].element, digits[i]);
       }
+      return true;
     }
+    return false;
+  }
+
+  function fillTotpOnPage(code) {
+    const controls = collectFormControls(document);
+    const structured = detect.pickStructuredFields(controls);
+    const filled = fillTotpIntoStructured(structured, code);
+    if (filled) filledAt = Date.now();
+    return filled;
   }
 
   function revealAndFillIdentity(itemId, field) {
@@ -740,6 +758,414 @@ function isForeignFrame() {
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
 
+  // --- 2FA QR Code automatic detection & linking (top frame only) ---
+  const scannedQrNodes = new WeakMap();
+  const handledOtpSecrets = new Set();
+  let qrScanTimer = null;
+  let qrScanBusy = false;
+  let qrDetectorPromise = null;
+
+  function getQrDetector() {
+    if (qrDetectorPromise) return qrDetectorPromise;
+    if (typeof globalThis.BarcodeDetector !== "function") {
+      qrDetectorPromise = Promise.resolve(null);
+      return qrDetectorPromise;
+    }
+    qrDetectorPromise = (async () => {
+      try {
+        if (typeof globalThis.BarcodeDetector.getSupportedFormats === "function") {
+          const formats = await globalThis.BarcodeDetector.getSupportedFormats();
+          if (!formats.includes("qr_code")) return null;
+        }
+        return new globalThis.BarcodeDetector({ formats: ["qr_code"] });
+      } catch {
+        return null;
+      }
+    })();
+    return qrDetectorPromise;
+  }
+
+  function decodeQrWithCanvas(source, srcWidth, srcHeight, cropRect = null) {
+    if (typeof globalThis.jsQR !== "function") return null;
+    try {
+      const sx = cropRect ? Math.max(0, Math.floor(cropRect.x)) : 0;
+      const sy = cropRect ? Math.max(0, Math.floor(cropRect.y)) : 0;
+      const sw = cropRect ? Math.max(1, Math.min(srcWidth - sx, Math.ceil(cropRect.width))) : srcWidth;
+      const sh = cropRect ? Math.max(1, Math.min(srcHeight - sy, Math.ceil(cropRect.height))) : srcHeight;
+      if (sw < 32 || sh < 32) return null;
+      const maxSide = 640;
+      const scale = Math.min(1, maxSide / Math.max(sw, sh));
+      const w = Math.max(1, Math.round(sw * scale));
+      const h = Math.max(1, Math.round(sh * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
+      const imageData = ctx.getImageData(0, 0, w, h);
+      const decoded = globalThis.jsQR(imageData.data, w, h, { inversionAttempts: "attemptBoth" });
+      if (!decoded || !decoded.data) return null;
+      return detect.parseOtpAuthUri(decoded.data);
+    } catch {
+      return null;
+    }
+  }
+
+  function loadImageUrl(url) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
+
+  async function rasterizeSvgElement(svgEl, rect) {
+    try {
+      const cloned = svgEl.cloneNode(true);
+      if (!(cloned instanceof SVGElement)) return null;
+      if (!cloned.getAttribute("xmlns")) cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      const width = Math.max(160, Math.round(rect.width || 240));
+      const height = Math.max(160, Math.round(rect.height || 240));
+      cloned.setAttribute("width", String(width));
+      cloned.setAttribute("height", String(height));
+      const xml = new XMLSerializer().serializeToString(cloned);
+      const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+      const loaded = await loadImageUrl(dataUrl);
+      if (loaded) return loaded;
+      const blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+      const fallbackImg = await loadImageUrl(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+      return fallbackImg;
+    } catch {
+      return null;
+    }
+  }
+
+  async function decodeQrFromImageSource(source, width, height, cropRect = null) {
+    const detector = await getQrDetector();
+    if (detector && !cropRect) {
+      try {
+        const codes = await detector.detect(source);
+        for (const item of codes) {
+          const parsed = detect.parseOtpAuthUri(item?.rawValue || "");
+          if (parsed) return parsed;
+        }
+      } catch {
+        /* Fallback to jsQR */
+      }
+    }
+    return decodeQrWithCanvas(source, width, height, cropRect);
+  }
+
+  async function decodeQrFromElement(el, rect) {
+    if (el instanceof HTMLImageElement) {
+      if (!el.complete || el.naturalWidth < 60 || el.naturalHeight < 60) return null;
+      return decodeQrFromImageSource(el, el.naturalWidth, el.naturalHeight);
+    }
+    if (el instanceof HTMLCanvasElement) {
+      if (el.width < 60 || el.height < 60) return null;
+      return decodeQrFromImageSource(el, el.width, el.height);
+    }
+    if (el instanceof SVGElement) {
+      const img = await rasterizeSvgElement(el, rect);
+      if (!img) return null;
+      return decodeQrFromImageSource(img, img.naturalWidth || rect.width, img.naturalHeight || rect.height);
+    }
+    return null;
+  }
+
+  async function decodeQrFromTabCapture(candidateRects) {
+    const capture = await new Promise((resolve) => {
+      ext.runtime.sendMessage({ cmd: "capture-tab-qr" }, (res) => resolve(res));
+    });
+    if (!capture || !capture.ok || !capture.dataUrl) return null;
+    const img = await loadImageUrl(capture.dataUrl);
+    if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+
+    const scaleX = img.naturalWidth / Math.max(1, window.innerWidth);
+    const scaleY = img.naturalHeight / Math.max(1, window.innerHeight);
+
+    for (const rect of candidateRects) {
+      const pad = 16;
+      const crop = {
+        x: Math.max(0, (rect.left - pad) * scaleX),
+        y: Math.max(0, (rect.top - pad) * scaleY),
+        width: (rect.width + pad * 2) * scaleX,
+        height: (rect.height + pad * 2) * scaleY,
+      };
+      const parsed = await decodeQrFromImageSource(img, img.naturalWidth, img.naturalHeight, crop);
+      if (parsed) return parsed;
+    }
+    return decodeQrFromImageSource(img, img.naturalWidth, img.naturalHeight);
+  }
+
+  function qrElementSignature(el, rect) {
+    if (el instanceof HTMLImageElement) return `img:${el.currentSrc || el.src}:${el.naturalWidth}x${el.naturalHeight}`;
+    if (el instanceof HTMLCanvasElement) return `canvas:${el.width}x${el.height}`;
+    return `svg:${Math.round(rect.width)}x${Math.round(rect.height)}:${el.childElementCount}`;
+  }
+
+  async function scanPageForOtpQr({ force = false, allowCapture = false } = {}) {
+    if (foreign || pageExcluded || !prefs.desktopIntegration) return null;
+    if (qrScanBusy && !force) return null;
+    qrScanBusy = true;
+    try {
+      const nodes = document.querySelectorAll("img, canvas, svg");
+      const crossOriginRects = [];
+      let checked = 0;
+
+      for (const el of nodes) {
+        if (checked >= 24) break;
+        const rect = el.getBoundingClientRect();
+        if (!detect.isQrCandidateRect(rect.width, rect.height)) continue;
+        if (rect.bottom < 0 || rect.top > window.innerHeight * 2) continue;
+
+        const sig = qrElementSignature(el, rect);
+        if (!force && scannedQrNodes.get(el) === sig) continue;
+        scannedQrNodes.set(el, sig);
+        checked += 1;
+
+        const otp = await decodeQrFromElement(el, rect);
+        if (otp) return otp;
+
+        if (el instanceof HTMLImageElement && el.currentSrc && !el.currentSrc.startsWith("data:")) {
+          try {
+            if (new URL(el.currentSrc, location.href).origin !== location.origin) {
+              crossOriginRects.push(rect);
+            }
+          } catch {
+            /* Ignore malformed image URL */
+          }
+        }
+      }
+
+      if (allowCapture && (crossOriginRects.length > 0 || force)) {
+        return await decodeQrFromTabCapture(crossOriginRects);
+      }
+      return null;
+    } finally {
+      qrScanBusy = false;
+    }
+  }
+
+  function scheduleQrScan() {
+    if (foreign || pageExcluded || !prefs.desktopIntegration || prefs.showSaveBanner === false) return;
+    if (qrScanTimer) clearTimeout(qrScanTimer);
+    qrScanTimer = setTimeout(async () => {
+      qrScanTimer = null;
+      const controls = collectFormControls(document);
+      const hasTotpField = controls.some((c) => {
+        const k = detect.classifyDetailedField(c);
+        return k === "totp" || k === "totp-digit";
+      });
+      const otp = await scanPageForOtpQr({ force: false, allowCapture: hasTotpField });
+      if (!otp || handledOtpSecrets.has(otp.secret)) return;
+      await presentOtpQrBanner(otp);
+    }, 450);
+  }
+
+  async function presentOtpQrBanner(otp) {
+    const matchRes = await new Promise((resolve) => {
+      ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
+    });
+    if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
+
+    let accounts = Array.isArray(matchRes.matches) ? [...matchRes.matches] : [];
+    if (!accounts.length && (otp.issuer || otp.account)) {
+      const searchRes = await new Promise((resolve) => {
+        ext.runtime.sendMessage({ cmd: "search", query: otp.issuer || otp.account }, (res) => resolve(res));
+      });
+      if (searchRes && Array.isArray(searchRes.items)) {
+        accounts = searchRes.items
+          .filter((item) => !item.kind || item.kind === "login")
+          .slice(0, 6);
+      }
+    }
+
+    handledOtpSecrets.add(otp.secret);
+    showOtpQrBanner(otp, accounts);
+  }
+
+  function showOtpQrBanner(otp, accounts) {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const bg = dark ? "#1c1c1e" : "#ffffff";
+    const surface = dark ? "#2c2c2e" : "#f4f6fa";
+    const fg = dark ? "#f5f5f7" : "#111827";
+    const sub = dark ? "#a1a1aa" : "#6b7280";
+    const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+
+    const card = document.createElement("div");
+    card.style.cssText = [
+      `background:${bg}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:14px",
+      "padding:14px 16px",
+      "width:348px",
+      "box-shadow:0 16px 42px rgba(0,0,0,0.24)",
+      'font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif',
+      "display:flex",
+      "flex-direction:column",
+      "gap:10px",
+    ].join(";");
+
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;gap:10px;";
+    const icon = document.createElement("img");
+    icon.src = ICON_URL;
+    icon.alt = "";
+    icon.style.cssText = "width:28px;height:28px;border-radius:8px;flex:0 0 auto;";
+    const titleWrap = document.createElement("div");
+    titleWrap.style.cssText = "min-width:0;flex:1;";
+    const heading = document.createElement("div");
+    heading.textContent = "QR code 2FA détecté";
+    heading.style.cssText = "font-weight:700;font-size:13.5px;";
+    const subline = document.createElement("div");
+    const subtitleParts = [otp.issuer || location.hostname, otp.account].filter(Boolean);
+    subline.textContent = subtitleParts.join(" · ");
+    subline.style.cssText = `font-size:12px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+    titleWrap.append(heading, subline);
+    head.append(icon, titleWrap);
+
+    const bestMatch = detect.matchAccountForOtp(accounts, otp);
+    const selectLabel = document.createElement("label");
+    selectLabel.textContent = "Lier à l'identifiant LocalVault";
+    selectLabel.style.cssText = `font-size:11.5px;font-weight:600;color:${sub};display:flex;flex-direction:column;gap:4px;`;
+
+    const select = document.createElement("select");
+    select.style.cssText = [
+      `background:${surface}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:9px",
+      "padding:7px 9px",
+      "font-size:12.5px",
+      "width:100%",
+    ].join(";");
+
+    for (const acc of accounts) {
+      const opt = document.createElement("option");
+      opt.value = acc.id;
+      opt.textContent = acc.username ? `${acc.title} (${acc.username})` : acc.title;
+      if (bestMatch && bestMatch.id === acc.id) opt.selected = true;
+      select.append(opt);
+    }
+    const createOpt = document.createElement("option");
+    createOpt.value = "__new__";
+    createOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
+    if (!accounts.length) createOpt.selected = true;
+    select.append(createOpt);
+    selectLabel.append(select);
+
+    const newFieldsWrap = document.createElement("div");
+    newFieldsWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+    const titleInput = document.createElement("input");
+    titleInput.type = "text";
+    titleInput.value = otp.issuer || location.hostname.replace(/^www\./, "");
+    titleInput.placeholder = "Nom du site";
+    titleInput.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:8px;padding:6px 9px;font-size:12.5px;`;
+    const userInput = document.createElement("input");
+    userInput.type = "text";
+    userInput.value = otp.account || "";
+    userInput.placeholder = "Adresse e-mail ou identifiant";
+    userInput.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:8px;padding:6px 9px;font-size:12.5px;`;
+    newFieldsWrap.append(titleInput, userInput);
+
+    const statusLine = document.createElement("div");
+    statusLine.style.cssText = `font-size:12px;color:${sub};display:none;`;
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;";
+
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.style.cssText = `flex:1;border:0;border-radius:9px;padding:8px 12px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "Ignorer";
+    closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
+
+    function syncCreateVisibility() {
+      const isNew = select.value === "__new__";
+      newFieldsWrap.style.display = isNew ? "flex" : "none";
+      confirmBtn.textContent = isNew ? "Enregistrer et remplir le code" : "Lier et remplir le code 2FA";
+    }
+    select.addEventListener("change", syncCreateVisibility);
+    syncCreateVisibility();
+
+    closeBtn.addEventListener("click", () => {
+      bannerShadow.replaceChildren();
+      if (bannerHost.isConnected) bannerHost.remove();
+    });
+
+    confirmBtn.addEventListener("click", () => {
+      confirmBtn.disabled = true;
+      const isNew = select.value === "__new__";
+      const payload = isNew
+        ? {
+            cmd: "save",
+            kind: "login",
+            title: titleInput.value.trim() || otp.issuer || location.hostname,
+            username: userInput.value.trim(),
+            url: location.href,
+            totpUri: otp.uri,
+          }
+        : {
+            cmd: "save",
+            itemId: select.value,
+            totpUri: otp.uri,
+          };
+
+      ext.runtime.sendMessage(payload, (res) => {
+        if (!res || res.ok === false) {
+          confirmBtn.disabled = false;
+          statusLine.style.display = "block";
+          statusLine.style.color = "#ef4444";
+          statusLine.textContent = res?.error || "Impossible d'enregistrer dans LocalVault.";
+          const copyKeyBtn = document.createElement("button");
+          copyKeyBtn.type = "button";
+          copyKeyBtn.textContent = "Copier la clé 2FA";
+          copyKeyBtn.style.cssText = `margin-top:6px;border:1px solid ${border};border-radius:8px;padding:6px 10px;background:${surface};color:${fg};font-size:12px;font-weight:600;cursor:pointer;`;
+          copyKeyBtn.addEventListener("click", () => {
+            navigator.clipboard?.writeText(otp.secret).catch(() => {});
+            copyKeyBtn.textContent = "Clé copiée";
+          });
+          statusLine.append(document.createElement("br"), copyKeyBtn);
+          return;
+        }
+
+        const code = res.totp || "";
+        const filled = code ? fillTotpOnPage(code) : false;
+        statusLine.style.display = "block";
+        statusLine.style.color = "#16a34a";
+        if (filled) {
+          statusLine.textContent = `2FA liée et code ${code.slice(0, 3)} ${code.slice(3)} rempli.`;
+        } else if (code) {
+          navigator.clipboard?.writeText(code).catch(() => {});
+          statusLine.textContent = `2FA liée · Code ${code.slice(0, 3)} ${code.slice(3)} copié.`;
+        } else {
+          statusLine.textContent = "2FA liée au compte LocalVault.";
+        }
+        actions.remove();
+        setTimeout(() => {
+          bannerShadow.replaceChildren();
+          if (bannerHost.isConnected) bannerHost.remove();
+        }, 2400);
+      });
+    });
+
+    actions.append(confirmBtn, closeBtn);
+    card.append(head, selectLabel, newFieldsWrap, statusLine, actions);
+    bannerShadow.replaceChildren(card);
+    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+  }
+
   function maybeSubmit(field) {
     if (foreign || rules.length < 1000) return;
     const domain = detect.registrableDomain(location.hostname, rules);
@@ -877,6 +1303,22 @@ function isForeignFrame() {
       return false;
     }
 
+    if (message.cmd === "fill-totp-code") {
+      const filled = fillTotpOnPage(message.code || "");
+      sendResponse({ ok: true, filled });
+      return false;
+    }
+
+    if (message.cmd === "scan-qr-on-page") {
+      scanPageForOtpQr({ force: true, allowCapture: true })
+        .then((otp) => {
+          if (otp) sendResponse({ ok: true, otp });
+          else sendResponse({ ok: false, error: "Aucun QR code 2FA détecté sur cette page." });
+        })
+        .catch(() => sendResponse({ ok: false, error: "Erreur lors du scan du QR code." }));
+      return true;
+    }
+
     if (message.cmd === "shortcut-autofill") {
       const target = findPreferredField("login");
       if (!target) return false;
@@ -922,7 +1364,10 @@ function isForeignFrame() {
   }
 
   // Watch dynamic SPA DOM updates
-  const observer = new MutationObserver(() => scheduleScan());
+  const observer = new MutationObserver(() => {
+    scheduleScan();
+    scheduleQrScan();
+  });
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });
   }
