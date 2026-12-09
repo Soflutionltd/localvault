@@ -760,6 +760,29 @@ body {
   font-size: 16px;
 }
 
+.unlock-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 13px;
+  margin: 0 auto 2px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+
+.unlock-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 8px;
+  margin-top: 2px;
+}
+
+.unlock-link:hover {
+  text-decoration: underline;
+}
+
 .unlock-form {
   display: flex;
   flex-direction: column;

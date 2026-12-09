@@ -19,9 +19,9 @@ use vault_core::{
     Store, VaultKind, encode_public_key, generate_password, preview_1password_1pux_file, totp_now,
 };
 use vault_native_host::{
-    IpcServer, decode_key, load_or_create_host_key, load_trusted_hosts, localvault_dir,
-    mcp_key_path, mcp_pub_path, native_manifest, public_key_of, save_trusted_hosts, socket_path,
-    trusted_hosts_path,
+    IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
+    localvault_dir, mcp_key_path, mcp_pub_path, native_manifest, public_key_of, save_trusted_hosts,
+    socket_path, trusted_hosts_path,
 };
 use vault_sync::{Node, NodeOptions, SyncMode};
 use zeroize::Zeroizing;
@@ -52,11 +52,18 @@ struct AppState {
     settings: Mutex<Settings>,
     master_unlocked_this_run: Mutex<HashSet<String>>,
     ipc_unlock_failures: Mutex<Vec<Instant>>,
+    touch_unlock_lock: tokio::sync::Mutex<()>,
     keep_awake: Mutex<macos::KeepAwake>,
 }
 
 pub fn run() {
-    let trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
+    let mut trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
+    if let Ok(local_host_key) = load_or_create_host_key(&host_key_path()) {
+        let local_pub = public_key_of(&local_host_key);
+        if trusted.insert(local_pub) {
+            let _ = save_trusted_hosts(&trusted_hosts_path(), &trusted);
+        }
+    }
     let initial_settings = Settings::load().normalized();
     let initial_keep_in_menu_bar = initial_settings.keep_in_menu_bar;
     let initial_menu_bar_click_action = initial_settings.menu_bar_click_action.clone();
@@ -72,6 +79,7 @@ pub fn run() {
         settings: Mutex::new(initial_settings),
         master_unlocked_this_run: Mutex::new(HashSet::new()),
         ipc_unlock_failures: Mutex::new(Vec::new()),
+        touch_unlock_lock: tokio::sync::Mutex::new(()),
         keep_awake: Mutex::new(macos::KeepAwake::default()),
     });
     let ipc_state = state.clone();
@@ -1484,6 +1492,7 @@ async fn handle_ipc_async(
             if is_mcp {
                 return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
             }
+            let _guard = state.touch_unlock_lock.lock().await;
             let already = !state
                 .sessions
                 .lock()
@@ -3615,6 +3624,7 @@ mod tests {
             settings: Mutex::new(settings.normalized()),
             master_unlocked_this_run: Mutex::new(HashSet::new()),
             ipc_unlock_failures: Mutex::new(Vec::new()),
+            touch_unlock_lock: tokio::sync::Mutex::new(()),
             keep_awake: Mutex::new(macos::KeepAwake::default()),
         }
     }

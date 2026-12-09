@@ -20,6 +20,9 @@ let unlockBusy = false;
 let unlockBusyLabel = "";
 let unlockError = "";
 let unlockShowPassword = false;
+let autoTouchTriggered = false;
+let showMasterForm = false;
+let unlockWatchTimer = null;
 let pageInfo = { url: "", domain: "", title: "" };
 let siteMatches = [];
 let allItems = [];
@@ -168,6 +171,10 @@ async function loadState() {
     unlockError = "";
     unlockBusy = false;
     unlockBusyLabel = "";
+    showMasterForm = false;
+    stopUnlockWatch();
+  } else {
+    startUnlockWatch();
   }
 
   if (statusState.browserAutofillOnly) {
@@ -1529,22 +1536,89 @@ function renderCreatePane(right) {
   right.append(form);
 }
 
+function stopUnlockWatch() {
+  if (unlockWatchTimer) {
+    clearInterval(unlockWatchTimer);
+    unlockWatchTimer = null;
+  }
+}
+
+function startUnlockWatch() {
+  if (unlockWatchTimer) return;
+  unlockWatchTimer = setInterval(async () => {
+    if (statusState.unlocked || unlockBusy || statusState.loading) return;
+    try {
+      const next = await send({ cmd: "status" });
+      if (next && next.unlocked) {
+        stopUnlockWatch();
+        await loadState();
+        draw();
+      } else if (next && statusState.offline && !next.offline) {
+        await loadState();
+        draw();
+        maybeAutoTriggerTouchId();
+      }
+    } catch {
+      // Silent background poll
+    }
+  }, 1500);
+}
+
+async function triggerTouchIdUnlock() {
+  if (unlockBusy || statusState.unlocked) return;
+  unlockBusy = true;
+  unlockBusyLabel = "touch";
+  unlockError = "";
+  draw();
+  const res = await send({ cmd: "unlock_touch_id" });
+  if (res && res.ok && res.unlocked) {
+    stopUnlockWatch();
+    await loadState();
+    draw();
+  } else {
+    unlockBusy = false;
+    unlockBusyLabel = "";
+    showMasterForm = true;
+    const msg = (res && res.error) || "";
+    unlockError = msg && !/annul/i.test(msg) ? msg : "";
+    draw();
+  }
+}
+
+function maybeAutoTriggerTouchId() {
+  if (
+    autoTouchTriggered ||
+    statusState.unlocked ||
+    statusState.offline ||
+    statusState.hostMissing ||
+    statusState.loading ||
+    !statusState.exists ||
+    !statusState.touchIdAvailable
+  ) {
+    return;
+  }
+  autoTouchTriggered = true;
+  triggerTouchIdUnlock();
+}
+
 function renderOffline(container) {
   const wrap = el("div", "", "offline-wrap");
   const card = el("div", "", "offline-card");
+
+  const brandIcon = document.createElement("img");
+  brandIcon.src = "icons/icon-128.png";
+  brandIcon.alt = "LocalVault";
+  brandIcon.className = "unlock-logo";
+  card.append(brandIcon);
+
   if (statusState.loading) {
     card.append(
-      el(
-        "h2",
-        statusState.pendingApproval
-          ? "Autorisation requise dans LocalVault"
-          : "Connexion à LocalVault…",
-      ),
+      el("h2", "Connexion à LocalVault…"),
       el(
         "p",
         statusState.pendingApproval
-          ? "Ouvrez LocalVault sur votre Mac et cliquez sur « Autoriser » dans la bannière en haut de la fenêtre pour relier ce navigateur. Cette fenêtre s'ouvrira automatiquement ensuite."
-          : "Vérification de la liaison locale avec LocalVault sur votre Mac…",
+          ? "Si LocalVault demande une autorisation en haut de la fenêtre sur votre Mac, cliquez sur « Autoriser ». La connexion se fera automatiquement."
+          : "Liaison avec LocalVault sur votre Mac…",
         "note",
       ),
     );
@@ -1567,30 +1641,22 @@ function renderOffline(container) {
       el("h2", "LocalVault n'est pas ouvert"),
       el(
         "p",
-        "Ouvrez LocalVault sur votre Mac pour connecter automatiquement cette extension.",
+        "Ouvrez LocalVault sur votre Mac : l'extension se connectera automatiquement dès le lancement.",
         "note",
       ),
     );
-    const retry = el("button", "Actualiser", "btn btn-secondary");
-    retry.type = "button";
-    retry.addEventListener("click", async () => {
-      statusState.loading = true;
-      statusState.pendingApproval = false;
-      draw();
-      await loadState();
-      draw();
-    });
-    card.append(retry);
   } else {
     card.append(
       el("h2", "Déverrouiller LocalVault"),
       el(
         "p",
         statusState.exists
-          ? statusState.touchIdAvailable
-            ? "Utilisez Touch ID ou votre mot de passe maître."
-            : statusState.touchIdReason || "Saisissez votre mot de passe maître pour accéder à vos coffres."
-          : "Aucun coffre configuré sur ce Mac. Ouvrez LocalVault pour créer ou importer votre coffre.",
+          ? unlockBusy && unlockBusyLabel === "touch"
+            ? "Utilisez Touch ID ou le mot de passe de votre Mac…"
+            : statusState.touchIdAvailable
+              ? "Utilisez Touch ID, le mot de passe Mac ou votre mot de passe maître."
+              : statusState.touchIdReason || "Saisissez votre mot de passe maître."
+          : "Aucun coffre configuré sur ce Mac. Ouvrez LocalVault pour créer votre coffre.",
         "note",
       ),
     );
@@ -1599,32 +1665,22 @@ function renderOffline(container) {
       const touchBtn = el(
         "button",
         unlockBusy && unlockBusyLabel === "touch"
-          ? "Posez votre doigt sur Touch ID…"
+          ? "En attente de Touch ID…"
           : "Déverrouiller avec Touch ID",
         "btn",
       );
       touchBtn.type = "button";
       touchBtn.disabled = unlockBusy;
-      touchBtn.addEventListener("click", async () => {
-        unlockBusy = true;
-        unlockBusyLabel = "touch";
-        unlockError = "";
-        draw();
-        const res = await send({ cmd: "unlock_touch_id" });
-        if (res && res.ok && res.unlocked) {
-          await loadState();
-          draw();
-        } else {
-          unlockBusy = false;
-          unlockBusyLabel = "";
-          unlockError = (res && res.error) || "Déverrouillage Touch ID annulé.";
-          draw();
-        }
+      touchBtn.addEventListener("click", () => {
+        triggerTouchIdUnlock();
       });
-      card.append(touchBtn, el("div", "ou", "unlock-divider"));
+      card.append(touchBtn);
     }
 
-    if (statusState.exists) {
+    if (statusState.exists && (!statusState.touchIdAvailable || showMasterForm)) {
+      if (statusState.touchIdAvailable) {
+        card.append(el("div", "ou mot de passe maître", "unlock-divider"));
+      }
       const form = document.createElement("form");
       form.className = "unlock-form";
 
@@ -1676,6 +1732,7 @@ function renderOffline(container) {
         draw();
         const res = await send({ cmd: "unlock_password", password });
         if (res && res.ok && res.unlocked) {
+          stopUnlockWatch();
           await loadState();
           draw();
         } else {
@@ -1687,43 +1744,31 @@ function renderOffline(container) {
       });
 
       card.append(form);
-      if (!statusState.touchIdAvailable && !unlockBusy) {
+      if (!unlockBusy) {
         requestAnimationFrame(() => pwInput.focus());
       }
+    } else if (statusState.exists && statusState.touchIdAvailable) {
+      if (unlockError) {
+        card.append(el("p", unlockError, "unlock-error"));
+      }
+      const toggleMaster = el("button", "Utiliser le mot de passe maître", "btn btn-secondary");
+      toggleMaster.type = "button";
+      toggleMaster.disabled = unlockBusy;
+      toggleMaster.addEventListener("click", () => {
+        showMasterForm = true;
+        draw();
+      });
+      card.append(toggleMaster);
     }
 
-    const footerActions = el("div", "", "unlock-footer-actions");
-    const openAppBtn = el("button", "Ouvrir LocalVault", "btn btn-secondary");
+    const openAppBtn = el("button", "Ouvrir LocalVault", "unlock-link");
     openAppBtn.type = "button";
     openAppBtn.addEventListener("click", async () => {
       await send({ cmd: "focus_desktop" });
     });
-    const retry = el("button", "Actualiser", "btn btn-secondary");
-    retry.type = "button";
-    retry.addEventListener("click", async () => {
-      statusState.loading = true;
-      statusState.pendingApproval = false;
-      unlockError = "";
-      draw();
-      await loadState();
-      draw();
-    });
-    footerActions.append(openAppBtn, retry);
-    card.append(footerActions);
+    card.append(openAppBtn);
   }
 
-  if (statusState.loading || statusState.hostMissing) {
-    const retry = el("button", "Actualiser", "btn btn-secondary");
-    retry.type = "button";
-    retry.addEventListener("click", async () => {
-      statusState.loading = true;
-      statusState.pendingApproval = false;
-      draw();
-      await loadState();
-      draw();
-    });
-    card.append(retry);
-  }
   wrap.append(card);
   container.append(wrap);
 }
@@ -1761,7 +1806,10 @@ function draw() {
 
 draw();
 loadState()
-  .then(() => draw())
+  .then(() => {
+    draw();
+    maybeAutoTriggerTouchId();
+  })
   .catch((err) => {
     statusState.loading = false;
     statusState.offline = true;
