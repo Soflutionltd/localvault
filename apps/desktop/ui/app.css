@@ -2842,6 +2842,42 @@ textarea.input {
   }
 }
 
+.pending-host-float {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 98;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.pending-host-float-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pending-host-float-text strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pending-host-float-text span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .recovery-card {
   padding: 14px 16px;
   display: flex;

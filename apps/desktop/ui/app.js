@@ -1001,12 +1001,66 @@ async function lockNow() {
   await draw();
 }
 
+/** @type {string | null} */
+let lastPendingHostKey = null;
+
+/** @param {string | null | undefined} pendingKey */
+function syncPendingHostBanner(pendingKey) {
+  const key = typeof pendingKey === "string" && pendingKey ? pendingKey : null;
+  if (key === lastPendingHostKey && Boolean(document.querySelector(".pending-host-float")) === Boolean(key)) {
+    return;
+  }
+  lastPendingHostKey = key;
+  document.querySelector(".pending-host-float")?.remove();
+  if (!key) return;
+
+  const bar = el("div", "", "pending-host-float");
+  const text = el("div", "", "pending-host-float-text");
+  text.append(
+    el("strong", "Extension navigateur ou client local en attente d'autorisation"),
+    el("span", `Clé locale : ${key.slice(0, 18)}…`),
+  );
+  const actions = el("div", "", "actions-row");
+  const allowBtn = el("button", "Autoriser", "btn btn-primary btn-sm");
+  allowBtn.type = "button";
+  allowBtn.addEventListener("click", async () => {
+    allowBtn.disabled = true;
+    try {
+      await api({ cmd: "approve_host", accept: true });
+      syncPendingHostBanner(null);
+      showToast("Extension navigateur autorisée.");
+      await draw();
+    } catch (error) {
+      allowBtn.disabled = false;
+      showToast(errorMessage(error));
+    }
+  });
+  const denyBtn = el("button", "Refuser", "btn btn-danger btn-sm");
+  denyBtn.type = "button";
+  denyBtn.addEventListener("click", async () => {
+    denyBtn.disabled = true;
+    try {
+      await api({ cmd: "approve_host", accept: false });
+      syncPendingHostBanner(null);
+      showToast("Demande refusée.");
+      await draw();
+    } catch (error) {
+      denyBtn.disabled = false;
+      showToast(errorMessage(error));
+    }
+  });
+  actions.append(allowBtn, denyBtn);
+  bar.append(text, actions);
+  document.body.append(bar);
+}
+
 async function draw() {
   if (!app) return;
   if (totpTimer) window.clearInterval(totpTimer);
   secretRowUpdaters = [];
   const status = await api({ cmd: "status" });
   applyVisualSettings(status.settings);
+  syncPendingHostBanner(status.pending_host);
   app.replaceChildren();
   if (!status.unlocked) {
     drawGate(status);
@@ -7166,6 +7220,12 @@ if (tauriEvent?.listen) {
     }
   });
 }
+
+window.setInterval(() => {
+  api({ cmd: "pending_host" })
+    .then((res) => syncPendingHostBanner(res?.public_key || null))
+    .catch(() => {});
+}, 1500);
 
 draw().catch((error) => {
   if (!app) return;

@@ -5,6 +5,8 @@ const root = document.querySelector("#app");
 let statusState = {
   ok: false,
   unlocked: false,
+  loading: true,
+  pendingApproval: false,
   hostMissing: false,
   offline: false,
   error: "",
@@ -124,10 +126,28 @@ async function loadState() {
     rightMode = "create";
   }
 
-  const status = await send({ cmd: "status" });
+  statusState.loading = true;
+  statusState.pendingApproval = false;
+  const approvalHintTimer = setTimeout(() => {
+    if (statusState.loading) {
+      statusState.pendingApproval = true;
+      draw();
+    }
+  }, 900);
+
+  let status = null;
+  try {
+    status = await send({ cmd: "status" });
+  } catch (err) {
+    status = { ok: false, offline: true, error: String(err && err.message ? err.message : err) };
+  } finally {
+    clearTimeout(approvalHintTimer);
+  }
   statusState = {
     ok: Boolean(status && status.ok !== false && status.unlocked),
     unlocked: Boolean(status && status.unlocked),
+    loading: false,
+    pendingApproval: false,
     hostMissing: Boolean(status && status.hostMissing),
     offline: Boolean(status && status.offline),
     error: status && status.error ? status.error : "",
@@ -1497,7 +1517,23 @@ function renderCreatePane(right) {
 function renderOffline(container) {
   const wrap = el("div", "", "offline-wrap");
   const card = el("div", "", "offline-card");
-  if (statusState.hostMissing) {
+  if (statusState.loading) {
+    card.append(
+      el(
+        "h2",
+        statusState.pendingApproval
+          ? "Autorisation requise dans LocalVault"
+          : "Connexion à LocalVault…",
+      ),
+      el(
+        "p",
+        statusState.pendingApproval
+          ? "Ouvrez LocalVault sur votre Mac et cliquez sur « Autoriser » dans la bannière en haut de la fenêtre pour relier ce navigateur. Cette fenêtre s'ouvrira automatiquement ensuite."
+          : "Vérification de la liaison locale avec LocalVault sur votre Mac…",
+        "note",
+      ),
+    );
+  } else if (statusState.hostMissing) {
     card.append(
       el("h2", "Hôte natif non configuré"),
       el(
@@ -1526,6 +1562,9 @@ function renderOffline(container) {
   const retry = el("button", "Actualiser", "btn btn-secondary");
   retry.type = "button";
   retry.addEventListener("click", async () => {
+    statusState.loading = true;
+    statusState.pendingApproval = false;
+    draw();
     await loadState();
     draw();
   });
@@ -1565,7 +1604,15 @@ function draw() {
   renderPanesOnly();
 }
 
-loadState().then(() => draw());
+draw();
+loadState()
+  .then(() => draw())
+  .catch((err) => {
+    statusState.loading = false;
+    statusState.offline = true;
+    statusState.error = String(err && err.message ? err.message : err);
+    draw();
+  });
 document.addEventListener("click", () => {
   if (showMenu) {
     showMenu = false;
