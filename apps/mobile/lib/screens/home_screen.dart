@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
+import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -77,13 +78,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? await searchItems(query: _query.trim())
           : await listItems(vaultId: _selectedVaultId, section: _section);
       final peers = await listPeers();
-      final pairing = await getPairingPayload();
       if (!mounted) return;
       setState(() {
         _vaults = vaults;
         _items = items;
         _peers = peers;
-        _pairingPayload = pairing;
         _hasRecovery = status.hasRecoveryCode;
         _loading = false;
       });
@@ -551,6 +550,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   'Appairez votre téléphone et votre Mac sur le même Wi-Fi, sans serveur tiers.',
                   style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
                 ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    try {
+                      final pairing = await getPairingPayload();
+                      if (mounted) setState(() => _pairingPayload = pairing);
+                    } catch (err) {
+                      _snack(err.toString());
+                    }
+                  },
+                  icon: const Icon(Icons.qr_code_2_rounded),
+                  label: Text(
+                    _pairingPayload.isEmpty
+                        ? 'Afficher mon QR code de connexion'
+                        : 'Générer un nouveau QR code',
+                  ),
+                ),
                 if (_pairingPayload.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Center(
@@ -564,17 +580,41 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   TextButton.icon(
                     onPressed: () async {
                       await Clipboard.setData(ClipboardData(text: _pairingPayload));
-                      _snack('Code d\'appairage copié');
+                      _snack('Code de connexion copié');
                     },
                     icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copier mon code d\'appairage'),
+                    label: const Text('Copier mon code de connexion'),
                   ),
                 ],
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final scanned = await Navigator.of(context).push<String>(
+                      MaterialPageRoute(
+                        builder: (_) => const QrScannerScreen(
+                          title: 'Scanner un appareil',
+                          subtitle:
+                              'Scannez le code QR affiché dans LocalVault sur votre Mac ou autre appareil.',
+                        ),
+                      ),
+                    );
+                    if (scanned == null || scanned.trim().isEmpty) return;
+                    try {
+                      await acceptPairing(payload: scanned.trim());
+                      _snack('Appareil connecté et synchronisé.');
+                      await _refreshAll();
+                    } catch (err) {
+                      _snack(err.toString());
+                    }
+                  },
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                  label: const Text('Scanner le QR code d\'un autre appareil'),
+                ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _pairInputCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Coller le code d\'appairage du Mac',
+                    labelText: 'Ou coller le code d\'appairage du Mac',
                   ),
                 ),
                 const SizedBox(height: 10),
