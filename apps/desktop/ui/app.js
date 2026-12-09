@@ -2,7 +2,7 @@
 
 const app = document.querySelector("#app");
 
-/** @type {"all" | "favorites" | "developer" | "vault" | "tag"} */
+/** @type {"all" | "favorites" | "developer" | "vault" | "tag" | "archived" | "trash"} */
 let navSection = "all";
 /** @type {string} */
 let selectedVault = "";
@@ -22,6 +22,22 @@ let pickerQuery = "";
 let pickerShowMore = false;
 /** @type {any} */
 let editorDraft = null;
+/** @type {{ label: string, text: string } | null} */
+let largeTypeState = null;
+/** @type {boolean} */
+let recoveryModalOpen = false;
+/** @type {string} */
+let freshRecoveryCode = "";
+/** @type {boolean} */
+let gateRecoveryMode = false;
+/** @type {boolean} */
+let presetMenuOpen = false;
+/** @type {boolean} */
+let touchConfirmOpen = false;
+/** @type {boolean} */
+let optionKeyHeld = false;
+/** @type {Array<(forceFlip: boolean) => void>} */
+let secretRowUpdaters = [];
 /** @type {string} */
 let searchQuery = "";
 /** @type {string} */
@@ -127,6 +143,9 @@ const ICONS = {
   tag: "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8ZM7 7h.01",
   importIcon: "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
   chevronRight: "m9 6 6 6-6 6",
+  archive: "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v3H3V5Zm2 3v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4",
+  restore: "M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5",
+  largeType: "M4 7V5h16v2M12 5v14M9 19h6",
 };
 
 const CATEGORIES = [
@@ -290,12 +309,154 @@ function showToast(text) {
 
 /** @param {string} label */
 function copiedToast(label) {
+  const clearEnabled = currentSettings?.clipboard_clear_enabled !== false;
   const seconds = Number(currentSettings?.clipboard_clear_seconds ?? 90);
-  if (seconds > 0) {
+  if (clearEnabled && seconds > 0) {
     showToast(`${label} copié · effacé dans ${seconds} s.`);
   } else {
     showToast(`${label} copié.`);
   }
+}
+
+/** @param {string} raw */
+function maskCardNumber(raw) {
+  const digits = (raw || "").replace(/\s+/g, "");
+  if (digits.length <= 4) return "••••";
+  return `•••• •••• •••• ${digits.slice(-4)}`;
+}
+
+/** @param {number | null | undefined} deletedAtMs */
+function daysRemainingInTrash(deletedAtMs) {
+  if (!deletedAtMs) return 30;
+  const elapsedDays = Math.floor((Date.now() - deletedAtMs) / 86_400_000);
+  return Math.max(1, 30 - Math.max(0, elapsedDays));
+}
+
+const SECURITY_PRESETS = [
+  {
+    id: "convenience",
+    label: "Pratique",
+    description: "Touch ID ou mot de passe Mac toujours actif, sans verrouillage automatique.",
+    values: {
+      unlock_with_touch_id: true,
+      unlock_with_mac_password: true,
+      unlock_with_device: "always",
+      require_master_password_days: 0,
+      lock_on_sleep_or_screen_lock: false,
+      auto_lock_minutes: 0,
+    },
+  },
+  {
+    id: "balanced",
+    label: "Équilibré",
+    description: "Touch ID actif, verrouillage en veille et après 10 min, mot de passe maître toutes les 2 semaines.",
+    values: {
+      unlock_with_touch_id: true,
+      unlock_with_mac_password: true,
+      unlock_with_device: "always",
+      require_master_password_days: 14,
+      lock_on_sleep_or_screen_lock: true,
+      auto_lock_minutes: 10,
+    },
+  },
+  {
+    id: "strict",
+    label: "Sécurité maximale",
+    description: "Touch ID après saisie initiale, verrouillage en veille et après 5 min, mot de passe maître chaque jour.",
+    values: {
+      unlock_with_touch_id: true,
+      unlock_with_mac_password: false,
+      unlock_with_device: "after_master",
+      require_master_password_days: 1,
+      lock_on_sleep_or_screen_lock: true,
+      auto_lock_minutes: 5,
+    },
+  },
+];
+
+/** @param {any} settings */
+function detectSecurityPreset(settings) {
+  for (const preset of SECURITY_PRESETS) {
+    const v = preset.values;
+    if (
+      Boolean(settings.unlock_with_touch_id) === v.unlock_with_touch_id &&
+      Boolean(settings.unlock_with_mac_password) === v.unlock_with_mac_password &&
+      (settings.unlock_with_device || "always") === v.unlock_with_device &&
+      Number(settings.require_master_password_days || 0) === v.require_master_password_days &&
+      Boolean(settings.lock_on_sleep_or_screen_lock) === v.lock_on_sleep_or_screen_lock &&
+      Number(settings.auto_lock_minutes || 0) === v.auto_lock_minutes
+    ) {
+      return preset.label;
+    }
+  }
+  return "Personnalisé";
+}
+
+/** @param {string} label @param {string} text */
+async function openLargeType(label, text) {
+  if (!text) return;
+  largeTypeState = { label, text };
+  try {
+    await api({ cmd: "set_large_type_active", active: true });
+  } catch {
+    // Non-fatal if caffeinate unavailable
+  }
+  drawLargeTypeOverlay();
+}
+
+async function closeLargeType() {
+  if (!largeTypeState) return;
+  largeTypeState = null;
+  document.querySelector(".large-type-backdrop")?.remove();
+  try {
+    await api({ cmd: "set_large_type_active", active: false });
+  } catch {
+    // Ignore
+  }
+}
+
+function drawLargeTypeOverlay() {
+  document.querySelector(".large-type-backdrop")?.remove();
+  if (!largeTypeState) return;
+  const backdrop = el("div", "", "large-type-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) closeLargeType().catch(() => {});
+  });
+  const card = el("div", "", "large-type-card");
+  const head = el("div", "", "large-type-head");
+  head.append(el("h3", largeTypeState.label));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.style.color = "#f8fafc";
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => closeLargeType().catch(() => {}));
+  head.append(closeBtn);
+
+  const chars = el("div", "", "large-type-chars");
+  [...largeTypeState.text].forEach((ch, idx) => {
+    const cell = el("div", "", "lt-cell");
+    const cls = /[0-9]/.test(ch)
+      ? "lt-char lt-digit"
+      : /[a-zA-Z]/.test(ch)
+        ? "lt-char lt-letter"
+        : "lt-char lt-symbol";
+    cell.append(el("span", ch === " " ? "␣" : ch, cls), el("span", String(idx + 1), "lt-idx"));
+    chars.append(cell);
+  });
+
+  const legend = el(
+    "p",
+    currentSettings?.keep_awake_large_type
+      ? "Lettres en blanc · chiffres en bleu · symboles en ambre · Mac maintenu actif."
+      : "Lettres en blanc · chiffres en bleu · symboles en ambre · Échap pour fermer.",
+    "sec-note",
+  );
+  legend.style.textAlign = "center";
+  legend.style.color = "rgba(248, 250, 252, 0.58)";
+
+  card.append(head, chars, legend);
+  backdrop.append(card);
+  document.body.append(backdrop);
 }
 
 /** @param {unknown} error */
@@ -427,13 +588,19 @@ function mcpConfigSnippet(status) {
 }
 
 async function lockNow() {
+  await closeLargeType();
   await api({ cmd: "lock" });
   selectedItem = "";
   activeView = "item";
   itemModalMode = "closed";
   editorDraft = null;
+  recoveryModalOpen = false;
+  freshRecoveryCode = "";
+  presetMenuOpen = false;
+  touchConfirmOpen = false;
   accountMenuOpen = false;
   settingsOpen = false;
+  gateRecoveryMode = false;
   initialViewApplied = false;
   await draw();
 }
@@ -441,6 +608,7 @@ async function lockNow() {
 async function draw() {
   if (!app) return;
   if (totpTimer) window.clearInterval(totpTimer);
+  secretRowUpdaters = [];
   const status = await api({ cmd: "status" });
   applyVisualSettings(status.settings);
   app.replaceChildren();
@@ -465,12 +633,121 @@ function drawGate(status) {
     el("h1", "LocalVault", "gate-title"),
     el(
       "p",
-      status.exists
-        ? "Votre coffre reste sur ce Mac."
-        : "Choisissez un mot de passe maître. Il reste sur ce Mac.",
+      gateRecoveryMode
+        ? "Saisissez votre code de récupération pour définir un nouveau mot de passe maître."
+        : status.exists
+          ? "Votre coffre reste sur ce Mac."
+          : "Choisissez un mot de passe maître. Il reste sur ce Mac.",
       "gate-subtitle",
     ),
   );
+
+  const errorBox = el("p", "", "gate-error");
+  errorBox.hidden = true;
+
+  const details = document.createElement("details");
+  details.className = "gate-details";
+  const summary = el("summary", "Emplacement du coffre");
+  const pathField = el("div", "", "field");
+  const pathInput = document.createElement("input");
+  pathInput.className = "input input-mono";
+  pathInput.value = status.path || "";
+  pathField.append(pathInput);
+  details.append(summary, pathField);
+
+  if (gateRecoveryMode && status.exists && status.has_recovery_code) {
+    const codeField = el("div", "", "field");
+    codeField.append(el("label", "Code de récupération", "field-label"));
+    const codeInput = document.createElement("input");
+    codeInput.className = "input input-mono";
+    codeInput.placeholder = "LV-XXXX-XXXX-XXXX-…";
+    codeField.append(codeInput);
+
+    const newPassField = el("div", "", "field");
+    newPassField.append(el("label", "Nouveau mot de passe maître", "field-label"));
+    const newPass = document.createElement("input");
+    newPass.type = "password";
+    newPass.className = "input";
+    newPass.placeholder = "8 caractères minimum";
+    newPassField.append(newPass);
+
+    const confirmField = el("div", "", "field");
+    confirmField.append(el("label", "Confirmer le nouveau mot de passe", "field-label"));
+    const confirmPass = document.createElement("input");
+    confirmPass.type = "password";
+    confirmPass.className = "input";
+    confirmPass.placeholder = "Confirmer";
+    confirmField.append(confirmPass);
+
+    const touchSwitch = createSwitchRow(
+      "Déverrouiller avec Touch ID",
+      "Met à jour le Trousseau local avec le nouveau mot de passe.",
+      Boolean(status.touch_id),
+      { iconPath: ICONS.touch },
+    );
+
+    const submit = el("button", "Réinitialiser et ouvrir", "btn btn-primary btn-lg");
+    submit.type = "submit";
+
+    const backLink = el("button", "Retour à la connexion classique", "gate-recovery-link");
+    backLink.type = "button";
+    backLink.addEventListener("click", () => {
+      gateRecoveryMode = false;
+      draw().catch(() => {});
+    });
+
+    let busy = false;
+    card.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      errorBox.hidden = true;
+      if (!codeInput.value.trim()) {
+        errorBox.textContent = "Saisissez votre code de récupération.";
+        errorBox.hidden = false;
+        return;
+      }
+      if (newPass.value.length < 8) {
+        errorBox.textContent = "Le nouveau mot de passe doit contenir au moins 8 caractères.";
+        errorBox.hidden = false;
+        return;
+      }
+      if (newPass.value !== confirmPass.value) {
+        errorBox.textContent = "Les deux mots de passe ne correspondent pas.";
+        errorBox.hidden = false;
+        return;
+      }
+      busy = true;
+      submit.disabled = true;
+      submit.textContent = "Récupération…";
+      try {
+        await api({
+          cmd: "recover_with_code",
+          path: pathInput.value,
+          recovery_code: codeInput.value.trim(),
+          new_password: newPass.value,
+          remember_touch_id: touchSwitch.input.checked,
+        });
+        gateRecoveryMode = false;
+        showToast("Mot de passe maître réinitialisé.");
+        await draw();
+      } catch (error) {
+        errorBox.textContent = errorMessage(error);
+        errorBox.hidden = false;
+      } finally {
+        busy = false;
+        submit.disabled = false;
+        submit.textContent = "Réinitialiser et ouvrir";
+      }
+    });
+
+    card.append(head, codeField, newPassField, confirmField, touchSwitch.row, submit, errorBox, backLink, details);
+    screen.append(card);
+    app?.append(screen);
+    codeInput.focus();
+    return;
+  }
+
+  const canDeviceUnlock = Boolean(status.exists && status.can_device_unlock);
 
   const passField = el("div", "", "field");
   passField.append(el("label", "Mot de passe maître", "field-label"));
@@ -479,8 +756,9 @@ function drawGate(status) {
   password.type = "password";
   password.className = "input";
   password.autocomplete = status.exists ? "current-password" : "new-password";
-  password.placeholder =
-    status.exists && status.touch_id ? "Laissez vide pour Touch ID" : "Votre mot de passe maître";
+  password.placeholder = canDeviceUnlock
+    ? "Laissez vide pour Touch ID"
+    : "Votre mot de passe maître";
 
   const eyeBtn = el("button", "", "password-eye");
   eyeBtn.type = "button";
@@ -506,8 +784,11 @@ function drawGate(status) {
 
   const hint = el("p", "", "gate-hint");
   function updateHint() {
-    if (status.exists && status.touch_id && touchSwitch.input.checked && !password.value) {
+    if (canDeviceUnlock && touchSwitch.input.checked && !password.value) {
       hint.textContent = "Continuer ouvrira avec Touch ID. Saisissez le mot de passe sinon.";
+      hint.hidden = false;
+    } else if (status.exists && status.device_unlock_reason && !password.value) {
+      hint.textContent = status.device_unlock_reason;
       hint.hidden = false;
     } else if (!status.exists) {
       hint.textContent = "8 caractères minimum. La dérivation prend quelques secondes.";
@@ -520,27 +801,13 @@ function drawGate(status) {
   password.addEventListener("input", updateHint);
   touchSwitch.input.addEventListener("change", updateHint);
 
-  const errorBox = el("p", "", "gate-error");
-  errorBox.hidden = true;
-
-  const details = document.createElement("details");
-  details.className = "gate-details";
-  const summary = el("summary", "Emplacement du coffre");
-  const pathField = el("div", "", "field");
-  const pathInput = document.createElement("input");
-  pathInput.className = "input input-mono";
-  pathInput.value = status.path || "";
-  pathField.append(pathInput);
-  details.append(summary, pathField);
-
   let busy = false;
   card.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (busy) return;
     errorBox.hidden = true;
 
-    const useTouchNow =
-      status.exists && status.touch_id && touchSwitch.input.checked && !password.value;
+    const useTouchNow = canDeviceUnlock && touchSwitch.input.checked && !password.value;
 
     if (!useTouchNow && !password.value) {
       errorBox.textContent = "Saisissez votre mot de passe maître.";
@@ -559,8 +826,8 @@ function drawGate(status) {
           await api({ cmd: "unlock_touch_id", path: pathInput.value });
           await draw();
           return;
-        } catch {
-          errorBox.textContent = "Touch ID annulé. Saisissez votre mot de passe maître.";
+        } catch (err) {
+          errorBox.textContent = errorMessage(err) || "Touch ID annulé. Saisissez votre mot de passe maître.";
           errorBox.hidden = false;
           password.focus();
           return;
@@ -587,17 +854,29 @@ function drawGate(status) {
     }
   });
 
-  card.append(head, passField, touchSwitch.row, submit, hint, errorBox, details);
+  card.append(head, passField, touchSwitch.row, submit, hint, errorBox);
+  if (status.exists && status.has_recovery_code) {
+    const recLink = el("button", "Mot de passe oublié ? Utiliser un code de récupération", "gate-recovery-link");
+    recLink.type = "button";
+    recLink.addEventListener("click", () => {
+      gateRecoveryMode = true;
+      draw().catch(() => {});
+    });
+    card.append(recLink);
+  }
+  card.append(details);
   screen.append(card);
   app?.append(screen);
-  if (!status.exists || !status.touch_id) password.focus();
+  if (!canDeviceUnlock) password.focus();
 }
 
 /** @param {any} status */
 async function drawShell(status) {
-  const [vaults, allItems] = await Promise.all([
+  const [vaults, allItems, archivedItems, deletedItems] = await Promise.all([
     api({ cmd: "list_vaults" }),
     api({ cmd: "list_all_items" }),
+    api({ cmd: "list_archived_items" }),
+    api({ cmd: "list_deleted_items" }),
   ]);
 
   const personalVault = vaults.find((/** @type {any} */ v) => v.kind === "personal") || vaults[0];
@@ -822,6 +1101,37 @@ async function drawShell(status) {
     }
   }
 
+  /* Archive & Recently Deleted section (below Vaults / Tags) */
+  const archiveTrashSection = el("div", "", "nav-section nav-section-bottom");
+  archiveTrashSection.append(
+    makeNavItem(
+      "Archivé",
+      ICONS.archive,
+      "tone-slate",
+      navSection === "archived" && activeView === "item",
+      archivedItems.length > 0 ? archivedItems.length : null,
+      () => {
+        navSection = "archived";
+        selectedItem = "";
+        activeView = "item";
+        draw().catch(() => {});
+      },
+    ),
+    makeNavItem(
+      "Récemment supprimé",
+      ICONS.minusCircle,
+      "tone-slate",
+      navSection === "trash" && activeView === "item",
+      deletedItems.length > 0 ? deletedItems.length : null,
+      () => {
+        navSection = "trash";
+        selectedItem = "";
+        activeView = "item";
+        draw().catch(() => {});
+      },
+    ),
+  );
+
   const sidebarFooter = el("div", "", "sidebar-footer");
   const lockMinutes = Number(status.settings?.auto_lock_minutes ?? 0);
   const lockInfo = lockMinutes > 0 ? `Auto · ${lockMinutes} min` : "Actif jusqu'au verrouillage";
@@ -840,7 +1150,7 @@ async function drawShell(status) {
 
   sidebar.append(accountBtn, smartSection, vaultSection);
   if (sortedTags.length) sidebar.append(tagsSection);
-  sidebar.append(sidebarFooter);
+  sidebar.append(archiveTrashSection, sidebarFooter);
 
   /* Main area */
   const mainArea = el("div", "", "main-area");
@@ -900,7 +1210,7 @@ async function drawShell(status) {
     const detailInner = el("div", "", "detail-inner");
     detailCol.append(detailInner);
 
-    await drawItemsColumn(itemsCol, queryInput, allItems);
+    await drawItemsColumn(itemsCol, queryInput, allItems, archivedItems, deletedItems);
     await drawItemView(detailInner, vaults, vaultMap);
 
     split.append(itemsCol, detailCol);
@@ -916,8 +1226,14 @@ async function drawShell(status) {
   if (settingsOpen) {
     drawSettingsModal(status);
   }
+  if (recoveryModalOpen) {
+    drawRecoveryModal(status);
+  }
   if (itemModalMode !== "closed") {
     drawItemModal(vaults);
+  }
+  if (largeTypeState) {
+    drawLargeTypeOverlay();
   }
 }
 
@@ -967,8 +1283,10 @@ function drawAccountMenu() {
  * @param {HTMLElement} container
  * @param {HTMLInputElement} queryInput
  * @param {any[]} allItems
+ * @param {any[]} archivedItems
+ * @param {any[]} deletedItems
  */
-async function drawItemsColumn(container, queryInput, allItems) {
+async function drawItemsColumn(container, queryInput, allItems, archivedItems, deletedItems) {
   const bar = el("div", "", "items-bar");
   const catSelect = document.createElement("select");
   catSelect.className = "cat-select";
@@ -1000,12 +1318,39 @@ async function drawItemsColumn(container, queryInput, allItems) {
   });
 
   bar.append(catSelect, sortBtn);
+
+  const trashBanner = el("div", "", "trash-bar");
+  if (navSection === "trash" && deletedItems.length > 0) {
+    trashBanner.append(el("span", "Purge auto après 30 jours"));
+    const emptyBtn = el("button", "Vider la corbeille", "btn btn-danger btn-sm");
+    emptyBtn.type = "button";
+    emptyBtn.addEventListener("click", async () => {
+      await api({ cmd: "empty_trash" });
+      selectedItem = "";
+      showToast("Corbeille vidée définitivement.");
+      await draw();
+    });
+    trashBanner.append(emptyBtn);
+  }
+
   const list = el("div", "", "items-list");
 
   async function renderList() {
     const q = queryInput.value.trim();
     let items;
-    if (q) {
+    if (navSection === "archived") {
+      items = q
+        ? archivedItems.filter((item) =>
+            `${item.title} ${item.username} ${(item.urls || []).join(" ")}`.toLowerCase().includes(q.toLowerCase()),
+          )
+        : [...archivedItems];
+    } else if (navSection === "trash") {
+      items = q
+        ? deletedItems.filter((item) =>
+            `${item.title} ${item.username} ${(item.urls || []).join(" ")}`.toLowerCase().includes(q.toLowerCase()),
+          )
+        : [...deletedItems];
+    } else if (q) {
       items = await api({ cmd: "search", query: q });
     } else if (navSection === "vault" && selectedVault) {
       items = await api({ cmd: "list_items", vault_id: selectedVault });
@@ -1035,9 +1380,13 @@ async function drawItemsColumn(container, queryInput, allItems) {
             ? "Aucun résultat."
             : navSection === "favorites"
               ? "Aucun favori pour le moment."
-              : navSection === "tag"
-                ? `Aucun élément avec le tag « ${selectedTag} ».`
-                : "Aucun élément ici.",
+              : navSection === "archived"
+                ? "Aucun élément archivé."
+                : navSection === "trash"
+                  ? "Aucun élément récemment supprimé."
+                  : navSection === "tag"
+                    ? `Aucun élément avec le tag « ${selectedTag} ».`
+                    : "Aucun élément ici.",
           "empty-list",
         ),
       );
@@ -1053,18 +1402,22 @@ async function drawItemsColumn(container, queryInput, allItems) {
           ? el("span", initials(item.title), "avatar")
           : makeCategoryBadge(item.kind, "md");
       const meta = el("span", "", "item-meta");
+      const subText =
+        navSection === "trash"
+          ? `Expire dans ${daysRemainingInTrash(item.deleted_at)} j`
+          : item.username || item.urls?.[0] || kindLabel(item.kind);
       meta.append(
         el("span", item.title || "Sans titre", "item-title"),
-        el("span", item.username || item.urls?.[0] || kindLabel(item.kind), "item-sub"),
+        el("span", subText, "item-sub"),
       );
       row.append(av, meta);
       const trailing = el("span", "", "row-trailing");
-      if (item.favorite) {
+      if (item.favorite && navSection !== "trash") {
         const star = el("span", "", "star-dot");
         star.append(icon(ICONS.star, 13));
         trailing.append(star);
       }
-      if (item.has_totp) trailing.append(el("span", "2FA", "badge-2fa"));
+      if (item.has_totp && navSection !== "trash") trailing.append(el("span", "2FA", "badge-2fa"));
       if (trailing.childElementCount) row.append(trailing);
 
       row.addEventListener("click", () => {
@@ -1081,7 +1434,9 @@ async function drawItemsColumn(container, queryInput, allItems) {
     renderList().catch(() => {});
   });
 
-  container.append(bar, list);
+  container.append(bar);
+  if (navSection === "trash" && deletedItems.length > 0) container.append(trashBanner);
+  container.append(list);
   await renderList();
 }
 
@@ -1094,61 +1449,135 @@ async function drawItemView(inner, vaults, vaultMap) {
   if (!selectedItem) {
     const empty = el("div", "", "empty-state");
     const ring = el("div", "", "empty-vault-ring");
-    ring.append(icon(ICONS.lock, 40));
-    const activeVault = navSection === "vault" ? vaultMap.get(selectedVault) : null;
-    empty.append(
-      ring,
-      el("h3", activeVault ? activeVault.name : "Sélectionnez un élément"),
-      el(
-        "p",
-        activeVault
-          ? activeVault.kind === "personal"
-            ? "Votre coffre Personnel est toujours disponible sur ce Mac."
-            : "Coffre partagé chiffré de bout en bout."
-          : "Choisissez un élément dans la liste ou créez-en un nouveau.",
+    ring.append(
+      icon(
+        navSection === "archived"
+          ? ICONS.archive
+          : navSection === "trash"
+            ? ICONS.minusCircle
+            : ICONS.lock,
+        40,
       ),
     );
-    const actions = el("div", "", "actions-row");
-    const cta = el("button", "Nouvel élément", "btn btn-primary");
-    cta.type = "button";
-    cta.addEventListener("click", () => {
-      openNewItemPicker();
-    });
-    actions.append(cta);
+    const activeVault = navSection === "vault" ? vaultMap.get(selectedVault) : null;
+    const emptyTitle =
+      navSection === "archived"
+        ? "Éléments archivés"
+        : navSection === "trash"
+          ? "Récemment supprimé"
+          : activeVault
+            ? activeVault.name
+            : "Sélectionnez un élément";
+    const emptyDesc =
+      navSection === "archived"
+        ? "Les éléments archivés restent chiffrés localement mais n'apparaissent plus dans vos coffres ni dans l'extension."
+        : navSection === "trash"
+          ? "Les éléments supprimés restent récupérables 30 jours avant d'être détruits définitivement."
+          : activeVault
+            ? activeVault.kind === "personal"
+              ? "Votre coffre Personnel est toujours disponible sur ce Mac."
+              : "Coffre partagé chiffré de bout en bout."
+            : "Choisissez un élément dans la liste ou créez-en un nouveau.";
 
-    if (activeVault && activeVault.kind === "shared") {
-      const shareBtn = el("button", "Partager ce coffre", "btn btn-secondary");
-      shareBtn.type = "button";
-      shareBtn.addEventListener("click", () => {
-        activeView = "share";
-        draw().catch(() => {});
+    empty.append(ring, el("h3", emptyTitle), el("p", emptyDesc));
+
+    if (navSection !== "archived" && navSection !== "trash") {
+      const actions = el("div", "", "actions-row");
+      const cta = el("button", "Nouvel élément", "btn btn-primary");
+      cta.type = "button";
+      cta.addEventListener("click", () => {
+        openNewItemPicker();
       });
-      actions.append(shareBtn);
+      actions.append(cta);
 
-      if (activeVault.role === "owner") {
-        const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
-        delVault.type = "button";
-        delVault.addEventListener("click", async () => {
-          try {
-            await api({ cmd: "delete_vault", vault_id: activeVault.id });
-            selectedVault = vaults.find((v) => v.kind === "personal")?.id || "";
-            navSection = "all";
-            showToast("Coffre supprimé.");
-            await draw();
-          } catch (error) {
-            showToast(errorMessage(error));
-          }
+      if (activeVault && activeVault.kind === "shared") {
+        const shareBtn = el("button", "Partager ce coffre", "btn btn-secondary");
+        shareBtn.type = "button";
+        shareBtn.addEventListener("click", () => {
+          activeView = "share";
+          draw().catch(() => {});
         });
-        actions.append(delVault);
+        actions.append(shareBtn);
+
+        if (activeVault.role === "owner") {
+          const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
+          delVault.type = "button";
+          delVault.addEventListener("click", async () => {
+            try {
+              await api({ cmd: "delete_vault", vault_id: activeVault.id });
+              selectedVault = vaults.find((v) => v.kind === "personal")?.id || "";
+              navSection = "all";
+              showToast("Coffre supprimé.");
+              await draw();
+            } catch (error) {
+              showToast(errorMessage(error));
+            }
+          });
+          actions.append(delVault);
+        }
       }
+      empty.append(actions);
     }
-    empty.append(actions);
     inner.append(empty);
     return;
   }
 
   const item = await api({ cmd: "get_item", item_id: selectedItem });
   const itemVault = vaultMap.get(item.vault_id);
+
+  if (item.deleted) {
+    const banner = el("div", "", "item-status-banner trash");
+    const daysLeft = daysRemainingInTrash(item.deleted_at);
+    banner.append(
+      el(
+        "span",
+        `Dans la corbeille · suppression définitive dans ${daysLeft} jour${daysLeft > 1 ? "s" : ""}.`,
+      ),
+    );
+    const bActs = el("div", "", "actions-row");
+    const restoreBtn = el("button", "Restaurer", "btn btn-primary btn-sm");
+    restoreBtn.type = "button";
+    restoreBtn.addEventListener("click", async () => {
+      await api({ cmd: "restore_item", item_id: item.id });
+      navSection = "all";
+      showToast("Élément restauré.");
+      await draw();
+    });
+    const purgeBtn = el("button", "Supprimer définitivement", "btn btn-danger btn-sm");
+    purgeBtn.type = "button";
+    purgeBtn.addEventListener("click", async () => {
+      await api({ cmd: "purge_item", item_id: item.id });
+      selectedItem = "";
+      showToast("Élément détruit définitivement.");
+      await draw();
+    });
+    bActs.append(restoreBtn, purgeBtn);
+    banner.append(bActs);
+    inner.append(banner);
+  } else if (item.archived) {
+    const banner = el("div", "", "item-status-banner");
+    banner.append(el("span", "Cet élément est archivé et masqué des vues courantes."));
+    const bActs = el("div", "", "actions-row");
+    const unarchiveBtn = el("button", "Désarchiver", "btn btn-primary btn-sm");
+    unarchiveBtn.type = "button";
+    unarchiveBtn.addEventListener("click", async () => {
+      await api({ cmd: "archive_item", item_id: item.id, archived: false });
+      navSection = "all";
+      showToast("Élément désarchivé.");
+      await draw();
+    });
+    const trashBtn = el("button", "Supprimer", "btn btn-danger btn-sm");
+    trashBtn.type = "button";
+    trashBtn.addEventListener("click", async () => {
+      await api({ cmd: "delete_item", item_id: item.id });
+      selectedItem = "";
+      showToast("Déplacé vers Récemment supprimé.");
+      await draw();
+    });
+    bActs.append(unarchiveBtn, trashBtn);
+    banner.append(bActs);
+    inner.append(banner);
+  }
 
   const head = el("div", "", "detail-head");
   const identity = el("div", "", "detail-identity");
@@ -1164,60 +1593,86 @@ async function drawItemView(inner, vaults, vaultMap) {
   identity.append(titleWrap);
 
   const actions = el("div", "", "actions-row");
-  const favBtn = el("button", "", `btn-icon${item.favorite ? " is-starred" : ""}`);
-  favBtn.type = "button";
-  favBtn.title = item.favorite ? "Retirer des favoris" : "Ajouter aux favoris";
-  favBtn.append(icon(ICONS.star, 16));
-  favBtn.addEventListener("click", async () => {
-    await api({ cmd: "toggle_favorite", item_id: item.id, favorite: !item.favorite });
-    await draw();
-  });
+  if (!item.deleted && !item.archived) {
+    const favBtn = el("button", "", `btn-icon${item.favorite ? " is-starred" : ""}`);
+    favBtn.type = "button";
+    favBtn.title = item.favorite ? "Retirer des favoris" : "Ajouter aux favoris";
+    favBtn.append(icon(ICONS.star, 16));
+    favBtn.addEventListener("click", async () => {
+      await api({ cmd: "toggle_favorite", item_id: item.id, favorite: !item.favorite });
+      await draw();
+    });
 
-  const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
-  editBtn.type = "button";
-  editBtn.addEventListener("click", () => {
-    openItemEditor(item.kind, vaults, item);
-  });
+    const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
+    editBtn.type = "button";
+    editBtn.addEventListener("click", () => {
+      openItemEditor(item.kind, vaults, item);
+    });
 
-  const deleteBtn = el("button", "Supprimer", "btn btn-danger btn-sm");
-  deleteBtn.type = "button";
-  deleteBtn.addEventListener("click", async () => {
-    await api({ cmd: "delete_item", item_id: item.id });
-    selectedItem = "";
-    showToast("Élément supprimé.");
-    await draw();
-  });
+    const archiveBtn = el("button", "Archiver", "btn btn-secondary btn-sm");
+    archiveBtn.type = "button";
+    archiveBtn.addEventListener("click", async () => {
+      await api({ cmd: "archive_item", item_id: item.id, archived: true });
+      selectedItem = "";
+      showToast("Élément archivé.");
+      await draw();
+    });
 
-  actions.append(favBtn, editBtn, deleteBtn);
+    const deleteBtn = el("button", "Supprimer", "btn btn-danger btn-sm");
+    deleteBtn.type = "button";
+    deleteBtn.addEventListener("click", async () => {
+      await api({ cmd: "delete_item", item_id: item.id });
+      selectedItem = "";
+      showToast("Déplacé vers Récemment supprimé.");
+      await draw();
+    });
+
+    actions.append(favBtn, editBtn, archiveBtn, deleteBtn);
+  }
   head.append(identity, actions);
   inner.append(head);
 
   /**
    * @param {string} label
    * @param {string} value
-   * @param {{ secret?: boolean, primaryCopy?: boolean }} [opts]
+   * @param {{ secret?: boolean, cardNumber?: boolean, primaryCopy?: boolean }} [opts]
    */
   function makeDetailRow(label, value, opts = {}) {
     const row = el("div", "", "group-row");
     const copyCol = el("div", "", "group-copy");
-    if (opts.secret) {
-      let revealed = Boolean(currentSettings?.always_reveal_passwords);
-      const valNode = el(
-        "span",
-        revealed ? value || "-" : value ? "••••••••••••" : "-",
-        "group-value group-value-mono",
-      );
+    if (opts.secret || opts.cardNumber) {
+      let baseRevealed = Boolean(currentSettings?.always_reveal_passwords);
+      const maskedText = opts.cardNumber ? maskCardNumber(value) : "••••••••••••";
+      const valNode = el("span", "", "group-value group-value-mono");
       copyCol.append(el("span", label, "group-label"), valNode);
       const btns = el("div", "", "actions-row");
+
       const revealBtn = el("button", "", "btn-icon");
       revealBtn.type = "button";
       revealBtn.title = "Afficher ou masquer";
-      revealBtn.append(icon(revealed ? ICONS.eyeOff : ICONS.eye, 16));
+
+      const updateVisibility = (/** @type {boolean} */ flip) => {
+        const shown = flip ? !baseRevealed : baseRevealed;
+        valNode.textContent = shown ? value || "-" : value ? maskedText : "-";
+        revealBtn.replaceChildren(icon(shown ? ICONS.eyeOff : ICONS.eye, 16));
+      };
+      updateVisibility(optionKeyHeld && Boolean(currentSettings?.hold_option_to_reveal));
+      secretRowUpdaters.push(updateVisibility);
+
       revealBtn.addEventListener("click", () => {
-        revealed = !revealed;
-        valNode.textContent = revealed ? value || "-" : value ? "••••••••••••" : "-";
-        revealBtn.replaceChildren(icon(revealed ? ICONS.eyeOff : ICONS.eye, 16));
+        baseRevealed = !baseRevealed;
+        updateVisibility(optionKeyHeld && Boolean(currentSettings?.hold_option_to_reveal));
       });
+
+      const largeBtn = el("button", "", "btn-icon");
+      largeBtn.type = "button";
+      largeBtn.title = "Gros caractères";
+      largeBtn.disabled = !value;
+      largeBtn.append(icon(ICONS.largeType, 15));
+      largeBtn.addEventListener("click", () => {
+        openLargeType(label, value).catch(() => {});
+      });
+
       const copyBtn = el(
         "button",
         "Copier",
@@ -1229,7 +1684,7 @@ async function drawItemView(inner, vaults, vaultMap) {
         await api({ cmd: "copy", text: value });
         copiedToast(label);
       });
-      btns.append(revealBtn, copyBtn);
+      btns.append(largeBtn, revealBtn, copyBtn);
       row.append(copyCol, btns);
     } else {
       copyCol.append(el("span", label, "group-label"), el("span", value || "-", "group-value"));
@@ -1302,12 +1757,18 @@ async function drawItemView(inner, vaults, vaultMap) {
     sectionGroups.get(sec)?.push(field);
   }
 
+  /** @param {any} field */
+  function isCardNumberField(field) {
+    return item.kind === "card" && /num[eé]ro|card\s*number/i.test(field.name || "");
+  }
+
   const rootFields = sectionGroups.get("") || [];
   for (const field of rootFields) {
     if (!field.name && !field.value) continue;
     mainCard.append(
       makeDetailRow(field.name || "Champ", field.value || "", {
         secret: field.kind === "password" || field.kind === "security",
+        cardNumber: isCardNumberField(field),
       }),
     );
   }
@@ -1327,10 +1788,58 @@ async function drawItemView(inner, vaults, vaultMap) {
       secCard.append(
         makeDetailRow(field.name || "Champ", field.value || "", {
           secret: field.kind === "password" || field.kind === "security",
+          cardNumber: isCardNumberField(field),
         }),
       );
     }
     inner.append(secCard);
+  }
+
+  /* Wi-Fi QR code card for Routeur Wi-Fi items */
+  if (item.kind === "wifi") {
+    const ssidField = customFields.find((/** @type {any} */ f) => /ssid|r[eé]seau/i.test(f.name || ""));
+    const passField = customFields.find(
+      (/** @type {any} */ f) =>
+        f.kind === "password" && !/admin/i.test(f.name || ""),
+    );
+    const secField = customFields.find((/** @type {any} */ f) => /s[eé]curit/i.test(f.name || ""));
+    const ssid = (ssidField?.value || item.title || "").trim();
+    const wifiPass = passField?.value || item.password || "";
+    const wifiSec = secField?.value || "WPA";
+
+    if (ssid) {
+      const qrCard = el("div", "", "wifi-qr-card");
+      qrCard.append(el("span", `Code QR Wi-Fi · ${ssid}`, "group-label"));
+      const qrHolder = el("div", "", "qr-box");
+      const loadQr = async () => {
+        try {
+          const res = await api({
+            cmd: "wifi_qr",
+            ssid,
+            password: wifiPass,
+            security: wifiSec,
+          });
+          qrHolder.innerHTML = res.svg;
+        } catch {
+          qrHolder.textContent = "Impossible de générer le code QR Wi-Fi.";
+        }
+      };
+
+      if (currentSettings?.always_show_wifi_qr !== false) {
+        qrCard.append(qrHolder);
+        loadQr();
+      } else {
+        const showQrBtn = el("button", "Afficher le code QR Wi-Fi", "btn btn-secondary btn-sm");
+        showQrBtn.type = "button";
+        showQrBtn.addEventListener("click", () => {
+          showQrBtn.remove();
+          qrCard.append(qrHolder);
+          loadQr();
+        });
+        qrCard.append(showQrBtn);
+      }
+      inner.append(qrCard);
+    }
   }
 
   /* Notes card */
@@ -1345,7 +1854,7 @@ async function drawItemView(inner, vaults, vaultMap) {
   }
 
   /* Tags chips */
-  if (Array.isArray(item.tags) && item.tags.length) {
+  if (Array.isArray(item.tags) && item.tags.length && !item.deleted) {
     const tagsRow = el("div", "", "detail-tags-row");
     for (const tag of item.tags) {
       const chip = el("button", `# ${tag}`, "tag-chip");
@@ -2883,47 +3392,240 @@ function renderSettingsPane(pane, status, settings) {
   }
 
   if (settingsTab === "security") {
-    const unlockGrp = el("div", "", "setting-group");
-    unlockGrp.append(el("h3", "Déverrouillage"));
-    const touchRow = el("div", "", "setting-row");
-    const touchCopy = el("div", "", "setting-row-copy");
-    touchCopy.append(
-      el("span", "Touch ID", "switch-title"),
+    /**
+     * @param {string} labelText
+     * @param {boolean} checked
+     * @param {(checked: boolean) => void} onChange
+     */
+    function makeCheckbox(labelText, checked, onChange) {
+      const wrap = document.createElement("label");
+      wrap.className = "sec-check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = checked;
+      input.addEventListener("change", () => onChange(input.checked));
+      wrap.append(input, el("span", labelText));
+      return { row: wrap, input };
+    }
+
+    /* 1. Unlock preset header */
+    const presetGrp = el("div", "", "setting-group");
+    const presetHead = el("div", "", "preset-header");
+    const titleLine = el("p", "", "preset-title");
+    titleLine.append(
+      document.createTextNode("Préréglage de déverrouillage de l'application : "),
+      el("span", `(${detectSecurityPreset(settings)})`),
+    );
+
+    const presetWrap = el("div", "", "preset-wrap");
+    const presetBtn = el("button", "Choisir un préréglage", "btn btn-secondary btn-sm");
+    presetBtn.type = "button";
+    presetBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      presetMenuOpen = !presetMenuOpen;
+      draw().catch(() => {});
+    });
+    presetWrap.append(presetBtn);
+
+    if (presetMenuOpen) {
+      const pop = el("div", "", "preset-popover");
+      pop.addEventListener("click", (event) => event.stopPropagation());
+      for (const preset of SECURITY_PRESETS) {
+        const opt = el("button", "", "preset-opt");
+        opt.type = "button";
+        opt.append(el("strong", preset.label), el("small", preset.description));
+        opt.addEventListener("click", async () => {
+          presetMenuOpen = false;
+          await updateSettings(preset.values);
+          showToast(`Préréglage « ${preset.label} » appliqué.`);
+          await draw();
+        });
+        pop.append(opt);
+      }
+      presetWrap.append(pop);
+    }
+
+    presetHead.append(
+      titleLine,
+      presetWrap,
       el(
-        "span",
-        status.touch_id
-          ? "Activé sur ce Mac (stocké dans le Trousseau local)."
-          : "Désactivé. Cochez Touch ID lors du prochain déverrouillage pour l'activer.",
-        "switch-desc",
+        "p",
+        "Ces paramètres s'appliquent uniquement à cet appareil et à toutes les extensions de navigateur connectées.",
+        "sec-note",
       ),
     );
-    touchRow.append(touchCopy);
-    if (status.touch_id) {
-      const disableBtn = el("button", "Désactiver", "btn btn-secondary btn-sm");
-      disableBtn.type = "button";
-      disableBtn.addEventListener("click", async () => {
+    presetGrp.append(presetHead);
+
+    /* 2. Déverrouiller */
+    const unlockGrp = el("div", "", "setting-group");
+    unlockGrp.append(el("h3", "Déverrouiller"));
+
+    const touchChecked = Boolean(status.touch_id && settings.unlock_with_touch_id !== false);
+    const touchChk = makeCheckbox("Déverrouiller avec Touch ID", touchChecked, async (next) => {
+      if (!next) {
+        touchConfirmOpen = false;
         await api({ cmd: "disable_touch_id" });
         showToast("Touch ID désactivé.");
         await draw();
-      });
-      touchRow.append(disableBtn);
-    }
-    unlockGrp.append(touchRow);
+      } else if (status.touch_id) {
+        await updateSettings({ unlock_with_touch_id: true });
+        showToast("Touch ID activé.");
+        await draw();
+      } else {
+        touchConfirmOpen = true;
+        await draw();
+      }
+    });
+    unlockGrp.append(touchChk.row);
 
+    if (touchConfirmOpen && !status.touch_id) {
+      const confirmBox = el("form", "", "touch-confirm-box");
+      confirmBox.append(
+        el(
+          "span",
+          "Confirmez votre mot de passe maître pour l'enregistrer dans le Trousseau local :",
+          "sec-note",
+        ),
+      );
+      const pwInput = document.createElement("input");
+      pwInput.type = "password";
+      pwInput.className = "input";
+      pwInput.placeholder = "Mot de passe maître";
+      const errNode = el("p", "", "gate-error");
+      errNode.hidden = true;
+      const actRow = el("div", "", "actions-row");
+      const okBtn = el("button", "Activer Touch ID", "btn btn-primary btn-sm");
+      okBtn.type = "submit";
+      const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", () => {
+        touchConfirmOpen = false;
+        draw().catch(() => {});
+      });
+      actRow.append(okBtn, cancelBtn);
+      confirmBox.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        errNode.hidden = true;
+        try {
+          await api({ cmd: "enable_touch_id", password: pwInput.value });
+          touchConfirmOpen = false;
+          showToast("Touch ID activé sur ce Mac.");
+          await draw();
+        } catch (error) {
+          errNode.textContent = errorMessage(error);
+          errNode.hidden = false;
+        }
+      });
+      confirmBox.append(pwInput, errNode, actRow);
+      unlockGrp.append(confirmBox);
+      window.setTimeout(() => pwInput.focus(), 0);
+    }
+
+    const macPassChk = makeCheckbox(
+      "Déverrouiller l'application avec le mot de passe Mac",
+      settings.unlock_with_mac_password !== false,
+      async (next) => {
+        await updateSettings({ unlock_with_mac_password: next });
+        await draw();
+      },
+    );
+    unlockGrp.append(macPassChk.row);
+
+    const devRow = el("div", "", "sec-inline-select");
+    devRow.append(el("span", "Déverrouiller avec l'appareil :"));
+    const devSel = document.createElement("select");
+    devSel.className = "input";
+    for (const [val, label] of [
+      ["always", "Toujours"],
+      ["after_master", "Après le mot de passe maître"],
+      ["never", "Jamais"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      opt.selected = (settings.unlock_with_device || "always") === val;
+      devSel.append(opt);
+    }
+    devSel.addEventListener("change", async () => {
+      await updateSettings({ unlock_with_device: devSel.value });
+      await draw();
+    });
+    devRow.append(devSel);
+    unlockGrp.append(devRow);
+
+    const reqRow = el("div", "", "sec-inline-select");
+    reqRow.append(el("span", "Exiger le mot de passe maître :"));
+    const reqSel = document.createElement("select");
+    reqSel.className = "input";
+    for (const [val, label] of [
+      ["0", "Jamais"],
+      ["1", "Chaque jour"],
+      ["7", "Toutes les semaines"],
+      ["14", "Toutes les 2 semaines"],
+      ["30", "Tous les mois"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      opt.selected = String(settings.require_master_password_days ?? 0) === val;
+      reqSel.append(opt);
+    }
+    reqSel.addEventListener("change", async () => {
+      await updateSettings({ require_master_password_days: Number(reqSel.value) });
+      await draw();
+    });
+    reqRow.append(reqSel);
+    unlockGrp.append(reqRow);
+
+    const recNote = el("p", "", "sec-note");
+    recNote.append(
+      document.createTextNode(
+        "LocalVault ne peut pas réinitialiser votre mot de passe maître à distance. Pour éviter de l'oublier, ressaisissez-le régulièrement ou configurez un code de récupération local. ",
+      ),
+    );
+    const recLink = el(
+      "button",
+      status.has_recovery_code
+        ? "Gérer le code de récupération (configuré)"
+        : "Configurer le code de récupération",
+      "sec-link",
+    );
+    recLink.type = "button";
+    recLink.addEventListener("click", () => {
+      freshRecoveryCode = "";
+      recoveryModalOpen = true;
+      draw().catch(() => {});
+    });
+    recNote.append(recLink);
+    unlockGrp.append(recNote);
+
+    /* 3. Verrouillage auto */
     const autoGrp = el("div", "", "setting-group");
-    autoGrp.append(el("h3", "Verrouillage automatique"));
-    const idleRow = el("div", "", "setting-row");
-    const idleCopy = el("div", "", "setting-row-copy");
-    idleCopy.append(
-      el("span", "Verrouiller après inactivité", "switch-title"),
-      el("span", "Choisissez Jamais pour ne redemander Touch ID qu'au redémarrage du Mac ou sur Verrouiller.", "switch-desc"),
+    autoGrp.append(el("h3", "Verrouillage auto"));
+
+    const sleepChk = makeCheckbox(
+      "Verrouiller lorsque l'appareil se verrouille ou se met en veille",
+      Boolean(settings.lock_on_sleep_or_screen_lock),
+      async (next) => {
+        await updateSettings({ lock_on_sleep_or_screen_lock: next });
+        await draw();
+      },
+    );
+    autoGrp.append(sleepChk.row);
+
+    const idleWrap = el("div", "", "setting-group");
+    idleWrap.style.gap = "8px";
+    idleWrap.append(
+      el("span", "Verrouiller après que l'appareil soit resté inactif pendant :", "sec-check"),
     );
     const idleSel = document.createElement("select");
     idleSel.className = "input input-compact";
     for (const [val, label] of [
       ["0", "Jamais"],
       ["1", "1 minute"],
+      ["2", "2 minutes"],
       ["5", "5 minutes"],
+      ["10", "10 minutes"],
       ["15", "15 minutes"],
       ["30", "30 minutes"],
       ["60", "1 heure"],
@@ -2940,20 +3642,36 @@ function renderSettingsPane(pane, status, settings) {
       await draw();
       showToast("Délai de verrouillage mis à jour.");
     });
-    idleRow.append(idleCopy, idleSel);
-    autoGrp.append(idleRow);
+    idleWrap.append(idleSel);
+    autoGrp.append(idleWrap);
 
+    /* 4. Presse-papiers */
     const clipGrp = el("div", "", "setting-group");
-    clipGrp.append(el("h3", "Presse-papiers & champs masqués"));
-    const clipRow = el("div", "", "setting-row");
-    clipRow.append(el("span", "Effacer les secrets copiés après", "switch-title"));
+    clipGrp.append(el("h3", "Presse-papiers"));
+
+    const clipCheckRow = el("div", "", "sec-check");
+    const clipBox = document.createElement("input");
+    clipBox.type = "checkbox";
+    clipBox.checked = settings.clipboard_clear_enabled !== false;
+    clipBox.addEventListener("change", async () => {
+      await updateSettings({ clipboard_clear_enabled: clipBox.checked });
+      await draw();
+    });
+    const clipInline = el("div", "", "sec-check-inline");
+    clipInline.append(
+      el("span", "Supprimer les informations copiées et les mots de passe à usage unique après"),
+    );
     const clipSel = document.createElement("select");
-    clipSel.className = "input input-compact";
+    clipSel.className = "input";
+    clipSel.style.width = "auto";
+    clipSel.style.height = "28px";
+    clipSel.style.padding = "0 8px";
+    clipSel.disabled = !clipBox.checked;
     for (const [val, label] of [
-      ["0", "Jamais"],
       ["30", "30 secondes"],
       ["60", "60 secondes"],
       ["90", "90 secondes"],
+      ["180", "3 minutes"],
     ]) {
       const opt = document.createElement("option");
       opt.value = val;
@@ -2965,21 +3683,70 @@ function renderSettingsPane(pane, status, settings) {
       await updateSettings({ clipboard_clear_seconds: Number(clipSel.value) });
       showToast("Délai presse-papiers enregistré.");
     });
-    clipRow.append(clipSel);
+    clipInline.append(clipSel);
+    clipCheckRow.append(clipBox, clipInline);
 
-    const revealSwitch = createSwitchRow(
-      "Toujours afficher les mots de passe",
-      "Affiche les mots de passe en clair dans la fiche détail sans cliquer sur l'œil.",
-      Boolean(settings.always_reveal_passwords),
-      { plain: true },
+    const universalChk = makeCheckbox(
+      "Utiliser le presse-papiers universel pour copier vers d'autres appareils",
+      Boolean(settings.use_universal_clipboard),
+      async (next) => {
+        await updateSettings({ use_universal_clipboard: next });
+        showToast(
+          next
+            ? "Presse-papiers universel autorisé."
+            : "Secrets isolés sur ce Mac (marqueurs confidentiels macOS).",
+        );
+      },
     );
-    revealSwitch.input.addEventListener("change", async () => {
-      await updateSettings({ always_reveal_passwords: revealSwitch.input.checked });
-      await draw();
-    });
-    clipGrp.append(clipRow, revealSwitch.row);
+    clipGrp.append(clipCheckRow, universalChk.row);
 
-    pane.append(unlockGrp, autoGrp, clipGrp);
+    /* 5. Champs masqués */
+    const maskedGrp = el("div", "", "setting-group");
+    maskedGrp.append(el("h3", "Champs masqués"));
+
+    const awakeChk = makeCheckbox(
+      "Maintenir l'appareil actif pour les gros caractères",
+      Boolean(settings.keep_awake_large_type),
+      async (next) => {
+        await updateSettings({ keep_awake_large_type: next });
+      },
+    );
+    const alwaysRevealChk = makeCheckbox(
+      "Toujours afficher les mots de passe et tous les numéros complets de cartes de crédit",
+      Boolean(settings.always_reveal_passwords),
+      async (next) => {
+        await updateSettings({ always_reveal_passwords: next });
+        await draw();
+      },
+    );
+    const optRevealChk = makeCheckbox(
+      "Maintenez la touche Option pour activer/désactiver les champs révélés",
+      Boolean(settings.hold_option_to_reveal),
+      async (next) => {
+        await updateSettings({ hold_option_to_reveal: next });
+      },
+    );
+    const wifiQrChk = makeCheckbox(
+      "Toujours afficher les codes QR Wi-Fi",
+      settings.always_show_wifi_qr !== false,
+      async (next) => {
+        await updateSettings({ always_show_wifi_qr: next });
+        await draw();
+      },
+    );
+    maskedGrp.append(awakeChk.row, alwaysRevealChk.row, optRevealChk.row, wifiQrChk.row);
+
+    pane.append(
+      presetGrp,
+      el("div", "", "sec-divider"),
+      unlockGrp,
+      el("div", "", "sec-divider"),
+      autoGrp,
+      el("div", "", "sec-divider"),
+      clipGrp,
+      el("div", "", "sec-divider"),
+      maskedGrp,
+    );
     return;
   }
 
@@ -3156,15 +3923,120 @@ function renderSettingsPane(pane, status, settings) {
   pane.append(about);
 }
 
+/** @param {any} status */
+function drawRecoveryModal(status) {
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      recoveryModalOpen = false;
+      freshRecoveryCode = "";
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("div", "", "recovery-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "dev-card-head");
+  head.append(el("h3", "Code de récupération", "detail-title"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    recoveryModalOpen = false;
+    freshRecoveryCode = "";
+    draw().catch(() => {});
+  });
+  head.append(closeBtn);
+  modal.append(head);
+
+  if (freshRecoveryCode) {
+    modal.append(
+      el(
+        "p",
+        "Conservez ce code en lieu sûr (imprimé ou dans un coffre physique). Il ne sera plus jamais affiché après fermeture de cette fenêtre et permet de réinitialiser votre mot de passe maître sans perdre vos données.",
+        "sec-note",
+      ),
+      el("div", freshRecoveryCode, "recovery-code-box"),
+    );
+    const acts = el("div", "", "actions-row");
+    const copyBtn = el("button", "Copier le code", "btn btn-primary btn-sm");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", async () => {
+      await api({ cmd: "copy", text: freshRecoveryCode });
+      copiedToast("Code de récupération");
+    });
+    const printBtn = el("button", "Imprimer / PDF", "btn btn-secondary btn-sm");
+    printBtn.type = "button";
+    printBtn.addEventListener("click", () => window.print());
+    const doneBtn = el("button", "J'ai enregistré ce code", "btn btn-ghost btn-sm");
+    doneBtn.type = "button";
+    doneBtn.addEventListener("click", () => {
+      recoveryModalOpen = false;
+      freshRecoveryCode = "";
+      draw().catch(() => {});
+    });
+    acts.append(copyBtn, printBtn, doneBtn);
+    modal.append(acts);
+  } else {
+    const desc = status.has_recovery_code
+      ? "Un code de récupération est déjà actif sur ce coffre. En générer un nouveau invalidera automatiquement le précédent."
+      : "Crée un code cryptographique aléatoire (160 bits) qui enveloppe votre identité locale. Si vous oubliez votre mot de passe maître, ce code vous permet d'en définir un nouveau sans rien perdre.";
+    modal.append(el("p", desc, "sec-note"));
+
+    const acts = el("div", "", "actions-row");
+    const genBtn = el(
+      "button",
+      status.has_recovery_code ? "Générer un nouveau code" : "Générer le code de récupération",
+      "btn btn-primary btn-sm",
+    );
+    genBtn.type = "button";
+    genBtn.addEventListener("click", async () => {
+      const res = await api({ cmd: "create_recovery_code" });
+      freshRecoveryCode = res.code;
+      showToast("Code de récupération créé.");
+      await draw();
+    });
+    acts.append(genBtn);
+
+    if (status.has_recovery_code) {
+      const revokeBtn = el("button", "Révoquer le code", "btn btn-danger btn-sm");
+      revokeBtn.type = "button";
+      revokeBtn.addEventListener("click", async () => {
+        await api({ cmd: "revoke_recovery_code" });
+        showToast("Code de récupération révoqué.");
+        recoveryModalOpen = false;
+        await draw();
+      });
+      acts.append(revokeBtn);
+    }
+    modal.append(acts);
+  }
+
+  backdrop.append(modal);
+  app?.append(backdrop);
+}
+
 /* Global interactions & keyboard shortcuts */
 document.addEventListener("click", () => {
+  let dirty = false;
   if (accountMenuOpen) {
     accountMenuOpen = false;
-    draw().catch(() => {});
+    dirty = true;
   }
+  if (presetMenuOpen) {
+    presetMenuOpen = false;
+    dirty = true;
+  }
+  if (dirty) draw().catch(() => {});
 });
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Alt" && !optionKeyHeld && currentSettings?.hold_option_to_reveal) {
+    optionKeyHeld = true;
+    for (const update of secretRowUpdaters) update(true);
+    return;
+  }
   const mod = event.metaKey || event.ctrlKey;
   if (mod && event.key === ",") {
     event.preventDefault();
@@ -3193,12 +4065,20 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") {
-    if (itemModalMode !== "closed") {
+    if (largeTypeState) {
+      closeLargeType().catch(() => {});
+    } else if (recoveryModalOpen) {
+      recoveryModalOpen = false;
+      freshRecoveryCode = "";
+      draw().catch(() => {});
+    } else if (itemModalMode !== "closed") {
       itemModalMode = "closed";
       editorDraft = null;
       draw().catch(() => {});
     } else if (settingsOpen) {
       settingsOpen = false;
+      presetMenuOpen = false;
+      touchConfirmOpen = false;
       draw().catch(() => {});
     } else if (accountMenuOpen) {
       accountMenuOpen = false;
@@ -3207,16 +4087,36 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+document.addEventListener("keyup", (event) => {
+  if (event.key === "Alt" && optionKeyHeld) {
+    optionKeyHeld = false;
+    for (const update of secretRowUpdaters) update(false);
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (optionKeyHeld) {
+    optionKeyHeld = false;
+    for (const update of secretRowUpdaters) update(false);
+  }
+});
+
 /* Sync UI if locked from macOS menu bar or idle timer */
 const tauriEvent = /** @type {any} */ (window).__TAURI__?.event;
 if (tauriEvent?.listen) {
   tauriEvent.listen("vault-locked", () => {
+    closeLargeType().catch(() => {});
     selectedItem = "";
     activeView = "item";
     itemModalMode = "closed";
     editorDraft = null;
+    recoveryModalOpen = false;
+    freshRecoveryCode = "";
+    presetMenuOpen = false;
+    touchConfirmOpen = false;
     settingsOpen = false;
     accountMenuOpen = false;
+    gateRecoveryMode = false;
     initialViewApplied = false;
     draw().catch(() => {});
   });
