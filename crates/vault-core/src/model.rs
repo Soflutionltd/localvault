@@ -199,12 +199,32 @@ pub struct SignedOp {
     pub signature: [u8; 64],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberLabel {
+    pub vault_id: Uuid,
+    pub ed25519: [u8; 32],
+    pub label: String,
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberInfo {
+    pub ed25519: [u8; 32],
+    pub role: Role,
+    pub label: String,
+    pub removed: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncBundle {
     pub vaults: Vec<VaultRecord>,
     pub members: Vec<MemberRecord>,
     pub wrapped_keys: Vec<WrappedKeyRecord>,
     pub ops: Vec<SignedOp>,
+    #[serde(default)]
+    pub labels: Vec<MemberLabel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +238,33 @@ pub struct Conflict {
 pub struct ApplyReport {
     pub applied_ops: u64,
     pub conflicts: Vec<Conflict>,
+}
+
+pub fn label_message(record: &MemberLabel) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-label-v1");
+    msg.extend_from_slice(record.vault_id.as_bytes());
+    msg.extend_from_slice(&record.ed25519);
+    let length = u32::try_from(record.label.len()).unwrap_or(u32::MAX);
+    msg.extend_from_slice(&length.to_be_bytes());
+    msg.extend_from_slice(record.label.as_bytes());
+    msg
+}
+
+pub fn member_email(value: &str) -> Option<String> {
+    let label = value.trim().to_lowercase();
+    let (name, domain) = label.split_once('@')?;
+    if name.is_empty()
+        || label.len() > 200
+        || label.contains(char::is_whitespace)
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains('@')
+    {
+        return None;
+    }
+    Some(label)
 }
 
 pub fn member_message(record: &MemberRecord) -> Vec<u8> {
@@ -288,9 +335,7 @@ pub fn hosts_match(stored_url: &str, query: &str) -> bool {
     let Some(page) = normalize_host(query) else {
         return false;
     };
-    stored == page
-        || page.ends_with(&format!(".{stored}"))
-        || stored.ends_with(&format!(".{page}"))
+    stored == page || page.ends_with(&format!(".{stored}")) || stored.ends_with(&format!(".{page}"))
 }
 
 mod bytes64 {

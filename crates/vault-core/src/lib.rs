@@ -12,12 +12,12 @@ mod totp;
 pub use error::{Error, Result};
 pub use kdf::KdfParams;
 pub use model::{
-    ApplyReport, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind, Role,
-    SyncBundle, VaultInfo, VaultKind, Watermark,
+    ApplyReport, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind, MemberInfo,
+    Role, SyncBundle, VaultInfo, VaultKind, Watermark, member_email,
 };
-pub use password::{generate_password, PasswordOptions};
+pub use password::{PasswordOptions, generate_password};
 pub use store::Store;
-pub use totp::{totp_now, TotpCode};
+pub use totp::{TotpCode, totp_now};
 
 pub fn encode_public_key(bytes: &[u8]) -> String {
     codec::encode_hex(bytes)

@@ -87,6 +87,56 @@ async fn two_nodes_pair_sync_and_converge() {
 }
 
 #[tokio::test]
+async fn file_invite_trusts_without_pairing_token() {
+    let alice_dir = tempfile::tempdir().unwrap();
+    let bob_dir = tempfile::tempdir().unwrap();
+    let alice = bind_node(alice_dir.path(), "alice.db", "Alice").await;
+    let bob = bind_node(bob_dir.path(), "bob.db", "Bob").await;
+    let card = bob.identity_card().unwrap();
+    let vault_id = {
+        let mut guard = alice.store().lock().unwrap();
+        guard.create_vault("Cliente", VaultKind::Shared).unwrap()
+    };
+    let invite = alice
+        .share_invite(vault_id, &card, "cliente@example.com", Role::ReadOnly)
+        .unwrap();
+    let rejected = alice
+        .share_invite(vault_id, &card, "pas un email", Role::ReadOnly)
+        .unwrap_err();
+    assert!(rejected.to_string().contains("email"), "{rejected}");
+    bob.accept_share(&invite).unwrap();
+    {
+        let mut guard = alice.store().lock().unwrap();
+        guard
+            .put_item(
+                vault_id,
+                login("Portail", "https://portail.example", "secret"),
+            )
+            .unwrap();
+    }
+    alice.sync_with(bob.endpoint_addr()).await.unwrap();
+    assert_eq!(titles(&bob, vault_id), vec!["Portail".to_string()]);
+    let ed25519 = bob.store().lock().unwrap().identity().unwrap().ed25519;
+    alice
+        .store()
+        .lock()
+        .unwrap()
+        .revoke(vault_id, &ed25519)
+        .unwrap();
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
+    assert!(
+        bob.store()
+            .lock()
+            .unwrap()
+            .list_vaults()
+            .unwrap()
+            .is_empty()
+    );
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+#[tokio::test]
 async fn unknown_endpoint_is_refused() {
     let alice_dir = tempfile::tempdir().unwrap();
     let carol_dir = tempfile::tempdir().unwrap();

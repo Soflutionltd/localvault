@@ -263,6 +263,11 @@ uint64_t uniffi_vault_ffi_fn_constructor_vaultsession_new(RustBuffer path, RustB
 void uniffi_vault_ffi_fn_method_vaultsession_accept_pairing(uint64_t ptr, RustBuffer payload, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_ACCEPT_SHARE
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_ACCEPT_SHARE
+void uniffi_vault_ffi_fn_method_vaultsession_accept_share(uint64_t ptr, RustBuffer payload, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_CREATE_VAULT
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_CREATE_VAULT
 RustBuffer uniffi_vault_ffi_fn_method_vaultsession_create_vault(uint64_t ptr, RustBuffer name, RustBuffer kind, RustCallStatus *_Nonnull out_status
@@ -273,6 +278,11 @@ RustBuffer uniffi_vault_ffi_fn_method_vaultsession_create_vault(uint64_t ptr, Ru
 RustBuffer uniffi_vault_ffi_fn_method_vaultsession_generate_password(uint64_t ptr, uint16_t length, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_IDENTITY_CARD
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_IDENTITY_CARD
+RustBuffer uniffi_vault_ffi_fn_method_vaultsession_identity_card(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_IMPORT_CSV
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_IMPORT_CSV
 uint64_t uniffi_vault_ffi_fn_method_vaultsession_import_csv(uint64_t ptr, RustBuffer vault_id, RustBuffer csv, RustCallStatus *_Nonnull out_status
@@ -281,6 +291,11 @@ uint64_t uniffi_vault_ffi_fn_method_vaultsession_import_csv(uint64_t ptr, RustBu
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_LIST_ITEMS
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_LIST_ITEMS
 RustBuffer uniffi_vault_ffi_fn_method_vaultsession_list_items(uint64_t ptr, RustBuffer vault_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_LIST_MEMBERS
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_LIST_MEMBERS
+RustBuffer uniffi_vault_ffi_fn_method_vaultsession_list_members(uint64_t ptr, RustBuffer vault_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_LIST_VAULTS
@@ -298,9 +313,19 @@ RustBuffer uniffi_vault_ffi_fn_method_vaultsession_pairing_payload(uint64_t ptr,
 RustBuffer uniffi_vault_ffi_fn_method_vaultsession_reveal_item(uint64_t ptr, RustBuffer item_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_REVOKE_MEMBER
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_REVOKE_MEMBER
+void uniffi_vault_ffi_fn_method_vaultsession_revoke_member(uint64_t ptr, RustBuffer vault_id, RustBuffer ed25519, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_SAVE_LOGIN
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_SAVE_LOGIN
 RustBuffer uniffi_vault_ffi_fn_method_vaultsession_save_login(uint64_t ptr, RustBuffer vault_id, RustBuffer title, RustBuffer username, RustBuffer password, RustBuffer url, RustBuffer totp_uri, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_SHARE_INVITE
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_SHARE_INVITE
+RustBuffer uniffi_vault_ffi_fn_method_vaultsession_share_invite(uint64_t ptr, RustBuffer vault_id, RustBuffer card, RustBuffer label, RustBuffer role, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_FN_METHOD_VAULTSESSION_SYNC_NOW
@@ -584,6 +609,12 @@ uint16_t uniffi_vault_ffi_checksum_method_vaultsession_accept_pairing(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_ACCEPT_SHARE
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_ACCEPT_SHARE
+uint16_t uniffi_vault_ffi_checksum_method_vaultsession_accept_share(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_CREATE_VAULT
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_CREATE_VAULT
 uint16_t uniffi_vault_ffi_checksum_method_vaultsession_create_vault(void
@@ -596,6 +627,12 @@ uint16_t uniffi_vault_ffi_checksum_method_vaultsession_generate_password(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_IDENTITY_CARD
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_IDENTITY_CARD
+uint16_t uniffi_vault_ffi_checksum_method_vaultsession_identity_card(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_IMPORT_CSV
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_IMPORT_CSV
 uint16_t uniffi_vault_ffi_checksum_method_vaultsession_import_csv(void
@@ -605,6 +642,12 @@ uint16_t uniffi_vault_ffi_checksum_method_vaultsession_import_csv(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_LIST_ITEMS
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_LIST_ITEMS
 uint16_t uniffi_vault_ffi_checksum_method_vaultsession_list_items(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_LIST_MEMBERS
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_LIST_MEMBERS
+uint16_t uniffi_vault_ffi_checksum_method_vaultsession_list_members(void
     
 );
 #endif
@@ -626,9 +669,21 @@ uint16_t uniffi_vault_ffi_checksum_method_vaultsession_reveal_item(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_REVOKE_MEMBER
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_REVOKE_MEMBER
+uint16_t uniffi_vault_ffi_checksum_method_vaultsession_revoke_member(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_SAVE_LOGIN
 #define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_SAVE_LOGIN
 uint16_t uniffi_vault_ffi_checksum_method_vaultsession_save_login(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_SHARE_INVITE
+#define UNIFFI_FFIDEF_UNIFFI_VAULT_FFI_CHECKSUM_METHOD_VAULTSESSION_SHARE_INVITE
+uint16_t uniffi_vault_ffi_checksum_method_vaultsession_share_invite(void
     
 );
 #endif

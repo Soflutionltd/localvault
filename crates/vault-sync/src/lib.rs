@@ -5,13 +5,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use uuid::Uuid;
+
 use iroh::address_lookup::AddressLookupBuilder;
 use iroh::endpoint::{RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use vault_core::{
-    ApplyReport, IdentityPublic, Store, SyncBundle, Watermark, decode_public_key, encode_public_key,
+    ApplyReport, IdentityPublic, Role, Store, SyncBundle, Watermark, decode_public_key,
+    encode_public_key, member_email,
 };
 
 use crate::error::{Error, Result, net};
@@ -94,7 +97,7 @@ pub struct Node {
 
 impl Node {
     pub async fn bind(store: Store, opts: NodeOptions) -> Result<Self> {
-        let endpoint = bind_endpoint(&opts.mode).await?;
+        let endpoint = bind_endpoint(&opts).await?;
         attach_mdns(&endpoint).await;
         let peers = PeerDb::open(&opts.peer_db)?;
         let inner = Arc::new(Inner {
@@ -147,6 +150,76 @@ impl Node {
         serde_json::to_string(&payload).map_err(|_| Error::Protocol)
     }
 
+    pub fn identity_card(&self) -> Result<String> {
+        let identity = lock_store(&self.inner).identity()?;
+        let card = IdentityCard {
+            kind: CARD_KIND.into(),
+            device_name: self.inner.device_name.clone(),
+            endpoint_id: self.endpoint_id(),
+            x25519: encode_public_key(&identity.x25519),
+            ed25519: encode_public_key(&identity.ed25519),
+        };
+        serde_json::to_string(&card).map_err(|_| Error::Protocol)
+    }
+
+    pub fn share_invite(
+        &self,
+        vault_id: Uuid,
+        card_json: &str,
+        label: &str,
+        role: Role,
+    ) -> Result<String> {
+        let card = parse_card(card_json)?;
+        let email = member_email(label).ok_or_else(|| {
+            Error::Core(vault_core::Error::Message("adresse email invalide".into()))
+        })?;
+        let member = IdentityPublic {
+            x25519: decode_public_key(&card.x25519).map_err(|_| Error::BadToken)?,
+            ed25519: decode_public_key(&card.ed25519).map_err(|_| Error::BadToken)?,
+        };
+        let bundle = {
+            let mut store = lock_store(&self.inner);
+            store.invite(vault_id, &member, role)?;
+            store.set_member_label(vault_id, &member.ed25519, &email)?;
+            store.share_bundle(vault_id, &member.ed25519)?
+        };
+        lock_peers(&self.inner).upsert(
+            &card.endpoint_id,
+            &card.device_name,
+            &member.x25519,
+            &member.ed25519,
+            None,
+        )?;
+        let owner = lock_store(&self.inner).identity()?;
+        let invite = ShareInvite {
+            kind: INVITE_KIND.into(),
+            label: email,
+            owner_device_name: self.inner.device_name.clone(),
+            owner_endpoint_id: self.endpoint_id(),
+            owner_x25519: encode_public_key(&owner.x25519),
+            owner_ed25519: encode_public_key(&owner.ed25519),
+            bundle,
+        };
+        serde_json::to_string(&invite).map_err(|_| Error::Protocol)
+    }
+
+    pub fn accept_share(&self, invite_json: &str) -> Result<()> {
+        let invite: ShareInvite = serde_json::from_str(invite_json).map_err(|_| Error::BadToken)?;
+        if invite.kind != INVITE_KIND || invite.owner_endpoint_id.is_empty() {
+            return Err(Error::BadToken);
+        }
+        lock_store(&self.inner).accept_share_bundle(&invite.bundle)?;
+        let x25519 = decode_public_key(&invite.owner_x25519).map_err(|_| Error::BadToken)?;
+        let ed25519 = decode_public_key(&invite.owner_ed25519).map_err(|_| Error::BadToken)?;
+        lock_peers(&self.inner).upsert(
+            &invite.owner_endpoint_id,
+            &invite.owner_device_name,
+            &x25519,
+            &ed25519,
+            None,
+        )
+    }
+
     pub fn accept_pairing(&self, qr: &str) -> Result<()> {
         let payload: PairingPayload = serde_json::from_str(qr).map_err(|_| Error::BadToken)?;
         if payload.expires_unix < unix_now()?
@@ -183,13 +256,68 @@ impl Node {
     }
 }
 
-async fn bind_endpoint(mode: &SyncMode) -> Result<Endpoint> {
+const CARD_KIND: &str = "localvault-card";
+const INVITE_KIND: &str = "localvault-invite";
+
+#[derive(Serialize, Deserialize)]
+struct IdentityCard {
+    kind: String,
+    device_name: String,
+    endpoint_id: String,
+    x25519: String,
+    ed25519: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ShareInvite {
+    kind: String,
+    label: String,
+    owner_device_name: String,
+    owner_endpoint_id: String,
+    owner_x25519: String,
+    owner_ed25519: String,
+    bundle: SyncBundle,
+}
+
+async fn bind_endpoint(opts: &NodeOptions) -> Result<Endpoint> {
+    let secret = load_endpoint_secret(&opts.peer_db.with_file_name("endpoint.key"))?;
     Endpoint::builder(presets::Minimal)
-        .relay_mode(relay_mode(mode))
+        .secret_key(secret)
+        .relay_mode(relay_mode(&opts.mode))
         .alpns(vec![ALPN.to_vec()])
         .bind()
         .await
         .map_err(net)
+}
+
+fn load_endpoint_secret(path: &std::path::Path) -> Result<iroh::SecretKey> {
+    if let Ok(bytes) = std::fs::read(path)
+        && bytes.len() == 32
+    {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        return Ok(iroh::SecretKey::from_bytes(&key));
+    }
+    let secret = iroh::SecretKey::generate();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| Error::Db(err.to_string()))?;
+    }
+    std::fs::write(path, secret.to_bytes()).map_err(|err| Error::Db(err.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|err| Error::Db(err.to_string()))?;
+    }
+    Ok(secret)
+}
+
+fn parse_card(json: &str) -> Result<IdentityCard> {
+    let card: IdentityCard = serde_json::from_str(json).map_err(|_| Error::BadToken)?;
+    if card.kind != CARD_KIND || card.endpoint_id.is_empty() || card.device_name.is_empty() {
+        return Err(Error::BadToken);
+    }
+    Ok(card)
 }
 
 fn relay_mode(mode: &SyncMode) -> RelayMode {

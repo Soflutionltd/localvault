@@ -1,6 +1,6 @@
 use crate::{
-    generate_password, totp_now, Error, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role,
-    Store, VaultKind,
+    Error, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
+    generate_password, totp_now,
 };
 use zeroize::Zeroizing;
 
@@ -49,7 +49,9 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
 #[test]
 fn rejects_wrong_password_and_tampered_payload() {
     let (dir, mut store) = fresh("vault.db");
-    let vault = store.create_vault("Personnel", VaultKind::Personal).unwrap();
+    let vault = store
+        .create_vault("Personnel", VaultKind::Personal)
+        .unwrap();
     let item = store
         .put_item(vault, login("Mail", "https://mail.example", "secret"))
         .unwrap();
@@ -58,7 +60,10 @@ fn rejects_wrong_password_and_tampered_payload() {
     assert!(matches!(err, Error::BadPassword));
     let store = Store::open(&dir.path().join("vault.db"), "correct-horse").unwrap();
     store.testing_flip_payload(item.id).unwrap();
-    assert!(matches!(store.get_item(item.id).unwrap_err(), Error::Corrupt));
+    assert!(matches!(
+        store.get_item(item.id).unwrap_err(),
+        Error::Corrupt
+    ));
 }
 
 #[test]
@@ -76,12 +81,18 @@ fn share_then_revoke_hides_new_items() {
 
     alice.revoke(vault, &bob_id.ed25519).unwrap();
     let new = alice
-        .put_item(vault, login("Banque 2", "https://bank.example/new", "nouveau"))
+        .put_item(
+            vault,
+            login("Banque 2", "https://bank.example/new", "nouveau"),
+        )
         .unwrap();
     sync(&mut alice, &mut bob);
 
     assert_eq!(alice.get_item(new.id).unwrap().password.as_str(), "nouveau");
-    assert!(matches!(bob.get_item(new.id).unwrap_err(), Error::NoVaultKey));
+    assert!(matches!(
+        bob.get_item(new.id).unwrap_err(),
+        Error::NoVaultKey
+    ));
     assert!(bob.list_vaults().unwrap().is_empty());
 }
 
@@ -133,7 +144,10 @@ fn offline_edits_merge_to_the_same_state() {
     assert_eq!(alice_alpha.password.as_str(), bob_alpha.password.as_str());
     assert_eq!(alice.get_item(beta.id).unwrap().title, "Beta");
     let again = alice
-        .apply_remote_ops(&bob.export_ops_since(&[vault], &alice.watermarks().unwrap()).unwrap())
+        .apply_remote_ops(
+            &bob.export_ops_since(&[vault], &alice.watermarks().unwrap())
+                .unwrap(),
+        )
         .unwrap();
     assert_eq!(again.applied_ops, 0);
     assert!(again.conflicts.is_empty());
@@ -142,7 +156,9 @@ fn offline_edits_merge_to_the_same_state() {
 #[test]
 fn imports_1password_csv_and_searches_domain() {
     let (_dir, mut store) = fresh("vault.db");
-    let vault = store.create_vault("Personnel", VaultKind::Personal).unwrap();
+    let vault = store
+        .create_vault("Personnel", VaultKind::Personal)
+        .unwrap();
     let csv = "\
 Title,Url,Username,Password,Notes,OTPAuth,Type
 GitHub,https://www.github.com/login,alice,s3cret,note,otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=GitHub,Login
@@ -159,7 +175,9 @@ GitHub,https://www.github.com/login,alice,s3cret,note,otpauth://totp/GitHub:alic
 #[test]
 fn backup_roundtrip_uses_the_master_password() {
     let (dir, mut store) = fresh("vault.db");
-    let vault = store.create_vault("Personnel", VaultKind::Personal).unwrap();
+    let vault = store
+        .create_vault("Personnel", VaultKind::Personal)
+        .unwrap();
     store
         .put_item(vault, login("Mail", "https://mail.example", "secret"))
         .unwrap();
@@ -167,7 +185,10 @@ fn backup_roundtrip_uses_the_master_password() {
     assert!(Store::restore_backup(&dir.path().join("other.db"), "nope-nope", &backup).is_err());
     Store::restore_backup(&dir.path().join("other.db"), "backup-phrase", &backup).unwrap();
     let restored = Store::open(&dir.path().join("other.db"), "correct-horse").unwrap();
-    assert_eq!(restored.list_items(vault).unwrap()[0].password.as_str(), "secret");
+    assert_eq!(
+        restored.list_items(vault).unwrap()[0].password.as_str(),
+        "secret"
+    );
 }
 
 #[test]
@@ -198,15 +219,19 @@ fn readonly_cannot_write_and_last_owner_stays() {
     let mut bob = bob;
     bob.apply_remote_ops(&bundle).unwrap();
     assert!(matches!(
-        bob.put_item(vault, login("X", "https://x.example", "no")).unwrap_err(),
+        bob.put_item(vault, login("X", "https://x.example", "no"))
+            .unwrap_err(),
         Error::AccessDenied
     ));
     assert!(matches!(
-        bob.invite(vault, &alice.identity().unwrap(), Role::Editor).unwrap_err(),
+        bob.invite(vault, &alice.identity().unwrap(), Role::Editor)
+            .unwrap_err(),
         Error::AccessDenied
     ));
     assert!(matches!(
-        alice.revoke(vault, &alice.identity().unwrap().ed25519).unwrap_err(),
+        alice
+            .revoke(vault, &alice.identity().unwrap().ed25519)
+            .unwrap_err(),
         Error::LastOwner
     ));
 }
@@ -218,6 +243,59 @@ fn default_kdf_matches_the_spec() {
     assert_eq!(params.iterations, 3);
     assert_eq!(params.parallelism, 4);
     params.validate().unwrap();
+}
+
+#[test]
+fn file_invite_delivers_then_revoke_hides() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let (_carol_dir, mut carol) = fresh("carol.db");
+    let vault = alice.create_vault("Cliente", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::ReadOnly).unwrap();
+    alice
+        .set_member_label(vault, &bob_id.ed25519, "Cliente@Example.com")
+        .unwrap();
+    let bundle = alice.share_bundle(vault, &bob_id.ed25519).unwrap();
+    assert!(bundle.ops.is_empty());
+    assert!(matches!(
+        carol.accept_share_bundle(&bundle).unwrap_err(),
+        Error::AccessDenied
+    ));
+    bob.accept_share_bundle(&bundle).unwrap();
+    let mine = bob
+        .list_members(vault)
+        .unwrap()
+        .into_iter()
+        .find(|member| member.ed25519 == bob_id.ed25519)
+        .unwrap();
+    assert_eq!(mine.label, "cliente@example.com");
+    assert_eq!(mine.role, Role::ReadOnly);
+    let item = alice
+        .put_item(vault, login("Portail", "https://portail.example", "secret"))
+        .unwrap();
+    sync(&mut alice, &mut bob);
+    assert_eq!(bob.get_item(item.id).unwrap().password.as_str(), "secret");
+    alice.revoke(vault, &bob_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    assert!(bob.list_vaults().unwrap().is_empty());
+    assert!(matches!(
+        bob.get_item(item.id).unwrap_err(),
+        Error::NoVaultKey
+    ));
+}
+
+#[test]
+fn invalid_email_is_rejected() {
+    let (_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, bob) = fresh("bob.db");
+    let vault = alice.create_vault("Cliente", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::ReadOnly).unwrap();
+    let err = alice
+        .set_member_label(vault, &bob_id.ed25519, "pas un email")
+        .unwrap_err();
+    assert!(matches!(err, Error::Message(_)));
 }
 
 #[test]

@@ -12,6 +12,13 @@ final class VaultStore {
     var selectedVault = ""
     var pairing = ""
     var qrText = ""
+    var identityCard = ""
+    var incomingCard = ""
+    var invite = ""
+    var receivedInvite = ""
+    var shareEmail = ""
+    var shareRole = "readonly"
+    var members: [MemberSummary] = []
     private var session: VaultSession?
     private let path: String
 
@@ -63,6 +70,9 @@ final class VaultStore {
             if selectedVault.isEmpty { selectedVault = vaults.first?.id ?? "" }
             if !selectedVault.isEmpty {
                 items = try session.listItems(vaultId: selectedVault)
+                members = try session.listMembers(vaultId: selectedVault)
+            } else {
+                members = []
             }
         } catch {
             status = error.localizedDescription
@@ -107,6 +117,53 @@ final class VaultStore {
         do {
             pairing = try session.pairingPayload()
             qrText = pairing
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func showIdentityCard() {
+        guard let session else { return }
+        do {
+            identityCard = try session.identityCard()
+            qrText = identityCard
+            status = "Carte prête. Elle ne contient aucun secret."
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func prepareInvite() {
+        guard let session, !selectedVault.isEmpty else { return }
+        do {
+            invite = try session.shareInvite(vaultId: selectedVault, card: incomingCard, label: shareEmail, role: shareRole)
+            UIPasteboard.general.string = invite
+            status = "Invitation copiée. Envoyez-la vous-même, LocalVault n'envoie pas l'email."
+            refresh()
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func acceptInvite() {
+        guard let session else { return }
+        do {
+            try session.acceptShare(payload: receivedInvite)
+            receivedInvite = ""
+            status = "Invitation acceptée. Les entrées arrivent au prochain contact Wi-Fi."
+            refresh()
+            publishIndex()
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func revoke(member: MemberSummary) {
+        guard let session, !selectedVault.isEmpty else { return }
+        do {
+            try session.revokeMember(vaultId: selectedVault, ed25519: member.ed25519)
+            status = "Accès retiré. Le coffre disparaît chez cette personne au prochain contact."
+            refresh()
         } catch {
             status = error.localizedDescription
         }

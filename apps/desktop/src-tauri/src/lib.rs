@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vault_core::{
-    Item, ItemDraft, ItemKind, KdfParams, PasswordOptions, Store, VaultKind, generate_password,
-    totp_now,
+    Item, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
+    encode_public_key, generate_password, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, load_trusted_hosts, localvault_dir, native_manifest, save_trusted_hosts,
@@ -138,6 +138,23 @@ enum Command {
         vault_id: String,
         csv: String,
     },
+    IdentityCard,
+    ShareInvite {
+        vault_id: String,
+        card: String,
+        label: String,
+        role: String,
+    },
+    AcceptShare {
+        payload: String,
+    },
+    ListMembers {
+        vault_id: String,
+    },
+    RevokeMember {
+        vault_id: String,
+        ed25519: String,
+    },
     PairingQr,
     AcceptPairing {
         payload: String,
@@ -247,16 +264,54 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
             let count = ui(store.import_1password_csv(parse_uuid(&vault_id)?, &csv))?;
             Ok(json!({ "count": count }))
         }),
+        Command::IdentityCard => {
+            let card = current_node(&state)?
+                .identity_card()
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "payload": card, "svg": qr_svg(&card)? }))
+        }
+        Command::ShareInvite {
+            vault_id,
+            card,
+            label,
+            role,
+        } => {
+            let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            let payload = current_node(&state)?
+                .share_invite(parse_uuid(&vault_id)?, &card, &label, role)
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "payload": payload, "svg": qr_svg(&payload).unwrap_or_default() }))
+        }
+        Command::AcceptShare { payload } => {
+            current_node(&state)?
+                .accept_share(&payload)
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::ListMembers { vault_id } => with_store(&state, |store| {
+            let members = ui(store.list_members(parse_uuid(&vault_id)?))?;
+            Ok(json!(
+                members
+                    .into_iter()
+                    .map(|member| json!({
+                        "ed25519": encode_public_key(&member.ed25519),
+                        "role": member.role.as_str(),
+                        "label": member.label,
+                        "removed": member.removed,
+                    }))
+                    .collect::<Vec<_>>()
+            ))
+        }),
+        Command::RevokeMember { vault_id, ed25519 } => with_store_mut(&state, |store| {
+            let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
+            ui(store.revoke(parse_uuid(&vault_id)?, &key))?;
+            Ok(json!({ "ok": true }))
+        }),
         Command::PairingQr => {
             let payload = current_node(&state)?
                 .pairing_payload()
                 .map_err(|err| err.to_string())?;
-            let code = qrcode::QrCode::new(payload.as_bytes()).map_err(|err| err.to_string())?;
-            let svg = code
-                .render::<qrcode::render::svg::Color>()
-                .min_dimensions(220, 220)
-                .build();
-            Ok(json!({ "payload": payload, "svg": svg }))
+            Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
         }
         Command::AcceptPairing { payload } => {
             current_node(&state)?
@@ -669,6 +724,14 @@ fn device_name() -> String {
 
 fn ui<T>(result: vault_core::Result<T>) -> Result<T, String> {
     result.map_err(|err| err.to_string())
+}
+
+fn qr_svg(payload: &str) -> Result<String, String> {
+    let code = qrcode::QrCode::new(payload.as_bytes()).map_err(|err| err.to_string())?;
+    Ok(code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .build())
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, String> {

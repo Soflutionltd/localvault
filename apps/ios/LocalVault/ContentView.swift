@@ -62,6 +62,42 @@ struct ContentView: View {
                     secret = ""
                 }
             }
+            Section("Partage") {
+                Button("Ma carte") { store.showIdentityCard() }
+                Text("La carte ne contient aucun secret. L'invitation se copie, puis s'envoie avec votre propre email.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !store.identityCard.isEmpty {
+                    Text(store.identityCard).font(.caption2).lineLimit(3)
+                    Button("Copier ma carte") { UIPasteboard.general.string = store.identityCard }
+                }
+                TextField("Carte reçue", text: $store.incomingCard, axis: .vertical)
+                TextField("Email", text: $store.shareEmail)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.emailAddress)
+                Picker("Rôle", selection: $store.shareRole) {
+                    Text("Lecture seule").tag("readonly")
+                    Text("Édition").tag("editor")
+                }
+                Button("Préparer l'invitation") { store.prepareInvite() }
+                if !store.invite.isEmpty {
+                    Text(store.invite).font(.caption2).lineLimit(3)
+                    Button("Copier l'invitation") { UIPasteboard.general.string = store.invite }
+                }
+                TextField("Invitation reçue", text: $store.receivedInvite, axis: .vertical)
+                Button("Accepter l'invitation") { store.acceptInvite() }
+                ForEach(store.members.filter { !$0.removed }, id: \.ed25519) { member in
+                    HStack {
+                        Text(member.label.isEmpty ? "sans email" : member.label)
+                        Spacer()
+                        Text(member.role == "owner" ? "propriétaire" : member.role == "editor" ? "édition" : "lecture seule")
+                            .foregroundStyle(.secondary)
+                        if member.role != "owner" {
+                            Button("Retirer") { store.revoke(member: member) }
+                        }
+                    }
+                }
+            }
             Section("Wi-Fi") {
                 Button("Afficher le QR") { store.makePairing() }
                 if let image = qr(store.qrText) { image.interpolation(.none).resizable().frame(width: 180, height: 180) }

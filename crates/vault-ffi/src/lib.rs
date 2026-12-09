@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 use vault_core::{
-    ItemDraft, ItemKind, KdfParams, PasswordOptions, Store, VaultKind, generate_password, totp_now,
+    ItemDraft, ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind, encode_public_key,
+    generate_password, totp_now,
 };
 use vault_sync::{Node, NodeOptions};
 use zeroize::Zeroizing;
@@ -20,13 +21,17 @@ pub enum VaultError {
 
 impl From<vault_core::Error> for VaultError {
     fn from(value: vault_core::Error) -> Self {
-        Self::Message { message: value.to_string() }
+        Self::Message {
+            message: value.to_string(),
+        }
     }
 }
 
 impl From<vault_sync::SyncError> for VaultError {
     fn from(value: vault_sync::SyncError) -> Self {
-        Self::Message { message: value.to_string() }
+        Self::Message {
+            message: value.to_string(),
+        }
     }
 }
 
@@ -45,6 +50,14 @@ pub struct ItemSummary {
     pub username: String,
     pub urls: Vec<String>,
     pub has_totp: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MemberSummary {
+    pub ed25519: String,
+    pub role: String,
+    pub label: String,
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -67,7 +80,11 @@ pub struct VaultSession {
 #[uniffi::export]
 impl VaultSession {
     #[uniffi::constructor]
-    pub fn new(path: String, password: String, device_name: String) -> Result<Arc<Self>, VaultError> {
+    pub fn new(
+        path: String,
+        password: String,
+        device_name: String,
+    ) -> Result<Arc<Self>, VaultError> {
         Self::open(path, password, device_name, &KdfParams::default())
     }
 
@@ -129,7 +146,11 @@ impl VaultSession {
                 id: None,
                 kind: ItemKind::Login,
                 title,
-                urls: if url.is_empty() { Vec::new() } else { vec![url] },
+                urls: if url.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![url]
+                },
                 username,
                 password: Zeroizing::new(password),
                 totp_uri: totp_uri.map(Zeroizing::new),
@@ -155,6 +176,51 @@ impl VaultSession {
             return Ok(None);
         };
         Ok(Some(totp_now(uri)?.code))
+    }
+
+    pub fn identity_card(&self) -> Result<String, VaultError> {
+        Ok(self.node.identity_card()?)
+    }
+
+    pub fn share_invite(
+        &self,
+        vault_id: String,
+        card: String,
+        label: String,
+        role: String,
+    ) -> Result<String, VaultError> {
+        let role = Role::parse(&role).ok_or_else(|| VaultError::Message {
+            message: "rôle inconnu".into(),
+        })?;
+        Ok(self
+            .node
+            .share_invite(parse_uuid(&vault_id)?, &card, &label, role)?)
+    }
+
+    pub fn accept_share(&self, payload: String) -> Result<(), VaultError> {
+        self.node.accept_share(&payload)?;
+        Ok(())
+    }
+
+    pub fn list_members(&self, vault_id: String) -> Result<Vec<MemberSummary>, VaultError> {
+        let store = self.store()?;
+        Ok(store
+            .list_members(parse_uuid(&vault_id)?)?
+            .into_iter()
+            .map(|member| MemberSummary {
+                ed25519: encode_public_key(&member.ed25519),
+                role: member.role.as_str().into(),
+                label: member.label,
+                removed: member.removed,
+            })
+            .collect())
+    }
+
+    pub fn revoke_member(&self, vault_id: String, ed25519: String) -> Result<(), VaultError> {
+        let mut store = self.store()?;
+        let key = vault_core::decode_public_key(&ed25519)?;
+        store.revoke(parse_uuid(&vault_id)?, &key)?;
+        Ok(())
     }
 
     pub fn pairing_payload(&self) -> Result<String, VaultError> {
@@ -201,15 +267,24 @@ impl VaultSession {
 }
 
 impl VaultSession {
-    fn open(path: String, password: String, device_name: String, params: &KdfParams) -> Result<Arc<Self>, VaultError> {
+    fn open(
+        path: String,
+        password: String,
+        device_name: String,
+        params: &KdfParams,
+    ) -> Result<Arc<Self>, VaultError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
-            .map_err(|err| VaultError::Message { message: err.to_string() })?;
+            .map_err(|err| VaultError::Message {
+                message: err.to_string(),
+            })?;
         let password = Zeroizing::new(password);
         let file = PathBuf::from(&path);
         if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| VaultError::Message { message: err.to_string() })?;
+            std::fs::create_dir_all(parent).map_err(|err| VaultError::Message {
+                message: err.to_string(),
+            })?;
         }
         let store = if file.exists() {
             Store::open(&file, &password)?
@@ -224,12 +299,9 @@ impl VaultSession {
     }
 
     fn store(&self) -> Result<std::sync::MutexGuard<'_, Store>, VaultError> {
-        self.node
-            .store()
-            .lock()
-            .map_err(|_| VaultError::Message {
-                message: "coffre occupé".into(),
-            })
+        self.node.store().lock().map_err(|_| VaultError::Message {
+            message: "coffre occupé".into(),
+        })
     }
 }
 
@@ -254,7 +326,12 @@ fn parse_uuid(value: &str) -> Result<Uuid, VaultError> {
 
 fn vault_core_host(url: &str) -> Option<String> {
     let rest = url.split("://").nth(1).unwrap_or(url);
-    let host = rest.split(['/', ':', '?']).next().unwrap_or("").trim().to_lowercase();
+    let host = rest
+        .split(['/', ':', '?'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
     if host.is_empty() { None } else { Some(host) }
 }
 
@@ -271,11 +348,18 @@ mod tests {
             domain: "github.com".into(),
             username: "ada".into(),
             password: "secret-value".into(),
-            totp_secret: Some("otpauth://totp/GitHub:ada?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=GitHub".into()),
+            totp_secret: Some(
+                "otpauth://totp/GitHub:ada?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=GitHub"
+                    .into(),
+            ),
         }];
         write_index(dir.path(), &key, &entries).unwrap();
         let bytes = std::fs::read(dir.path().join("autofill.idx")).unwrap();
-        assert!(!bytes.windows(b"secret-value".len()).any(|window| window == b"secret-value"));
+        assert!(
+            !bytes
+                .windows(b"secret-value".len())
+                .any(|window| window == b"secret-value")
+        );
         assert_eq!(index::read_index(&bytes, &key).unwrap(), entries);
         assert!(index::read_index(&bytes, &[9u8; 32]).is_err());
     }
@@ -291,7 +375,9 @@ mod tests {
             &KdfParams::testing(),
         )
         .unwrap();
-        let vault = session.create_vault("Personnel".into(), "personal".into()).unwrap();
+        let vault = session
+            .create_vault("Personnel".into(), "personal".into())
+            .unwrap();
         let item = session
             .save_login(
                 vault,
@@ -305,7 +391,9 @@ mod tests {
         let revealed = session.reveal_item(item).unwrap();
         assert_eq!(revealed.password, "secret-value");
         let key = [3u8; 32];
-        session.write_autofill_index(dir.path().display().to_string(), key.to_vec()).unwrap();
+        session
+            .write_autofill_index(dir.path().display().to_string(), key.to_vec())
+            .unwrap();
         let bytes = std::fs::read(dir.path().join("autofill.idx")).unwrap();
         let entries = index::read_index(&bytes, &key).unwrap();
         assert_eq!(entries[0].domain, "github.com");

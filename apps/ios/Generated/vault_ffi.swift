@@ -627,13 +627,19 @@ public protocol VaultSessionProtocol: AnyObject, Sendable {
     
     func acceptPairing(payload: String) throws 
     
+    func acceptShare(payload: String) throws 
+    
     func createVault(name: String, kind: String) throws  -> String
     
     func generatePassword(length: UInt16) throws  -> String
     
+    func identityCard() throws  -> String
+    
     func importCsv(vaultId: String, csv: String) throws  -> UInt64
     
     func listItems(vaultId: String) throws  -> [ItemSummary]
+    
+    func listMembers(vaultId: String) throws  -> [MemberSummary]
     
     func listVaults() throws  -> [VaultSummary]
     
@@ -641,7 +647,11 @@ public protocol VaultSessionProtocol: AnyObject, Sendable {
     
     func revealItem(itemId: String) throws  -> RevealedItem
     
+    func revokeMember(vaultId: String, ed25519: String) throws 
+    
     func saveLogin(vaultId: String, title: String, username: String, password: String, url: String, totpUri: String?) throws  -> String
+    
+    func shareInvite(vaultId: String, card: String, label: String, role: String) throws  -> String
     
     func syncNow() throws  -> UInt32
     
@@ -723,6 +733,15 @@ open func acceptPairing(payload: String)throws   {try rustCallWithError(FfiConve
 }
 }
     
+open func acceptShare(payload: String)throws   {try rustCallWithError(FfiConverterTypeVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_vault_ffi_fn_method_vaultsession_accept_share(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(payload),uniffiCallStatus
+    )
+}
+}
+    
 open func createVault(name: String, kind: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
         uniffiCallStatus in
@@ -744,6 +763,15 @@ open func generatePassword(length: UInt16)throws  -> String  {
 })
 }
     
+open func identityCard()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_vault_ffi_fn_method_vaultsession_identity_card(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func importCsv(vaultId: String, csv: String)throws  -> UInt64  {
     return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
         uniffiCallStatus in
@@ -759,6 +787,16 @@ open func listItems(vaultId: String)throws  -> [ItemSummary]  {
     return try  FfiConverterSequenceTypeItemSummary.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
         uniffiCallStatus in
     uniffi_vault_ffi_fn_method_vaultsession_list_items(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(vaultId),uniffiCallStatus
+    )
+})
+}
+    
+open func listMembers(vaultId: String)throws  -> [MemberSummary]  {
+    return try  FfiConverterSequenceTypeMemberSummary.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_vault_ffi_fn_method_vaultsession_list_members(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(vaultId),uniffiCallStatus
     )
@@ -793,6 +831,16 @@ open func revealItem(itemId: String)throws  -> RevealedItem  {
 })
 }
     
+open func revokeMember(vaultId: String, ed25519: String)throws   {try rustCallWithError(FfiConverterTypeVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_vault_ffi_fn_method_vaultsession_revoke_member(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(vaultId),
+        FfiConverterString.lower(ed25519),uniffiCallStatus
+    )
+}
+}
+    
 open func saveLogin(vaultId: String, title: String, username: String, password: String, url: String, totpUri: String?)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
         uniffiCallStatus in
@@ -804,6 +852,19 @@ open func saveLogin(vaultId: String, title: String, username: String, password: 
         FfiConverterString.lower(password),
         FfiConverterString.lower(url),
         FfiConverterOptionString.lower(totpUri),uniffiCallStatus
+    )
+})
+}
+    
+open func shareInvite(vaultId: String, card: String, label: String, role: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeVaultError_lift) {
+        uniffiCallStatus in
+    uniffi_vault_ffi_fn_method_vaultsession_share_invite(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(vaultId),
+        FfiConverterString.lower(card),
+        FfiConverterString.lower(label),
+        FfiConverterString.lower(role),uniffiCallStatus
     )
 })
 }
@@ -948,6 +1009,68 @@ public func FfiConverterTypeItemSummary_lift(_ buf: RustBuffer) throws -> ItemSu
 #endif
 @Sendable public func FfiConverterTypeItemSummary_lower(_ value: ItemSummary) -> RustBuffer {
     return FfiConverterTypeItemSummary.lower(value)
+}
+
+
+public struct MemberSummary: Equatable, Hashable {
+    public var ed25519: String
+    public var role: String
+    public var label: String
+    public var removed: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ed25519: String, role: String, label: String, removed: Bool) {
+        self.ed25519 = ed25519
+        self.role = role
+        self.label = label
+        self.removed = removed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MemberSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMemberSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MemberSummary {
+        return
+            try MemberSummary(
+                ed25519: FfiConverterString.read(from: &buf), 
+                role: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                removed: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MemberSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ed25519, into: &buf)
+        FfiConverterString.write(value.role, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.removed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMemberSummary_lift(_ buf: RustBuffer) throws -> MemberSummary {
+    return try FfiConverterTypeMemberSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMemberSummary_lower(_ value: MemberSummary) -> RustBuffer {
+    return FfiConverterTypeMemberSummary.lower(value)
 }
 
 
@@ -1238,6 +1361,31 @@ fileprivate struct FfiConverterSequenceTypeItemSummary: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeMemberSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [MemberSummary]
+
+    public static func write(_ value: [MemberSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMemberSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MemberSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MemberSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMemberSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeVaultSummary: FfiConverterRustBuffer {
     typealias SwiftType = [VaultSummary]
 
@@ -1278,16 +1426,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vault_ffi_checksum_method_vaultsession_accept_pairing() != 1766) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vault_ffi_checksum_method_vaultsession_accept_share() != 3946) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_vault_ffi_checksum_method_vaultsession_create_vault() != 7768) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vault_ffi_checksum_method_vaultsession_generate_password() != 32333) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vault_ffi_checksum_method_vaultsession_identity_card() != 64880) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_vault_ffi_checksum_method_vaultsession_import_csv() != 1361) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vault_ffi_checksum_method_vaultsession_list_items() != 1287) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vault_ffi_checksum_method_vaultsession_list_members() != 28820) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vault_ffi_checksum_method_vaultsession_list_vaults() != 11794) {
@@ -1299,7 +1456,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_vault_ffi_checksum_method_vaultsession_reveal_item() != 54447) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_vault_ffi_checksum_method_vaultsession_revoke_member() != 16826) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_vault_ffi_checksum_method_vaultsession_save_login() != 45017) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_vault_ffi_checksum_method_vaultsession_share_invite() != 50634) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_vault_ffi_checksum_method_vaultsession_sync_now() != 54310) {

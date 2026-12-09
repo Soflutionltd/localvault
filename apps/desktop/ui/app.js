@@ -250,6 +250,108 @@ function drawEditor(detail) {
   detail.append(form);
 }
 
+function shareNodes() {
+  const cardQr = el("div");
+  cardQr.className = "qr";
+  const cardText = document.createElement("textarea");
+  cardText.readOnly = true;
+  const showCard = el("button", "Ma carte");
+  showCard.type = "button";
+  showCard.addEventListener("click", async () => {
+    const result = await api({ cmd: "identity_card" });
+    cardText.value = result.payload;
+    cardQr.innerHTML = result.svg;
+  });
+  const incoming = document.createElement("textarea");
+  incoming.placeholder = "Coller la carte reçue";
+  const email = document.createElement("input");
+  email.type = "email";
+  email.placeholder = "email de la personne";
+  const role = document.createElement("select");
+  for (const [value, text] of [
+    ["readonly", "Lecture seule"],
+    ["editor", "Édition"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    role.append(option);
+  }
+  const inviteText = document.createElement("textarea");
+  inviteText.readOnly = true;
+  const inviteButton = el("button", "Préparer l'invitation");
+  inviteButton.type = "button";
+  inviteButton.addEventListener("click", async () => {
+    if (!selectedVault) return;
+    const result = await api({
+      cmd: "share_invite",
+      vault_id: selectedVault,
+      card: incoming.value.trim(),
+      label: email.value.trim(),
+      role: role.value,
+    });
+    inviteText.value = result.payload;
+    await api({ cmd: "copy", text: result.payload });
+    await drawMembers(members);
+  });
+  const received = document.createElement("textarea");
+  received.placeholder = "Coller une invitation reçue";
+  const accept = el("button", "Accepter l'invitation");
+  accept.type = "button";
+  accept.addEventListener("click", async () => {
+    await api({ cmd: "accept_share", payload: received.value.trim() });
+    received.value = "";
+    await draw();
+  });
+  const members = el("div");
+  members.className = "list";
+  const copy = el("button", "Copier l'invitation");
+  copy.type = "button";
+  copy.className = "quiet";
+  copy.addEventListener("click", () => api({ cmd: "copy", text: inviteText.value }));
+  drawMembers(members).catch(() => {});
+  return [
+    el("p", "La carte ne contient aucun secret. L'invitation se copie, puis s'envoie avec votre propre email. Lecture seule par défaut."),
+    showCard,
+    cardQr,
+    cardText,
+    incoming,
+    email,
+    role,
+    inviteButton,
+    inviteText,
+    copy,
+    received,
+    accept,
+    el("h3", "Membres"),
+    members,
+  ];
+}
+
+async function drawMembers(members) {
+  members.replaceChildren();
+  if (!selectedVault) return;
+  const rows = await api({ cmd: "list_members", vault_id: selectedVault });
+  for (const member of rows) {
+    if (member.removed) continue;
+    const row = el("div");
+    row.className = "row";
+    const roleName = member.role === "owner" ? "propriétaire" : member.role === "editor" ? "édition" : "lecture seule";
+    row.append(el("span", `${member.label || "sans email"} · ${roleName}`));
+    if (member.role !== "owner") {
+      const remove = el("button", "Retirer");
+      remove.type = "button";
+      remove.className = "quiet";
+      remove.addEventListener("click", async () => {
+        await api({ cmd: "revoke_member", vault_id: selectedVault, ed25519: member.ed25519 });
+        await draw();
+      });
+      row.append(remove);
+    }
+    members.append(row);
+  }
+}
+
 function drawTools(detail, status) {
   const length = document.createElement("input");
   length.type = "number";
@@ -330,6 +432,8 @@ function drawTools(detail, status) {
     el("h3", "Import 1Password"),
     csv,
     importCsv,
+    el("h3", "Partage"),
+    ...shareNodes(),
     el("h3", "Wi-Fi"),
     showQr,
     qr,
