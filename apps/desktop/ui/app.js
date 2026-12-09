@@ -55,6 +55,8 @@ let accountMenuOpen = false;
 /** @type {boolean} */
 let profileModalOpen = false;
 /** @type {boolean} */
+let ownerOnboardingOpen = false;
+/** @type {boolean} */
 let accountsModalOpen = false;
 /** @type {boolean} */
 let addAccountModalOpen = false;
@@ -1355,15 +1357,19 @@ function drawGate(status) {
     }
 
     try {
+      const createdNewVault = !status.exists;
       await api({
         cmd: "unlock",
         path: pathInput.value,
         password: password.value,
-        create: !status.exists,
+        create: createdNewVault,
         remember_touch_id: canDeviceUnlock ? true : touchSwitch.input.checked,
       });
       password.value = "";
       autoTouchAttempted = false;
+      if (createdNewVault) {
+        ownerOnboardingOpen = true;
+      }
       await draw();
     } catch (error) {
       errorBox.textContent = errorMessage(error);
@@ -1887,6 +1893,9 @@ async function drawShell(status) {
   if (profileModalOpen) {
     drawProfileModal(status);
   }
+  if (ownerOnboardingOpen && personalVault) {
+    drawOwnerOnboardingModal(status, personalVault);
+  }
   if (collectionsModalOpen) {
     drawCollectionsModal(status, vaults);
   }
@@ -2209,10 +2218,269 @@ function drawProfileModal(status) {
     await draw();
   });
 
-  modal.append(head, previewRow, nameField, emailField, colorField, foot);
+  modal.append(head, previewRow, nameField, emailField, colorField);
+  const hasFavoriteIdentity = cachedAllItems.some(
+    (item) => item.kind === "identity" && item.favorite,
+  );
+  if (!hasFavoriteIdentity) {
+    const idBox = el("div", "", "profile-identity-callout");
+    const idCopy = el("div", "", "profile-identity-copy");
+    idCopy.append(
+      el("strong", "Fiche d'identité favorite"),
+      el(
+        "span",
+        "Créez votre fiche d'identité en favori pour la retrouver d'entrée dans le navigateur et remplir vos formulaires.",
+        "sec-note",
+      ),
+    );
+    const idBtn = el("button", "Configurer", "btn btn-secondary");
+    idBtn.type = "button";
+    idBtn.addEventListener("click", () => {
+      profileModalOpen = false;
+      ownerOnboardingOpen = true;
+      draw().catch(() => {});
+    });
+    idBox.append(idCopy, idBtn);
+    modal.append(idBox);
+  }
+  modal.append(foot);
   backdrop.append(modal);
   app?.append(backdrop);
   window.setTimeout(() => nameInput.focus(), 0);
+}
+
+/**
+ * First-run (and on-demand) owner identity onboarding:
+ * updates profile settings and creates a favorite Identity item in the Personal vault.
+ * @param {any} status
+ * @param {any} personalVault
+ */
+function drawOwnerOnboardingModal(status, personalVault) {
+  const settings = status.settings || currentSettings || {};
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      ownerOnboardingOpen = false;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("form", "", "compact-modal onboarding-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  const headText = el("div", "");
+  headText.append(
+    el("h2", "Votre fiche d'identité"),
+    el(
+      "p",
+      "Enregistrée en favori dans votre coffre Personnel pour apparaître d'entrée sur Mac, iPhone et navigateur.",
+      "sec-note",
+    ),
+  );
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    ownerOnboardingOpen = false;
+    draw().catch(() => {});
+  });
+  head.append(headText, closeBtn);
+
+  /** @param {string} label @param {string} placeholder @param {string} [type] @param {string} [initial] */
+  function makeInputField(label, placeholder, type = "text", initial = "") {
+    const field = el("label", "", "field-group");
+    const input = document.createElement("input");
+    input.className = "input";
+    input.type = type;
+    input.placeholder = placeholder;
+    input.value = initial;
+    field.append(el("span", label, "field-label"), input);
+    return { field, input };
+  }
+
+  const existingParts = String(settings.profile_name || "")
+    .trim()
+    .split(/\s+/)
+    .filter((p) => p && p !== "LocalVault");
+  const firstName = makeInputField("Prénom", "Camille", "text", existingParts[0] || "");
+  const lastName = makeInputField("Nom", "Martin", "text", existingParts.slice(1).join(" "));
+  const initialsField = makeInputField("Initiales", "CM", "text", "");
+
+  let initialsTouched = false;
+  function syncInitials() {
+    if (initialsTouched) return;
+    const f = firstName.input.value.trim();
+    const l = lastName.input.value.trim();
+    initialsField.input.value = `${f ? f[0] : ""}${l ? l[0] : ""}`.toUpperCase();
+  }
+  syncInitials();
+  firstName.input.addEventListener("input", syncInitials);
+  lastName.input.addEventListener("input", syncInitials);
+  initialsField.input.addEventListener("input", () => {
+    initialsTouched = initialsField.input.value.trim().length > 0;
+  });
+
+  const genderField = el("label", "", "field-group");
+  const genderSelect = document.createElement("select");
+  genderSelect.className = "input";
+  for (const [val, label] of [
+    ["", "Non précisé"],
+    ["Masculin", "Masculin"],
+    ["Féminin", "Féminin"],
+    ["Autre", "Autre"],
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    genderSelect.append(opt);
+  }
+  genderField.append(el("span", "Sexe (optionnel)", "field-label"), genderSelect);
+
+  const birthDate = makeInputField("Date de naissance", "JJ/MM/AAAA", "text", "");
+  const email = makeInputField("E-mail", "camille@exemple.fr", "email", settings.profile_email || "");
+  const phone = makeInputField("Téléphone", "+33 6 00 00 00 00", "tel", "");
+  const org = makeInputField("Organisation", "Mon entreprise", "text", "");
+  const address = makeInputField("Adresse", "10 rue de l'Exemple, 75001 Paris", "text", "");
+
+  const grid = el("div", "", "onboarding-grid");
+  grid.append(
+    firstName.field,
+    lastName.field,
+    initialsField.field,
+    genderField,
+    birthDate.field,
+    email.field,
+    phone.field,
+    org.field,
+  );
+
+  const errorEl = el("p", "", "gate-error");
+  errorEl.hidden = true;
+
+  const foot = el("div", "", "compact-modal-foot");
+  const skipBtn = el("button", "Passer", "btn btn-secondary");
+  skipBtn.type = "button";
+  skipBtn.addEventListener("click", () => {
+    ownerOnboardingOpen = false;
+    draw().catch(() => {});
+  });
+  const saveBtn = el("button", "Enregistrer dans les favoris", "btn btn-primary");
+  saveBtn.type = "submit";
+  foot.append(skipBtn, saveBtn);
+
+  modal.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorEl.hidden = true;
+    const f = firstName.input.value.trim();
+    const l = lastName.input.value.trim();
+    const em = email.input.value.trim();
+    const fullName = [f, l].filter(Boolean).join(" ");
+    if (!fullName && !em) {
+      errorEl.textContent = "Renseignez au moins votre prénom/nom ou votre e-mail, ou cliquez sur Passer.";
+      errorEl.hidden = false;
+      firstName.input.focus();
+      return;
+    }
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Enregistrement…";
+    try {
+      const customFields = [];
+      if (f) customFields.push({ name: "Prénom", value: f, kind: "text", section: "Identification" });
+      if (initialsField.input.value.trim()) {
+        customFields.push({
+          name: "Initiales",
+          value: initialsField.input.value.trim(),
+          kind: "text",
+          section: "Identification",
+        });
+      }
+      if (l) customFields.push({ name: "Nom", value: l, kind: "text", section: "Identification" });
+      if (genderSelect.value) {
+        customFields.push({
+          name: "Sexe",
+          value: genderSelect.value,
+          kind: "text",
+          section: "Identification",
+        });
+      }
+      if (birthDate.input.value.trim()) {
+        customFields.push({
+          name: "Date de naissance",
+          value: birthDate.input.value.trim(),
+          kind: "date",
+          section: "Identification",
+        });
+      }
+      if (org.input.value.trim()) {
+        customFields.push({
+          name: "Organisation",
+          value: org.input.value.trim(),
+          kind: "text",
+          section: "Identification",
+        });
+      }
+      if (em) customFields.push({ name: "E-mail", value: em, kind: "email", section: "Coordonnées" });
+      if (phone.input.value.trim()) {
+        customFields.push({
+          name: "Téléphone",
+          value: phone.input.value.trim(),
+          kind: "phone",
+          section: "Coordonnées",
+        });
+      }
+      if (address.input.value.trim()) {
+        customFields.push({
+          name: "Adresse",
+          value: address.input.value.trim(),
+          kind: "text",
+          section: "Coordonnées",
+        });
+      }
+
+      if (fullName || em) {
+        await updateSettings({
+          profile_name: fullName || settings.profile_name || "LocalVault",
+          profile_email: em || settings.profile_email || "",
+        });
+      }
+
+      const saved = await api({
+        cmd: "put_item",
+        vault_id: personalVault.id,
+        item: {
+          id: null,
+          kind: "identity",
+          title: fullName || em,
+          urls: [],
+          username: em,
+          password: "",
+          totp_uri: null,
+          notes: "",
+          custom_fields: customFields,
+          tags: [],
+          favorite: true,
+        },
+      });
+      ownerOnboardingOpen = false;
+      navSection = "favorites";
+      selectedItem = saved?.id || "";
+      showToast("Fiche d'identité ajoutée aux favoris.");
+      await draw();
+    } catch (err) {
+      errorEl.textContent = errorMessage(err);
+      errorEl.hidden = false;
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Enregistrer dans les favoris";
+    }
+  });
+
+  modal.append(head, grid, address.field, errorEl, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  window.setTimeout(() => firstName.input.focus(), 0);
 }
 
 /**
@@ -7197,6 +7465,9 @@ document.addEventListener("keydown", (event) => {
     } else if (collectionsModalOpen) {
       collectionsModalOpen = false;
       collectionDraft = null;
+      draw().catch(() => {});
+    } else if (ownerOnboardingOpen) {
+      ownerOnboardingOpen = false;
       draw().catch(() => {});
     } else if (profileModalOpen) {
       profileModalOpen = false;
