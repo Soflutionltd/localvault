@@ -256,3 +256,20 @@ test("rankLoginMatchesForQuery prioritizes typed username prefix over older entr
   );
   assert.deepEqual(detect.rankLoginMatchesForQuery(matches, "zzz"), []);
 });
+
+test("compareFavoritesFirstAlphabetically places favorites at top then sorts A-Z", () => {
+  const profiles = [
+    { id: "1", title: "Zoe", favorite: true },
+    { id: "2", title: "Alice", favorite: false },
+    { id: "3", title: "Bruno", favorite: true },
+    { id: "4", title: "Claire", favorite: false },
+  ];
+  assert.deepEqual(
+    profiles.slice().sort(detect.compareFavoritesFirstAlphabetically).map((p) => p.id),
+    ["3", "1", "2", "4"],
+  );
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(profiles, "").map((p) => p.id),
+    ["3", "1", "2", "4"],
+  );
+});

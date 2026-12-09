@@ -525,7 +525,7 @@ function isForeignFrame() {
 
   function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
-    const { detailedKind, group } = getFieldContext(target);
+    const { detailedKind, group, controls } = getFieldContext(target);
     if (detailedKind === "ignore" || group === "ignore") return;
 
     // Cross-origin frame policy: strictly payment fields only!
@@ -597,21 +597,43 @@ function isForeignFrame() {
     if ((detailedKind === "username" || detailedKind === "email") && target instanceof HTMLInputElement) {
       quickTypedQuery = fieldTypedQuery;
     }
+    const hasIdentitySiblings =
+      detailedKind === "email" &&
+      controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
+
     ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
-      suggestions = list.map((item) => ({ ...item, _type: "login" }));
-      activeIndex = 0;
-      const visible = getFilteredPopupSuggestions();
-      if (quickFillIfSingle && visible.length === 1) {
-        chooseSuggestion(visible[0]);
+      const loginSuggestions = list.map((item) => ({ ...item, _type: "login" }));
+
+      const finalizeLoginPopup = (combinedSuggestions) => {
+        suggestions = combinedSuggestions;
+        activeIndex = 0;
+        const visible = getFilteredPopupSuggestions();
+        if (quickFillIfSingle && visible.length === 1) {
+          chooseSuggestion(visible[0]);
+          return;
+        }
+        if (!suggestions.length && !showGenerateOption && !forceOpen) {
+          closePopup();
+          return;
+        }
+        placePopup(target);
+        paintPopup();
+      };
+
+      if (hasIdentitySiblings) {
+        ext.runtime.sendMessage({ cmd: "autofill_profiles" }, (profileResponse) => {
+          const ids =
+            profileResponse && Array.isArray(profileResponse.identities)
+              ? profileResponse.identities
+              : [];
+          const identitySuggestions = ids.map((id) => ({ ...id, _type: "identity" }));
+          finalizeLoginPopup([...loginSuggestions, ...identitySuggestions]);
+        });
         return;
       }
-      if (!suggestions.length && !showGenerateOption && !forceOpen) {
-        closePopup();
-        return;
-      }
-      placePopup(target);
-      paintPopup();
+
+      finalizeLoginPopup(loginSuggestions);
     });
   }
 
@@ -626,15 +648,27 @@ function isForeignFrame() {
   }
 
   function getFilteredPopupSuggestions() {
-    if (currentGroup !== "login") {
-      return suggestions.slice().sort(detect.compareItemsAlphabetically);
-    }
     const activeQuery = popupSearchQuery.trim()
       ? popupSearchQuery
       : currentDetailedKind === "username" || currentDetailedKind === "email"
         ? fieldTypedQuery
         : "";
-    return detect.rankLoginMatchesForQuery(suggestions, activeQuery);
+    if (currentGroup !== "login") {
+      return suggestions.slice().sort(detect.compareFavoritesFirstAlphabetically);
+    }
+    const loginEntries = suggestions.filter((item) => item._type === "login");
+    const extraEntries = suggestions.filter((item) => item._type !== "login");
+    const rankedLogins = detect.rankLoginMatchesForQuery(loginEntries, activeQuery);
+    if (!extraEntries.length) return rankedLogins;
+    const needle = activeQuery.trim().toLowerCase();
+    const filteredExtras = extraEntries
+      .filter((item) => {
+        if (!needle) return true;
+        const hay = `${item.title || ""} ${item.subtitle || ""}`.toLowerCase();
+        return hay.includes(needle);
+      })
+      .sort(detect.compareFavoritesFirstAlphabetically);
+    return [...rankedLogins, ...filteredExtras];
   }
 
   function placePopup(field) {
@@ -906,14 +940,91 @@ function isForeignFrame() {
       listBody.append(empty);
     }
 
+    function buildRichEntryIcon(entry, isSelected) {
+      const holder = document.createElement("div");
+      holder.style.cssText =
+        "position:relative;width:32px;height:32px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;";
+
+      let inner;
+      if (entry._type === "login") {
+        inner = buildQuickSiteIcon(dark, 32);
+        if (isSelected) {
+          inner.style.background = "rgba(255,255,255,0.22)";
+          inner.style.borderColor = "rgba(255,255,255,0.25)";
+        }
+      } else if (entry._type === "identity") {
+        inner = document.createElement("div");
+        inner.style.cssText = [
+          "width:32px",
+          "height:32px",
+          "border-radius:9px",
+          "display:flex",
+          "align-items:center",
+          "justify-content:center",
+          `background:${isSelected ? "rgba(255,255,255,0.24)" : "linear-gradient(155deg,#34c759 0%,#24a148 100%)"}`,
+          "box-shadow:0 1px 3px rgba(0,0,0,0.12)",
+        ].join(";");
+        inner.innerHTML =
+          '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="2.6" stroke="#ffffff" stroke-width="1.8"/><circle cx="8.5" cy="10.5" r="2.1" fill="#ffffff"/><path d="M5.4 16c.6-1.8 1.9-2.6 3.1-2.6s2.5.8 3.1 2.6" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/><path d="M14 9.5h4.5M14 13h4.5M14 16h3" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      } else {
+        inner = document.createElement("div");
+        inner.style.cssText = [
+          "width:32px",
+          "height:32px",
+          "border-radius:9px",
+          "display:flex",
+          "align-items:center",
+          "justify-content:center",
+          `background:${isSelected ? "rgba(255,255,255,0.24)" : "linear-gradient(155deg,#2b8cff 0%,#0062d6 100%)"}`,
+          "box-shadow:0 1px 3px rgba(0,0,0,0.12)",
+        ].join(";");
+        inner.innerHTML =
+          '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.6" stroke="#ffffff" stroke-width="1.8"/><path d="M2.5 9.5h19" stroke="#ffffff" stroke-width="1.8"/><rect x="5.5" y="13.2" width="4.5" height="2.4" rx="0.7" fill="#ffffff"/></svg>';
+      }
+      holder.append(inner);
+
+      if (entry.favorite) {
+        const star = document.createElement("span");
+        star.title = "Favori";
+        star.style.cssText = [
+          "position:absolute",
+          "right:-3px",
+          "bottom:-3px",
+          "width:15px",
+          "height:15px",
+          "border-radius:999px",
+          `background:${isSelected ? ACCENT : bg}`,
+          "display:flex",
+          "align-items:center",
+          "justify-content:center",
+          "box-shadow:0 1px 2px rgba(0,0,0,0.18)",
+        ].join(";");
+        star.innerHTML =
+          '<svg width="11" height="11" viewBox="0 0 24 24" fill="#f59e0b" aria-hidden="true"><path d="M12 2.4l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.2l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.4z"/></svg>';
+        holder.append(star);
+      }
+      return holder;
+    }
+
     visibleSuggestions.forEach((entry, index) => {
+      const prev = index > 0 ? visibleSuggestions[index - 1] : null;
+      const groupSwitched = Boolean(prev && prev._type !== entry._type);
+      const favBoundary = Boolean(
+        prev && prev._type === entry._type && prev.favorite && !entry.favorite,
+      );
+      if (groupSwitched || favBoundary) {
+        const sep = document.createElement("div");
+        sep.style.cssText = `height:1px;background:${border};margin:4px 8px;flex:0 0 auto;`;
+        listBody.append(sep);
+      }
+
       const isSelected = index === activeIndex;
       const row = document.createElement("button");
       row.type = "button";
       row.style.cssText = [
         "display:flex",
         "align-items:center",
-        "gap:10px",
+        "gap:11px",
         "width:100%",
         "text-align:left",
         "border:0",
@@ -925,28 +1036,7 @@ function isForeignFrame() {
         `color:${isSelected ? "#ffffff" : fg}`,
       ].join(";");
 
-      let badge;
-      if (entry._type === "login") {
-        badge = buildQuickSiteIcon(dark, 28);
-        if (isSelected) {
-          badge.style.background = "rgba(255,255,255,0.22)";
-          badge.style.borderColor = "rgba(255,255,255,0.25)";
-        }
-      } else {
-        badge = document.createElement("span");
-        badge.textContent = entry._type === "card" ? "💳" : "🪪";
-        badge.style.cssText = [
-          "width:28px",
-          "height:28px",
-          "border-radius:8px",
-          "display:flex",
-          "align-items:center",
-          "justify-content:center",
-          "flex:0 0 auto",
-          "font-size:14px",
-          `background:${isSelected ? "rgba(255,255,255,0.2)" : dark ? "rgba(255,255,255,0.08)" : "rgba(26,109,255,0.09)"}`,
-        ].join(";");
-      }
+      const badge = buildRichEntryIcon(entry, isSelected);
 
       const meta = document.createElement("div");
       meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;";
@@ -1242,6 +1332,20 @@ function isForeignFrame() {
     return filled;
   }
 
+  function highlightFilledControl(element) {
+    if (!(element instanceof HTMLElement)) return;
+    const prevBg = element.style.backgroundColor;
+    const prevTransition = element.style.transition;
+    element.style.transition = "background-color 0.25s ease";
+    element.style.backgroundColor = "rgba(26, 109, 255, 0.13)";
+    setTimeout(() => {
+      element.style.backgroundColor = prevBg;
+      setTimeout(() => {
+        element.style.transition = prevTransition;
+      }, 280);
+    }, 1400);
+  }
+
   function revealAndFillIdentity(itemId, field) {
     if (foreign) return;
     ext.runtime.sendMessage({ cmd: "reveal", itemId }, (item) => {
@@ -1256,6 +1360,7 @@ function isForeignFrame() {
         const val = record[kind];
         if (!val) continue;
         setControlValue(desc.element, val, kind);
+        highlightFilledControl(desc.element);
       }
       filledAt = Date.now();
     });
@@ -1272,6 +1377,7 @@ function isForeignFrame() {
       const value = detect.formatCardValueForField(desc, card, kind);
       if (!value) continue;
       setControlValue(desc.element, value, kind);
+      highlightFilledControl(desc.element);
       filledAny = true;
     }
     if (filledAny) filledAt = Date.now();
