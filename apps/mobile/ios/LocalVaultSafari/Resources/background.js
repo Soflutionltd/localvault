@@ -63,6 +63,51 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.cmd === "save") {
+    sendResponse({
+      ok: false,
+      error: "L'extension Safari est en lecture seule : ajoutez la clé dans l'app LocalVault.",
+    });
+    return false;
+  }
+
+  if (message.cmd === "scan-qr-tab") {
+    (async () => {
+      const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+      if (!tab || !tab.id) {
+        sendResponse({ ok: false, error: "Aucun onglet actif." });
+        return;
+      }
+      try {
+        const reply = await ext.tabs.sendMessage(tab.id, { cmd: "scan-qr-on-page" });
+        sendResponse(reply || { ok: false, error: "Aucun QR code 2FA détecté sur cette page." });
+      } catch {
+        sendResponse({ ok: false, error: "Rechargez cette page pour scanner le QR code." });
+      }
+    })();
+    return true;
+  }
+
+  if (message.cmd === "fill-totp-tab") {
+    (async () => {
+      const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+      if (!tab || !tab.id) {
+        sendResponse({ ok: false, filled: false });
+        return;
+      }
+      try {
+        const reply = await ext.tabs.sendMessage(tab.id, {
+          cmd: "fill-totp-code",
+          code: message.code,
+        });
+        sendResponse(reply || { ok: true, filled: false });
+      } catch {
+        sendResponse({ ok: false, filled: false });
+      }
+    })();
+    return true;
+  }
+
   if (message.cmd === "fill-tab") {
     (async () => {
       const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
