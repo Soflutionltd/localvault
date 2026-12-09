@@ -1,5 +1,4 @@
 // @ts-check
-import { invoke } from "@tauri-apps/api/core";
 
 const app = document.querySelector("#app");
 /** @type {string} */
@@ -11,7 +10,11 @@ let totpTimer;
 
 /** @param {Record<string, unknown>} command */
 async function api(command) {
-  return /** @type {any} */ (await invoke("api", { command }));
+  const tauri = /** @type {any} */ (window).__TAURI__;
+  if (!tauri?.core?.invoke) {
+    throw new Error("Pont Tauri introuvable.");
+  }
+  return /** @type {any} */ (await tauri.core.invoke("api", { command }));
 }
 
 function el(tag, text) {
