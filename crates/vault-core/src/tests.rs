@@ -172,6 +172,11 @@ GitHub,https://www.github.com/login,alice,s3cret,note,otpauth://totp/GitHub:alic
     let code = totp_now(found[0].totp_uri.as_ref().unwrap()).unwrap();
     assert_eq!(code.code.len(), 6);
     assert!(code.seconds_remaining <= 30);
+
+    // 80-bit (16-char Base32) secrets are widely emitted by real services.
+    let short_code = totp_now("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example")
+        .expect("80-bit TOTP secret must be accepted");
+    assert_eq!(short_code.code.len(), 6);
 }
 
 #[test]

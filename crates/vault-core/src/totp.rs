@@ -12,7 +12,7 @@ pub struct TotpCode {
 }
 
 pub fn totp_now(uri: &str) -> Result<TotpCode> {
-    let totp = Totp::from_url(uri).map_err(|err| Error::Totp(err.to_string()))?;
+    let totp = Totp::from_url_unchecked(uri).map_err(|err| Error::Totp(err.to_string()))?;
     Ok(TotpCode {
         code: totp.generate_current().to_string(),
         seconds_remaining: totp.ttl(),
