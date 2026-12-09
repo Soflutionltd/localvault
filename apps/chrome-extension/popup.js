@@ -68,6 +68,7 @@ let showTotpSetup = false;
 let showRecoverySetup = false;
 let showRecoveryCodes = false;
 let showMenu = false;
+let showFilterMenu = false;
 let confirmDelete = false;
 let pendingReplaceTotp = null;
 let currentAutosubmit = false;
@@ -145,7 +146,132 @@ const SVG_PATHS = {
     ["circle", { cx: "12", cy: "12", r: "3.5" }],
     ["line", { x1: "12", y1: "8.5", x2: "12", y2: "12" }],
   ],
+  "all-items": [
+    ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2.5" }],
+    ["line", { x1: "3", y1: "9.5", x2: "21", y2: "9.5" }],
+    ["line", { x1: "9", y1: "14", x2: "15", y2: "14" }],
+  ],
+  suggestions: [
+    ["ellipse", { cx: "12", cy: "12", rx: "9", ry: "4", transform: "rotate(45 12 12)" }],
+    ["ellipse", { cx: "12", cy: "12", rx: "9", ry: "4", transform: "rotate(-45 12 12)" }],
+    ["circle", { cx: "12", cy: "12", r: "2" }],
+  ],
+  star: [
+    [
+      "path",
+      {
+        d: "M12 2.5 14.9 8.4l6.5.9-4.7 4.6 1.1 6.5L12 17.3 6.2 20.4l1.1-6.5-4.7-4.6 6.5-.9L12 2.5Z",
+        fill: "currentColor",
+      },
+    ],
+  ],
+  check: [["polyline", { points: "5 13 9 17 19 7" }]],
+  "chevrons-up-down": [
+    ["polyline", { points: "7 9 12 4 17 9" }],
+    ["polyline", { points: "7 15 12 20 17 15" }],
+  ],
+  card: [
+    ["rect", { x: "2.5", y: "5", width: "19", height: "14", rx: "2.5" }],
+    ["line", { x1: "2.5", y1: "10", x2: "21.5", y2: "10" }],
+    ["line", { x1: "6", y1: "15", x2: "10", y2: "15" }],
+  ],
+  note: [
+    ["rect", { x: "5", y: "3", width: "14", height: "18", rx: "2.5" }],
+    ["line", { x1: "8.5", y1: "8", x2: "15.5", y2: "8" }],
+    ["line", { x1: "8.5", y1: "12", x2: "15.5", y2: "12" }],
+    ["line", { x1: "8.5", y1: "16", x2: "12.5", y2: "16" }],
+  ],
+  identity: [
+    ["rect", { x: "2.5", y: "4.5", width: "19", height: "15", rx: "2.5" }],
+    ["circle", { cx: "8.5", cy: "10.5", r: "2" }],
+    ["path", { d: "M5.5 16c.6-1.7 1.8-2.4 3-2.4s2.4.7 3 2.4" }],
+    ["line", { x1: "14", y1: "9.5", x2: "18.5", y2: "9.5" }],
+    ["line", { x1: "14", y1: "13", x2: "18.5", y2: "13" }],
+    ["line", { x1: "14", y1: "16", x2: "17", y2: "16" }],
+  ],
+  code: [
+    ["polyline", { points: "8 9 4 12 8 15" }],
+    ["polyline", { points: "16 9 20 12 16 15" }],
+    ["line", { x1: "13.5", y1: "6", x2: "10.5", y2: "18" }],
+  ],
+  terminal: [
+    ["polyline", { points: "4 17 10 12 4 7" }],
+    ["line", { x1: "12", y1: "19", x2: "20", y2: "19" }],
+  ],
+  server: [
+    ["rect", { x: "3", y: "4", width: "18", height: "6.5", rx: "2" }],
+    ["rect", { x: "3", y: "13.5", width: "18", height: "6.5", rx: "2" }],
+    ["circle", { cx: "7", cy: "7.2", r: "0.8", fill: "currentColor" }],
+    ["circle", { cx: "7", cy: "16.8", r: "0.8", fill: "currentColor" }],
+  ],
+  database: [
+    ["ellipse", { cx: "12", cy: "6", rx: "8", ry: "3" }],
+    ["path", { d: "M4 6v12c0 1.66 3.58 3 8 3s8-1.34 8-3V6" }],
+    ["path", { d: "M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3" }],
+  ],
+  wifi: [
+    ["path", { d: "M5 12.6a10 10 0 0 1 14 0" }],
+    ["path", { d: "M8.5 16.1a5 5 0 0 1 7 0" }],
+    ["circle", { cx: "12", cy: "19.5", r: "1", fill: "currentColor" }],
+  ],
+  bank: [
+    ["path", { d: "M3 10h18M4 10 12 4l8 6M5 10v8M10 10v8M14 10v8M19 10v8M3 18h18M2 21h20" }],
+  ],
+  license: [
+    ["circle", { cx: "12", cy: "9", r: "5.5" }],
+    ["path", { d: "M9 14l-1.5 7 4.5-2.5 4.5 2.5L15 14" }],
+  ],
 };
+
+const POPUP_VIEW_FILTERS = [
+  { id: "all", label: "Tous les éléments", icon: "all-items", tone: "tone-slate" },
+  { id: "suggestions", label: "Suggestions", icon: "suggestions", tone: "tone-green" },
+  { id: "favorites", label: "Favoris", icon: "star", tone: "tone-orange" },
+];
+
+const POPUP_CATEGORIES = [
+  { id: "login", label: "Identifiants", icon: "lock", tone: "tone-teal", primary: true },
+  { id: "card", label: "Cartes de crédit", icon: "card", tone: "tone-blue", primary: true },
+  { id: "securenote", label: "Notes sécurisées", icon: "note", tone: "tone-amber", primary: true },
+  { id: "identity", label: "Identités", icon: "identity", tone: "tone-green", primary: true },
+  { id: "api", label: "Identifiants de l'API", icon: "code", tone: "tone-cyan", primary: true },
+  { id: "ssh", label: "Clés SSH", icon: "terminal", tone: "tone-slate", primary: false },
+  { id: "server", label: "Serveurs", icon: "server", tone: "tone-indigo", primary: false },
+  { id: "database", label: "Bases de données", icon: "database", tone: "tone-purple", primary: false },
+  { id: "wifi", label: "Routeurs Wi-Fi", icon: "wifi", tone: "tone-sky", primary: false },
+  { id: "bank", label: "Comptes bancaires", icon: "bank", tone: "tone-emerald", primary: false },
+  { id: "license", label: "Licences logicielles", icon: "license", tone: "tone-rose", primary: false },
+];
+
+function popupCategoryMeta(kind) {
+  return POPUP_CATEGORIES.find((c) => c.id === kind) || null;
+}
+
+function popupFilterMeta(filterId) {
+  if (filterId === "identities") return popupCategoryMeta("identity");
+  if (filterId === "cards") return popupCategoryMeta("card");
+  return (
+    POPUP_VIEW_FILTERS.find((v) => v.id === filterId) ||
+    popupCategoryMeta(filterId) ||
+    POPUP_VIEW_FILTERS[0]
+  );
+}
+
+function buildPopupAvatar(item, isDetail = false) {
+  const kind = item?.kind || "login";
+  const cat = popupCategoryMeta(kind);
+  const av = el("div", "", `row-avatar${isDetail ? " detail-avatar" : ""} ${kind}`);
+  if (kind !== "login" && cat) {
+    av.classList.add(cat.tone);
+    av.append(svgIcon(cat.icon, isDetail ? 22 : 17));
+  } else {
+    av.textContent = initials(item?.title);
+  }
+  if (item?.favorite) {
+    av.append(el("span", "★", "row-fav-badge"));
+  }
+  return av;
+}
 
 function svgIcon(name, size = 16) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -469,15 +595,16 @@ function getVisibleList() {
       favorite: Boolean(item.favorite),
     }));
   }
-  if (listFilter === "identities") {
+  if (listFilter === "identities" || listFilter === "identity") {
     return identities.filter(matchesVaultScope).sort(compareFavThenAlpha);
   }
-  if (listFilter === "cards") {
+  if (listFilter === "cards" || listFilter === "card") {
     return cards.filter(matchesVaultScope).sort(compareFavThenAlpha);
   }
   if (listFilter === "favorites") {
     return allItems
       .filter((item) => item.favorite && matchesVaultScope(item))
+      .sort(compareExtensionItemsAlpha)
       .map((item) => ({
         id: item.id,
         kind: item.kind || "login",
@@ -489,12 +616,25 @@ function getVisibleList() {
   if (listFilter === "all") {
     return allItems
       .filter(matchesVaultScope)
-      .slice(0, 80)
+      .slice(0, 250)
       .map((item) => ({
         id: item.id,
         kind: item.kind || "login",
         title: item.title,
         subtitle: item.username || "",
+        favorite: Boolean(item.favorite),
+      }));
+  }
+  if (popupCategoryMeta(listFilter)) {
+    return allItems
+      .filter((item) => (item.kind || "login") === listFilter && matchesVaultScope(item))
+      .sort(compareFavThenAlpha)
+      .slice(0, 250)
+      .map((item) => ({
+        id: item.id,
+        kind: item.kind || "login",
+        title: item.title,
+        subtitle: item.username || popupCategoryMeta(listFilter)?.label || "",
         favorite: Boolean(item.favorite),
       }));
   }
@@ -688,41 +828,89 @@ function renderLeftPane(left) {
     );
   } else {
     const scopedItems = allItems.filter(matchesVaultScope);
-    const scopedMatches = siteMatches.filter(matchesVaultScope);
-    const scopedIdentities = identities.filter(matchesVaultScope);
-    const scopedCards = cards.filter(matchesVaultScope);
-    const select = document.createElement("select");
-    select.className = "filter-select";
-    const favCount = scopedItems.filter((item) => item.favorite).length;
-    const opts = [
-      ["favorites", `★ Favoris (${favCount})`],
-      ["suggestions", `Pour ce site (${scopedMatches.length})`],
-      ["all", `Tous les éléments (${scopedItems.length})`],
-      ["identities", `Identités (${scopedIdentities.length})`],
-      ["cards", `Cartes bancaires (${scopedCards.length})`],
-    ];
-    for (const [val, label] of opts) {
-      const o = document.createElement("option");
-      o.value = val;
-      o.textContent = label;
-      if (val === listFilter) o.selected = true;
-      select.append(o);
+    const countsByKind = new Map();
+    for (const entry of scopedItems) {
+      const k = entry.kind || "login";
+      countsByKind.set(k, (countsByKind.get(k) || 0) + 1);
     }
-    select.addEventListener("change", () => {
-      listFilter = select.value;
-      listFilterManuallyChosen = true;
-      searchQuery = "";
-      rightMode = "detail";
-      const nextList = getVisibleList();
-      if (nextList[0]) {
-        selectItem(nextList[0].id, true).catch(() => {});
-      } else {
-        selectedId = null;
-        selectedDetail = null;
-        renderPanesOnly();
-      }
+    const activeMeta = popupFilterMeta(listFilter);
+    const triggerWrap = el("div", "", "filter-menu-wrap");
+    const trigger = el("button", "", `filter-trigger${showFilterMenu ? " open" : ""}`);
+    trigger.type = "button";
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", String(showFilterMenu));
+
+    const triggerIco = el("span", "", `filter-ico ${activeMeta.tone}`);
+    triggerIco.append(svgIcon(activeMeta.icon, 15));
+    const triggerLabel = el("span", activeMeta.label, "filter-trigger-label");
+    const triggerChev = el("span", "", "filter-trigger-chev");
+    triggerChev.append(svgIcon("chevrons-up-down", 13));
+    trigger.append(triggerIco, triggerLabel, triggerChev);
+
+    trigger.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showMenu = false;
+      showFilterMenu = !showFilterMenu;
+      renderPanesOnly();
     });
-    filterBar.append(select);
+    triggerWrap.append(trigger);
+
+    if (showFilterMenu) {
+      const popover = el("div", "", "filter-popover");
+      popover.setAttribute("role", "menu");
+      popover.addEventListener("click", (event) => event.stopPropagation());
+
+      const addFilterOption = (opt) => {
+        const isCurrent =
+          listFilter === opt.id ||
+          (listFilter === "identities" && opt.id === "identity") ||
+          (listFilter === "cards" && opt.id === "card");
+        const btn = el("button", "", `filter-option${isCurrent ? " active" : ""}`);
+        btn.type = "button";
+        btn.setAttribute("role", "menuitemradio");
+        btn.setAttribute("aria-checked", String(isCurrent));
+
+        const ico = el("span", "", `filter-ico ${opt.tone}`);
+        ico.append(svgIcon(opt.icon, 15));
+        const lbl = el("span", opt.label, "filter-option-label");
+        btn.append(ico, lbl);
+        if (isCurrent) {
+          const chk = el("span", "", "filter-option-check");
+          chk.append(svgIcon("check", 14));
+          btn.append(chk);
+        }
+        btn.addEventListener("click", () => {
+          listFilter = opt.id;
+          listFilterManuallyChosen = true;
+          showFilterMenu = false;
+          searchQuery = "";
+          rightMode = "detail";
+          const nextList = getVisibleList();
+          if (nextList[0]) {
+            selectItem(nextList[0].id, true).catch(() => {});
+          } else {
+            selectedId = null;
+            selectedDetail = null;
+            renderPanesOnly();
+          }
+        });
+        popover.append(btn);
+      };
+
+      for (const viewOpt of POPUP_VIEW_FILTERS) {
+        addFilterOption(viewOpt);
+      }
+      popover.append(el("div", "", "filter-popover-sep"));
+      for (const catOpt of POPUP_CATEGORIES) {
+        if (!catOpt.primary && (countsByKind.get(catOpt.id) || 0) === 0 && listFilter !== catOpt.id) {
+          continue;
+        }
+        addFilterOption(catOpt);
+      }
+      triggerWrap.append(popover);
+    }
+
+    filterBar.append(triggerWrap);
   }
   left.append(filterBar);
 
@@ -765,11 +953,7 @@ function renderLeftPane(left) {
       const isSelected = rightMode === "detail" && selectedId === item.id;
       const row = el("button", "", `list-row${isSelected ? " selected" : ""}`);
       row.type = "button";
-      const avatarText = item.kind === "card" ? "💳" : item.kind === "identity" ? "🪪" : initials(item.title);
-      const av = el("div", avatarText, `row-avatar ${item.kind || ""}`);
-      if (item.favorite) {
-        av.append(el("span", "★", "row-fav-badge"));
-      }
+      const av = buildPopupAvatar(item, false);
       row.append(av);
       const meta = el("div", "", "row-meta");
       meta.append(
@@ -1064,18 +1248,17 @@ function renderDetailPane(right) {
   right.append(vaultBar);
 
   const head = el("div", "", "detail-head");
-  const avatarText = item.kind === "card" ? "💳" : item.kind === "identity" ? "🪪" : initials(item.title);
-  const headAvatar = el("div", avatarText, `row-avatar detail-avatar ${item.kind || ""}`);
-  if (item.favorite) {
-    headAvatar.append(el("span", "★", "row-fav-badge"));
-  }
+  const headAvatar = buildPopupAvatar(item, true);
   head.append(headAvatar);
   const meta = el("div", "", "detail-meta");
+  const catLabel = popupCategoryMeta(item.kind || "login")?.label;
   meta.append(
     el("h2", item.title || "Sans titre", "detail-title"),
     el(
       "p",
-      item.kind === "card" ? "Carte bancaire" : item.kind === "identity" ? "Identité" : item.urls?.[0] || "Connexion",
+      item.kind && item.kind !== "login"
+        ? catLabel || item.kind
+        : item.urls?.[0] || "Identifiant",
       "detail-sub",
     ),
   );
@@ -2558,8 +2741,9 @@ loadState()
     draw();
   });
 document.addEventListener("click", () => {
-  if (showMenu) {
+  if (showMenu || showFilterMenu) {
     showMenu = false;
+    showFilterMenu = false;
     renderPanesOnly();
   }
 });
@@ -2571,6 +2755,9 @@ document.addEventListener("keydown", (event) => {
     } else if (showAccountsDrawer) {
       showAccountsDrawer = false;
       draw();
+    } else if (showFilterMenu) {
+      showFilterMenu = false;
+      renderPanesOnly();
     } else if (showMenu) {
       showMenu = false;
       renderPanesOnly();
