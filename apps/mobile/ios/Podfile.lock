@@ -1,0 +1,22 @@
+PODS:
+  - Flutter (1.0.0)
+  - vault_mobile_ffi (0.0.1):
+    - Flutter
+
+DEPENDENCIES:
+  - Flutter (from `Flutter`)
+  - vault_mobile_ffi (from `.symlinks/plugins/vault_mobile_ffi/ios`)
+
+EXTERNAL SOURCES:
+  Flutter:
+    :path: Flutter
+  vault_mobile_ffi:
+    :path: ".symlinks/plugins/vault_mobile_ffi/ios"
+
+SPEC CHECKSUMS:
+  Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
+  vault_mobile_ffi: a6099cef0da31ba23261258a1f146db48106c68b
+
+PODFILE CHECKSUM: 53a6aebc29ccee84c41f92f409fc20cd4ca011f1
+
+COCOAPODS: 1.17.0
