@@ -1,25 +1,31 @@
+mod settings;
 mod touch;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use uuid::Uuid;
 use vault_core::{
     Item, ItemDraft, ItemKind, KdfParams, PasswordOptions, Role, Store, VaultKind,
     encode_public_key, generate_password, totp_now,
 };
 use vault_native_host::{
-    IpcServer, decode_key, load_trusted_hosts, localvault_dir, native_manifest, save_trusted_hosts,
-    socket_path, trusted_hosts_path,
+    IpcServer, decode_key, load_or_create_host_key, load_trusted_hosts, localvault_dir,
+    mcp_key_path, native_manifest, public_key_of, save_trusted_hosts, socket_path,
+    trusted_hosts_path,
 };
 use vault_sync::{Node, NodeOptions};
 use zeroize::Zeroizing;
 
-const AUTOLOCK: Duration = Duration::from_secs(5 * 60);
-const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
+use crate::settings::{Settings, apply_launch_at_login};
+
+const TRAY_ID: &str = "main-tray";
 
 struct Session {
     node: Node,
@@ -37,10 +43,13 @@ struct AppState {
     server: IpcServer,
     copied: Mutex<Copied>,
     copy_generation: Mutex<u64>,
+    settings: Mutex<Settings>,
 }
 
 pub fn run() {
     let trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
+    let initial_settings = Settings::load();
+    let initial_keep_in_menu_bar = initial_settings.keep_in_menu_bar;
     let state = Arc::new(AppState {
         session: Mutex::new(None),
         last_activity: Mutex::new(Instant::now()),
@@ -50,12 +59,17 @@ pub fn run() {
             generation: 0,
         }),
         copy_generation: Mutex::new(0),
+        settings: Mutex::new(initial_settings),
     });
     let ipc_state = state.clone();
     let lock_state = state.clone();
-    tauri::Builder::default()
+    let close_state = state.clone();
+    let tray_state = state.clone();
+
+    let app = tauri::Builder::default()
         .manage(state)
-        .setup(move |_app| {
+        .setup(move |app| {
+            setup_tray(app, tray_state.clone(), initial_keep_in_menu_bar)?;
             let handler_state = ipc_state.clone();
             let server = ipc_state.server.clone();
             tauri::async_runtime::spawn(async move {
@@ -65,15 +79,21 @@ pub fn run() {
                     })
                     .await;
             });
+            let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(15)).await;
+                    let minutes = lock_state
+                        .settings
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .auto_lock_minutes;
                     let idle = lock_state
                         .last_activity
                         .lock()
                         .unwrap_or_else(|err| err.into_inner())
                         .elapsed();
-                    if autolock_due(idle)
+                    if autolock_due(idle, minutes)
                         && lock_state
                             .session
                             .lock()
@@ -81,20 +101,114 @@ pub fn run() {
                             .is_some()
                     {
                         lock_session(&lock_state).await;
+                        let _ = handle.emit("vault-locked", ());
                     }
                 }
             });
             Ok(())
         })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let keep = close_state
+                    .settings
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .keep_in_menu_bar;
+                if keep {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![api])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("fenêtre LocalVault");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = event
+        {
+            show_main_window(app_handle);
+        }
+    });
+}
+
+fn setup_tray(
+    app: &tauri::App,
+    state: Arc<AppState>,
+    visible: bool,
+) -> tauri::Result<()> {
+    let open_item = MenuItem::with_id(app, "tray_open", "Ouvrir LocalVault", true, None::<&str>)?;
+    let lock_item = MenuItem::with_id(
+        app,
+        "tray_lock",
+        "Verrouiller LocalVault",
+        true,
+        None::<&str>,
+    )?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        "tray_quit",
+        "Quitter LocalVault",
+        true,
+        None::<&str>,
+    )?;
+    let menu = Menu::with_items(app, &[&open_item, &lock_item, &sep, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip("LocalVault")
+        .show_menu_on_left_click(true)
+        .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+            "tray_open" => show_main_window(app_handle),
+            "tray_lock" => {
+                let state = state.clone();
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    lock_session(&state).await;
+                    let _ = handle.emit("vault-locked", ());
+                });
+            }
+            "tray_quit" => {
+                let state = state.clone();
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    lock_session(&state).await;
+                    handle.exit(0);
+                });
+            }
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon).icon_as_template(false);
+    }
+
+    let tray = builder.build(app)?;
+    let _ = tray.set_visible(visible);
+    Ok(())
+}
+
+fn show_main_window(app_handle: &AppHandle) {
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum Command {
     Status,
+    GetSettings,
+    SaveSettings {
+        settings: Settings,
+    },
+    DisableTouchId,
     Unlock {
         path: String,
         password: String,
@@ -110,15 +224,23 @@ enum Command {
         name: String,
         kind: String,
     },
+    DeleteVault {
+        vault_id: String,
+    },
     ListItems {
         vault_id: String,
     },
+    ListAllItems,
     GetItem {
         item_id: String,
     },
     PutItem {
         vault_id: String,
         item: ItemDraft,
+    },
+    ToggleFavorite {
+        item_id: String,
+        favorite: bool,
     },
     DeleteItem {
         item_id: String,
@@ -137,6 +259,9 @@ enum Command {
     ImportCsv {
         vault_id: String,
         csv: String,
+    },
+    ExportBackup {
+        passphrase: String,
     },
     IdentityCard,
     ShareInvite {
@@ -165,6 +290,7 @@ enum Command {
     ApproveHost {
         accept: bool,
     },
+    ClearMcpAuth,
     InstallHost {
         host_path: String,
         extension_id: String,
@@ -175,13 +301,46 @@ enum Command {
 }
 
 #[tauri::command]
-async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result<Value, String> {
+async fn api(
+    app_handle: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    command: Command,
+) -> Result<Value, String> {
     match command {
-        Command::Status | Command::PendingHost | Command::Totp { .. } => {}
+        Command::Status | Command::PendingHost | Command::Totp { .. } | Command::GetSettings => {}
         _ => touch(&state),
     }
     match command {
         Command::Status => Ok(status(&state)),
+        Command::GetSettings => {
+            let current = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
+            Ok(json!(current))
+        }
+        Command::SaveSettings { settings } => {
+            let normalized = settings.normalized();
+            let prev_launch = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .launch_at_login;
+            if normalized.launch_at_login != prev_launch {
+                apply_launch_at_login(normalized.launch_at_login)?;
+            }
+            normalized.save()?;
+            if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+                let _ = tray.set_visible(normalized.keep_in_menu_bar);
+            }
+            *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
+            Ok(json!(normalized))
+        }
+        Command::DisableTouchId => {
+            touch::clear_password();
+            Ok(status(&state))
+        }
         Command::Unlock {
             path,
             password,
@@ -217,9 +376,17 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
             let id = ui(store.create_vault(&name, kind))?;
             Ok(json!({ "id": id }))
         }),
+        Command::DeleteVault { vault_id } => with_store_mut(&state, |store| {
+            ui(store.delete_vault(parse_uuid(&vault_id)?))?;
+            Ok(json!({ "ok": true }))
+        }),
         Command::ListItems { vault_id } => with_store(&state, |store| {
             let id = parse_uuid(&vault_id)?;
             let items = ui(store.list_items(id))?;
+            Ok(json!(items_public(&items)))
+        }),
+        Command::ListAllItems => with_store(&state, |store| {
+            let items = ui(store.list_all_items())?;
             Ok(json!(items_public(&items)))
         }),
         Command::GetItem { item_id } => with_store(&state, |store| {
@@ -228,6 +395,10 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
         }),
         Command::PutItem { vault_id, item } => with_store_mut(&state, |store| {
             let saved = ui(store.put_item(parse_uuid(&vault_id)?, item))?;
+            item_secret(&saved)
+        }),
+        Command::ToggleFavorite { item_id, favorite } => with_store_mut(&state, |store| {
+            let saved = ui(store.set_favorite(parse_uuid(&item_id)?, favorite))?;
             item_secret(&saved)
         }),
         Command::DeleteItem { item_id } => with_store_mut(&state, |store| {
@@ -268,6 +439,21 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
         Command::ImportCsv { vault_id, csv } => with_store_mut(&state, |store| {
             let count = ui(store.import_1password_csv(parse_uuid(&vault_id)?, &csv))?;
             Ok(json!({ "count": count }))
+        }),
+        Command::ExportBackup { passphrase } => with_store(&state, |store| {
+            if passphrase.len() < 8 {
+                return Err("la phrase secrète de sauvegarde doit faire au moins 8 caractères".into());
+            }
+            let bytes = ui(store.export_backup(&passphrase))?;
+            let dir = localvault_dir().join("backups");
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let out = dir.join(format!("localvault-{stamp}.lvbk"));
+            std::fs::write(&out, bytes).map_err(|err| err.to_string())?;
+            Ok(json!({ "path": out.display().to_string() }))
         }),
         Command::IdentityCard => {
             let card = current_node(&state)?
@@ -348,6 +534,21 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
             let _ = state.server.decide(accept);
             Ok(json!({ "ok": true }))
         }
+        Command::ClearMcpAuth => {
+            let key_path = mcp_key_path();
+            if key_path.exists() {
+                if let Ok(secret) = load_or_create_host_key(&key_path) {
+                    let pub_key = public_key_of(&secret);
+                    state.server.untrust(&pub_key);
+                    let mut trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
+                    trusted.remove(&pub_key);
+                    save_trusted_hosts(&trusted_hosts_path(), &trusted)
+                        .map_err(|err| err.to_string())?;
+                }
+                let _ = std::fs::remove_file(&key_path);
+            }
+            Ok(json!({ "ok": true }))
+        }
         Command::InstallHost {
             host_path,
             extension_id,
@@ -365,6 +566,23 @@ async fn api(state: tauri::State<'_, Arc<AppState>>, command: Command) -> Result
 fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, String> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
+    let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
+
+    if is_mcp {
+        let enabled = state
+            .settings
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .mcp_enabled;
+        if !enabled {
+            return Ok(json!({
+                "id": id,
+                "ok": false,
+                "error": "Intégration MCP désactivée dans les réglages de LocalVault."
+            }));
+        }
+    }
+
     if state
         .session
         .lock()
@@ -375,12 +593,55 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             json!({ "id": id, "ok": false, "unlocked": false, "error": "coffre verrouillé" }),
         );
     }
+
     let result = match cmd {
         "status" => Ok(json!({ "unlocked": true })),
         "vaults" => with_store(state, |store| {
             let vaults = vaults_json(store)?;
             Ok(json!({ "vaults": vaults }))
         }),
+        "list_items" => {
+            let vault_id = request
+                .get("vault_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let favorites_only = request
+                .get("favorites_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let kind_filter = request
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            with_store(state, |store| {
+                let items = match vault_id.as_deref().filter(|value| !value.is_empty()) {
+                    Some(raw) => ui(store.list_items(parse_uuid(raw)?))?,
+                    None => ui(store.list_all_items())?,
+                };
+                let filtered: Vec<Item> = items
+                    .into_iter()
+                    .filter(|item| !favorites_only || item.favorite)
+                    .filter(|item| match kind_filter.as_deref() {
+                        Some("login") => item.kind == ItemKind::Login,
+                        Some("securenote") => item.kind == ItemKind::SecureNote,
+                        Some("card") => item.kind == ItemKind::Card,
+                        _ => true,
+                    })
+                    .collect();
+                Ok(json!({ "items": items_public(&filtered) }))
+            })
+        }
+        "search" => {
+            let query = request
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            with_store(state, |store| {
+                let items = search_items(store, &query)?;
+                Ok(json!({ "items": items }))
+            })
+        }
         "matches" => {
             let url = request
                 .get("url")
@@ -409,10 +670,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         "save" => with_store_mut(state, |store| {
             let vault_id = match request.get("vault_id").and_then(Value::as_str) {
                 Some(value) if !value.is_empty() => parse_uuid(value)?,
-                _ => ui(store.list_vaults())?
-                    .first()
-                    .map(|vault| vault.id)
-                    .ok_or("aucun coffre")?,
+                _ => ui(store.ensure_personal_vault())?,
             };
             let draft = ItemDraft {
                 id: None,
@@ -470,12 +728,15 @@ async fn open_vault(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    let store = if create {
+    let mut store = if create {
         Store::create(path, password, &KdfParams::default())
     } else {
         Store::open(path, password)
     }
     .map_err(|err| err.to_string())?;
+    store
+        .ensure_personal_vault()
+        .map_err(|err| err.to_string())?;
     let mut options = NodeOptions::new(device_name(), localvault_dir().join("peers.db"));
     options.auto_sync = true;
     let node = Node::bind(store, options)
@@ -540,6 +801,11 @@ fn current_node(state: &AppState) -> Result<Node, String> {
 
 fn status(state: &AppState) -> Value {
     let session = state.session.lock().unwrap_or_else(|err| err.into_inner());
+    let current_settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
     let path = default_vault_path();
     json!({
         "unlocked": session.is_some(),
@@ -547,7 +813,12 @@ fn status(state: &AppState) -> Value {
         "exists": session.as_ref().map(|session| session.path.exists()).unwrap_or_else(|| path.exists()),
         "touch_id": touch::is_enabled(),
         "pending_host": state.server.pending_key(),
-        "host_path": suggested_host_path(),
+        "trusted_hosts_count": state.server.trusted_count(),
+        "host_path": suggested_binary_path("vault-native-host"),
+        "mcp_path": suggested_binary_path("vault-mcp"),
+        "cli_path": suggested_binary_path("vault-cli"),
+        "version": env!("CARGO_PKG_VERSION"),
+        "settings": current_settings,
     })
 }
 
@@ -559,6 +830,11 @@ fn touch(state: &AppState) {
 }
 
 fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
+    let clear_seconds = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clipboard_clear_seconds;
     let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
     clipboard.set_text(&text).map_err(|err| err.to_string())?;
     let generation = {
@@ -573,9 +849,12 @@ fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
         text: Zeroizing::new(text),
         generation,
     };
+    if clear_seconds == 0 {
+        return Ok(());
+    }
     let state = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(CLIPBOARD_CLEAR).await;
+        tokio::time::sleep(Duration::from_secs(clear_seconds)).await;
         let current = state.copied.lock().unwrap_or_else(|err| err.into_inner());
         if current.generation != generation {
             return;
@@ -608,15 +887,26 @@ fn vaults_json(store: &Store) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+fn item_kind_str(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Login => "login",
+        ItemKind::SecureNote => "securenote",
+        ItemKind::Card => "card",
+    }
+}
+
 fn items_public(items: &[Item]) -> Vec<Value> {
     items
         .iter()
         .map(|item| {
             json!({
                 "id": item.id,
+                "vault_id": item.vault_id,
+                "kind": item_kind_str(item.kind),
                 "title": item.title,
                 "username": item.username,
                 "urls": item.urls,
+                "favorite": item.favorite,
                 "has_password": !item.password.is_empty(),
                 "has_totp": item.totp_uri.is_some()
             })
@@ -629,16 +919,13 @@ fn item_secret(item: &Item) -> Result<Value, String> {
     Ok(json!({
         "id": item.id,
         "vault_id": item.vault_id,
-        "kind": match item.kind {
-            ItemKind::Login => "login",
-            ItemKind::SecureNote => "securenote",
-            ItemKind::Card => "card",
-        },
+        "kind": item_kind_str(item.kind),
         "title": item.title,
         "username": item.username,
         "password": item.password.as_str(),
         "urls": item.urls,
         "notes": item.notes.as_str(),
+        "favorite": item.favorite,
         "totp_uri": item.totp_uri.as_ref().map(|value| value.as_str()),
         "totp": totp.as_ref().map(|code| code.code.clone()),
         "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
@@ -652,21 +939,24 @@ fn search_items(store: &Store, query: &str) -> Result<Vec<Value>, String> {
         return Ok(Vec::new());
     }
     if query.contains('.') || query.contains("://") {
-        return Ok(items_public(
-            &store
-                .search_by_domain(query)
-                .map_err(|err| err.to_string())?,
-        ));
+        let domain_matches = store
+            .search_by_domain(query)
+            .map_err(|err| err.to_string())?;
+        if !domain_matches.is_empty() {
+            return Ok(items_public(&domain_matches));
+        }
     }
     let needle = query.to_lowercase();
     let mut found = Vec::new();
-    for vault in store.list_vaults().map_err(|err| err.to_string())? {
-        for item in store.list_items(vault.id).map_err(|err| err.to_string())? {
-            if item.title.to_lowercase().contains(&needle)
-                || item.username.to_lowercase().contains(&needle)
-            {
-                found.push(item);
-            }
+    for item in store.list_all_items().map_err(|err| err.to_string())? {
+        if item.title.to_lowercase().contains(&needle)
+            || item.username.to_lowercase().contains(&needle)
+            || item
+                .urls
+                .iter()
+                .any(|url| url.to_lowercase().contains(&needle))
+        {
+            found.push(item);
         }
     }
     Ok(items_public(&found))
@@ -706,11 +996,11 @@ fn default_vault_path() -> PathBuf {
     localvault_dir().join("vault.db")
 }
 
-fn suggested_host_path() -> String {
+fn suggested_binary_path(name: &str) -> String {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let candidate = dir.join("vault-native-host");
+        let candidate = dir.join(name);
         if candidate.is_file() {
             return candidate.display().to_string();
         }
@@ -745,23 +1035,19 @@ fn parse_uuid(value: &str) -> Result<Uuid, String> {
     Uuid::parse_str(value).map_err(|_| "identifiant invalide".to_string())
 }
 
-fn autolock_due(idle: Duration) -> bool {
-    idle >= AUTOLOCK
+fn autolock_due(idle: Duration, auto_lock_minutes: u64) -> bool {
+    if auto_lock_minutes == 0 {
+        return false;
+    }
+    idle >= Duration::from_secs(auto_lock_minutes.saturating_mul(60))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn locks_after_five_minutes() {
-        assert!(!autolock_due(Duration::from_secs(299)));
-        assert!(autolock_due(Duration::from_secs(300)));
-    }
-
-    #[test]
-    fn ipc_refuses_secrets_while_locked() {
-        let state = AppState {
+    fn test_state(settings: Settings) -> AppState {
+        AppState {
             session: Mutex::new(None),
             last_activity: Mutex::new(Instant::now()),
             server: IpcServer::new(Default::default()),
@@ -770,10 +1056,43 @@ mod tests {
                 generation: 0,
             }),
             copy_generation: Mutex::new(0),
-        };
+            settings: Mutex::new(settings),
+        }
+    }
+
+    #[test]
+    fn autolock_respects_minutes_and_never() {
+        assert!(!autolock_due(Duration::from_secs(99_999), 0));
+        assert!(!autolock_due(Duration::from_secs(299), 5));
+        assert!(autolock_due(Duration::from_secs(300), 5));
+    }
+
+    #[test]
+    fn ipc_refuses_secrets_while_locked() {
+        let state = test_state(Settings::default());
         let reply = handle_ipc(&state, json!({"id": 7, "cmd": "reveal", "item_id": "x"})).unwrap();
         assert_eq!(reply["ok"], false);
         assert_eq!(reply["unlocked"], false);
         assert!(reply.get("password").is_none());
+    }
+
+    #[test]
+    fn ipc_refuses_mcp_when_disabled_in_settings() {
+        let state = test_state(Settings {
+            mcp_enabled: false,
+            ..Settings::default()
+        });
+        let reply = handle_ipc(
+            &state,
+            json!({"id": 8, "client": "mcp", "cmd": "vaults"}),
+        )
+        .unwrap();
+        assert_eq!(reply["ok"], false);
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("désactivée")
+        );
     }
 }
