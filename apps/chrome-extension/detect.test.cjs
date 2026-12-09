@@ -244,7 +244,7 @@ test("rankLoginMatchesForQuery prioritizes typed username prefix over older entr
 
   assert.deepEqual(
     detect.rankLoginMatchesForQuery(matches, "").map((m) => m.id),
-    ["1", "2", "3", "4"],
+    ["4", "1", "3", "2"],
   );
   assert.deepEqual(
     detect.rankLoginMatchesForQuery(matches, "giu").map((m) => m.id),
