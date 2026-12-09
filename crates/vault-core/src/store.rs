@@ -662,6 +662,22 @@ impl Store {
         role: Role,
     ) -> Result<()> {
         self.require_owner(vault_id)?;
+        let vault = self.vault_record(vault_id)?;
+        if vault.kind == VaultKind::Personal {
+            return Err(Error::Message(
+                "le coffre Personnel ne peut pas être partagé".into(),
+            ));
+        }
+        self.invite_unchecked(vault_id, member, role)
+    }
+
+    fn invite_unchecked(
+        &mut self,
+        vault_id: uuid::Uuid,
+        member: &IdentityPublic,
+        role: Role,
+    ) -> Result<()> {
+        self.require_owner(vault_id)?;
         if member.ed25519 == self.actor()? {
             return Err(Error::AlreadyMember);
         }
@@ -712,7 +728,7 @@ impl Store {
             if already_active {
                 continue;
             }
-            self.invite(vault_id, device, Role::Owner)?;
+            self.invite_unchecked(vault_id, device, Role::Owner)?;
             enrolled += 1;
         }
         Ok(enrolled)
@@ -838,6 +854,11 @@ impl Store {
     ) -> Result<SyncBundle> {
         self.require_owner(vault_id)?;
         let vault = self.vault_record(vault_id)?;
+        if vault.kind == VaultKind::Personal {
+            return Err(Error::Message(
+                "le coffre Personnel ne peut pas être partagé".into(),
+            ));
+        }
         let target = self
             .member_record(vault_id, member_ed25519)?
             .filter(|member| !member.removed)
@@ -1374,11 +1395,12 @@ impl Store {
     }
 
     pub fn apply_remote_ops(&mut self, bundle: &SyncBundle) -> Result<ApplyReport> {
-        self.actor()?;
+        let me = self.actor()?;
         let tx = self.conn.transaction()?;
         let mut report = ApplyReport::default();
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
+        let mut revoked_for_me: Vec<uuid::Uuid> = Vec::new();
         let mut trusted: HashMap<uuid::Uuid, HashSet<[u8; 32]>> = HashMap::new();
         let vault_ids = bundle_vault_ids(bundle);
         for vault_id in &vault_ids {
@@ -1431,6 +1453,9 @@ impl Store {
                 continue;
             }
             insert_member(&tx, member)?;
+            if member.ed25519 == me && member.removed {
+                revoked_for_me.push(member.vault_id);
+            }
         }
         for wrapped in &bundle.wrapped_keys {
             verify(
@@ -1505,10 +1530,23 @@ impl Store {
             }
             report.applied_ops += 1;
         }
+        for vault_id in &revoked_for_me {
+            tx.execute(
+                "DELETE FROM wrapped_keys WHERE vault_id = ?1",
+                params![vault_id.as_bytes().as_slice()],
+            )?;
+        }
         write_clock(&tx, ts, counter)?;
         tx.commit()?;
         self.hlc_ts = ts;
         self.hlc_counter = counter;
+        if !revoked_for_me.is_empty()
+            && let Some(unlocked) = self.unlocked.as_mut()
+        {
+            unlocked
+                .deks
+                .retain(|(vid, _), _| !revoked_for_me.contains(vid));
+        }
         self.refresh_deks()?;
         Ok(report)
     }

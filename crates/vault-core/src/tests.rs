@@ -92,6 +92,10 @@ fn share_then_revoke_hides_new_items() {
 
     assert_eq!(alice.get_item(new.id).unwrap().password.as_str(), "nouveau");
     assert!(matches!(
+        bob.get_item(old.id).unwrap_err(),
+        Error::NoVaultKey
+    ));
+    assert!(matches!(
         bob.get_item(new.id).unwrap_err(),
         Error::NoVaultKey
     ));
@@ -822,4 +826,14 @@ fn enroll_own_device_adds_owner_to_all_owned_vaults_idempotently() {
     let vaults = mac.vaults_for_member(&iphone_id.x25519).unwrap();
     assert!(vaults.contains(&personal));
     assert!(vaults.contains(&work));
+}
+
+#[test]
+fn personal_vault_cannot_be_shared_externally() {
+    let (_alice_dir, mut alice) = fresh("alice-personal.db");
+    let (_bob_dir, bob) = fresh("bob-personal.db");
+    let personal = alice.ensure_personal_vault().unwrap();
+    let bob_id = bob.identity().unwrap();
+    let err = alice.invite(personal, &bob_id, Role::Editor).unwrap_err();
+    assert!(matches!(err, Error::Message(_)));
 }

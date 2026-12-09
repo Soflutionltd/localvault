@@ -32,6 +32,8 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 pub enum SyncMode {
     #[default]
     LocalOnly,
+    /// Local mDNS + end-to-end encrypted iroh relay for remote collaboration.
+    Relay,
     CustomRelay(String),
 }
 
@@ -186,12 +188,14 @@ impl Node {
 
     pub fn identity_card(&self) -> Result<String> {
         let identity = lock_store(&self.inner).identity()?;
+        let addrs = select_pairing_addrs(&self.inner.endpoint.addr());
         let card = IdentityCard {
             kind: CARD_KIND.into(),
             device_name: self.inner.device_name.clone(),
             endpoint_id: self.endpoint_id(),
             x25519: encode_public_key(&identity.x25519),
             ed25519: encode_public_key(&identity.ed25519),
+            addrs,
         };
         serde_json::to_string(&card).map_err(|_| Error::Protocol)
     }
@@ -217,17 +221,19 @@ impl Node {
             store.set_member_label(vault_id, &member.ed25519, &email)?;
             store.share_bundle(vault_id, &member.ed25519)?
         };
+        let card_addrs = (!card.addrs.is_empty()).then_some(card.addrs.as_slice());
         lock_peers(&self.inner).upsert(
             &card.endpoint_id,
             &card.device_name,
             &member.x25519,
             &member.ed25519,
             None,
-            None,
+            card_addrs,
         )?;
         let owner = lock_store(&self.inner).identity()?;
         let signature =
             lock_store(&self.inner).sign_endpoint(&self.inner.device_name, &self.endpoint_id())?;
+        let owner_addrs = select_pairing_addrs(&self.inner.endpoint.addr());
         let invite = ShareInvite {
             kind: INVITE_KIND.into(),
             label: email,
@@ -236,6 +242,7 @@ impl Node {
             owner_x25519: encode_public_key(&owner.x25519),
             owner_ed25519: encode_public_key(&owner.ed25519),
             owner_signature: encode_signature(&signature),
+            owner_addrs,
             bundle,
         };
         serde_json::to_string(&invite).map_err(|_| Error::Protocol)
@@ -263,14 +270,17 @@ impl Node {
             return Err(Error::Untrusted);
         }
         lock_store(&self.inner).accept_share_bundle(&invite.bundle)?;
+        let owner_addrs = (!invite.owner_addrs.is_empty()).then_some(invite.owner_addrs.as_slice());
         lock_peers(&self.inner).upsert(
             &invite.owner_endpoint_id,
             &invite.owner_device_name,
             &x25519,
             &ed25519,
             None,
-            None,
-        )
+            owner_addrs,
+        )?;
+        self.request_sync();
+        Ok(())
     }
 
     pub fn accept_pairing(&self, qr: &str) -> Result<()> {
@@ -321,6 +331,8 @@ struct IdentityCard {
     endpoint_id: String,
     x25519: String,
     ed25519: String,
+    #[serde(default)]
+    addrs: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -332,18 +344,29 @@ struct ShareInvite {
     owner_x25519: String,
     owner_ed25519: String,
     owner_signature: String,
+    #[serde(default)]
+    owner_addrs: Vec<String>,
     bundle: SyncBundle,
 }
 
 async fn bind_endpoint(opts: &NodeOptions) -> Result<Endpoint> {
     let secret = load_endpoint_secret(&opts.peer_db.with_file_name("endpoint.key"))?;
-    Endpoint::builder(presets::Minimal)
-        .secret_key(secret)
-        .relay_mode(relay_mode(&opts.mode))
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await
-        .map_err(net)
+    match &opts.mode {
+        SyncMode::Relay => Endpoint::builder(presets::N0)
+            .secret_key(secret)
+            .relay_mode(RelayMode::Default)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .map_err(net),
+        SyncMode::LocalOnly | SyncMode::CustomRelay(_) => Endpoint::builder(presets::Minimal)
+            .secret_key(secret)
+            .relay_mode(relay_mode(&opts.mode))
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .map_err(net),
+    }
 }
 
 fn load_endpoint_secret(path: &std::path::Path) -> Result<iroh::SecretKey> {
@@ -379,6 +402,7 @@ fn parse_card(json: &str) -> Result<IdentityCard> {
 fn relay_mode(mode: &SyncMode) -> RelayMode {
     match mode {
         SyncMode::LocalOnly => RelayMode::Disabled,
+        SyncMode::Relay => RelayMode::Default,
         SyncMode::CustomRelay(url) => match url.parse::<RelayUrl>() {
             Ok(url) => RelayMode::custom([url]),
             Err(_) => RelayMode::Disabled,
@@ -667,11 +691,17 @@ fn select_pairing_addrs(addr: &EndpointAddr) -> Vec<String> {
         .collect();
     ranked.sort_by_key(|(rank, _)| *rank);
     let mut out = Vec::new();
+    for relay in addr.relay_urls() {
+        let s = relay.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
     for (_, sock) in ranked {
         let s = sock.to_string();
         if !out.contains(&s) {
             out.push(s);
-            if out.len() >= 4 {
+            if out.len() >= 6 {
                 break;
             }
         }
@@ -685,6 +715,8 @@ fn build_endpoint_addr(endpoint_id: &str, addrs: &[String]) -> Result<EndpointAd
     for raw in addrs {
         if let Ok(sock) = raw.parse::<std::net::SocketAddr>() {
             addr = addr.with_ip_addr(sock);
+        } else if let Ok(relay) = raw.parse::<RelayUrl>() {
+            addr = addr.with_relay_url(relay);
         }
     }
     Ok(addr)
