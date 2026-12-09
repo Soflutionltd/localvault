@@ -34,7 +34,8 @@ let searchResults = [];
 let pendingSave = null;
 
 let searchQuery = "";
-let listFilter = "suggestions"; // suggestions | all | favorites | identities | cards
+let listFilter = "favorites"; // favorites | suggestions | all | identities | cards
+let listFilterManuallyChosen = false;
 let rightMode = "detail"; // detail | generator | create
 let selectedId = null;
 let selectedDetail = null;
@@ -213,13 +214,27 @@ async function loadState() {
 
   if (!generatedPassword) regenPassword();
 
+  if (statusState.unlocked && !statusState.browserAutofillOnly && !listFilterManuallyChosen) {
+    const hasFavorites = allItems.some((item) => item.favorite);
+    if (siteMatches.length > 0) {
+      listFilter = "suggestions";
+    } else if (hasFavorites) {
+      listFilter = "favorites";
+    } else if (allItems.length > 0) {
+      listFilter = "all";
+    } else {
+      listFilter = "favorites";
+    }
+  }
+
   if (rightMode === "detail" && statusState.unlocked) {
-    const first = siteMatches[0] || identities[0] || cards[0] || allItems[0];
+    const visible = getVisibleList();
+    const keepSelected = selectedId && visible.some((item) => item.id === selectedId);
+    const first = keepSelected ? { id: selectedId } : visible[0];
     if (first) {
       await selectItem(first.id, false);
-    } else if (!statusState.browserAutofillOnly) {
-      rightMode = "generator";
     } else {
+      selectedId = null;
       selectedDetail = null;
     }
   }
@@ -287,15 +302,32 @@ function getVisibleList() {
     }));
   }
 
-  // Default "suggestions": site matches + identities + cards
+  // "suggestions": site matches first, then favorite items (1Password-style)
   const out = [];
+  const seen = new Set();
   for (const m of siteMatches) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
     out.push({ id: m.id, kind: "login", title: m.title, subtitle: m.username || pageInfo.domain });
   }
+  for (const fav of allItems.filter((item) => item.favorite)) {
+    if (seen.has(fav.id)) continue;
+    seen.add(fav.id);
+    out.push({
+      id: fav.id,
+      kind: fav.kind || "login",
+      title: fav.title,
+      subtitle: fav.username || (fav.kind === "identity" ? "Identité" : fav.kind === "card" ? "Carte" : ""),
+    });
+  }
   for (const id of identities.slice(0, 6)) {
+    if (seen.has(id.id)) continue;
+    seen.add(id.id);
     out.push({ id: id.id, kind: "identity", title: id.title, subtitle: id.subtitle || "Identité" });
   }
   for (const c of cards.slice(0, 6)) {
+    if (seen.has(c.id)) continue;
+    seen.add(c.id);
     out.push({ id: c.id, kind: "card", title: c.title, subtitle: c.subtitle || c.brand || "Carte" });
   }
   return out;
@@ -421,10 +453,11 @@ function renderLeftPane(left) {
   } else {
     const select = document.createElement("select");
     select.className = "filter-select";
+    const favCount = allItems.filter((item) => item.favorite).length;
     const opts = [
-      ["suggestions", `Suggestions (${siteMatches.length + identities.length + cards.length})`],
+      ["favorites", `★ Favoris (${favCount})`],
+      ["suggestions", `Pour ce site (${siteMatches.length})`],
       ["all", `Tous les éléments (${allItems.length})`],
-      ["favorites", "Favoris"],
       ["identities", `Identités (${identities.length})`],
       ["cards", `Cartes bancaires (${cards.length})`],
     ];
@@ -437,8 +470,17 @@ function renderLeftPane(left) {
     }
     select.addEventListener("change", () => {
       listFilter = select.value;
+      listFilterManuallyChosen = true;
       searchQuery = "";
-      renderPanesOnly();
+      rightMode = "detail";
+      const nextList = getVisibleList();
+      if (nextList[0]) {
+        selectItem(nextList[0].id, true).catch(() => {});
+      } else {
+        selectedId = null;
+        selectedDetail = null;
+        renderPanesOnly();
+      }
     });
     filterBar.append(select);
   }
@@ -446,28 +488,13 @@ function renderLeftPane(left) {
 
   const scroll = el("div", "", "list-scroll");
 
-  // Pinned smart generator action row (1Password style), hidden in autofill-only mode
-  if (!statusState.browserAutofillOnly) {
-    const genRow = el("button", "", `list-row${rightMode === "generator" ? " selected" : ""}`);
-    genRow.type = "button";
-    genRow.append(el("div", "🔑", "row-avatar gen"));
-    const genMeta = el("div", "", "row-meta");
-    genMeta.append(
-      el("div", "Générer un mot de passe", "row-title"),
-      el("div", pageInfo.domain || "Mot de passe fort local", "row-sub"),
-    );
-    genRow.append(genMeta);
-    genRow.addEventListener("click", () => {
-      rightMode = "generator";
-      selectedId = null;
-      renderPanesOnly();
-    });
-    scroll.append(genRow);
-  }
-
   const items = getVisibleList();
   if (!items.length) {
-    scroll.append(el("p", "Aucun élément correspondant.", "note"));
+    const emptyMsg =
+      listFilter === "favorites"
+        ? "Aucun favori pour le moment."
+        : "Aucun élément correspondant.";
+    scroll.append(el("p", emptyMsg, "note"));
   } else {
     for (const item of items) {
       const isSelected = rightMode === "detail" && selectedId === item.id;
@@ -676,7 +703,38 @@ function renderDetailPane(right) {
       right.append(box);
       return;
     }
-    renderGeneratorPane(right);
+    const box = el("div", "", "empty-state");
+    const isFavEmpty = listFilter === "favorites" && !searchQuery.trim();
+    box.append(
+      el("strong", isFavEmpty ? "Aucun favori pour le moment" : "Aucun élément sélectionné"),
+      el(
+        "p",
+        isFavEmpty
+          ? "Ajoutez votre fiche d'identité ou vos identifiants importants en favoris pour y accéder immédiatement ici."
+          : "Sélectionnez un élément à gauche ou créez-en un nouveau.",
+        "note",
+      ),
+    );
+    const actions = el("div", "", "detail-actions");
+    const newIdentityBtn = el("button", "+ Fiche d'identité", "btn btn-sm");
+    newIdentityBtn.type = "button";
+    newIdentityBtn.addEventListener("click", () => {
+      createKind = "identity";
+      rightMode = "create";
+      selectedId = null;
+      renderPanesOnly();
+    });
+    const newLoginBtn = el("button", "+ Nouvel identifiant", "btn btn-secondary btn-sm");
+    newLoginBtn.type = "button";
+    newLoginBtn.addEventListener("click", () => {
+      createKind = "login";
+      rightMode = "create";
+      selectedId = null;
+      renderPanesOnly();
+    });
+    actions.append(newIdentityBtn, newLoginBtn);
+    box.append(actions);
+    right.append(box);
     return;
   }
 
