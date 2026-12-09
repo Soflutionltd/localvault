@@ -11,7 +11,7 @@ use iroh::address_lookup::AddressLookupBuilder;
 use iroh::endpoint::{RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use vault_core::{
     ApplyReport, IdentityPublic, Role, Store, SyncBundle, Watermark, decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
@@ -26,7 +26,8 @@ pub const ALPN: &[u8] = b"localvault/sync/1";
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const PAIRING_TTL_SECS: u64 = 300;
-const DEBOUNCE: Duration = Duration::from_secs(2);
+const DEBOUNCE: Duration = Duration::from_millis(250);
+const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SyncMode {
@@ -111,6 +112,7 @@ struct Inner {
     store: Mutex<Store>,
     device_name: String,
     poke: Notify,
+    change_tx: watch::Sender<u64>,
 }
 
 #[derive(Clone)]
@@ -123,12 +125,14 @@ impl Node {
         let endpoint = bind_endpoint(&opts).await?;
         attach_mdns(&endpoint).await;
         let peers = PeerDb::open(&opts.peer_db)?;
+        let (change_tx, _) = watch::channel(0u64);
         let inner = Arc::new(Inner {
             endpoint,
             peers: Mutex::new(peers),
             store: Mutex::new(store),
             device_name: opts.device_name,
             poke: Notify::new(),
+            change_tx,
         });
         spawn_accept(inner.clone());
         if opts.auto_sync {
@@ -308,6 +312,19 @@ impl Node {
         self.inner.poke.notify_one();
     }
 
+    pub fn notify_local_change(&self) {
+        self.inner.change_tx.send_modify(|rev| *rev = rev.saturating_add(1));
+        self.inner.poke.notify_one();
+    }
+
+    pub fn change_revision(&self) -> u64 {
+        *self.inner.change_tx.borrow()
+    }
+
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.inner.change_tx.subscribe()
+    }
+
     pub async fn sync_with(&self, addr: EndpointAddr) -> Result<ApplyReport> {
         sync_one(&self.inner, addr).await
     }
@@ -458,7 +475,7 @@ fn spawn_auto(inner: Arc<Inner>) {
             }
             tokio::select! {
                 _ = inner.poke.notified() => {}
-                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                _ = tokio::time::sleep(AUTO_SYNC_INTERVAL) => {}
             }
             loop {
                 if inner.endpoint.is_closed() {
@@ -613,7 +630,13 @@ fn export_for(inner: &Inner, peer_x: &[u8; 32], marks: &[Watermark]) -> Result<S
 }
 
 fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
-    Ok(lock_store(inner).apply_remote_ops(bundle)?)
+    let report = lock_store(inner).apply_remote_ops(bundle)?;
+    if report.applied_ops > 0 || !bundle.wrapped_keys.is_empty() {
+        inner
+            .change_tx
+            .send_modify(|rev| *rev = rev.saturating_add(1));
+    }
+    Ok(report)
 }
 
 async fn roundtrip<T, U>(send: &mut SendStream, recv: &mut RecvStream, msg: &T) -> Result<U>

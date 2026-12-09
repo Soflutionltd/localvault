@@ -53,6 +53,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _pairInputCtrl = TextEditingController();
 
   DateTime? _pausedAt;
+  Timer? _syncWatchTimer;
+  BigInt? _lastSyncRevision;
+  bool _syncWatchBusy = false;
 
   @override
   void initState() {
@@ -60,13 +63,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _refreshAll();
     _regenPassword();
+    _startSyncWatch();
   }
 
   @override
   void dispose() {
+    _syncWatchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _pairInputCtrl.dispose();
     super.dispose();
+  }
+
+  void _startSyncWatch() {
+    _syncWatchTimer?.cancel();
+    _syncWatchTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+      if (!mounted || _syncWatchBusy) return;
+      _syncWatchBusy = true;
+      try {
+        final rev = await syncRevision();
+        if (_lastSyncRevision != null && rev != _lastSyncRevision) {
+          _lastSyncRevision = rev;
+          await _refreshAll(silent: true);
+        } else {
+          _lastSyncRevision ??= rev;
+        }
+      } catch (_) {
+        // Ignore transient bridge errors
+      } finally {
+        _syncWatchBusy = false;
+      }
+    });
   }
 
   @override
@@ -84,6 +110,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _lockNow();
       } else {
         _refreshAutofillState();
+        unawaited(
+          syncNow()
+              .then((_) => _refreshAll(silent: true))
+              .catchError((_) {}),
+        );
       }
     }
   }
@@ -98,8 +129,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _refreshAll() async {
-    setState(() => _loading = true);
+  Future<void> _refreshAll({bool silent = false}) async {
+    if (!silent) setState(() => _loading = true);
     try {
       final vaults = await listVaults();
       final status = await currentStatus();
@@ -112,6 +143,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final policy = await BiometricStore.readLockPolicy();
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
+      final rev = await syncRevision();
+      _lastSyncRevision = rev;
 
       unawaited(AutofillBridge.syncFromVault());
 
@@ -131,7 +164,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (err) {
       if (mounted) {
         setState(() => _loading = false);
-        _snack('Erreur de chargement : $err');
+        if (!silent) _snack('Erreur de chargement : $err');
       }
     }
   }

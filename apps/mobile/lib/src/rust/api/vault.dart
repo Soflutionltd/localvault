@@ -155,6 +155,9 @@ Future<List<MobilePeer>> listPeers() =>
 
 Future<int> syncNow() => RustLib.instance.api.crateApiVaultSyncNow();
 
+Future<BigInt> syncRevision() =>
+    RustLib.instance.api.crateApiVaultSyncRevision();
+
 Future<MobileSecurityAudit> securityAudit() =>
     RustLib.instance.api.crateApiVaultSecurityAudit();
 

@@ -53,6 +53,7 @@ struct AppState {
     master_unlocked_this_run: Mutex<HashSet<String>>,
     ipc_unlock_failures: Mutex<Vec<Instant>>,
     touch_unlock_lock: tokio::sync::Mutex<()>,
+    app_handle: Mutex<Option<AppHandle>>,
     keep_awake: Mutex<macos::KeepAwake>,
 }
 
@@ -80,6 +81,7 @@ pub fn run() {
         master_unlocked_this_run: Mutex::new(HashSet::new()),
         ipc_unlock_failures: Mutex::new(Vec::new()),
         touch_unlock_lock: tokio::sync::Mutex::new(()),
+        app_handle: Mutex::new(None),
         keep_awake: Mutex::new(macos::KeepAwake::default()),
     });
     let ipc_state = state.clone();
@@ -99,6 +101,10 @@ pub fn run() {
             )?;
             let handler_state = ipc_state.clone();
             let ipc_handle = app.handle().clone();
+            *ipc_state
+                .app_handle
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()) = Some(ipc_handle.clone());
             let server = ipc_state.server.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = server
@@ -1747,6 +1753,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             let all_autofill_role = all_unlocked_vaults_autofill_only(state, vault_ids.as_ref());
             Ok(json!({
                 "unlocked": true,
+                "revision": total_sync_revision(state),
                 "browser_restricted": restricted_browser,
                 "browser_autofill_only": force_autofill_only || all_autofill_role,
                 "has_autofill_only_vaults": force_autofill_only || any_autofill_role,
@@ -2366,6 +2373,20 @@ async fn bind_account_store(
     let node = Node::bind(store, options)
         .await
         .map_err(|err| err.to_string())?;
+    let mut rx = node.subscribe_changes();
+    let emit_handle = state
+        .app_handle
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    if let Some(handle) = emit_handle {
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let rev = *rx.borrow();
+                let _ = handle.emit("vault-changed", rev);
+            }
+        });
+    }
     let previous = state
         .sessions
         .lock()
@@ -2520,6 +2541,17 @@ fn with_account_store<T>(
     run(&store)
 }
 
+fn total_sync_revision(state: &AppState) -> u64 {
+    state
+        .sessions
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .values()
+        .fold(0u64, |acc, session| {
+            acc.wrapping_add(session.node.change_revision())
+        })
+}
+
 fn with_account_store_mut<T>(
     state: &AppState,
     account_id: &str,
@@ -2532,7 +2564,12 @@ fn with_account_store_mut<T>(
         .store()
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    run(&mut store)
+    let outcome = run(&mut store);
+    drop(store);
+    if outcome.is_ok() {
+        session.node.notify_local_change();
+    }
+    outcome
 }
 
 fn find_account_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, String> {
@@ -3625,6 +3662,7 @@ mod tests {
             master_unlocked_this_run: Mutex::new(HashSet::new()),
             ipc_unlock_failures: Mutex::new(Vec::new()),
             touch_unlock_lock: tokio::sync::Mutex::new(()),
+            app_handle: Mutex::new(None),
             keep_awake: Mutex::new(macos::KeepAwake::default()),
         }
     }
@@ -3820,7 +3858,9 @@ mod tests {
         let profiles = autofill_profiles_json(&all, None);
         let serialized = profiles.to_string();
         assert!(!serialized.contains("4111 2222"));
-        assert!(!serialized.contains("987"));
+        assert!(!serialized.contains("\"987\""));
+        assert!(profiles["cards"][0].get("cvv").is_none());
+        assert!(profiles["cards"][0].get("custom_fields").is_none());
         assert_eq!(profiles["cards"][0]["brand"], "Visa");
         assert_eq!(profiles["cards"][0]["last4"], "4242");
         assert_eq!(profiles["identities"][0]["subtitle"], "Alex Martin · alex@example.com");

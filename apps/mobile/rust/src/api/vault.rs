@@ -6,7 +6,7 @@ use vault_core::{
     CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Store,
     VaultKind, generate_password as core_generate_password, preview_1password_1pux_file, totp_now,
 };
-use vault_sync::{Node, NodeOptions};
+use vault_sync::{Node, NodeOptions, SyncMode};
 use zeroize::Zeroizing;
 
 struct ActiveSession {
@@ -281,6 +281,7 @@ pub fn link_device_from_qr(
 
     let mut options = NodeOptions::new(device_name, peers_path.clone());
     options.auto_sync = true;
+    options.mode = SyncMode::Relay;
     let node = match runtime.block_on(Node::bind(store, options)) {
         Ok(node) => node,
         Err(err) => {
@@ -356,6 +357,7 @@ fn activate_session(
 
     let mut options = NodeOptions::new(device_name, peers_path);
     options.auto_sync = true;
+    options.mode = SyncMode::Relay;
     let node = runtime
         .block_on(Node::bind(store, options))
         .map_err(|err| err.to_string())?;
@@ -765,6 +767,14 @@ pub fn sync_now() -> Result<u32, String> {
     Ok(reports.len() as u32)
 }
 
+pub fn sync_revision() -> u64 {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    guard
+        .as_ref()
+        .map(|active| active.node.change_revision())
+        .unwrap_or(0)
+}
+
 pub fn security_audit() -> Result<MobileSecurityAudit, String> {
     with_store(|store, _| {
         let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -1054,7 +1064,12 @@ fn with_store_mut<T>(run: impl FnOnce(&mut Store) -> Result<T, String>) -> Resul
         .store()
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    run(&mut store)
+    let outcome = run(&mut store);
+    drop(store);
+    if outcome.is_ok() {
+        active.node.notify_local_change();
+    }
+    outcome
 }
 
 fn parse_uuid(raw: &str) -> Result<Uuid, String> {

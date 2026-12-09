@@ -23,6 +23,8 @@ let unlockShowPassword = false;
 let autoTouchTriggered = false;
 let showMasterForm = false;
 let unlockWatchTimer = null;
+let liveSyncTimer = null;
+let lastSyncRevision = null;
 let pageInfo = { url: "", domain: "", title: "" };
 let siteMatches = [];
 let allItems = [];
@@ -172,8 +174,13 @@ async function loadState() {
     unlockBusy = false;
     unlockBusyLabel = "";
     showMasterForm = false;
+    if (status && typeof status.revision === "number") {
+      lastSyncRevision = status.revision;
+    }
     stopUnlockWatch();
+    startLiveSyncWatch();
   } else {
+    stopLiveSyncWatch();
     startUnlockWatch();
   }
 
@@ -1534,6 +1541,36 @@ function renderCreatePane(right) {
   });
 
   right.append(form);
+}
+
+function stopLiveSyncWatch() {
+  if (liveSyncTimer) {
+    clearInterval(liveSyncTimer);
+    liveSyncTimer = null;
+  }
+}
+
+function startLiveSyncWatch() {
+  if (liveSyncTimer) return;
+  liveSyncTimer = setInterval(async () => {
+    if (!statusState.unlocked || editMode || rightMode === "create") return;
+    try {
+      const next = await send({ cmd: "status" });
+      if (!next || !next.unlocked) {
+        stopLiveSyncWatch();
+        await loadState();
+        draw();
+        return;
+      }
+      if (typeof next.revision === "number" && lastSyncRevision !== null && next.revision !== lastSyncRevision) {
+        lastSyncRevision = next.revision;
+        await loadState();
+        draw();
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, 1000);
 }
 
 function stopUnlockWatch() {

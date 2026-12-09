@@ -7197,6 +7197,19 @@ if (tauriEvent?.listen) {
     draw().catch(() => {});
   });
 
+  /** @type {number | null} */
+  let vaultChangedTimer = null;
+  tauriEvent.listen("vault-changed", () => {
+    if (itemModalMode !== "closed" || importState.importing) return;
+    if (vaultChangedTimer) window.clearTimeout(vaultChangedTimer);
+    vaultChangedTimer = window.setTimeout(() => {
+      vaultChangedTimer = null;
+      if (itemModalMode === "closed" && !importState.importing) {
+        draw().catch(() => {});
+      }
+    }, 180);
+  });
+
   tauriEvent.listen("tauri://drag-enter", () => {
     if (activeView === "import" && !importState.dragActive) {
       importState.dragActive = true;
