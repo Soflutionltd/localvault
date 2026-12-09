@@ -13,3 +13,7 @@ dist
 /apps/ios/LocalVaultCore.xcframework
 .env
 *.log
+endpoint.key
+host.key
+*.p8
+*.dmg

@@ -12,7 +12,7 @@ exclude = []
 
 [workspace.package]
 edition = "2024"
-license = "UNLICENSED"
+license = "Apache-2.0"
 publish = false
 rust-version = "1.91"
 

@@ -1,40 +1,43 @@
-# LocalVault sur Mac et Chrome
+# LocalVault on Mac and Chrome
 
-L'application et l'extension parlent uniquement sur cette machine. Il n'y a pas de serveur, pas de port HTTP et pas de compte en ligne. Le coffre est le fichier `~/.localvault/vault.db`. La synchro Wi-Fi utilise le réseau local.
+The app and the extension talk only on this machine. There is no server, no HTTP port, and no online account. The vault is `~/.localvault/vault.db`. Wi-Fi sync uses the local network. See the repository README for the product and the license.
 
-## Application Mac
+## Mac app
 
-Depuis la racine du dépôt :
+From the repository root:
 
 ```bash
 cargo build -p vault-desktop -p vault-native-host
 cargo run -p vault-desktop
 ```
 
-Au premier lancement, créez le coffre avec un mot de passe maître d'au moins 8 caractères. La dérivation prend quelques secondes. Cochez Touch ID pour que les ouvertures suivantes lisent ce mot de passe dans le Trousseau, protégé par `kSecAccessControlBiometryCurrentSet`. Le coffre se verrouille tout seul après 5 minutes sans action. Un secret copié est effacé du presse-papiers au bout de 30 secondes, si le presse-papiers contient encore ce secret.
+On the first launch, create the vault with a master password of at least 8 characters. Key derivation takes a few seconds. Touch ID stores that password in the Keychain for later unlocks. The vault locks after 5 minutes without activity. A copied secret is cleared from the clipboard after 30 seconds, if the clipboard still holds that secret.
 
-L'écran principal permet de créer un coffre personnel ou partagé, chercher une entrée, enregistrer un login avec un secret TOTP, générer un mot de passe, importer un CSV 1Password, afficher le QR d'appairage Wi-Fi, coller celui de l'autre appareil et lancer une synchro.
+The main screen creates a personal or shared vault, searches items, saves a login with a TOTP secret, generates a password, imports a 1Password CSV, shows a Wi-Fi pairing QR code, and prepares a vault invitation from someone else's card.
 
-## Extension Chrome
+A signed disk image:
 
-1. Ouvrez `chrome://extensions`.
-2. Activez le mode développeur.
-3. Choisissez « Charger l'extension non empaquetée » et sélectionnez le dossier `apps/chrome-extension`.
-4. Copiez l'identifiant affiché sous LocalVault. Il fait 32 lettres de a à p.
-5. Dans l'application, indiquez le chemin de `vault-native-host` (après `cargo build`, il est à côté de `vault-desktop` dans `target/debug`) et cet identifiant, puis cliquez sur « Installer l'hôte Chrome ».
-6. Au premier message, l'application demande d'autoriser l'hôte. Acceptez-le. Les connexions suivantes de la même clé repartent sans redemander.
-7. Rechargez l'extension.
+```bash
+cd apps/desktop
+cargo tauri build
+```
 
-Sur un champ de connexion, une suggestion s'ouvre dans un shadow DOM fermé. Rien n'est rempli au chargement de la page. Un clic remplit l'identifiant et le mot de passe, puis clique sur Suivant, Continuer, Connexion, Sign in ou Log in. Ce clic est annulé s'il y a un CAPTCHA, un formulaire d'inscription, un champ obligatoire encore vide, ou si l'action du formulaire part vers un autre domaine. Le choix reste en mémoire 45 secondes pour enchaîner un code TOTP. Le popup de l'extension copie un mot de passe ou un code, règle le clic automatique pour le site, et propose d'enregistrer un mot de passe tapé à la main.
+## Chrome
 
-Les cadres d'une autre origine sont ignorés.
+1. Open `chrome://extensions`.
+2. Turn on developer mode.
+3. Load the unpacked extension from `apps/chrome-extension`.
+4. Copy the extension id shown under LocalVault (32 letters from a to p).
+5. In the app, give the path of `vault-native-host` and that id, then install the Chrome host.
+6. Accept the host the first time it connects.
+7. Reload the extension.
 
-## Vérifier sans empaqueter
+On a login field, a suggestion opens in a closed shadow DOM. Nothing is filled when the page loads. A click fills the username and password, then clicks Next, Continue, Sign in, or Log in. That click is skipped for a CAPTCHA, a signup form, an empty required field, or a form that posts to another registrable domain. The choice is remembered for 45 seconds so a TOTP code can follow. Frames from another origin are ignored.
+
+## Checks
 
 ```bash
 cargo test -p vault-desktop -p vault-native-host
 node --test apps/chrome-extension/detect.test.cjs
 cd apps/desktop && npm install && npx tsc --noEmit
 ```
-
-Ne lancez pas `cargo tauri build` ni un build de distribution : ces commandes préparent un paquet à installer, ce n'est pas le contrôle local.
