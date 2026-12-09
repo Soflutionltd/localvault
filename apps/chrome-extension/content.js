@@ -19,12 +19,14 @@ function isForeignFrame() {
     desktopIntegration: true,
     showInlineIcons: true,
     showSaveBanner: true,
+    showQuickSignInBanner: true,
     allowPaymentIframes: true,
     excludedDomains: [],
   };
   let rules = "";
   let remembered = null;
   let filledAt = 0;
+  let hostStatus = { browser_autofill_only: false, browser_hide_page_eye: false };
 
   // Popup state
   const popupHost = document.createElement("div");
@@ -43,14 +45,31 @@ function isForeignFrame() {
     "all: initial; position: fixed; top: 14px; right: 14px; z-index: 2147483647;";
   const bannerShadow = bannerHost.attachShadow({ mode: "closed" });
 
+  // Quick Sign-In floating pill & "Autres identifiants" panel (top frame only)
+  const quickHost = document.createElement("div");
+  quickHost.style.cssText =
+    "all: initial; position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2147483647;";
+  const quickShadow = quickHost.attachShadow({ mode: "closed" });
+
   /** @type {HTMLInputElement | HTMLSelectElement | null} */
   let currentField = null;
   let currentGroup = "login";
   let currentDetailedKind = "ignore";
   let activeIndex = 0;
   let suggestions = [];
+  let popupSearchQuery = "";
   let showGenerateOption = false;
   let pageExcluded = false;
+
+  // Quick Sign-In banner state
+  let quickMatches = [];
+  let quickExpanded = false;
+  let quickSearchQuery = "";
+  let quickActiveIndex = 0;
+  let quickDismissedKey = "";
+  let quickCheckTimer = null;
+  let flowCheckTimer = null;
+  const completedFlowSteps = new Set();
 
   /** @type {Map<HTMLElement, { kind: string, group: string, btn: HTMLButtonElement }>} */
   const trackedFields = new Map();
@@ -64,9 +83,21 @@ function isForeignFrame() {
       pageExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
     }
     if (!pageExcluded && prefs.desktopIntegration) {
+      if (!foreign) {
+        ext.runtime.sendMessage({ cmd: "status" }, (st) => {
+          if (st && typeof st === "object") {
+            hostStatus = {
+              browser_autofill_only: Boolean(st.browser_autofill_only),
+              browser_hide_page_eye: Boolean(st.browser_hide_page_eye),
+            };
+          }
+        });
+      }
       scheduleScan();
       scheduleQrScan();
       scheduleRecoveryScan();
+      scheduleQuickSignInCheck();
+      scheduleLoginFlowCheck();
     }
   });
 
@@ -305,7 +336,9 @@ function isForeignFrame() {
     currentField = target;
     currentDetailedKind = detailedKind;
     currentGroup = group;
-    showGenerateOption = !foreign && isNewPasswordContext(target, detailedKind);
+    popupSearchQuery = "";
+    showGenerateOption =
+      !foreign && !hostStatus.browser_autofill_only && isNewPasswordContext(target, detailedKind);
 
     if (!foreign && group === "totp") {
       const pending = detect.readRemembered(remembered, Date.now());
@@ -360,8 +393,19 @@ function isForeignFrame() {
   }
 
   function closePopup() {
+    popupSearchQuery = "";
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
+  }
+
+  function getFilteredPopupSuggestions() {
+    const q = popupSearchQuery.trim().toLowerCase();
+    if (!q || currentGroup !== "login") return suggestions;
+    return suggestions.filter(
+      (entry) =>
+        (entry.title || "").toLowerCase().includes(q) ||
+        (entry.username || "").toLowerCase().includes(q),
+    );
   }
 
   function placePopup(field) {
@@ -413,7 +457,68 @@ function isForeignFrame() {
     header.append(headLeft);
     popup.append(header);
 
-    suggestions.forEach((entry, index) => {
+    const prevSearch = popupShadow.querySelector("input[data-lv-popup-search]");
+    const keepSearchFocus = Boolean(prevSearch && popupShadow.activeElement === prevSearch);
+
+    if (currentGroup === "login" && suggestions.length >= 4) {
+      const searchWrap = document.createElement("div");
+      searchWrap.style.cssText = "padding:0 4px 4px;";
+      const searchInput = document.createElement("input");
+      searchInput.type = "search";
+      searchInput.dataset.lvPopupSearch = "1";
+      searchInput.placeholder = "Rechercher un compte…";
+      searchInput.value = popupSearchQuery;
+      searchInput.style.cssText = [
+        "width:100%",
+        "box-sizing:border-box",
+        `background:${dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.04)"}`,
+        `color:${fg}`,
+        `border:1px solid ${border}`,
+        "border-radius:8px",
+        "padding:6px 9px",
+        "font:12.5px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+        "outline:none",
+      ].join(";");
+      searchInput.addEventListener("input", () => {
+        popupSearchQuery = searchInput.value;
+        activeIndex = 0;
+        paintPopup();
+      });
+      searchInput.addEventListener("keydown", (event) => {
+        const visible = getFilteredPopupSuggestions();
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          activeIndex = Math.min(Math.max(0, visible.length - 1), activeIndex + 1);
+          paintPopup();
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          activeIndex = Math.max(0, activeIndex - 1);
+          paintPopup();
+        } else if (event.key === "Enter" && visible[activeIndex]) {
+          event.preventDefault();
+          chooseSuggestion(visible[activeIndex]);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          closePopup();
+        }
+      });
+      searchWrap.append(searchInput);
+      popup.append(searchWrap);
+    }
+
+    const visibleSuggestions = getFilteredPopupSuggestions();
+    if (activeIndex >= visibleSuggestions.length + (showGenerateOption ? 1 : 0)) {
+      activeIndex = 0;
+    }
+
+    if (!visibleSuggestions.length && popupSearchQuery.trim()) {
+      const empty = document.createElement("div");
+      empty.textContent = "Aucun identifiant correspondant.";
+      empty.style.cssText = `font-size:12px;color:${sub};padding:8px 9px;`;
+      popup.append(empty);
+    }
+
+    visibleSuggestions.forEach((entry, index) => {
       const isSelected = index === activeIndex;
       const row = document.createElement("button");
       row.type = "button";
@@ -472,8 +577,10 @@ function isForeignFrame() {
       }
 
       row.addEventListener("mouseenter", () => {
-        activeIndex = index;
-        paintPopup();
+        if (activeIndex !== index) {
+          activeIndex = index;
+          paintPopup();
+        }
       });
       row.addEventListener("mousedown", (event) => {
         event.preventDefault();
@@ -483,7 +590,7 @@ function isForeignFrame() {
     });
 
     if (showGenerateOption) {
-      const isSelected = activeIndex === suggestions.length;
+      const isSelected = activeIndex === visibleSuggestions.length;
       const genBtn = document.createElement("button");
       genBtn.type = "button";
       genBtn.textContent = "✨ Générer un mot de passe fort";
@@ -492,7 +599,7 @@ function isForeignFrame() {
         "width:100%",
         "text-align:left",
         "border:0",
-        `border-top:${suggestions.length ? `1px solid ${border}` : "0"}`,
+        `border-top:${visibleSuggestions.length ? `1px solid ${border}` : "0"}`,
         "border-radius:8px",
         "padding:8px 9px",
         "margin-top:2px",
@@ -509,6 +616,13 @@ function isForeignFrame() {
     }
 
     popupShadow.replaceChildren(popup);
+    if (keepSearchFocus) {
+      const nextSearch = popupShadow.querySelector("input[data-lv-popup-search]");
+      if (nextSearch instanceof HTMLInputElement) {
+        nextSearch.focus();
+        nextSearch.setSelectionRange(nextSearch.value.length, nextSearch.value.length);
+      }
+    }
   }
 
   function chooseSuggestion(entry) {
@@ -555,29 +669,102 @@ function isForeignFrame() {
     }
   }
 
-  function revealAndFillLogin(itemId, field, totpStep) {
+  function protectAutofillPasswordField(passwordEl) {
+    if (!(passwordEl instanceof HTMLInputElement)) return;
+    if (passwordEl.dataset.lvProtected === "1") return;
+    passwordEl.dataset.lvProtected = "1";
+    const blockClipboard = (event) => {
+      event.preventDefault();
+    };
+    passwordEl.addEventListener("copy", blockClipboard);
+    passwordEl.addEventListener("cut", blockClipboard);
+  }
+
+  function hideAdjacentPasswordToggle(passwordEl) {
+    if (!(passwordEl instanceof HTMLInputElement)) return;
+    const container = passwordEl.parentElement;
+    if (!container) return;
+    const togglePattern =
+      /\b(show|hide|reveal|toggle|afficher|masquer|voir|cacher|mot de passe|password|eye|oeil)\b/i;
+    const candidates = container.querySelectorAll("button, [role='button'], a[role='button']");
+    for (const candidate of candidates) {
+      if (!(candidate instanceof HTMLElement)) continue;
+      if (candidate instanceof HTMLButtonElement && candidate.type === "submit") continue;
+      const hint = [
+        candidate.getAttribute("aria-label") || "",
+        candidate.getAttribute("title") || "",
+        candidate.getAttribute("data-testid") || "",
+        candidate.className && typeof candidate.className === "string" ? candidate.className : "",
+        (candidate.textContent || "").trim().slice(0, 40),
+      ].join(" ");
+      if (togglePattern.test(hint)) {
+        candidate.style.setProperty("display", "none", "important");
+      }
+    }
+  }
+
+  function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign) return;
-    ext.runtime.sendMessage({ cmd: "reveal", itemId }, (item) => {
+    ext.runtime.sendMessage({ cmd: "autofill_fill", itemId }, (item) => {
       if (!item || item.ok === false) return;
-      const scope = field.form || document;
+      const scope = (field && field.form) || document;
       const controls = collectFormControls(scope);
       const structured = detect.pickStructuredFields(controls);
+      const isAutofillOnly = Boolean(item.autofill_only || hostStatus.browser_autofill_only);
+      const shouldHideEye = Boolean(item.hide_page_eye || hostStatus.browser_hide_page_eye);
+      let filledPassword = false;
+      let filledTotp = false;
 
       if (totpStep) {
-        fillTotpIntoStructured(structured, item.totp || "");
+        filledTotp = fillTotpIntoStructured(structured, item.totp || "");
       } else {
-        if (structured.login.username) setControlValue(structured.login.username.element, item.username || "");
-        if (structured.login.password) setControlValue(structured.login.password.element, item.password || "");
-        if (structured.login.totp && item.totp) setControlValue(structured.login.totp.element, item.totp);
-        else if (structured.login.totpDigits.length >= 6 && item.totp) {
-          fillTotpIntoStructured(structured, item.totp);
+        if (structured.login.username && item.username) {
+          setControlValue(structured.login.username.element, item.username);
         }
+        if (structured.login.password && item.password) {
+          setControlValue(structured.login.password.element, item.password);
+          filledPassword = true;
+          if (isAutofillOnly) {
+            protectAutofillPasswordField(structured.login.password.element);
+            if (shouldHideEye) hideAdjacentPasswordToggle(structured.login.password.element);
+          }
+        }
+        if (structured.login.totp && item.totp) {
+          setControlValue(structured.login.totp.element, item.totp);
+          filledTotp = true;
+        } else if (structured.login.totpDigits.length >= 6 && item.totp) {
+          filledTotp = fillTotpIntoStructured(structured, item.totp);
+        }
+      }
+
+      if (options.startFlow && !totpStep) {
+        const needsNextStep = !filledPassword || Boolean(item.totp && !filledTotp);
+        if (needsNextStep) {
+          ext.runtime.sendMessage({
+            cmd: "set-login-flow",
+            itemId,
+            url: location.href,
+            autoSubmit: Boolean(options.forceSubmit || isAutofillOnly),
+          });
+        }
+      } else if (options.fromFlow && (filledTotp || (filledPassword && !item.totp))) {
+        ext.runtime.sendMessage({ cmd: "clear-login-flow" });
       }
 
       filledAt = Date.now();
       remembered = detect.remember(itemId, Date.now());
       closePopup();
-      if (!totpStep) maybeSubmit(field);
+      closeQuickSignIn(false);
+      if (!totpStep) {
+        const submitTarget =
+          field ||
+          structured.login.password?.element ||
+          structured.login.username?.element ||
+          null;
+        if (submitTarget) {
+          maybeSubmit(submitTarget, Boolean(options.forceSubmit || isAutofillOnly));
+        }
+      }
     });
   }
 
@@ -665,7 +852,7 @@ function isForeignFrame() {
   }
 
   function maybePromptSaveOrUpdate(candidate) {
-    if (foreign || !candidate.password) return;
+    if (foreign || !candidate.password || hostStatus.browser_autofill_only) return;
     ext.runtime.sendMessage({ cmd: "matches", url: candidate.url }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
       const existing = list.find(
@@ -1350,24 +1537,49 @@ function isForeignFrame() {
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
 
-  function maybeSubmit(field) {
-    if (foreign || rules.length < 1000) return;
-    const domain = detect.registrableDomain(location.hostname, rules);
+  function findLoginAdvanceButton(root, allowNext) {
+    const candidates = [
+      ...root.querySelectorAll("button, input[type='submit'], input[type='button'], [role='button']"),
+    ];
+    const nextPattern = /^(suivant|next|continuer|continue|poursuivre|valider)$/i;
+    for (const candidate of candidates) {
+      if (!(candidate instanceof HTMLElement)) continue;
+      if (candidate instanceof HTMLButtonElement && candidate.disabled) continue;
+      if (candidate instanceof HTMLInputElement && candidate.disabled) continue;
+      const rect = candidate.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 16) continue;
+      const label = (
+        candidate.innerText ||
+        (candidate instanceof HTMLInputElement ? candidate.value : "") ||
+        candidate.getAttribute("aria-label") ||
+        ""
+      ).trim();
+      if (!label) continue;
+      if (detect.isSubmitLabel(label)) return candidate;
+      if (allowNext && nextPattern.test(label)) return candidate;
+    }
+    return null;
+  }
+
+  function maybeSubmit(field, forceSubmit = false) {
+    if (foreign) return;
     const form = field.form;
-    if (form && form.action) {
+    if (rules.length >= 1000 && form && form.action) {
       try {
+        const domain = detect.registrableDomain(location.hostname, rules);
         const actionHost = new URL(form.action, location.href).hostname;
         if (detect.registrableDomain(actionHost, rules) !== domain) return;
       } catch {
         return;
       }
     }
-    ext.runtime.sendMessage({ cmd: "autosubmit", domain }, (enabled) => {
+
+    const executeSubmit = (enabled) => {
       const root = form || document;
       const text = root.innerText || "";
       const html = root instanceof HTMLElement ? root.innerHTML : "";
       const emptyRequired = [...root.querySelectorAll("input[required]")].some(
-        (input) => input instanceof HTMLInputElement && !input.value,
+        (input) => input instanceof HTMLInputElement && isFieldVisible(input) && !input.value,
       );
       if (
         !detect.shouldAutoSubmit({
@@ -1379,15 +1591,494 @@ function isForeignFrame() {
       ) {
         return;
       }
-      const button = [...root.querySelectorAll("button, input[type=submit], [role=button]")].find(
-        (candidate) => {
-          const label =
-            candidate.innerText || candidate.value || candidate.getAttribute("aria-label") || "";
-          return detect.isSubmitLabel(label);
-        },
-      );
+      const button = findLoginAdvanceButton(root, forceSubmit);
       if (button instanceof HTMLElement) button.click();
+    };
+
+    if (forceSubmit) {
+      executeSubmit(true);
+      return;
+    }
+    if (rules.length < 1000) return;
+    const domain = detect.registrableDomain(location.hostname, rules);
+    ext.runtime.sendMessage({ cmd: "autosubmit", domain }, (enabled) => {
+      executeSubmit(enabled === true);
     });
+  }
+
+  function detectLoginPageContext() {
+    if (foreign) return null;
+    const controls = collectFormControls(document);
+    if (!controls.length) return null;
+    const structured = detect.pickStructuredFields(controls);
+    const pw = structured.login.password?.element || null;
+    const user = structured.login.username?.element || null;
+    if (!pw && !user) return null;
+
+    // Avoid triggering on signup / registration / reset password pages
+    const primaryField = pw || user;
+    const root = primaryField.form || document.body;
+    const rootText = (root?.innerText || "").slice(0, 2000);
+    if (pw && isNewPasswordContext(pw, "password")) return null;
+    if (!pw && detect.isSignup(rootText)) return null;
+
+    // If only username/email is visible (multi-step login), require a login/next submit control
+    if (!pw) {
+      const hasAdvance = Boolean(findLoginAdvanceButton(primaryField.form || document, true));
+      if (!hasAdvance) return null;
+    }
+    return { primaryField, usernameField: user, passwordField: pw };
+  }
+
+  function closeQuickSignIn(rememberDismiss) {
+    if (rememberDismiss) {
+      quickDismissedKey = `${location.origin}${location.pathname}`;
+      ext.runtime.sendMessage({ cmd: "clear-login-flow" });
+    }
+    quickExpanded = false;
+    quickSearchQuery = "";
+    quickActiveIndex = 0;
+    quickShadow.replaceChildren();
+    if (quickHost.isConnected) quickHost.remove();
+  }
+
+  function getFilteredQuickMatches() {
+    const q = quickSearchQuery.trim().toLowerCase();
+    if (!q) return quickMatches;
+    return quickMatches.filter(
+      (item) =>
+        (item.title || "").toLowerCase().includes(q) ||
+        (item.username || "").toLowerCase().includes(q),
+    );
+  }
+
+  function triggerQuickSignIn(item) {
+    const ctx = detectLoginPageContext();
+    const target = ctx?.primaryField || findPreferredField("login");
+    if (!target) {
+      closeQuickSignIn(false);
+      return;
+    }
+    revealAndFillLogin(item.id, target, false, {
+      forceSubmit: true,
+      startFlow: true,
+    });
+  }
+
+  function buildQuickSiteIcon(dark, size = 28) {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = [
+      `width:${size}px`,
+      `height:${size}px`,
+      "border-radius:8px",
+      "display:flex",
+      "align-items:center",
+      "justify-content:center",
+      "flex:0 0 auto",
+      "overflow:hidden",
+      `background:${dark ? "rgba(255,255,255,0.1)" : "rgba(26,109,255,0.08)"}`,
+    ].join(";");
+    const img = document.createElement("img");
+    const faviconLink = document.querySelector('link[rel~="icon"]');
+    img.src =
+      faviconLink && faviconLink instanceof HTMLLinkElement && faviconLink.href
+        ? faviconLink.href
+        : ICON_URL;
+    img.alt = "";
+    img.style.cssText = `width:${Math.round(size * 0.72)}px;height:${Math.round(size * 0.72)}px;object-fit:contain;`;
+    img.addEventListener("error", () => {
+      img.src = ICON_URL;
+    });
+    wrap.append(img);
+    return wrap;
+  }
+
+  function paintQuickSignIn() {
+    if (!quickMatches.length) {
+      closeQuickSignIn(false);
+      return;
+    }
+    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const bg = dark ? "#1c1c1e" : "#ffffff";
+    const fg = dark ? "#f5f5f7" : "#1d1d1f";
+    const sub = dark ? "#a1a1a6" : "#6e6e73";
+    const border = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.12)";
+    const accentBorder = dark ? "rgba(26,109,255,0.65)" : "rgba(26,109,255,0.45)";
+
+    const wrap = document.createElement("div");
+    wrap.dataset.quickWrap = "1";
+    wrap.style.cssText = [
+      "display:flex",
+      "flex-direction:column",
+      "align-items:center",
+      "font:13px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      "user-select:none",
+    ].join(";");
+
+    if (!quickExpanded) {
+      const top = quickMatches[0];
+      const pill = document.createElement("div");
+      pill.style.cssText = [
+        "display:flex",
+        "align-items:center",
+        "gap:10px",
+        `background:${bg}`,
+        `color:${fg}`,
+        `border:1.5px solid ${accentBorder}`,
+        "border-radius:999px",
+        "padding:7px 10px 7px 10px",
+        "box-shadow:0 12px 32px rgba(0,0,0,0.18)",
+        "max-width:440px",
+      ].join(";");
+
+      const meta = document.createElement("div");
+      meta.style.cssText =
+        "min-width:120px;max-width:210px;display:flex;flex-direction:column;gap:1px;";
+      const title = document.createElement("span");
+      title.textContent = top.title || location.hostname;
+      title.style.cssText =
+        "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      const user = document.createElement("span");
+      user.textContent = top.username || "Identifiant enregistré";
+      user.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+      meta.append(title, user);
+
+      const signInBtn = document.createElement("button");
+      signInBtn.type = "button";
+      signInBtn.textContent = "Connexion";
+      signInBtn.style.cssText = [
+        "border:0",
+        "border-radius:999px",
+        "padding:6px 13px",
+        `background:${dark ? "rgba(26,109,255,0.22)" : "rgba(26,109,255,0.1)"}`,
+        `color:${dark ? "#6ea8ff" : "#0b57d0"}`,
+        "font-weight:700",
+        "font-size:12.5px",
+        "cursor:pointer",
+        "white-space:nowrap",
+      ].join(";");
+      signInBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        triggerQuickSignIn(top);
+      });
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.textContent = "×";
+      dismissBtn.title = "Fermer";
+      dismissBtn.style.cssText = [
+        "border:0",
+        "background:transparent",
+        `color:${sub}`,
+        "font-size:18px",
+        "line-height:1",
+        "width:26px",
+        "height:26px",
+        "border-radius:999px",
+        "cursor:pointer",
+        "display:flex",
+        "align-items:center",
+        "justify-content:center",
+      ].join(";");
+      dismissBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeQuickSignIn(true);
+      });
+
+      pill.append(buildQuickSiteIcon(dark, 30), meta, signInBtn, dismissBtn);
+      wrap.append(pill);
+
+      if (quickMatches.length >= 2) {
+        const moreTab = document.createElement("button");
+        moreTab.type = "button";
+        moreTab.textContent = `Autres identifiants (${quickMatches.length}) ▾`;
+        moreTab.style.cssText = [
+          "margin-top:-1px",
+          `background:${bg}`,
+          `color:${sub}`,
+          `border:1px solid ${border}`,
+          "border-top:0",
+          "border-radius:0 0 12px 12px",
+          "padding:4px 14px 5px",
+          "font-size:11.5px",
+          "font-weight:600",
+          "cursor:pointer",
+          "box-shadow:0 8px 18px rgba(0,0,0,0.12)",
+        ].join(";");
+        moreTab.addEventListener("click", (event) => {
+          event.stopPropagation();
+          quickExpanded = true;
+          quickSearchQuery = "";
+          quickActiveIndex = 0;
+          paintQuickSignIn();
+        });
+        wrap.append(moreTab);
+      }
+
+      quickShadow.replaceChildren(wrap);
+      if (!quickHost.isConnected) document.documentElement.append(quickHost);
+      return;
+    }
+
+    // Expanded searchable "Autres identifiants" panel
+    const panel = document.createElement("div");
+    panel.style.cssText = [
+      `background:${bg}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:16px",
+      "width:386px",
+      "max-width:calc(100vw - 24px)",
+      "box-shadow:0 22px 48px rgba(0,0,0,0.28)",
+      "overflow:hidden",
+      "display:flex",
+      "flex-direction:column",
+    ].join(";");
+
+    const searchBar = document.createElement("div");
+    searchBar.style.cssText = [
+      "display:flex",
+      "align-items:center",
+      "gap:8px",
+      "padding:10px 12px",
+      `border-bottom:1px solid ${border}`,
+    ].join(";");
+
+    const brandImg = document.createElement("img");
+    brandImg.src = ICON_URL;
+    brandImg.alt = "";
+    brandImg.style.cssText = "width:22px;height:22px;border-radius:6px;flex:0 0 auto;";
+
+    const searchInput = document.createElement("input");
+    searchInput.type = "text";
+    searchInput.dataset.lvQuickSearch = "1";
+    searchInput.placeholder = "Saisissez du texte pour rechercher…";
+    searchInput.value = quickSearchQuery;
+    searchInput.style.cssText = [
+      "flex:1",
+      "min-width:0",
+      "border:0",
+      "outline:none",
+      "background:transparent",
+      `color:${fg}`,
+      "font:13.5px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+    ].join(";");
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "×";
+    closeBtn.title = "Fermer";
+    closeBtn.style.cssText = [
+      "border:0",
+      "background:transparent",
+      `color:${sub}`,
+      "font-size:20px",
+      "line-height:1",
+      "width:26px",
+      "height:26px",
+      "border-radius:999px",
+      "cursor:pointer",
+    ].join(";");
+    closeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeQuickSignIn(true);
+    });
+
+    searchBar.append(brandImg, searchInput, closeBtn);
+    panel.append(searchBar);
+
+    const listEl = document.createElement("div");
+    listEl.style.cssText =
+      "max-height:340px;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:2px;";
+
+    const renderListRows = () => {
+      const filtered = getFilteredQuickMatches();
+      if (quickActiveIndex >= filtered.length) quickActiveIndex = 0;
+      listEl.replaceChildren();
+
+      if (!filtered.length) {
+        const empty = document.createElement("div");
+        empty.textContent = "Aucun identifiant correspondant.";
+        empty.style.cssText = `padding:14px 10px;text-align:center;color:${sub};font-size:12.5px;`;
+        listEl.append(empty);
+        return;
+      }
+
+      filtered.forEach((item, index) => {
+        const isSelected = index === quickActiveIndex;
+        const row = document.createElement("button");
+        row.type = "button";
+        row.style.cssText = [
+          "display:flex",
+          "align-items:center",
+          "gap:10px",
+          "width:100%",
+          "text-align:left",
+          "border:0",
+          "border-radius:10px",
+          "padding:8px 10px",
+          "cursor:pointer",
+          `background:${isSelected ? ACCENT : "transparent"}`,
+          `color:${isSelected ? "#ffffff" : fg}`,
+        ].join(";");
+
+        const meta = document.createElement("div");
+        meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
+        const title = document.createElement("span");
+        title.textContent = item.title || location.hostname;
+        title.style.cssText =
+          "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+        const subline = document.createElement("span");
+        subline.textContent = item.username || "Sans identifiant";
+        subline.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
+        meta.append(title, subline);
+
+        row.append(buildQuickSiteIcon(dark, 28), meta);
+
+        if (item.has_totp) {
+          const otpBadge = document.createElement("span");
+          otpBadge.textContent = "2FA";
+          otpBadge.style.cssText = `font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:${isSelected ? "rgba(255,255,255,0.22)" : "rgba(26,109,255,0.12)"};color:${isSelected ? "#ffffff" : ACCENT};`;
+          row.append(otpBadge);
+        }
+
+        const keyBadge = document.createElement("span");
+        keyBadge.textContent = "🔑";
+        keyBadge.style.cssText = `font-size:13px;opacity:${isSelected ? "1" : "0.7"};`;
+        row.append(keyBadge);
+
+        row.addEventListener("mouseenter", () => {
+          if (quickActiveIndex !== index) {
+            quickActiveIndex = index;
+            renderListRows();
+          }
+        });
+        row.addEventListener("click", (event) => {
+          event.stopPropagation();
+          triggerQuickSignIn(item);
+        });
+        listEl.append(row);
+      });
+    };
+
+    searchInput.addEventListener("input", () => {
+      quickSearchQuery = searchInput.value;
+      quickActiveIndex = 0;
+      renderListRows();
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      const filtered = getFilteredQuickMatches();
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        quickActiveIndex = Math.min(Math.max(0, filtered.length - 1), quickActiveIndex + 1);
+        renderListRows();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        quickActiveIndex = Math.max(0, quickActiveIndex - 1);
+        renderListRows();
+      } else if (event.key === "Enter" && filtered[quickActiveIndex]) {
+        event.preventDefault();
+        triggerQuickSignIn(filtered[quickActiveIndex]);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        closeQuickSignIn(true);
+      }
+    });
+
+    renderListRows();
+    panel.append(listEl);
+
+    const footer = document.createElement("div");
+    footer.textContent = "↑ ↓ Sélectionner  ·  ↵ Connexion  ·  Échap Fermer";
+    footer.style.cssText = [
+      `border-top:1px solid ${border}`,
+      "padding:7px 12px",
+      `font-size:11px;color:${sub}`,
+      "text-align:center",
+    ].join(";");
+    panel.append(footer);
+
+    wrap.append(panel);
+    quickShadow.replaceChildren(wrap);
+    if (!quickHost.isConnected) document.documentElement.append(quickHost);
+    requestAnimationFrame(() => searchInput.focus());
+  }
+
+  function scheduleQuickSignInCheck() {
+    if (
+      foreign ||
+      pageExcluded ||
+      !prefs.desktopIntegration ||
+      prefs.showQuickSignInBanner === false
+    ) {
+      return;
+    }
+    if (quickCheckTimer) clearTimeout(quickCheckTimer);
+    quickCheckTimer = setTimeout(() => {
+      quickCheckTimer = null;
+      const pageKey = `${location.origin}${location.pathname}`;
+      if (quickDismissedKey === pageKey) return;
+      if (quickExpanded && quickHost.isConnected) return;
+
+      const ctx = detectLoginPageContext();
+      if (!ctx) {
+        if (quickHost.isConnected) closeQuickSignIn(false);
+        return;
+      }
+      ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
+        const list = response && Array.isArray(response.matches) ? response.matches : [];
+        if (!list.length) {
+          if (quickHost.isConnected) closeQuickSignIn(false);
+          return;
+        }
+        const same =
+          quickHost.isConnected &&
+          quickMatches.length === list.length &&
+          quickMatches[0]?.id === list[0]?.id;
+        quickMatches = list;
+        if (!same) paintQuickSignIn();
+      });
+    }, 260);
+  }
+
+  function scheduleLoginFlowCheck() {
+    if (foreign || pageExcluded || !prefs.desktopIntegration) return;
+    if (flowCheckTimer) clearTimeout(flowCheckTimer);
+    flowCheckTimer = setTimeout(() => {
+      flowCheckTimer = null;
+      ext.runtime.sendMessage({ cmd: "get-login-flow", url: location.href }, (res) => {
+        const flow = res && res.flow ? res.flow : null;
+        if (!flow || !flow.itemId) return;
+
+        const controls = collectFormControls(document);
+        const structured = detect.pickStructuredFields(controls);
+        const pwEl = structured.login.password?.element || null;
+        const totpEl =
+          structured.login.totp?.element || structured.login.totpDigits[0]?.element || null;
+
+        if (pwEl && !pwEl.value) {
+          const stepKey = `${flow.itemId}:password:${location.pathname}`;
+          if (!completedFlowSteps.has(stepKey)) {
+            completedFlowSteps.add(stepKey);
+            revealAndFillLogin(flow.itemId, pwEl, false, {
+              forceSubmit: Boolean(flow.autoSubmit),
+              fromFlow: true,
+            });
+            return;
+          }
+        }
+        if (totpEl && !totpEl.value) {
+          const stepKey = `${flow.itemId}:totp:${location.pathname}`;
+          if (!completedFlowSteps.has(stepKey)) {
+            completedFlowSteps.add(stepKey);
+            revealAndFillLogin(flow.itemId, totpEl, true, {
+              forceSubmit: false,
+              fromFlow: true,
+            });
+          }
+        }
+      });
+    }, 320);
   }
 
   // Event listeners
@@ -1398,8 +2089,12 @@ function isForeignFrame() {
   });
 
   document.addEventListener("mousedown", (event) => {
-    if (!popupShadow.querySelector("[data-popup]")) return;
     const target = event.target;
+    if (quickExpanded && quickHost.isConnected && target !== quickHost) {
+      quickExpanded = false;
+      paintQuickSignIn();
+    }
+    if (!popupShadow.querySelector("[data-popup]")) return;
     if (target === popupHost || target === badgesHost || target === currentField) return;
     closePopup();
   });
@@ -1411,6 +2106,7 @@ function isForeignFrame() {
     document.addEventListener(
       "submit",
       (event) => {
+        if (hostStatus.browser_autofill_only) return;
         if (Date.now() - filledAt < 2000) return;
         const form = event.target;
         if (!(form instanceof HTMLFormElement)) return;
@@ -1431,8 +2127,14 @@ function isForeignFrame() {
   }
 
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && quickExpanded && quickHost.isConnected) {
+      closeQuickSignIn(true);
+      return;
+    }
     if (!popupShadow.querySelector("[data-popup]")) return;
-    const total = suggestions.length + (showGenerateOption ? 1 : 0);
+    if (event.target === popupHost) return;
+    const visible = getFilteredPopupSuggestions();
+    const total = visible.length + (showGenerateOption ? 1 : 0);
     if (event.key === "ArrowDown") {
       event.preventDefault();
       activeIndex = Math.min(Math.max(0, total - 1), activeIndex + 1);
@@ -1442,10 +2144,10 @@ function isForeignFrame() {
       activeIndex = Math.max(0, activeIndex - 1);
       paintPopup();
     } else if (event.key === "Enter") {
-      if (suggestions[activeIndex]) {
+      if (visible[activeIndex]) {
         event.preventDefault();
-        chooseSuggestion(suggestions[activeIndex]);
-      } else if (showGenerateOption && activeIndex === suggestions.length) {
+        chooseSuggestion(visible[activeIndex]);
+      } else if (showGenerateOption && activeIndex === visible.length) {
         event.preventDefault();
         fillGeneratedPassword();
       }
@@ -1559,6 +2261,8 @@ function isForeignFrame() {
     scheduleScan();
     scheduleQrScan();
     scheduleRecoveryScan();
+    scheduleQuickSignInCheck();
+    scheduleLoginFlowCheck();
   });
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });

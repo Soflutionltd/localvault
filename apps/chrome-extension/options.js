@@ -5,13 +5,14 @@ let activeSection = location.hash.replace("#", "") || "general";
 let prefs = {
   desktopIntegration: true,
   showInlineIcons: true,
+  showQuickSignInBanner: true,
   showSaveBanner: true,
   allowPaymentIframes: true,
   defaultAutosubmit: false,
   enabledVaultIds: [],
   excludedDomains: [],
 };
-let status = { unlocked: false, hostMissing: false, offline: false };
+let status = { unlocked: false, hostMissing: false, offline: false, browserRestricted: false, browserAutofillOnly: false };
 let vaults = [];
 
 function el(tag, text = "", className = "") {
@@ -55,6 +56,8 @@ async function load() {
     unlocked: Boolean(s && s.unlocked),
     hostMissing: Boolean(s && s.hostMissing),
     offline: Boolean(s && s.offline),
+    browserRestricted: Boolean(s && s.browser_restricted),
+    browserAutofillOnly: Boolean(s && s.browser_autofill_only),
   };
   if (status.unlocked) {
     const vRes = await send({ cmd: "vaults", ignoreVaultFilter: true });
@@ -91,7 +94,9 @@ function renderGeneral(main) {
     el("h3", "Coffres actifs dans ce navigateur"),
     el(
       "p",
-      "Choisissez les coffres utilisés pour l'auto-remplissage et la recherche dans ce profil de navigateur. Si aucun coffre n'est coché spécifiquement, tous vos coffres sont actifs.",
+      status.browserRestricted
+        ? "Mode restreint actif : la liste des coffres autorisés et le masquage des mots de passe sont verrouillés depuis LocalVault Desktop (Réglages > Navigateur)."
+        : "Choisissez les coffres utilisés pour l'auto-remplissage et la recherche dans ce profil de navigateur. Si aucun coffre n'est coché spécifiquement, tous vos coffres sont actifs.",
       "row-desc",
     ),
   );
@@ -116,8 +121,10 @@ function renderGeneral(main) {
       const row = el("label", "", "vault-row");
       const cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.checked = allActive || enabledSet.has(v.id);
+      cb.checked = status.browserRestricted ? true : allActive || enabledSet.has(v.id);
+      cb.disabled = Boolean(status.browserRestricted);
       cb.addEventListener("change", () => {
+        if (status.browserRestricted) return;
         const next = new Set(allActive ? vaults.map((item) => item.id) : enabledSet);
         if (cb.checked) next.add(v.id);
         else next.delete(v.id);
@@ -125,10 +132,15 @@ function renderGeneral(main) {
         const normalized = next.size === vaults.length || next.size === 0 ? [] : [...next];
         savePrefs({ enabledVaultIds: normalized });
       });
+      const badgeLabel = v.autofill_only
+        ? "Remplissage seul"
+        : v.kind === "shared"
+          ? "Partagé"
+          : "Personnel";
       row.append(
         cb,
         el("span", v.name, "vault-name"),
-        el("span", v.kind === "shared" ? "Partagé" : "Personnel", "vault-kind"),
+        el("span", badgeLabel, "vault-kind"),
       );
       list.append(row);
     }
@@ -139,6 +151,12 @@ function renderGeneral(main) {
 function renderAutofill(main) {
   main.append(el("h2", "Remplir automatiquement et enregistrer"));
   main.append(
+    makeToggleRow(
+      "Afficher la barre de connexion rapide en haut des pages de connexion",
+      "Suggère directement l'identifiant du site dès l'ouverture de la page avec un bouton Connexion en un clic et « Autres identifiants » + recherche.",
+      prefs.showQuickSignInBanner !== false,
+      (val) => savePrefs({ showQuickSignInBanner: val }),
+    ),
     makeToggleRow(
       "Afficher l'icône LocalVault dans les champs détectés",
       "Ajoute une icône discrète dans les champs de connexion, d'identité (prénom, nom, adresse) et de carte bancaire.",

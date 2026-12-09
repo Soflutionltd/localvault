@@ -2,7 +2,15 @@ const ext = globalThis.browser || globalThis.chrome;
 const detect = globalThis.LocalVaultDetect;
 const root = document.querySelector("#app");
 
-let statusState = { ok: false, unlocked: false, hostMissing: false, offline: false, error: "" };
+let statusState = {
+  ok: false,
+  unlocked: false,
+  hostMissing: false,
+  offline: false,
+  error: "",
+  browserRestricted: false,
+  browserAutofillOnly: false,
+};
 let pageInfo = { url: "", domain: "", title: "" };
 let siteMatches = [];
 let allItems = [];
@@ -123,13 +131,25 @@ async function loadState() {
     hostMissing: Boolean(status && status.hostMissing),
     offline: Boolean(status && status.offline),
     error: status && status.error ? status.error : "",
+    browserRestricted: Boolean(status && status.browser_restricted),
+    browserAutofillOnly: Boolean(status && status.browser_autofill_only),
   };
+
+  if (statusState.browserAutofillOnly) {
+    listFilter = "suggestions";
+    if (rightMode === "create" || rightMode === "generator") {
+      rightMode = "detail";
+    }
+    pendingSave = null;
+  }
 
   if (statusState.unlocked) {
     const [matchRes, itemsRes, profilesRes] = await Promise.all([
       pageInfo.url ? send({ cmd: "matches", url: pageInfo.url }) : Promise.resolve({ matches: [] }),
-      send({ cmd: "list_items" }),
-      send({ cmd: "autofill_profiles" }),
+      statusState.browserAutofillOnly ? Promise.resolve({ items: [] }) : send({ cmd: "list_items" }),
+      statusState.browserAutofillOnly
+        ? Promise.resolve({ identities: [], cards: [] })
+        : send({ cmd: "autofill_profiles" }),
     ]);
     siteMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
     allItems = itemsRes && Array.isArray(itemsRes.items) ? itemsRes.items : [];
@@ -148,8 +168,10 @@ async function loadState() {
     const first = siteMatches[0] || identities[0] || cards[0] || allItems[0];
     if (first) {
       await selectItem(first.id, false);
-    } else {
+    } else if (!statusState.browserAutofillOnly) {
       rightMode = "generator";
+    } else {
+      selectedDetail = null;
     }
   }
 }
@@ -245,6 +267,43 @@ function renderTopbar() {
   }
   brandBtn.addEventListener("click", () => ext.runtime.openOptionsPage());
 
+  if (statusState.browserAutofillOnly) {
+    const searchBox = el("div", "", "search-box");
+    searchBox.append(el("span", "🔍", "search-icon"));
+    const input = document.createElement("input");
+    input.type = "search";
+    input.className = "search-input";
+    input.placeholder = "Filtrer les identifiants de ce site…";
+    input.value = searchQuery;
+    input.disabled = !statusState.unlocked;
+    input.addEventListener("input", () => {
+      searchQuery = input.value;
+      const needle = searchQuery.trim().toLowerCase();
+      searchResults = needle
+        ? siteMatches.filter(
+            (m) =>
+              (m.title || "").toLowerCase().includes(needle) ||
+              (m.username || "").toLowerCase().includes(needle),
+          )
+        : [];
+      renderPanesOnly();
+    });
+    searchBox.append(input);
+
+    const lockBtn = el("button", "🔒", "icon-btn");
+    lockBtn.type = "button";
+    lockBtn.title = "Verrouiller LocalVault";
+    lockBtn.disabled = !statusState.unlocked;
+    lockBtn.addEventListener("click", async () => {
+      await send({ cmd: "lock" });
+      await loadState();
+      draw();
+    });
+
+    bar.append(brandBtn, searchBox, lockBtn);
+    return bar;
+  }
+
   const searchBox = el("div", "", "search-box");
   searchBox.append(el("span", "🔍", "search-icon"));
   const input = document.createElement("input");
@@ -302,48 +361,60 @@ function renderLeftPane(left) {
   left.replaceChildren();
 
   const filterBar = el("div", "", "filter-bar");
-  const select = document.createElement("select");
-  select.className = "filter-select";
-  const opts = [
-    ["suggestions", `Suggestions (${siteMatches.length + identities.length + cards.length})`],
-    ["all", `Tous les éléments (${allItems.length})`],
-    ["favorites", "Favoris"],
-    ["identities", `Identités (${identities.length})`],
-    ["cards", `Cartes bancaires (${cards.length})`],
-  ];
-  for (const [val, label] of opts) {
-    const o = document.createElement("option");
-    o.value = val;
-    o.textContent = label;
-    if (val === listFilter) o.selected = true;
-    select.append(o);
+  if (statusState.browserAutofillOnly) {
+    filterBar.append(
+      el(
+        "div",
+        `Ce site · ${siteMatches.length} identifiant${siteMatches.length > 1 ? "s" : ""} (Remplissage seul)`,
+        "note",
+      ),
+    );
+  } else {
+    const select = document.createElement("select");
+    select.className = "filter-select";
+    const opts = [
+      ["suggestions", `Suggestions (${siteMatches.length + identities.length + cards.length})`],
+      ["all", `Tous les éléments (${allItems.length})`],
+      ["favorites", "Favoris"],
+      ["identities", `Identités (${identities.length})`],
+      ["cards", `Cartes bancaires (${cards.length})`],
+    ];
+    for (const [val, label] of opts) {
+      const o = document.createElement("option");
+      o.value = val;
+      o.textContent = label;
+      if (val === listFilter) o.selected = true;
+      select.append(o);
+    }
+    select.addEventListener("change", () => {
+      listFilter = select.value;
+      searchQuery = "";
+      renderPanesOnly();
+    });
+    filterBar.append(select);
   }
-  select.addEventListener("change", () => {
-    listFilter = select.value;
-    searchQuery = "";
-    renderPanesOnly();
-  });
-  filterBar.append(select);
   left.append(filterBar);
 
   const scroll = el("div", "", "list-scroll");
 
-  // Pinned smart generator action row (1Password style)
-  const genRow = el("button", "", `list-row${rightMode === "generator" ? " selected" : ""}`);
-  genRow.type = "button";
-  genRow.append(el("div", "🔑", "row-avatar gen"));
-  const genMeta = el("div", "", "row-meta");
-  genMeta.append(
-    el("div", "Générer un mot de passe", "row-title"),
-    el("div", pageInfo.domain || "Mot de passe fort local", "row-sub"),
-  );
-  genRow.append(genMeta);
-  genRow.addEventListener("click", () => {
-    rightMode = "generator";
-    selectedId = null;
-    renderPanesOnly();
-  });
-  scroll.append(genRow);
+  // Pinned smart generator action row (1Password style), hidden in autofill-only mode
+  if (!statusState.browserAutofillOnly) {
+    const genRow = el("button", "", `list-row${rightMode === "generator" ? " selected" : ""}`);
+    genRow.type = "button";
+    genRow.append(el("div", "🔑", "row-avatar gen"));
+    const genMeta = el("div", "", "row-meta");
+    genMeta.append(
+      el("div", "Générer un mot de passe", "row-title"),
+      el("div", pageInfo.domain || "Mot de passe fort local", "row-sub"),
+    );
+    genRow.append(genMeta);
+    genRow.addEventListener("click", () => {
+      rightMode = "generator";
+      selectedId = null;
+      renderPanesOnly();
+    });
+    scroll.append(genRow);
+  }
 
   const items = getVisibleList();
   if (!items.length) {
@@ -543,11 +614,25 @@ function renderDetailPane(right) {
   }
 
   if (!selectedDetail) {
+    if (statusState.browserAutofillOnly) {
+      const box = el("div", "", "empty-state");
+      box.append(
+        el("strong", "Aucun identifiant autorisé pour ce site"),
+        el(
+          "p",
+          "Ce navigateur est en mode Remplissage seul. Ouvrez un site autorisé pour remplir automatiquement vos identifiants.",
+          "note",
+        ),
+      );
+      right.append(box);
+      return;
+    }
     renderGeneratorPane(right);
     return;
   }
 
   const item = selectedDetail;
+  const isAutofillOnly = Boolean(item.autofill_only || statusState.browserAutofillOnly);
 
   if (editMode) {
     renderEditItemPane(right, item);
@@ -582,21 +667,23 @@ function renderDetailPane(right) {
     actionsBar.append(fillBtn);
   }
 
-  const menuWrap = el("div", "", "menu-wrap");
-  const menuBtn = el("button", "⋮", `icon-btn${showMenu ? " active" : ""}`);
-  menuBtn.type = "button";
-  menuBtn.title = "Plus d'actions";
-  menuBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    showMenu = !showMenu;
-    renderPanesOnly();
-  });
-  menuWrap.append(menuBtn);
+  if (!isAutofillOnly) {
+    const menuWrap = el("div", "", "menu-wrap");
+    const menuBtn = el("button", "⋮", `icon-btn${showMenu ? " active" : ""}`);
+    menuBtn.type = "button";
+    menuBtn.title = "Plus d'actions";
+    menuBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showMenu = !showMenu;
+      renderPanesOnly();
+    });
+    menuWrap.append(menuBtn);
 
-  if (showMenu) {
-    menuWrap.append(buildItemActionsMenu(item));
+    if (showMenu) {
+      menuWrap.append(buildItemActionsMenu(item));
+    }
+    actionsBar.append(menuWrap);
   }
-  actionsBar.append(menuWrap);
   right.append(actionsBar, head);
 
   if (pendingReplaceTotp) {
@@ -659,7 +746,16 @@ function renderDetailPane(right) {
 
   const card = el("div", "", "field-card");
   if (item.username) appendFieldRow(card, "Nom d'utilisateur", item.username);
-  if (item.password) {
+  if (isAutofillOnly && (item.has_password || item.kind === "login")) {
+    const row = el("div", "", "field-row");
+    const info = el("div", "", "field-info");
+    info.append(
+      el("span", "Mot de passe", "field-label"),
+      el("div", "•••••••••••• (Remplissage seul)", "field-value mono"),
+    );
+    row.append(info);
+    card.append(row);
+  } else if (item.password) {
     const strength = detect.evaluatePasswordStrength(item.password);
     const row = el("div", "", "field-row");
     const info = el("div", "", "field-info");

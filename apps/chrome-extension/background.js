@@ -4,12 +4,31 @@ const ACCENT_BLUE = "#1A6DFF";
 const DEFAULT_PREFS = {
   desktopIntegration: true,
   showInlineIcons: true,
+  showQuickSignInBanner: true,
   showSaveBanner: true,
   allowPaymentIframes: true,
   defaultAutosubmit: false,
   enabledVaultIds: [],
   excludedDomains: [],
 };
+
+const LOGIN_FLOW_TTL_MS = 90_000;
+/** @type {Map<number, { itemId: string, host: string, autoSubmit: boolean, expiresAt: number }>} */
+const loginFlows = new Map();
+
+chrome.tabs.onRemoved?.addListener((tabId) => {
+  loginFlows.delete(tabId);
+});
+
+function baseHost(urlStr) {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase().replace(/^www\./, "");
+    const parts = h.split(".");
+    return parts.length >= 2 ? parts.slice(-2).join(".") : h;
+  } catch {
+    return "";
+  }
+}
 
 async function getPrefs() {
   const stored = await chrome.storage.local.get("lv_prefs");
@@ -295,6 +314,64 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse(reply || { ok: false, error: "Aucun code de secours détecté sur cette page." });
       });
     });
+    return true;
+  }
+
+  if (message.cmd === "set-login-flow") {
+    const tabId = sender.tab?.id;
+    const host = baseHost(sender.tab?.url || message.url || "");
+    if (tabId && message.itemId && host) {
+      loginFlows.set(tabId, {
+        itemId: message.itemId,
+        host,
+        autoSubmit: Boolean(message.autoSubmit),
+        expiresAt: Date.now() + LOGIN_FLOW_TTL_MS,
+      });
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.cmd === "get-login-flow") {
+    const tabId = sender.tab?.id;
+    const flow = tabId ? loginFlows.get(tabId) : null;
+    const host = baseHost(sender.tab?.url || message.url || "");
+    if (flow && flow.expiresAt > Date.now() && flow.host && flow.host === host) {
+      sendResponse({ ok: true, flow });
+    } else {
+      if (tabId) loginFlows.delete(tabId);
+      sendResponse({ ok: true, flow: null });
+    }
+    return false;
+  }
+
+  if (message.cmd === "clear-login-flow") {
+    if (sender.tab?.id) loginFlows.delete(sender.tab.id);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.cmd === "autofill_fill") {
+    (async () => {
+      const prefs = await getPrefs();
+      if (!prefs.desktopIntegration) {
+        sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée." });
+        return;
+      }
+      let tabUrl = sender.tab?.url || "";
+      if (!tabUrl) {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabUrl = activeTab?.url || "";
+      }
+      const response = await sendNative({
+        id: Date.now(),
+        cmd: "autofill_fill",
+        item_id: message.itemId,
+        tab_url: tabUrl,
+        vault_ids: prefs.enabledVaultIds,
+      });
+      sendResponse(response);
+    })();
     return true;
   }
 
