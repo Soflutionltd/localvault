@@ -45,6 +45,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         custom_fields: Vec::new(),
         tags: Vec::new(),
         favorite: false,
+        attachments: Vec::new(),
     }
 }
 
@@ -429,6 +430,7 @@ fn rich_categories_custom_fields_and_tags_roundtrip() {
                 }],
                 tags: vec!["Banque".into(), " banque ".into(), "Perso".into()],
                 favorite: true,
+                attachments: Vec::new(),
             },
         )
         .unwrap();
@@ -867,4 +869,165 @@ fn autofill_role_is_non_writable_non_revealable_and_revocable() {
         Error::NoVaultKey
     ));
     assert!(bob.list_vaults().unwrap().is_empty());
+}
+
+#[test]
+fn attachments_roundtrip_preserve_on_edit_and_sync() {
+    let (_alice_dir, mut alice) = fresh("alice-att.db");
+    let (_bob_dir, mut bob) = fresh("bob-att.db");
+    let vault = alice.create_vault("Équipe", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+
+    let item = alice
+        .put_item(vault, login("Serveur", "https://srv.example", "pass-1"))
+        .unwrap();
+    let raw_bytes = b"PRIVATE-KEY-CONTENT-123456\nline2".to_vec();
+    let att = crate::Attachment::from_bytes("server.pem", None, &raw_bytes).unwrap();
+    assert_eq!(att.mime, "application/x-pem-file");
+    let att_id = att.id;
+
+    let with_att = alice.add_attachment(item.id, att).unwrap();
+    assert_eq!(with_att.attachments.len(), 1);
+    assert_eq!(with_att.attachments[0].decode_bytes().unwrap().as_slice(), raw_bytes.as_slice());
+
+    // Updating the item without passing attachments preserves existing ones
+    let mut updated_draft = login("Serveur Renommé", "https://srv.example", "pass-2");
+    updated_draft.id = Some(item.id);
+    let updated = alice.put_item(vault, updated_draft).unwrap();
+    assert_eq!(updated.attachments.len(), 1);
+    assert_eq!(updated.attachments[0].id, att_id);
+
+    // Syncing replicates encrypted attachments to Bob
+    sync(&mut alice, &mut bob);
+    let bob_item = bob.get_item(item.id).unwrap();
+    assert_eq!(bob_item.attachments.len(), 1);
+    assert_eq!(bob_item.attachments[0].name, "server.pem");
+    assert_eq!(bob_item.attachments[0].decode_bytes().unwrap().as_slice(), raw_bytes.as_slice());
+
+    // Removing the attachment removes it cleanly
+    let removed = alice.remove_attachment(item.id, att_id).unwrap();
+    assert!(removed.attachments.is_empty());
+}
+
+#[test]
+fn import_1pux_attachments_and_attach_only_mode() {
+    use std::io::Write;
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("export.attributes", opts).unwrap();
+        zip.write_all(br#"{"version":3}"#).unwrap();
+
+        let data_json = r#"{
+          "accounts": [{
+            "attrs": { "name": "Demo Account" },
+            "vaults": [{
+              "attrs": { "uuid": "v1", "name": "Personnel", "type": "P" },
+              "items": [
+                {
+                  "uuid": "item-doc",
+                  "state": "active",
+                  "categoryUuid": "006",
+                  "overview": { "title": "Certificat CI" },
+                  "details": {
+                    "documentAttributes": {
+                      "fileName": "cert.p12",
+                      "documentId": "doc42",
+                      "decryptedSize": 9
+                    }
+                  }
+                },
+                {
+                  "uuid": "item-login",
+                  "state": "active",
+                  "categoryUuid": "001",
+                  "overview": { "title": "Service Backup" },
+                  "details": {
+                    "loginFields": [
+                      { "designation": "username", "value": "ops@example.com" },
+                      { "designation": "password", "value": "pw-123" }
+                    ],
+                    "sections": [{
+                      "title": "Fichiers",
+                      "fields": [{
+                        "id": "f1",
+                        "title": "Codes secours",
+                        "value": {
+                          "file": {
+                            "fileName": "recovery.txt",
+                            "documentId": "doc99",
+                            "decryptedSize": 13
+                          }
+                        }
+                      }]
+                    }]
+                  }
+                }
+              ]
+            }]
+          }]
+        }"#;
+        zip.start_file("export.data", opts).unwrap();
+        zip.write_all(data_json.as_bytes()).unwrap();
+
+        zip.start_file("files/doc42__cert.p12", opts).unwrap();
+        zip.write_all(b"P12-BYTES").unwrap();
+
+        zip.start_file("files/doc99__recovery.txt", opts).unwrap();
+        zip.write_all(b"CODE-A\nCODE-B").unwrap();
+
+        zip.finish().unwrap();
+    }
+    let bytes = cursor.into_inner();
+
+    let preview = preview_1password_1pux_bytes(&bytes).unwrap();
+    assert_eq!(preview.attachments_count, 2);
+    assert!(preview.attachments_skipped.is_empty());
+
+    // First import: normal PreserveVaults imports items + attachments
+    let (_dir1, mut store1) = fresh("att-1pux-full.db");
+    let personal1 = store1.ensure_personal_vault().unwrap();
+    let rep1 = store1
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
+        .unwrap();
+    assert_eq!(rep1.imported, 2);
+    assert_eq!(rep1.attachments_imported, 2);
+    let items1 = store1.list_items(personal1).unwrap();
+    let cert = items1.iter().find(|it| it.title == "Certificat CI").unwrap();
+    assert_eq!(cert.attachments.len(), 1);
+    assert_eq!(cert.attachments[0].name, "cert.p12");
+    assert_eq!(cert.attachments[0].decode_bytes().unwrap().as_slice(), b"P12-BYTES");
+
+    // Second scenario: items already exist WITHOUT attachments -> AttachOnly attaches without duplicating!
+    let (_dir2, mut store2) = fresh("att-1pux-only.db");
+    let personal2 = store2.ensure_personal_vault().unwrap();
+    store2
+        .put_item(personal2, login("Certificat CI", "", ""))
+        .unwrap();
+    store2
+        .put_item(personal2, login("Service Backup", "", "pw-123"))
+        .unwrap();
+
+    let rep2 = store2
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::AttachOnly)
+        .unwrap();
+    assert_eq!(rep2.imported, 0);
+    assert_eq!(rep2.items_updated, 2);
+    assert_eq!(rep2.attachments_imported, 2);
+    let items2 = store2.list_items(personal2).unwrap();
+    assert_eq!(items2.len(), 2);
+    let svc = items2.iter().find(|it| it.title == "Service Backup").unwrap();
+    assert_eq!(svc.attachments.len(), 1);
+    assert_eq!(svc.attachments[0].name, "recovery.txt");
+    assert_eq!(svc.attachments[0].decode_bytes().unwrap().as_slice(), b"CODE-A\nCODE-B");
+
+    // Running AttachOnly a second time is idempotent (no duplicate attachments)
+    let rep3 = store2
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::AttachOnly)
+        .unwrap();
+    assert_eq!(rep3.items_updated, 0);
+    assert_eq!(rep3.attachments_imported, 0);
 }

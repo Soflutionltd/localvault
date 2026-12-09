@@ -360,6 +360,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         custom_fields: Vec::new(),
         tags: Vec::new(),
         favorite: false,
+        attachments: Vec::new(),
     }
 }
 
@@ -389,5 +390,6 @@ fn draft_of(item: &Item) -> ItemDraft {
         custom_fields: item.custom_fields.clone(),
         tags: item.tags.clone(),
         favorite: item.favorite,
+        attachments: item.attachments.clone(),
     }
 }

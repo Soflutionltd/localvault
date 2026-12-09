@@ -3,6 +3,7 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::error::Error;
 use crate::hlc::Hlc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +119,79 @@ impl ItemKind {
     }
 }
 
+pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    pub size: u64,
+    #[serde(serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub data_b64: Zeroizing<String>,
+}
+
+impl Attachment {
+    pub fn from_bytes(
+        name: impl Into<String>,
+        mime: Option<String>,
+        bytes: &[u8],
+    ) -> crate::error::Result<Self> {
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err(Error::Message(format!(
+                "pièce jointe trop volumineuse (max {} Mo)",
+                MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            )));
+        }
+        let name = name.into();
+        let clean_name = name.trim();
+        let final_name = if clean_name.is_empty() {
+            "fichier".to_string()
+        } else {
+            clean_name.to_string()
+        };
+        let final_mime = mime
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| guess_mime_from_name(&final_name).to_string());
+        Ok(Self {
+            id: crate::codec::random_uuid(),
+            name: final_name,
+            mime: final_mime,
+            size: bytes.len() as u64,
+            data_b64: Zeroizing::new(crate::codec::encode_base64(bytes)),
+        })
+    }
+
+    pub fn decode_bytes(&self) -> crate::error::Result<Zeroizing<Vec<u8>>> {
+        let bytes = crate::codec::decode_base64(&self.data_b64)?;
+        Ok(Zeroizing::new(bytes))
+    }
+}
+
+pub fn guess_mime_from_name(name: &str) -> &'static str {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        "application/pdf"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".p12") || lower.ends_with(".pfx") {
+        "application/x-pkcs12"
+    } else if lower.ends_with(".p8") || lower.ends_with(".pem") || lower.ends_with(".key") || lower.ends_with(".crt") || lower.ends_with(".cer") {
+        "application/x-pem-file"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".zip") {
+        "application/zip"
+    } else if lower.ends_with(".txt") || lower.ends_with(".env") || lower.ends_with(".md") || lower.ends_with(".csv") || lower.ends_with(".yml") || lower.ends_with(".yaml") || lower.ends_with(".toml") || lower.ends_with(".xml") || lower.ends_with(".pub") || lower.ends_with(".lic") {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomField {
     pub name: String,
@@ -153,6 +227,8 @@ pub struct ItemDraft {
     pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +252,8 @@ pub struct Item {
     pub favorite: bool,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     pub deleted: bool,
     #[serde(default)]
     pub deleted_at: Option<u64>,

@@ -158,6 +158,7 @@ impl VaultSession {
                 custom_fields: Vec::new(),
                 tags: Vec::new(),
                 favorite: false,
+                attachments: Vec::new(),
             },
         )?;
         Ok(saved.id.to_string())

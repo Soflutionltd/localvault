@@ -17,8 +17,9 @@ pub use import_1pux::{
 };
 pub use kdf::KdfParams;
 pub use model::{
-    ApplyReport, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind, MemberInfo,
-    Role, SyncBundle, VaultInfo, VaultKind, Watermark, member_email,
+    ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind,
+    MAX_ATTACHMENT_BYTES, MemberInfo, Role, SyncBundle, VaultInfo, VaultKind, Watermark,
+    guess_mime_from_name, member_email,
 };
 pub use password::{PasswordOptions, generate_password};
 pub use store::Store;

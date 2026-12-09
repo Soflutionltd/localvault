@@ -19,9 +19,10 @@ use crate::import_1pux::{
 use crate::import_csv::parse_1password_csv;
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
-    ApplyReport, Conflict, IdentityPublic, Item, ItemDraft, MemberInfo, MemberLabel, MemberRecord,
-    Role, SignedOp, SyncBundle, VaultInfo, VaultKind, VaultRecord, Watermark, WrappedKeyRecord,
-    hosts_match, label_message, member_message, op_message, vault_message, wrap_message,
+    ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, MAX_ATTACHMENT_BYTES,
+    MemberInfo, MemberLabel, MemberRecord, Role, SignedOp, SyncBundle, VaultInfo, VaultKind,
+    VaultRecord, Watermark, WrappedKeyRecord, hosts_match, label_message, member_message,
+    op_message, vault_message, wrap_message,
 };
 
 const SCHEMA: &str = "
@@ -956,17 +957,32 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
-        let existing_archived = if let Some(existing) = self.find_item_row(id)? {
-            if existing.vault_id != vault_id {
-                return Err(Error::Message("entrée rattachée à un autre coffre".into()));
-            }
-            if existing.deleted {
-                false
+        let (existing_archived, existing_attachments) =
+            if let Some(existing) = self.find_item_row(id)? {
+                if existing.vault_id != vault_id {
+                    return Err(Error::Message("entrée rattachée à un autre coffre".into()));
+                }
+                if existing.deleted {
+                    (false, Vec::new())
+                } else {
+                    let prev = self.decrypt_row(&existing)?;
+                    (prev.archived, prev.attachments)
+                }
             } else {
-                self.decrypt_row(&existing)?.archived
-            }
+                (false, Vec::new())
+            };
+        let attachments = if draft.attachments.is_empty() {
+            existing_attachments
         } else {
-            false
+            for att in &draft.attachments {
+                if att.size as usize > MAX_ATTACHMENT_BYTES {
+                    return Err(Error::Message(format!(
+                        "pièce jointe trop volumineuse (max {} Mo)",
+                        MAX_ATTACHMENT_BYTES / (1024 * 1024)
+                    )));
+                }
+            }
+            draft.attachments
         };
         let version = self.vault_version(vault_id)?;
         let mut ts = self.hlc_ts;
@@ -993,12 +1009,57 @@ impl Store {
             tags,
             favorite: draft.favorite,
             archived: existing_archived,
+            attachments,
             deleted: false,
             deleted_at: None,
             purged: false,
             updated,
             key_version: version,
         };
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn add_attachment(&mut self, item_id: uuid::Uuid, attachment: Attachment) -> Result<Item> {
+        if attachment.size as usize > MAX_ATTACHMENT_BYTES {
+            return Err(Error::Message(format!(
+                "pièce jointe trop volumineuse (max {} Mo)",
+                MAX_ATTACHMENT_BYTES / (1024 * 1024)
+            )));
+        }
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.attachments.push(attachment);
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn remove_attachment(
+        &mut self,
+        item_id: uuid::Uuid,
+        attachment_id: uuid::Uuid,
+    ) -> Result<Item> {
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let before = item.attachments.len();
+        item.attachments.retain(|att| att.id != attachment_id);
+        if item.attachments.len() == before {
+            return Err(Error::Message("pièce jointe introuvable".into()));
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
         self.commit_item(&item, ts, counter)?;
         Ok(item)
     }
@@ -1266,8 +1327,104 @@ impl Store {
         mode: OnePuxImportMode,
     ) -> Result<OnePuxImportReport> {
         let mut imported = 0u64;
+        let mut items_updated = 0u64;
         let mut archived = 0u64;
+        let mut attachments_imported = 0u64;
         let mut vaults_created = Vec::new();
+
+        if matches!(mode, OnePuxImportMode::AttachOnly) {
+            let existing_vaults = self.list_vaults()?;
+            let mut all_existing = Vec::new();
+            for v in &existing_vaults {
+                all_existing.extend(self.list_items(v.id)?);
+                all_existing.extend(self.list_archived_items()?);
+            }
+            // Deduplicate existing items by id
+            let mut seen_ids = HashSet::new();
+            all_existing.retain(|item| seen_ids.insert(item.id));
+
+            for vault in parsed.vaults {
+                let target_vault_id = existing_vaults
+                    .iter()
+                    .find(|v| {
+                        let lower = vault.name.trim().to_lowercase();
+                        let is_personal = vault.vault_type.eq_ignore_ascii_case("P")
+                            || matches!(
+                                lower.as_str(),
+                                "personal" | "personnel" | "private" | "privé"
+                            );
+                        (is_personal && v.kind == VaultKind::Personal)
+                            || v.name.trim().eq_ignore_ascii_case(vault.name.trim())
+                    })
+                    .map(|v| v.id);
+
+                for entry in vault.items {
+                    if entry.draft.attachments.is_empty() {
+                        continue;
+                    }
+                    let title_lower = entry.draft.title.trim().to_lowercase();
+                    let found = all_existing
+                        .iter()
+                        .find(|existing| {
+                            existing.title.trim().to_lowercase() == title_lower
+                                && target_vault_id
+                                    .is_none_or(|vid| existing.vault_id == vid)
+                        })
+                        .or_else(|| {
+                            all_existing.iter().find(|existing| {
+                                existing.title.trim().to_lowercase() == title_lower
+                            })
+                        })
+                        .cloned();
+
+                    if let Some(existing_item) = found {
+                        let mut added_for_item = 0u64;
+                        let mut current = self.get_item(existing_item.id)?;
+                        for att in entry.draft.attachments {
+                            let duplicate = current
+                                .attachments
+                                .iter()
+                                .any(|a| a.name == att.name && a.size == att.size);
+                            if !duplicate {
+                                current = self.add_attachment(current.id, att)?;
+                                added_for_item += 1;
+                            }
+                        }
+                        if added_for_item > 0 {
+                            items_updated += 1;
+                            attachments_imported += added_for_item;
+                        }
+                    } else {
+                        let vid = match target_vault_id {
+                            Some(id) => id,
+                            None => self.resolve_1pux_target_vault(
+                                &vault.name,
+                                &vault.vault_type,
+                                &mut vaults_created,
+                            )?,
+                        };
+                        let att_count = entry.draft.attachments.len() as u64;
+                        let item = self.put_item(vid, entry.draft)?;
+                        if entry.archived {
+                            self.archive_item(item.id, true)?;
+                            archived += 1;
+                        }
+                        imported += 1;
+                        attachments_imported += att_count;
+                    }
+                }
+            }
+
+            return Ok(OnePuxImportReport {
+                imported,
+                items_updated,
+                archived,
+                vaults_created,
+                skipped_trashed: parsed.skipped_trashed,
+                attachments_imported,
+                attachments_skipped: parsed.attachments_skipped,
+            });
+        }
 
         for vault in parsed.vaults {
             if vault.items.is_empty() {
@@ -1278,22 +1435,27 @@ impl Store {
                 OnePuxImportMode::PreserveVaults => {
                     self.resolve_1pux_target_vault(&vault.name, &vault.vault_type, &mut vaults_created)?
                 }
+                OnePuxImportMode::AttachOnly => unreachable!(),
             };
             for entry in vault.items {
+                let att_count = entry.draft.attachments.len() as u64;
                 let item = self.put_item(target_vault_id, entry.draft)?;
                 if entry.archived {
                     self.archive_item(item.id, true)?;
                     archived += 1;
                 }
                 imported += 1;
+                attachments_imported += att_count;
             }
         }
 
         Ok(OnePuxImportReport {
             imported,
+            items_updated,
             archived,
             vaults_created,
             skipped_trashed: parsed.skipped_trashed,
+            attachments_imported,
             attachments_skipped: parsed.attachments_skipped,
         })
     }

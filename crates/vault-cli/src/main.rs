@@ -220,6 +220,7 @@ fn run() -> vault_core::Result<()> {
                     custom_fields: Vec::new(),
                     tags: Vec::new(),
                     favorite: false,
+                    attachments: Vec::new(),
                 },
             )?;
             println!("{}", item.id);

@@ -16,8 +16,9 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use vault_core::{
-    CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Role,
-    Store, VaultKind, encode_public_key, generate_password, preview_1password_1pux_file, totp_now,
+    Attachment, CustomField, Item, ItemDraft, ItemKind, KdfParams, MAX_ATTACHMENT_BYTES,
+    OnePuxImportMode, PasswordOptions, Role, Store, VaultKind, encode_public_key,
+    generate_password, preview_1password_1pux_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
@@ -452,6 +453,21 @@ enum Command {
         vault_id: Option<String>,
         #[serde(default)]
         delete_source: bool,
+    },
+    PickAttachment {
+        item_id: String,
+    },
+    RemoveAttachment {
+        item_id: String,
+        attachment_id: String,
+    },
+    SaveAttachment {
+        item_id: String,
+        attachment_id: String,
+    },
+    PreviewAttachment {
+        item_id: String,
+        attachment_id: String,
     },
     ImportCsvFile {
         vault_id: String,
@@ -1053,6 +1069,7 @@ async fn api(
                     custom_fields: source_item.custom_fields.clone(),
                     tags: source_item.tags.clone(),
                     favorite: source_item.favorite,
+                    attachments: source_item.attachments.clone(),
                 };
                 let (acc_id, saved) = with_vault_store_mut_tagged(&state, vid, |acc_id, store| {
                     let saved = ui(store.put_item(vid, draft))?;
@@ -1247,6 +1264,7 @@ async fn api(
         } => {
             let import_mode = match mode.as_str() {
                 "preserve" => OnePuxImportMode::PreserveVaults,
+                "attach_only" => OnePuxImportMode::AttachOnly,
                 "single" => {
                     let target = vault_id
                         .as_deref()
@@ -1289,6 +1307,156 @@ async fn api(
                 obj.insert("delete_error".into(), json!(delete_error));
             }
             Ok(report)
+        }
+        Command::PickAttachment { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            // Check item exists and is writable before opening file picker
+            with_item_store(&state, id, |_, store| {
+                let item = ui(store.get_item(id))?;
+                let role = ui(store.vault_role(item.vault_id))?;
+                if !role.can_write() {
+                    return Err("accès en écriture requis pour joindre un fichier".into());
+                }
+                Ok(())
+            })?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Joindre un fichier chiffré")
+                .pick_file(move |picked| {
+                    let path = picked.and_then(|file| file.into_path().ok());
+                    let _ = tx.send(path);
+                });
+            let Some(file_path) = rx.await.ok().flatten() else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            let meta = std::fs::metadata(&file_path)
+                .map_err(|err| format!("lecture impossible : {err}"))?;
+            if meta.len() as usize > MAX_ATTACHMENT_BYTES {
+                return Err(format!(
+                    "fichier trop volumineux (max {} Mo)",
+                    MAX_ATTACHMENT_BYTES / (1024 * 1024)
+                ));
+            }
+            let file_name = file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("fichier")
+                .to_string();
+            let bytes = std::fs::read(&file_path)
+                .map_err(|err| format!("lecture du fichier impossible : {err}"))?;
+            let attachment = ui(Attachment::from_bytes(&file_name, None, &bytes))?;
+            let (acc_id, saved) = with_item_store_mut_tagged(&state, id, |acc_id, store| {
+                let saved = ui(store.add_attachment(id, attachment))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::RemoveAttachment {
+            item_id,
+            attachment_id,
+        } => {
+            let id = parse_uuid(&item_id)?;
+            let att_id = parse_uuid(&attachment_id)?;
+            let (acc_id, saved) = with_item_store_mut_tagged(&state, id, |acc_id, store| {
+                let saved = ui(store.remove_attachment(id, att_id))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::SaveAttachment {
+            item_id,
+            attachment_id,
+        } => {
+            let id = parse_uuid(&item_id)?;
+            let att_id = parse_uuid(&attachment_id)?;
+            let (name, bytes) = with_item_store(&state, id, |_, store| {
+                let item = ui(store.get_item_any(id))?;
+                let role = ui(store.vault_role(item.vault_id))?;
+                if !role.can_reveal_secret() {
+                    return Err("téléchargement refusé en mode Remplissage seul".into());
+                }
+                let att = item
+                    .attachments
+                    .iter()
+                    .find(|a| a.id == att_id)
+                    .ok_or("pièce jointe introuvable")?;
+                let raw = ui(att.decode_bytes())?;
+                Ok((att.name.clone(), raw))
+            })?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Enregistrer la pièce jointe")
+                .set_file_name(&name)
+                .save_file(move |picked| {
+                    let path = picked.and_then(|file| file.into_path().ok());
+                    let _ = tx.send(path);
+                });
+            let Some(out_path) = rx.await.ok().flatten() else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&out_path)
+                    .map_err(|err| format!("enregistrement impossible : {err}"))?;
+                f.write_all(&bytes)
+                    .map_err(|err| format!("écriture impossible : {err}"))?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&out_path, &bytes)
+                    .map_err(|err| format!("enregistrement impossible : {err}"))?;
+            }
+            Ok(json!({ "path": out_path.display().to_string(), "name": name }))
+        }
+        Command::PreviewAttachment {
+            item_id,
+            attachment_id,
+        } => {
+            let id = parse_uuid(&item_id)?;
+            let att_id = parse_uuid(&attachment_id)?;
+            with_item_store(&state, id, |_, store| {
+                let item = ui(store.get_item_any(id))?;
+                let role = ui(store.vault_role(item.vault_id))?;
+                if !role.can_reveal_secret() {
+                    return Err("aperçu refusé en mode Remplissage seul".into());
+                }
+                let att = item
+                    .attachments
+                    .iter()
+                    .find(|a| a.id == att_id)
+                    .ok_or("pièce jointe introuvable")?;
+                if att.size > 512 * 1024 {
+                    return Err(
+                        "aperçu indisponible au-delà de 512 Ko : utilisez Enregistrer".into(),
+                    );
+                }
+                let raw = ui(att.decode_bytes())?;
+                match std::str::from_utf8(&raw) {
+                    Ok(text) => Ok(json!({
+                        "name": att.name,
+                        "mime": att.mime,
+                        "size": att.size,
+                        "text": text,
+                    })),
+                    Err(_) => Err(
+                        "fichier binaire (certificat, archive ou image) : utilisez Enregistrer"
+                            .into(),
+                    ),
+                }
+            })
         }
         Command::ImportCsvFile { vault_id, path } => {
             let vid = parse_uuid(&vault_id)?;
@@ -2316,6 +2484,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         .map(|item| item.tags.clone())
                         .unwrap_or_default(),
                     favorite: existing.as_ref().is_some_and(|item| item.favorite),
+                    attachments: Vec::new(),
                 };
                 let saved = ui(store.put_item(vault_id, draft))?;
                 let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
@@ -3106,6 +3275,18 @@ fn item_secret_for(
             })
         })
         .collect();
+    let attachments: Vec<Value> = item
+        .attachments
+        .iter()
+        .map(|att| {
+            json!({
+                "id": att.id,
+                "name": att.name,
+                "mime": att.mime,
+                "size": att.size,
+            })
+        })
+        .collect();
     Ok(json!({
         "id": item.id,
         "item_id": item.id,
@@ -3120,6 +3301,8 @@ fn item_secret_for(
         "urls": item.urls,
         "notes": item.notes.as_str(),
         "custom_fields": custom_fields,
+        "attachments": attachments,
+        "attachment_count": item.attachments.len(),
         "tags": item.tags,
         "favorite": item.favorite,
         "archived": item.archived,
@@ -3279,6 +3462,7 @@ fn items_public_with_policy(
                 "deleted_at": item.deleted_at,
                 "has_password": !item.password.is_empty(),
                 "has_totp": item.totp_uri.is_some(),
+                "attachment_count": item.attachments.len(),
                 "autofill_only": force_autofill_only || autofill_vaults.contains(&item.vault_id),
             })
         })
@@ -3336,6 +3520,8 @@ fn item_redacted_for(
         "urls": item.urls,
         "notes": "",
         "custom_fields": custom_fields,
+        "attachments": [],
+        "attachment_count": item.attachments.len(),
         "tags": item.tags,
         "favorite": item.favorite,
         "archived": item.archived,
@@ -3996,6 +4182,7 @@ mod tests {
                     ],
                     tags: Vec::new(),
                     favorite: true,
+                    attachments: Vec::new(),
                 },
             )
             .unwrap();
@@ -4033,6 +4220,7 @@ mod tests {
                     ],
                     tags: Vec::new(),
                     favorite: false,
+                    attachments: Vec::new(),
                 },
             )
             .unwrap();
@@ -4213,6 +4401,7 @@ mod tests {
                     }],
                     tags: vec!["dev".into()],
                     favorite: true,
+                    attachments: Vec::new(),
                 },
             )
             .unwrap();
@@ -4286,6 +4475,7 @@ mod tests {
                 custom_fields: source_item.custom_fields.clone(),
                 tags: source_item.tags.clone(),
                 favorite: source_item.favorite,
+                attachments: source_item.attachments.clone(),
             };
             with_vault_store_mut(&state, target_vid, |s| {
                 ui(s.put_item(target_vid, draft))
@@ -4351,6 +4541,7 @@ mod tests {
                     custom_fields: Vec::new(),
                     tags: Vec::new(),
                     favorite: false,
+                    attachments: Vec::new(),
                 },
             )
             .unwrap();
@@ -4370,6 +4561,7 @@ mod tests {
                     custom_fields: Vec::new(),
                     tags: Vec::new(),
                     favorite: false,
+                    attachments: Vec::new(),
                 },
             )
             .unwrap();

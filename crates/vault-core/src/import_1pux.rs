@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use zip::ZipArchive;
 
 use crate::error::{Error, Result};
-use crate::model::{CustomField, ItemDraft, ItemKind};
+use crate::model::{Attachment, CustomField, ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES};
 
 const MAX_ATTRIBUTES_BYTES: u64 = 1024 * 1024;
 const MAX_EXPORT_DATA_BYTES: u64 = 128 * 1024 * 1024;
@@ -20,6 +20,7 @@ const MAX_SUPPORTED_VERSION: u64 = 3;
 pub enum OnePuxImportMode {
     PreserveVaults,
     SingleVault(Uuid),
+    AttachOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,15 +38,21 @@ pub struct OnePuxPreview {
     pub total_items: u64,
     pub total_archived: u64,
     pub skipped_trashed: u64,
+    #[serde(default)]
+    pub attachments_count: u64,
     pub attachments_skipped: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnePuxImportReport {
     pub imported: u64,
+    #[serde(default)]
+    pub items_updated: u64,
     pub archived: u64,
     pub vaults_created: Vec<String>,
     pub skipped_trashed: u64,
+    #[serde(default)]
+    pub attachments_imported: u64,
     pub attachments_skipped: Vec<String>,
 }
 
@@ -53,7 +60,13 @@ pub(crate) struct Parsed1Pux {
     pub account_name: String,
     pub vaults: Vec<Parsed1PuxVault>,
     pub skipped_trashed: u64,
+    pub attachments_count: u64,
     pub attachments_skipped: Vec<String>,
+}
+
+struct PendingAttachmentRef {
+    document_id: String,
+    file_name: String,
 }
 
 pub(crate) struct Parsed1PuxVault {
@@ -214,8 +227,79 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
         total_items,
         total_archived,
         skipped_trashed: parsed.skipped_trashed,
+        attachments_count: parsed.attachments_count,
         attachments_skipped: parsed.attachments_skipped.clone(),
     }
+}
+
+fn collect_zip_file_paths<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<String> {
+    let mut paths = Vec::new();
+    for idx in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(idx)
+            && !entry.is_dir()
+            && let Ok(name) = entry.name()
+            && name.starts_with("files/")
+        {
+            paths.push(name.into_owned());
+        }
+    }
+    paths
+}
+
+fn find_zip_attachment_path<'a>(
+    zip_files: &'a [String],
+    doc_id: &str,
+    file_name: &str,
+) -> Option<&'a str> {
+    let doc_id = doc_id.trim();
+    let file_name = file_name.trim();
+    if !doc_id.is_empty() && !file_name.is_empty() {
+        let exact_double = format!("files/{doc_id}__{file_name}");
+        if let Some(found) = zip_files.iter().find(|p| p.as_str() == exact_double) {
+            return Some(found.as_str());
+        }
+        let exact_single = format!("files/{doc_id}_{file_name}");
+        if let Some(found) = zip_files.iter().find(|p| p.as_str() == exact_single) {
+            return Some(found.as_str());
+        }
+    }
+    if !doc_id.is_empty() {
+        let exact_id = format!("files/{doc_id}");
+        if let Some(found) = zip_files.iter().find(|p| p.as_str() == exact_id) {
+            return Some(found.as_str());
+        }
+        let prefix_double = format!("files/{doc_id}__").to_ascii_lowercase();
+        if let Some(found) = zip_files
+            .iter()
+            .find(|p| p.to_ascii_lowercase().starts_with(&prefix_double))
+        {
+            return Some(found.as_str());
+        }
+        let prefix_single = format!("files/{doc_id}_").to_ascii_lowercase();
+        if let Some(found) = zip_files
+            .iter()
+            .find(|p| p.to_ascii_lowercase().starts_with(&prefix_single))
+        {
+            return Some(found.as_str());
+        }
+    }
+    if !file_name.is_empty() {
+        let suffix_double = format!("__{file_name}").to_ascii_lowercase();
+        if let Some(found) = zip_files
+            .iter()
+            .find(|p| p.to_ascii_lowercase().ends_with(&suffix_double))
+        {
+            return Some(found.as_str());
+        }
+        let exact_name = format!("files/{file_name}").to_ascii_lowercase();
+        if let Some(found) = zip_files
+            .iter()
+            .find(|p| p.to_ascii_lowercase() == exact_name)
+        {
+            return Some(found.as_str());
+        }
+    }
+    None
 }
 
 fn parse_1pux_reader<R: Read + Seek>(reader: R) -> Result<Parsed1Pux> {
@@ -240,9 +324,12 @@ fn parse_1pux_reader<R: Read + Seek>(reader: R) -> Result<Parsed1Pux> {
     let data: ExportData = serde_json::from_slice(&data_bytes)
         .map_err(|err| Error::Import1Pux(format!("JSON export.data invalide : {err}")))?;
 
+    let zip_files = collect_zip_file_paths(&mut archive);
+
     let mut account_names = Vec::new();
     let mut vaults = Vec::new();
     let mut skipped_trashed = 0u64;
+    let mut attachments_count = 0u64;
     let mut attachments_skipped = Vec::new();
 
     for account in data.accounts {
@@ -282,8 +369,45 @@ fn parse_1pux_reader<R: Read + Seek>(reader: R) -> Result<Parsed1Pux> {
                     continue;
                 }
                 let archived = state == "archived";
-                let (draft, has_attachments) = convert_item(entry);
-                if has_attachments {
+                let (mut draft, pending_files) = convert_item(entry);
+                let mut item_had_skipped = false;
+                for file_ref in pending_files {
+                    if let Some(zip_path) = find_zip_attachment_path(
+                        &zip_files,
+                        &file_ref.document_id,
+                        &file_ref.file_name,
+                    ) {
+                        match read_optional_entry(
+                            &mut archive,
+                            zip_path,
+                            MAX_ATTACHMENT_BYTES as u64,
+                        ) {
+                            Ok(Some(bytes)) => {
+                                let name = if !file_ref.file_name.is_empty() {
+                                    file_ref.file_name.clone()
+                                } else {
+                                    zip_path
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or("fichier")
+                                        .to_string()
+                                };
+                                if let Ok(att) = Attachment::from_bytes(name, None, &bytes) {
+                                    draft.attachments.push(att);
+                                    attachments_count += 1;
+                                } else {
+                                    item_had_skipped = true;
+                                }
+                            }
+                            _ => {
+                                item_had_skipped = true;
+                            }
+                        }
+                    } else {
+                        item_had_skipped = true;
+                    }
+                }
+                if item_had_skipped {
                     attachments_skipped.push(draft.title.clone());
                 }
                 parsed_items.push(Parsed1PuxItem { draft, archived });
@@ -303,6 +427,7 @@ fn parse_1pux_reader<R: Read + Seek>(reader: R) -> Result<Parsed1Pux> {
         account_name: account_names.join(", "),
         vaults,
         skipped_trashed,
+        attachments_count,
         attachments_skipped,
     })
 }
@@ -335,7 +460,34 @@ fn read_optional_entry<R: Read + Seek>(
     Ok(Some(buffer))
 }
 
-fn convert_item(entry: ItemEntry) -> (ItemDraft, bool) {
+fn extract_attachment_ref(value: &Value, fallback_name: &str) -> Option<PendingAttachmentRef> {
+    let obj = value.as_object()?;
+    let document_id = obj
+        .get("documentId")
+        .or_else(|| obj.get("document_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let file_name = obj
+        .get("fileName")
+        .or_else(|| obj.get("file_name"))
+        .or_else(|| obj.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_name)
+        .to_string();
+    if document_id.is_empty() && file_name.is_empty() {
+        return None;
+    }
+    Some(PendingAttachmentRef {
+        document_id,
+        file_name,
+    })
+}
+
+fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
     let category = entry.category_uuid.as_deref().unwrap_or("001");
     let kind = map_category(category);
     let favorite = entry.fav_index > 0;
@@ -393,7 +545,12 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, bool) {
     let mut password = String::new();
     let mut totp_uri: Option<String> = None;
     let mut custom_fields: Vec<CustomField> = Vec::new();
-    let mut has_attachments = details.document_attributes.is_some();
+    let mut pending_files: Vec<PendingAttachmentRef> = Vec::new();
+    if let Some(doc_attrs) = details.document_attributes.as_ref()
+        && let Some(att_ref) = extract_attachment_ref(doc_attrs, &title)
+    {
+        pending_files.push(att_ref);
+    }
 
     for login_field in details.login_fields {
         let value = login_field.value.unwrap_or_default();
@@ -471,7 +628,9 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, bool) {
             };
 
             if type_key == "file" {
-                has_attachments = true;
+                if let Some(att_ref) = extract_attachment_ref(&raw_value, raw_title) {
+                    pending_files.push(att_ref);
+                }
                 continue;
             }
 
@@ -543,9 +702,10 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, bool) {
         custom_fields,
         tags,
         favorite,
+        attachments: Vec::new(),
     };
 
-    (draft, has_attachments)
+    (draft, pending_files)
 }
 
 fn map_category(category_uuid: &str) -> ItemKind {

@@ -597,6 +597,7 @@ pub fn save_item(vault_id: String, draft: MobileItemDraft) -> Result<String, Str
             .filter(|t| !t.is_empty())
             .collect(),
         favorite: draft.favorite,
+        attachments: Vec::new(),
     };
 
     with_store_mut(|store| {
@@ -1203,6 +1204,7 @@ mod tests {
                     custom_fields: vec![],
                     tags: vec![],
                     favorite: true,
+                    attachments: Vec::new(),
                 },
             )
             .unwrap();

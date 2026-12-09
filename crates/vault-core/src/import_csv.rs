@@ -57,6 +57,7 @@ pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
             custom_fields: Vec::<CustomField>::new(),
             tags: Vec::new(),
             favorite: false,
+            attachments: Vec::new(),
         });
     }
     Ok(items)

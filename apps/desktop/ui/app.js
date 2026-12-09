@@ -108,7 +108,7 @@ let toastTimer;
  *   preview: any,
  *   loading: boolean,
  *   importing: boolean,
- *   mode: "preserve" | "single",
+ *   mode: "preserve" | "single" | "attach_only",
  *   targetVaultId: string,
  *   deleteSource: boolean,
  *   csvText: string,
@@ -4187,6 +4187,125 @@ async function drawItemView(inner, vaults, vaultMap) {
     inner.append(notesCard);
   }
 
+  /* Encrypted file attachments card */
+  const attachments = Array.isArray(item.attachments) ? item.attachments : [];
+  if (attachments.length > 0 || (!item.deleted && !item.autofill_only)) {
+    const attCard = el("div", "", "group-card attachments-card");
+    const attHead = el("div", "", "attachments-head");
+    attHead.append(
+      el(
+        "span",
+        attachments.length > 0
+          ? `Pièces jointes chiffrées (${attachments.length})`
+          : "Pièces jointes chiffrées",
+        "group-label",
+      ),
+    );
+    if (!item.deleted && !item.autofill_only) {
+      const addAttBtn = el("button", "+ Joindre un fichier", "btn btn-ghost btn-sm");
+      addAttBtn.type = "button";
+      addAttBtn.addEventListener("click", async () => {
+        try {
+          addAttBtn.disabled = true;
+          const res = await api({ cmd: "pick_attachment", item_id: item.id });
+          if (res && !res.cancelled) {
+            showToast("Fichier chiffré ajouté à la fiche.");
+            await draw();
+          }
+        } catch (error) {
+          showToast(errorMessage(error));
+        } finally {
+          addAttBtn.disabled = false;
+        }
+      });
+      attHead.append(addAttBtn);
+    }
+    attCard.append(attHead);
+
+    if (attachments.length === 0) {
+      attCard.append(
+        el(
+          "p",
+          "Aucune pièce jointe. Certificats (.p12, .pem), clés privées, licences, fichiers .env ou PDF jusqu'à 25 Mo.",
+          "sec-note attachments-empty",
+        ),
+      );
+    } else {
+      const attList = el("div", "", "attachments-list");
+      for (const att of attachments) {
+        const row = el("div", "", "attachment-row");
+        const meta = el("div", "", "attachment-meta");
+        meta.append(
+          el("span", att.name || "fichier", "attachment-name"),
+          el(
+            "span",
+            `${formatAttachmentSize(Number(att.size || 0))}${att.mime ? ` · ${att.mime}` : ""}`,
+            "attachment-sub",
+          ),
+        );
+        const actions = el("div", "", "attachment-actions");
+        if (isPreviewableAttachment(att) && !item.autofill_only) {
+          const previewBtn = el("button", "Aperçu", "btn btn-ghost btn-sm");
+          previewBtn.type = "button";
+          previewBtn.addEventListener("click", async () => {
+            try {
+              const res = await api({
+                cmd: "preview_attachment",
+                item_id: item.id,
+                attachment_id: att.id,
+              });
+              openAttachmentPreviewModal(res);
+            } catch (error) {
+              showToast(errorMessage(error));
+            }
+          });
+          actions.append(previewBtn);
+        }
+        if (!item.autofill_only) {
+          const saveBtn = el("button", "Enregistrer", "btn btn-secondary btn-sm");
+          saveBtn.type = "button";
+          saveBtn.addEventListener("click", async () => {
+            try {
+              const res = await api({
+                cmd: "save_attachment",
+                item_id: item.id,
+                attachment_id: att.id,
+              });
+              if (res && !res.cancelled) {
+                showToast(`Fichier enregistré : ${res.name || att.name}`);
+              }
+            } catch (error) {
+              showToast(errorMessage(error));
+            }
+          });
+          actions.append(saveBtn);
+        }
+        if (!item.deleted && !item.autofill_only) {
+          const delBtn = el("button", "Supprimer", "btn btn-ghost btn-sm btn-danger-text");
+          delBtn.type = "button";
+          delBtn.addEventListener("click", async () => {
+            try {
+              await api({
+                cmd: "remove_attachment",
+                item_id: item.id,
+                attachment_id: att.id,
+              });
+              showToast(`Pièce jointe « ${att.name} » supprimée.`);
+              await draw();
+            } catch (error) {
+              showToast(errorMessage(error));
+            }
+          });
+          actions.append(delBtn);
+        }
+        row.append(meta, actions);
+        attList.append(row);
+      }
+      attCard.append(attList);
+    }
+    inner.append(attCard);
+  }
+
   /* Tags chips */
   if (Array.isArray(item.tags) && item.tags.length && !item.deleted) {
     const tagsRow = el("div", "", "detail-tags-row");
@@ -4202,6 +4321,59 @@ async function drawItemView(inner, vaults, vaultMap) {
     }
     inner.append(tagsRow);
   }
+}
+
+/** @param {number} bytes */
+function formatAttachmentSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(".", ",")} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace(".", ",")} Mo`;
+}
+
+/** @param {any} att */
+function isPreviewableAttachment(att) {
+  const size = Number(att?.size || 0);
+  if (size > 512 * 1024) return false;
+  const mime = String(att?.mime || "").toLowerCase();
+  if (mime.startsWith("text/") || mime === "application/json" || mime === "application/x-pem-file") {
+    return true;
+  }
+  const name = String(att?.name || "").toLowerCase();
+  return /\.(txt|md|json|env|pem|key|pub|crt|cer|csv|xml|yml|yaml|toml|ini|cfg|conf|sh|log|lic|license)$/.test(
+    name,
+  );
+}
+
+/** @param {{ name?: string; mime?: string; size?: number; text?: string }} payload */
+function openAttachmentPreviewModal(payload) {
+  const backdrop = el("div", "", "modal-backdrop");
+  const modal = el("div", "", "modal");
+  modal.style.maxWidth = "640px";
+  const head = el("div", "", "modal-header");
+  head.append(
+    el("h3", payload.name || "Aperçu de la pièce jointe"),
+    el("span", formatAttachmentSize(Number(payload.size || 0)), "sec-note"),
+  );
+  const pre = document.createElement("pre");
+  pre.className = "attachment-preview-pre";
+  pre.textContent = String(payload.text || "");
+  const actions = el("div", "", "actions-row");
+  const copyBtn = el("button", "Copier le contenu", "btn btn-primary");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", async () => {
+    await api({ cmd: "copy", text: String(payload.text || "") });
+    showToast("Contenu de la pièce jointe copié.");
+  });
+  const closeBtn = el("button", "Fermer", "btn btn-secondary");
+  closeBtn.type = "button";
+  closeBtn.addEventListener("click", () => backdrop.remove());
+  actions.append(copyBtn, closeBtn);
+  modal.append(head, pre, actions);
+  backdrop.append(modal);
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) backdrop.remove();
+  });
+  document.body.append(backdrop);
 }
 
 /**
@@ -5732,7 +5904,7 @@ function drawImportView(inner, vaults) {
       el("strong", "Comment exporter depuis 1Password sur Mac :"),
       el(
         "p",
-        "Ouvrez 1Password > menu Fichier > Exporter > choisissez votre compte > format « 1Password Unencrypted Export (.1pux) ». Vos coffres, catégories, champs personnalisés, codes 2FA, tags, favoris et éléments archivés sont conservés.",
+        "Ouvrez 1Password > menu Fichier > Exporter > choisissez votre compte > format « 1Password Unencrypted Export (.1pux) ». Vos coffres, catégories, champs personnalisés, codes 2FA, tags, favoris, éléments archivés et pièces jointes chiffrées sont conservés.",
       ),
     );
     card.append(guide);
@@ -5745,7 +5917,9 @@ function drawImportView(inner, vaults) {
       done.append(titleRow);
 
       const summary = [
-        `${rep.imported} élément(s) importé(s)`,
+        rep.imported > 0 ? `${rep.imported} élément(s) importé(s)` : "",
+        rep.items_updated > 0 ? `${rep.items_updated} fiche(s) mise(s) à jour` : "",
+        rep.attachments_imported > 0 ? `${rep.attachments_imported} pièce(s) jointe(s) chiffrée(s)` : "",
         rep.archived > 0 ? `${rep.archived} archivé(s)` : "",
         Array.isArray(rep.vaults_created) && rep.vaults_created.length
           ? `${rep.vaults_created.length} coffre(s) créé(s) : ${rep.vaults_created.join(", ")}`
@@ -5754,7 +5928,7 @@ function drawImportView(inner, vaults) {
       ]
         .filter(Boolean)
         .join(" · ");
-      done.append(el("p", summary, "sec-note"));
+      done.append(el("p", summary || "Aucune modification nécessaire (tout était déjà présent).", "sec-note"));
 
       if (rep.source_deleted) {
         done.append(el("p", "Le fichier .1pux non chiffré a bien été supprimé du disque.", "import-ok-note"));
@@ -5836,13 +6010,18 @@ function drawImportView(inner, vaults) {
       const prev = importState.preview;
       const fileHead = el("div", "", "import-file-head");
       const fileMeta = el("div", "", "import-file-meta");
+      const attCount = Number(prev.attachments_count || 0);
       fileMeta.append(
         el("strong", fileBaseName(importState.filePath)),
         el(
           "span",
-          prev.account_name
-            ? `Compte 1Password : ${prev.account_name} · ${prev.total_items} élément(s)`
-            : `${prev.total_items} élément(s) détecté(s)`,
+          [
+            prev.account_name ? `Compte 1Password : ${prev.account_name}` : "",
+            `${prev.total_items} élément(s)`,
+            attCount > 0 ? `${attCount} pièce(s) jointe(s)` : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
           "sec-note",
         ),
       );
@@ -5907,7 +6086,7 @@ function drawImportView(inner, vaults) {
         card.append(
           el(
             "p",
-            `Remarque : ${prev.attachments_skipped.length} fiche(s) contiennent une pièce jointe qui ne sera pas importée (${prev.attachments_skipped.slice(0, 5).join(", ")}${prev.attachments_skipped.length > 5 ? "…" : ""}). Les champs texte et secrets de ces fiches seront bien importés.`,
+            `Remarque : ${prev.attachments_skipped.length} pièce(s) jointe(s) introuvable(s) dans l'archive ou dépassant 25 Mo (${prev.attachments_skipped.slice(0, 5).join(", ")}${prev.attachments_skipped.length > 5 ? "…" : ""}). Les champs texte et secrets de ces fiches seront bien importés.`,
             "import-warn-note",
           ),
         );
@@ -5944,7 +6123,28 @@ function drawImportView(inner, vaults) {
       });
       modeSingle.append(radioSingle, el("span", "Tout importer dans un seul coffre :"));
 
-      modeBox.append(modePreserve, modeSingle);
+      const modeAttachOnly = document.createElement("label");
+      modeAttachOnly.className = "import-radio";
+      const radioAttachOnly = document.createElement("input");
+      radioAttachOnly.type = "radio";
+      radioAttachOnly.name = "import-mode";
+      radioAttachOnly.checked = importState.mode === "attach_only";
+      radioAttachOnly.disabled = importState.importing;
+      radioAttachOnly.addEventListener("change", () => {
+        importState.mode = "attach_only";
+        draw().catch(() => {});
+      });
+      modeAttachOnly.append(
+        radioAttachOnly,
+        el(
+          "span",
+          attCount > 0
+            ? `Rattacher uniquement les ${attCount} pièce(s) jointe(s) aux fiches déjà importées (sans doublons)`
+            : "Rattacher uniquement les pièces jointes aux fiches déjà importées (sans doublons)",
+        ),
+      );
+
+      modeBox.append(modePreserve, modeSingle, modeAttachOnly);
 
       if (importState.mode === "single") {
         const vaultSelect = document.createElement("select");
@@ -5987,11 +6187,15 @@ function drawImportView(inner, vaults) {
         "button",
         importState.importing
           ? "Chiffrement et import en cours…"
-          : `Importer ${prev.total_items} élément(s)`,
+          : importState.mode === "attach_only"
+            ? `Rattacher ${attCount} pièce(s) jointe(s)`
+            : `Importer ${prev.total_items} élément(s)`,
         "btn btn-primary",
       );
       runBtn.type = "button";
-      runBtn.disabled = importState.importing || Number(prev.total_items || 0) === 0;
+      runBtn.disabled =
+        importState.importing ||
+        (importState.mode === "attach_only" ? attCount === 0 : Number(prev.total_items || 0) === 0);
       runBtn.addEventListener("click", async () => {
         importState.error = "";
         importState.importing = true;
@@ -6006,7 +6210,11 @@ function drawImportView(inner, vaults) {
           });
           importState.report = result;
           importState.preview = null;
-          showToast(`${result.imported} élément(s) importé(s) depuis 1Password.`);
+          if (importState.mode === "attach_only") {
+            showToast(`${result.attachments_imported || 0} pièce(s) jointe(s) rattachée(s).`);
+          } else {
+            showToast(`${result.imported} élément(s) importé(s) depuis 1Password.`);
+          }
         } catch (error) {
           importState.error = errorMessage(error);
         } finally {
