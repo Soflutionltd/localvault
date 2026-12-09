@@ -53,6 +53,9 @@
     "state",
     "country",
     "bday",
+    "bday-day",
+    "bday-month",
+    "bday-year",
   ]);
 
   const MONTH_NAMES = [
@@ -215,6 +218,12 @@
         return "country";
       case "bday":
         return "bday";
+      case "bday-day":
+        return "bday-day";
+      case "bday-month":
+        return "bday-month";
+      case "bday-year":
+        return "bday-year";
       default:
         break;
     }
@@ -347,7 +356,15 @@
       return "country";
     }
     if (/(birth.?date|date de naissance|birthday|dob\b)/.test(blob)) {
+      if (/(^|\b)(day|jour|dd|jj)(\b|$)/.test(blob)) return "bday-day";
+      if (/(^|\b)(month|mois|mm)(\b|$)/.test(blob)) return "bday-month";
+      if (/(^|\b)(year|annee|yyyy|aaaa)(\b|$)/.test(blob)) return "bday-year";
       return "bday";
+    }
+    if (tag === "select" || field.isCombobox) {
+      if (/(^|\b)(jour|day|bday.?day|birth.?day)(\b|$)/.test(blob)) return "bday-day";
+      if (/(^|\b)(mois|month|bday.?month|birth.?month)(\b|$)/.test(blob)) return "bday-month";
+      if (/(^|\b)(annee|year|bday.?year|birth.?year)(\b|$)/.test(blob)) return "bday-year";
     }
 
     // 7. Short generic "Code" 2FA/OTP fields (only after postal/card/promo/identity rules)
@@ -511,6 +528,76 @@
     return { street, postalCode, city, country };
   }
 
+  function parseBirthDate(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!cleaned) return { day: "", month: "", year: "" };
+
+    // ISO: YYYY-MM-DD or YYYY/MM/DD
+    const iso = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+    if (iso) {
+      return {
+        year: iso[1],
+        month: iso[2].padStart(2, "0"),
+        day: iso[3].padStart(2, "0"),
+      };
+    }
+
+    // European: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+    const dmy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (dmy) {
+      const p1 = parseInt(dmy[1], 10);
+      const p2 = parseInt(dmy[2], 10);
+      // If second number > 12, assume MM/DD/YYYY
+      if (p2 > 12 && p1 <= 12) {
+        return {
+          year: dmy[3],
+          month: String(p1).padStart(2, "0"),
+          day: String(p2).padStart(2, "0"),
+        };
+      }
+      return {
+        year: dmy[3],
+        month: String(p2).padStart(2, "0"),
+        day: String(p1).padStart(2, "0"),
+      };
+    }
+
+    // Unix epoch seconds (e.g. 1PUX birthDate integer)
+    if (/^-?\d{7,11}$/.test(cleaned)) {
+      const secs = parseInt(cleaned, 10);
+      const date = new Date(secs * 1000);
+      if (!Number.isNaN(date.getTime())) {
+        return {
+          year: String(date.getUTCFullYear()),
+          month: String(date.getUTCMonth() + 1).padStart(2, "0"),
+          day: String(date.getUTCDate()).padStart(2, "0"),
+        };
+      }
+    }
+
+    // Textual FR/EN month: "14 juillet 1992" or "July 14, 1992"
+    const normalized = norm(cleaned);
+    const yearMatch = normalized.match(/\b(19\d{2}|20\d{2})\b/);
+    let monthIdx = -1;
+    for (let i = 0; i < MONTH_NAMES.length; i += 1) {
+      if (MONTH_NAMES[i].some((alias) => alias.length >= 3 && normalized.includes(alias))) {
+        monthIdx = i;
+        break;
+      }
+    }
+    if (yearMatch && monthIdx >= 0) {
+      const withoutYear = normalized.replace(yearMatch[0], " ");
+      const dayMatch = withoutYear.match(/\b([1-9]|[12]\d|3[01])\b/);
+      return {
+        year: yearMatch[1],
+        month: String(monthIdx + 1).padStart(2, "0"),
+        day: dayMatch ? dayMatch[1].padStart(2, "0") : "",
+      };
+    }
+
+    return { day: "", month: "", year: "" };
+  }
+
   function parseIdentityRecord(item) {
     const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
     let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
@@ -558,6 +645,7 @@
     const country =
       findCustomField(fields, ["pays", "country"], []) || parsedAddr.country;
     const bday = findCustomField(fields, ["date de naissance", "birth", "birthday"], []);
+    const parsedBday = parseBirthDate(bday);
 
     return {
       "given-name": firstName,
@@ -573,6 +661,9 @@
       state,
       country,
       bday,
+      "bday-day": parsedBday.day,
+      "bday-month": parsedBday.month,
+      "bday-year": parsedBday.year,
     };
   }
 
@@ -698,8 +789,22 @@
       if (norm(opt.value) === target || norm(opt.text) === target) return opt.value;
     }
 
-    // 2. Month select matching ("08" -> "8", "08 - Août", "August", etc.)
-    if (fieldKind === "cc-exp-month") {
+    // 2. Day select matching ("07" <-> "7")
+    if (fieldKind === "bday-day") {
+      const targetDay = parseInt(target, 10);
+      if (targetDay >= 1 && targetDay <= 31) {
+        const plain = String(targetDay);
+        const padded = plain.padStart(2, "0");
+        for (const opt of options) {
+          const v = norm(opt.value);
+          const t = norm(opt.text);
+          if (v === plain || v === padded || t === plain || t === padded) return opt.value;
+        }
+      }
+    }
+
+    // 3. Month select matching ("08" -> "8", "08 - Août", "August", etc.)
+    if (fieldKind === "cc-exp-month" || fieldKind === "bday-month") {
       const monthIdx = parseInt(target, 10) - 1;
       if (monthIdx >= 0 && monthIdx < 12) {
         const aliases = MONTH_NAMES[monthIdx];
@@ -714,14 +819,16 @@
       }
     }
 
-    // 3. Year select matching ("2029" <-> "29")
-    if (fieldKind === "cc-exp-year") {
+    // 4. Year select matching ("2029" <-> "29", "1992")
+    if (fieldKind === "cc-exp-year" || fieldKind === "bday-year") {
       const y4 = target.length === 2 ? `20${target}` : target;
       const y2 = y4.slice(-2);
       for (const opt of options) {
         const v = norm(opt.value);
         const t = norm(opt.text);
-        if (v === y4 || v === y2 || t === y4 || t === y2) return opt.value;
+        if (v === y4 || t === y4 || (fieldKind === "cc-exp-year" && (v === y2 || t === y2))) {
+          return opt.value;
+        }
       }
     }
 
@@ -1170,6 +1277,7 @@
     detectFieldGroup,
     pickFields,
     pickStructuredFields,
+    parseBirthDate,
     parseIdentityRecord,
     parseCardRecord,
     formatCardValueForField,

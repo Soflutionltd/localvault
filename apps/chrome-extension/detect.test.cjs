@@ -273,3 +273,59 @@ test("compareFavoritesFirstAlphabetically places favorites at top then sorts A-Z
     ["3", "1", "2", "4"],
   );
 });
+
+test("split birth date parsing, field classification and select matching work for French/English forms", () => {
+  assert.deepEqual(detect.parseBirthDate("1992-07-05"), { day: "05", month: "07", year: "1992" });
+  assert.deepEqual(detect.parseBirthDate("05/07/1992"), { day: "05", month: "07", year: "1992" });
+  assert.deepEqual(detect.parseBirthDate("5 juillet 1992"), { day: "05", month: "07", year: "1992" });
+
+  assert.equal(
+    detect.classifyDetailedField({ tagName: "select", label: "Jour", ariaLabel: "Jour" }),
+    "bday-day",
+  );
+  assert.equal(
+    detect.classifyDetailedField({ tagName: "select", label: "Mois", ariaLabel: "Mois" }),
+    "bday-month",
+  );
+  assert.equal(
+    detect.classifyDetailedField({ tagName: "select", label: "Année", ariaLabel: "Année" }),
+    "bday-year",
+  );
+  // Card expiry selects must stay card fields, never birth date fields.
+  assert.equal(
+    detect.classifyDetailedField({ tagName: "select", name: "exp_month", label: "Mois d'expiration" }),
+    "cc-exp-month",
+  );
+  assert.equal(
+    detect.classifyDetailedField({ tagName: "select", name: "exp_year", label: "Année d'expiration" }),
+    "cc-exp-year",
+  );
+
+  const identity = detect.parseIdentityRecord({
+    custom_fields: [{ name: "Date de naissance", value: "05/07/1992" }],
+  });
+  assert.equal(identity["bday-day"], "05");
+  assert.equal(identity["bday-month"], "07");
+  assert.equal(identity["bday-year"], "1992");
+
+  assert.equal(
+    detect.matchSelectOption([{ value: "5", text: "5" }, { value: "15", text: "15" }], "05", "bday-day"),
+    "5",
+  );
+  assert.equal(
+    detect.matchSelectOption(
+      [{ value: "jun", text: "Juin" }, { value: "jul", text: "Juillet" }],
+      "07",
+      "bday-month",
+    ),
+    "jul",
+  );
+  assert.equal(
+    detect.matchSelectOption(
+      [{ value: "1991", text: "1991" }, { value: "1992", text: "1992" }],
+      "1992",
+      "bday-year",
+    ),
+    "1992",
+  );
+});

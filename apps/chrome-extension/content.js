@@ -174,7 +174,16 @@ function isForeignFrame() {
     return true;
   }
 
+  function isAriaCombobox(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) return false;
+    const role = (el.getAttribute("role") || "").toLowerCase();
+    const hasPopup = (el.getAttribute("aria-haspopup") || "").toLowerCase();
+    return role === "combobox" || hasPopup === "listbox";
+  }
+
   function describeElement(el) {
+    const combobox = isAriaCombobox(el);
     let labelText = "";
     if ("labels" in el && el.labels && el.labels[0]) {
       labelText = el.labels[0].textContent || "";
@@ -186,6 +195,10 @@ function isForeignFrame() {
       const nearestLabel = el.parentElement.closest("label");
       if (nearestLabel) labelText = nearestLabel.textContent || "";
     }
+    if (!labelText && combobox) {
+      const ownText = (el.textContent || "").trim();
+      if (ownText && ownText.length <= 40) labelText = ownText;
+    }
     if (!labelText) {
       const prev = el.previousElementSibling || el.parentElement?.previousElementSibling;
       if (prev && !(prev instanceof HTMLInputElement || prev instanceof HTMLButtonElement)) {
@@ -194,7 +207,8 @@ function isForeignFrame() {
       }
     }
     return {
-      tagName: el.tagName.toLowerCase(),
+      tagName: combobox ? "select" : el.tagName.toLowerCase(),
+      isCombobox: combobox,
       type: el instanceof HTMLInputElement ? el.type : "select",
       name: el.name || "",
       id: el.id || "",
@@ -204,15 +218,20 @@ function isForeignFrame() {
       ariaLabel: el.getAttribute("aria-label") || "",
       dataTestId: el.getAttribute("data-testid") || el.getAttribute("data-elements-stable-field-name") || "",
       maxLength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : undefined,
-      required: el.required,
-      value: el.value || "",
+      required: Boolean(el.required),
+      value: "value" in el && typeof el.value === "string" ? el.value : "",
     };
   }
 
   function collectFormControls(rootEl) {
     const scope = rootEl || document;
-    return [...scope.querySelectorAll("input, select")]
-      .filter((el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement)
+    const nativeControls = [...scope.querySelectorAll("input, select")].filter(
+      (el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement,
+    );
+    const ariaComboboxes = [
+      ...scope.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"]'),
+    ].filter(isAriaCombobox);
+    return [...nativeControls, ...ariaComboboxes]
       .filter(isFieldVisible)
       .map((el) => ({ ...describeElement(el), element: el }));
   }
@@ -1260,9 +1279,11 @@ function isForeignFrame() {
       } else {
         if (structured.login.username && item.username) {
           setControlValue(structured.login.username.element, item.username);
+          highlightFilledControl(structured.login.username.element);
         }
         if (structured.login.password && item.password) {
           setControlValue(structured.login.password.element, item.password);
+          highlightFilledControl(structured.login.password.element);
           filledPassword = true;
           if (isAutofillOnly) {
             protectAutofillPasswordField(structured.login.password.element);
@@ -1271,6 +1292,7 @@ function isForeignFrame() {
         }
         if (structured.login.totp && item.totp) {
           setControlValue(structured.login.totp.element, item.totp);
+          highlightFilledControl(structured.login.totp.element);
           filledTotp = true;
         } else if (structured.login.totpDigits.length >= 6 && item.totp) {
           filledTotp = fillTotpIntoStructured(structured, item.totp);
@@ -1313,11 +1335,13 @@ function isForeignFrame() {
     if (!digits) return false;
     if (structured.login.totp) {
       setControlValue(structured.login.totp.element, digits);
+      highlightFilledControl(structured.login.totp.element);
       return true;
     }
     if (structured.login.totpDigits.length >= digits.length) {
       for (let i = 0; i < digits.length; i += 1) {
         setControlValue(structured.login.totpDigits[i].element, digits[i]);
+        highlightFilledControl(structured.login.totpDigits[i].element);
       }
       return true;
     }
@@ -1346,21 +1370,68 @@ function isForeignFrame() {
     }, 1400);
   }
 
+  async function fillAriaCombobox(element, value, fieldKind) {
+    if (!isAriaCombobox(element) || !value) return false;
+    try {
+      element.click();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const controlledId = element.getAttribute("aria-controls") || element.getAttribute("aria-owns");
+      let listbox = controlledId ? document.getElementById(controlledId) : null;
+      if (!listbox) {
+        const listboxes = [...document.querySelectorAll('[role="listbox"]')].filter(isFieldVisible);
+        listbox = listboxes[listboxes.length - 1] || null;
+      }
+      const optionNodes = listbox
+        ? [...listbox.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')]
+        : [];
+      if (!optionNodes.length) {
+        element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return false;
+      }
+      const options = optionNodes.map((node, idx) => ({
+        value: String(idx),
+        text: (node.textContent || "").trim(),
+      }));
+      const matchedIdx = detect.matchSelectOption(options, value, fieldKind);
+      if (matchedIdx !== null) {
+        const targetNode = optionNodes[Number(matchedIdx)];
+        if (targetNode instanceof HTMLElement) {
+          targetNode.click();
+          highlightFilledControl(element);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return true;
+        }
+      }
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   function revealAndFillIdentity(itemId, field) {
     if (foreign) return;
-    ext.runtime.sendMessage({ cmd: "reveal", itemId }, (item) => {
+    ext.runtime.sendMessage({ cmd: "reveal", itemId }, async (item) => {
       if (!item || item.ok === false) return;
       const record = detect.parseIdentityRecord(item);
       const scope = field.form || document;
       const controls = collectFormControls(scope);
       const structured = detect.pickStructuredFields(controls);
+      const comboboxQueue = [];
 
       for (const [kind, desc] of Object.entries(structured.identity)) {
         if (!desc || !desc.element) continue;
         const val = record[kind];
         if (!val) continue;
+        if (desc.isCombobox) {
+          comboboxQueue.push({ element: desc.element, value: val, kind });
+          continue;
+        }
         setControlValue(desc.element, val, kind);
         highlightFilledControl(desc.element);
+      }
+      for (const task of comboboxQueue) {
+        await fillAriaCombobox(task.element, task.value, task.kind);
       }
       filledAt = Date.now();
     });
