@@ -9,10 +9,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activate_session`, `parse_uuid`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveSession`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<bool> vaultExists({required String path}) =>
     RustLib.instance.api.crateApiVaultVaultExists(path: path);
+
+Future<MobilePairingPreview> previewPairingQr({required String payload}) =>
+    RustLib.instance.api.crateApiVaultPreviewPairingQr(payload: payload);
 
 Future<bool> hasRecoveryCodeOnDisk({required String path}) =>
     RustLib.instance.api.crateApiVaultHasRecoveryCodeOnDisk(path: path);
@@ -41,6 +44,18 @@ Future<MobileStatus> recoverWithCode({
   recoveryCode: recoveryCode,
   newPassword: newPassword,
   deviceName: deviceName,
+);
+
+Future<MobileStatus> linkDeviceFromQr({
+  required String path,
+  required String password,
+  required String deviceName,
+  required String qrPayload,
+}) => RustLib.instance.api.crateApiVaultLinkDeviceFromQr(
+  path: path,
+  password: password,
+  deviceName: deviceName,
+  qrPayload: qrPayload,
 );
 
 Future<void> lockVault() => RustLib.instance.api.crateApiVaultLockVault();
@@ -476,6 +491,37 @@ class MobileItemSummary {
           deleted == other.deleted &&
           hasPassword == other.hasPassword &&
           hasTotp == other.hasTotp;
+}
+
+class MobilePairingPreview {
+  final String deviceName;
+  final String endpointId;
+  final BigInt expiresUnix;
+  final bool hasDirectAddrs;
+
+  const MobilePairingPreview({
+    required this.deviceName,
+    required this.endpointId,
+    required this.expiresUnix,
+    required this.hasDirectAddrs,
+  });
+
+  @override
+  int get hashCode =>
+      deviceName.hashCode ^
+      endpointId.hashCode ^
+      expiresUnix.hashCode ^
+      hasDirectAddrs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobilePairingPreview &&
+          runtimeType == other.runtimeType &&
+          deviceName == other.deviceName &&
+          endpointId == other.endpointId &&
+          expiresUnix == other.expiresUnix &&
+          hasDirectAddrs == other.hasDirectAddrs;
 }
 
 class MobilePeer {

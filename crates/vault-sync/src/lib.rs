@@ -61,6 +61,27 @@ pub struct PairingPayload {
     pub ed25519: String,
     pub token: String,
     pub expires_unix: u64,
+    #[serde(default)]
+    pub addrs: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PeerSummary {
+    pub endpoint_id: String,
+    pub device_name: String,
+}
+
+pub fn parse_pairing_payload(qr: &str) -> Result<PairingPayload> {
+    let payload: PairingPayload = serde_json::from_str(qr.trim()).map_err(|_| Error::BadToken)?;
+    if payload.expires_unix < unix_now()?
+        || payload.endpoint_id.is_empty()
+        || payload.token.is_empty()
+    {
+        return Err(Error::BadToken);
+    }
+    let _ = decode_public_key(&payload.x25519).map_err(|_| Error::BadToken)?;
+    let _ = decode_public_key(&payload.ed25519).map_err(|_| Error::BadToken)?;
+    Ok(payload)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,11 +155,23 @@ impl Node {
         lock_peers(&self.inner).list_ids()
     }
 
+    pub fn trusted_peer_summaries(&self) -> Result<Vec<PeerSummary>> {
+        Ok(lock_peers(&self.inner)
+            .list_peers()?
+            .into_iter()
+            .map(|peer| PeerSummary {
+                endpoint_id: peer.endpoint_id,
+                device_name: peer.device_name,
+            })
+            .collect())
+    }
+
     pub fn pairing_payload(&self) -> Result<String> {
         let identity = lock_store(&self.inner).identity()?;
         let token = random_token()?;
         let expires = unix_now()?.saturating_add(PAIRING_TTL_SECS);
         lock_peers(&self.inner).issue(&token, expires)?;
+        let addrs = select_pairing_addrs(&self.inner.endpoint.addr());
         let payload = PairingPayload {
             endpoint_id: self.endpoint_id(),
             device_name: self.inner.device_name.clone(),
@@ -146,6 +179,7 @@ impl Node {
             ed25519: encode_public_key(&identity.ed25519),
             token,
             expires_unix: expires,
+            addrs,
         };
         serde_json::to_string(&payload).map_err(|_| Error::Protocol)
     }
@@ -188,6 +222,7 @@ impl Node {
             &card.device_name,
             &member.x25519,
             &member.ed25519,
+            None,
             None,
         )?;
         let owner = lock_store(&self.inner).identity()?;
@@ -234,17 +269,12 @@ impl Node {
             &x25519,
             &ed25519,
             None,
+            None,
         )
     }
 
     pub fn accept_pairing(&self, qr: &str) -> Result<()> {
-        let payload: PairingPayload = serde_json::from_str(qr).map_err(|_| Error::BadToken)?;
-        if payload.expires_unix < unix_now()?
-            || payload.endpoint_id.is_empty()
-            || payload.token.is_empty()
-        {
-            return Err(Error::BadToken);
-        }
+        let payload = parse_pairing_payload(qr)?;
         let x25519 = decode_public_key(&payload.x25519).map_err(|_| Error::BadToken)?;
         let ed25519 = decode_public_key(&payload.ed25519).map_err(|_| Error::BadToken)?;
         lock_peers(&self.inner).upsert(
@@ -253,7 +283,15 @@ impl Node {
             &x25519,
             &ed25519,
             Some(&payload.token),
+            Some(&payload.addrs),
         )
+    }
+
+    pub async fn connect_with_pairing(&self, qr: &str) -> Result<ApplyReport> {
+        let payload = parse_pairing_payload(qr)?;
+        self.accept_pairing(qr)?;
+        let addr = build_endpoint_addr(&payload.endpoint_id, &payload.addrs)?;
+        self.sync_with(addr).await
     }
 
     pub fn request_sync(&self) {
@@ -416,17 +454,17 @@ fn spawn_auto(inner: Arc<Inner>) {
 }
 
 async fn sync_all(inner: &Inner) -> Result<Vec<ApplyReport>> {
-    let ids = lock_peers(inner).list_ids()?;
+    let peers = lock_peers(inner).list_peers()?;
     let mine = inner.endpoint.id().to_string();
     let mut reports = Vec::new();
-    for id in ids {
-        if id == mine {
+    for peer in peers {
+        if peer.endpoint_id == mine {
             continue;
         }
-        let Ok(parsed) = id.parse::<EndpointId>() else {
+        let Ok(addr) = build_endpoint_addr(&peer.endpoint_id, &peer.addrs) else {
             continue;
         };
-        if let Ok(report) = sync_one(inner, EndpointAddr::from(parsed)).await {
+        if let Ok(report) = sync_one(inner, addr).await {
             reports.push(report);
         }
     }
@@ -494,31 +532,44 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
     }
     let x25519 = decode_public_key(&hello.x25519).map_err(|_| Error::Untrusted)?;
     let ed25519 = decode_public_key(&hello.ed25519).map_err(|_| Error::Untrusted)?;
+    let identity = IdentityPublic { x25519, ed25519 };
     let now = unix_now()?;
-    let peers = lock_peers(inner);
-    if let Some(known) = peers.get(&hello.endpoint_id)? {
-        if known.x25519 != x25519 || known.ed25519 != ed25519 {
-            return Err(Error::Untrusted);
+    let mut enrolled_by_token = false;
+    {
+        let peers = lock_peers(inner);
+        if let Some(known) = peers.get(&hello.endpoint_id)? {
+            if known.x25519 != x25519 || known.ed25519 != ed25519 {
+                return Err(Error::Untrusted);
+            }
+            if let Some(token) = &hello.pairing_token
+                && peers.take_live_token(token, now)?
+            {
+                enrolled_by_token = true;
+            }
+        } else {
+            let Some(token) = &hello.pairing_token else {
+                return Err(Error::Untrusted);
+            };
+            if !peers.take_live_token(token, now)? {
+                return Err(Error::BadToken);
+            }
+            peers.upsert(
+                &hello.endpoint_id,
+                &hello.device_name,
+                &x25519,
+                &ed25519,
+                None,
+                None,
+            )?;
+            enrolled_by_token = true;
         }
-        if let Some(token) = &hello.pairing_token {
-            let _ = peers.take_live_token(token, now)?;
-        }
-        return Ok(IdentityPublic { x25519, ed25519 });
     }
-    let Some(token) = &hello.pairing_token else {
-        return Err(Error::Untrusted);
-    };
-    if !peers.take_live_token(token, now)? {
-        return Err(Error::BadToken);
+    if enrolled_by_token {
+        // Pairing token proves the remote device belongs to the same owner:
+        // enroll it as Owner on every vault we own so initial sync transfers all items.
+        lock_store(inner).enroll_own_device(&identity)?;
     }
-    peers.upsert(
-        &hello.endpoint_id,
-        &hello.device_name,
-        &x25519,
-        &ed25519,
-        None,
-    )?;
-    Ok(IdentityPublic { x25519, ed25519 })
+    Ok(identity)
 }
 
 fn local_marks(inner: &Inner, peer_x: &[u8; 32]) -> Result<Vec<Watermark>> {
@@ -589,4 +640,52 @@ fn unix_now() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .map(|dur| dur.as_secs())
         .map_err(|_| Error::Clock)
+}
+
+fn select_pairing_addrs(addr: &EndpointAddr) -> Vec<String> {
+    use std::net::SocketAddr;
+
+    let mut ranked: Vec<(u8, SocketAddr)> = addr
+        .ip_addrs()
+        .copied()
+        .filter(|sock| match sock {
+            SocketAddr::V4(v4) => !v4.ip().is_unspecified() && !v4.ip().is_link_local(),
+            SocketAddr::V6(v6) => {
+                let ip = v6.ip();
+                !ip.is_unspecified() && (ip.segments()[0] & 0xffc0) != 0xfe80
+            }
+        })
+        .map(|sock| {
+            let rank = match sock {
+                SocketAddr::V4(v4) if !v4.ip().is_loopback() => 0,
+                SocketAddr::V6(v6) if !v6.ip().is_loopback() => 1,
+                SocketAddr::V4(_) => 2,
+                SocketAddr::V6(_) => 3,
+            };
+            (rank, sock)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let mut out = Vec::new();
+    for (_, sock) in ranked {
+        let s = sock.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+            if out.len() >= 4 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn build_endpoint_addr(endpoint_id: &str, addrs: &[String]) -> Result<EndpointAddr> {
+    let parsed: EndpointId = endpoint_id.parse().map_err(|_| Error::BadToken)?;
+    let mut addr = EndpointAddr::from(parsed);
+    for raw in addrs {
+        if let Ok(sock) = raw.parse::<std::net::SocketAddr>() {
+            addr = addr.with_ip_addr(sock);
+        }
+    }
+    Ok(addr)
 }

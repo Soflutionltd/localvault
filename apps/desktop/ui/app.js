@@ -3806,7 +3806,48 @@ function renderSettingsPane(pane, status, settings) {
     openRow.append(openSel);
     defGrp.append(openRow);
 
-    pane.append(grp, defGrp);
+    const linkGrp = el("div", "", "setting-group");
+    linkGrp.append(
+      el("h3", "Connecter un appareil"),
+      el(
+        "p",
+        "Scannez ce code QR depuis l'écran d'accueil de LocalVault sur votre iPhone ou un autre Mac (même réseau Wi-Fi) pour transférer et synchroniser tous vos coffres. Valable 5 minutes, à usage unique.",
+        "setting-hint",
+      ),
+    );
+    const linkQrBox = el("div", "", "qr-box");
+    linkQrBox.hidden = true;
+    const linkCodeArea = document.createElement("textarea");
+    linkCodeArea.className = "input input-mono";
+    linkCodeArea.rows = 3;
+    linkCodeArea.readOnly = true;
+    linkCodeArea.hidden = true;
+    const linkActions = el("div", "", "actions-row");
+    const showLinkQrBtn = el("button", "Afficher le QR code de connexion", "btn btn-primary btn-sm");
+    showLinkQrBtn.type = "button";
+    const copyLinkCodeBtn = el("button", "Copier le code", "btn btn-secondary btn-sm");
+    copyLinkCodeBtn.type = "button";
+    copyLinkCodeBtn.hidden = true;
+    showLinkQrBtn.addEventListener("click", async () => {
+      try {
+        const res = await api({ cmd: "pairing_qr" });
+        linkQrBox.innerHTML = res.svg;
+        linkQrBox.hidden = false;
+        linkCodeArea.value = res.payload;
+        linkCodeArea.hidden = false;
+        copyLinkCodeBtn.hidden = false;
+        showLinkQrBtn.textContent = "Générer un nouveau QR code";
+      } catch (error) {
+        showToast(errorMessage(error));
+      }
+    });
+    copyLinkCodeBtn.addEventListener("click", async () => {
+      await copySensitive(linkCodeArea.value, "Code de connexion", false);
+    });
+    linkActions.append(showLinkQrBtn, copyLinkCodeBtn);
+    linkGrp.append(linkActions, linkQrBox, linkCodeArea);
+
+    pane.append(grp, defGrp, linkGrp);
     return;
   }
 

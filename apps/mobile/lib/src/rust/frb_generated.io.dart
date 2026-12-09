@@ -75,6 +75,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileItemSummary dco_decode_mobile_item_summary(dynamic raw);
 
   @protected
+  MobilePairingPreview dco_decode_mobile_pairing_preview(dynamic raw);
+
+  @protected
   MobilePeer dco_decode_mobile_peer(dynamic raw);
 
   @protected
@@ -168,6 +171,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileItemSummary sse_decode_mobile_item_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobilePairingPreview sse_decode_mobile_pairing_preview(
     SseDeserializer deserializer,
   );
 
@@ -294,6 +302,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_item_summary(
     MobileItemSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_pairing_preview(
+    MobilePairingPreview self,
     SseSerializer serializer,
   );
 

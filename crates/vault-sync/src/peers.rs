@@ -3,9 +3,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::{Error, Result};
 
 pub(crate) struct TrustedPeer {
+    pub endpoint_id: String,
+    pub device_name: String,
     pub x25519: [u8; 32],
     pub ed25519: [u8; 32],
     pub present_token: Option<String>,
+    pub addrs: Vec<String>,
 }
 
 pub(crate) struct PeerDb {
@@ -24,7 +27,8 @@ impl PeerDb {
                 device_name TEXT NOT NULL,
                 x25519 BLOB NOT NULL,
                 ed25519 BLOB NOT NULL,
-                present_token TEXT
+                present_token TEXT,
+                addrs_json TEXT
             );
             CREATE TABLE IF NOT EXISTS issued_tokens (
                 token TEXT PRIMARY KEY,
@@ -32,6 +36,7 @@ impl PeerDb {
             );",
         )
         .map_err(|err| Error::Db(err.to_string()))?;
+        let _ = conn.execute("ALTER TABLE trusted ADD COLUMN addrs_json TEXT", []);
         Ok(Self { conn })
     }
 
@@ -42,22 +47,30 @@ impl PeerDb {
         x25519: &[u8; 32],
         ed25519: &[u8; 32],
         present_token: Option<&str>,
+        addrs: Option<&[String]>,
     ) -> Result<()> {
+        let addrs_json = addrs
+            .filter(|list| !list.is_empty())
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| Error::Protocol)?;
         self.conn
             .execute(
-                "INSERT INTO trusted (endpoint_id, device_name, x25519, ed25519, present_token)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO trusted (endpoint_id, device_name, x25519, ed25519, present_token, addrs_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(endpoint_id) DO UPDATE SET
                     device_name = excluded.device_name,
                     x25519 = excluded.x25519,
                     ed25519 = excluded.ed25519,
-                    present_token = COALESCE(excluded.present_token, trusted.present_token)",
+                    present_token = COALESCE(excluded.present_token, trusted.present_token),
+                    addrs_json = COALESCE(excluded.addrs_json, trusted.addrs_json)",
                 params![
                     endpoint_id,
                     device_name,
                     x25519.as_slice(),
                     ed25519.as_slice(),
-                    present_token
+                    present_token,
+                    addrs_json
                 ],
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -67,26 +80,72 @@ impl PeerDb {
     pub(crate) fn get(&self, endpoint_id: &str) -> Result<Option<TrustedPeer>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT x25519, ed25519, present_token FROM trusted WHERE endpoint_id = ?1")
+            .prepare(
+                "SELECT endpoint_id, device_name, x25519, ed25519, present_token, addrs_json
+                 FROM trusted WHERE endpoint_id = ?1",
+            )
             .map_err(|err| Error::Db(err.to_string()))?;
         let row = stmt
             .query_row(params![endpoint_id], |row| {
                 Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             })
             .optional()
             .map_err(|err| Error::Db(err.to_string()))?;
-        let Some((x25519, ed25519, present_token)) = row else {
+        let Some((endpoint_id, device_name, x25519, ed25519, present_token, addrs_json)) = row
+        else {
             return Ok(None);
         };
         Ok(Some(TrustedPeer {
+            endpoint_id,
+            device_name,
             x25519: fixed(x25519)?,
             ed25519: fixed(ed25519)?,
             present_token,
+            addrs: decode_addrs(addrs_json),
         }))
+    }
+
+    pub(crate) fn list_peers(&self) -> Result<Vec<TrustedPeer>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT endpoint_id, device_name, x25519, ed25519, present_token, addrs_json
+                 FROM trusted ORDER BY device_name",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (endpoint_id, device_name, x25519, ed25519, present_token, addrs_json) =
+                row.map_err(|err| Error::Db(err.to_string()))?;
+            out.push(TrustedPeer {
+                endpoint_id,
+                device_name,
+                x25519: fixed(x25519)?,
+                ed25519: fixed(ed25519)?,
+                present_token,
+                addrs: decode_addrs(addrs_json),
+            });
+        }
+        Ok(out)
     }
 
     pub(crate) fn present_token(&self, endpoint_id: &str) -> Result<Option<String>> {
@@ -154,4 +213,9 @@ fn fixed(bytes: Vec<u8>) -> Result<[u8; 32]> {
     bytes
         .try_into()
         .map_err(|_| Error::Db("clé publique tronquée".into()))
+}
+
+fn decode_addrs(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+        .unwrap_or_default()
 }

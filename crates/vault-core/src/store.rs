@@ -690,6 +690,34 @@ impl Store {
         Ok(())
     }
 
+    /// Enrolls another device belonging to the same user as an Owner on every
+    /// vault owned by this store, skipping vaults where the device is already
+    /// an active member.
+    pub fn enroll_own_device(&mut self, device: &IdentityPublic) -> Result<usize> {
+        let actor = self.actor()?;
+        if device.ed25519 == actor {
+            return Ok(0);
+        }
+        let owned_ids: Vec<uuid::Uuid> = self
+            .list_vaults()?
+            .into_iter()
+            .filter(|vault| vault.role == Role::Owner)
+            .map(|vault| vault.id)
+            .collect();
+        let mut enrolled = 0usize;
+        for vault_id in owned_ids {
+            let already_active = self
+                .member_record(vault_id, &device.ed25519)?
+                .is_some_and(|record| !record.removed);
+            if already_active {
+                continue;
+            }
+            self.invite(vault_id, device, Role::Owner)?;
+            enrolled += 1;
+        }
+        Ok(enrolled)
+    }
+
     pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
         self.require_owner(vault_id)?;
         let member = self

@@ -780,10 +780,12 @@ async fn api(
             Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
         }
         Command::AcceptPairing { payload } => {
-            current_node(&state)?
-                .accept_pairing(&payload)
+            let node = current_node(&state)?;
+            let report = node
+                .connect_with_pairing(&payload)
+                .await
                 .map_err(|err| err.to_string())?;
-            Ok(json!({ "ok": true }))
+            Ok(json!({ "ok": true, "applied_ops": report.applied_ops }))
         }
         Command::Peers => {
             let peers = current_node(&state)?

@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1597620951;
+  int get rustContentHash => -1826515987;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -124,6 +124,13 @@ abstract class RustLibApi extends BaseApi {
 
   Future<bool> crateApiVaultIsUnlocked();
 
+  Future<MobileStatus> crateApiVaultLinkDeviceFromQr({
+    required String path,
+    required String password,
+    required String deviceName,
+    required String qrPayload,
+  });
+
   Future<List<MobileItemSummary>> crateApiVaultListItems({
     String? vaultId,
     required String section,
@@ -136,6 +143,10 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiVaultLockVault();
 
   Future<Mobile1PuxPreview> crateApiVaultPreview1Pux({required String path});
+
+  Future<MobilePairingPreview> crateApiVaultPreviewPairingQr({
+    required String payload,
+  });
 
   Future<void> crateApiVaultPurgeItem({required String itemId});
 
@@ -651,6 +662,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "is_unlocked", argNames: []);
 
   @override
+  Future<MobileStatus> crateApiVaultLinkDeviceFromQr({
+    required String path,
+    required String password,
+    required String deviceName,
+    required String qrPayload,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(path, serializer);
+          sse_encode_String(password, serializer);
+          sse_encode_String(deviceName, serializer);
+          sse_encode_String(qrPayload, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_mobile_status,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiVaultLinkDeviceFromQrConstMeta,
+        argValues: [path, password, deviceName, qrPayload],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVaultLinkDeviceFromQrConstMeta =>
+      const TaskConstMeta(
+        debugName: "link_device_from_qr",
+        argNames: ["path", "password", "deviceName", "qrPayload"],
+      );
+
+  @override
   Future<List<MobileItemSummary>> crateApiVaultListItems({
     String? vaultId,
     required String section,
@@ -664,7 +714,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 18,
             port: port_,
           );
         },
@@ -693,7 +743,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -720,7 +770,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -747,7 +797,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -775,7 +825,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -794,6 +844,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "preview_1pux", argNames: ["path"]);
 
   @override
+  Future<MobilePairingPreview> crateApiVaultPreviewPairingQr({
+    required String payload,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(payload, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_mobile_pairing_preview,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiVaultPreviewPairingQrConstMeta,
+        argValues: [payload],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVaultPreviewPairingQrConstMeta =>
+      const TaskConstMeta(
+        debugName: "preview_pairing_qr",
+        argNames: ["payload"],
+      );
+
+  @override
   Future<void> crateApiVaultPurgeItem({required String itemId}) {
     return handler.executeNormal(
       NormalTask(
@@ -803,7 +886,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 24,
             port: port_,
           );
         },
@@ -839,7 +922,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 25,
             port: port_,
           );
         },
@@ -870,7 +953,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 26,
             port: port_,
           );
         },
@@ -902,7 +985,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 27,
             port: port_,
           );
         },
@@ -934,7 +1017,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 28,
             port: port_,
           );
         },
@@ -961,7 +1044,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 29,
             port: port_,
           );
         },
@@ -993,7 +1076,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1032,7 +1115,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1063,7 +1146,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1271,6 +1354,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deleted: dco_decode_bool(arr[9]),
       hasPassword: dco_decode_bool(arr[10]),
       hasTotp: dco_decode_bool(arr[11]),
+    );
+  }
+
+  @protected
+  MobilePairingPreview dco_decode_mobile_pairing_preview(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return MobilePairingPreview(
+      deviceName: dco_decode_String(arr[0]),
+      endpointId: dco_decode_String(arr[1]),
+      expiresUnix: dco_decode_u_64(arr[2]),
+      hasDirectAddrs: dco_decode_bool(arr[3]),
     );
   }
 
@@ -1649,6 +1746,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MobilePairingPreview sse_decode_mobile_pairing_preview(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_deviceName = sse_decode_String(deserializer);
+    var var_endpointId = sse_decode_String(deserializer);
+    var var_expiresUnix = sse_decode_u_64(deserializer);
+    var var_hasDirectAddrs = sse_decode_bool(deserializer);
+    return MobilePairingPreview(
+      deviceName: var_deviceName,
+      endpointId: var_endpointId,
+      expiresUnix: var_expiresUnix,
+      hasDirectAddrs: var_hasDirectAddrs,
+    );
+  }
+
+  @protected
   MobilePeer sse_decode_mobile_peer(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_deviceName = sse_decode_String(deserializer);
@@ -1962,6 +2076,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.deleted, serializer);
     sse_encode_bool(self.hasPassword, serializer);
     sse_encode_bool(self.hasTotp, serializer);
+  }
+
+  @protected
+  void sse_encode_mobile_pairing_preview(
+    MobilePairingPreview self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.deviceName, serializer);
+    sse_encode_String(self.endpointId, serializer);
+    sse_encode_u_64(self.expiresUnix, serializer);
+    sse_encode_bool(self.hasDirectAddrs, serializer);
   }
 
   @protected

@@ -790,3 +790,31 @@ fn import_1pux_single_vault_and_error_cases() {
     assert!(preview_1password_1pux_bytes(&bad_version).is_err());
     assert!(preview_1password_1pux_bytes(b"not a zip archive").is_err());
 }
+
+#[test]
+fn enroll_own_device_adds_owner_to_all_owned_vaults_idempotently() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mac = Store::create(
+        &dir.path().join("mac.db"),
+        "mot-de-passe-long",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    let personal = mac.ensure_personal_vault().unwrap();
+    let work = mac.create_vault("Travail", VaultKind::Shared).unwrap();
+
+    let iphone = Store::create(
+        &dir.path().join("iphone.db"),
+        "mot-de-passe-iphone",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    let iphone_id = iphone.identity().unwrap();
+
+    assert_eq!(mac.enroll_own_device(&iphone_id).unwrap(), 2);
+    assert_eq!(mac.enroll_own_device(&iphone_id).unwrap(), 0);
+
+    let vaults = mac.vaults_for_member(&iphone_id.x25519).unwrap();
+    assert!(vaults.contains(&personal));
+    assert!(vaults.contains(&work));
+}

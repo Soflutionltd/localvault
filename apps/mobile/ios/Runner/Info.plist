@@ -16,6 +16,8 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>LocalVault</string>
+	<key>NSCameraUsageDescription</key>
+	<string>LocalVault utilise l'appareil photo pour scanner le code QR de connexion de votre autre appareil.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>LocalVault utilise Face ID pour déverrouiller votre coffre en local.</string>
 	<key>NSLocalNetworkUsageDescription</key>

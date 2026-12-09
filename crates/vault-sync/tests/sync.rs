@@ -156,6 +156,57 @@ async fn unknown_endpoint_is_refused() {
     carol.shutdown().await;
 }
 
+#[tokio::test]
+async fn new_device_links_via_pairing_qr_and_receives_all_vaults() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let iphone_dir = tempfile::tempdir().unwrap();
+    let mac = bind_node(mac_dir.path(), "mac.db", "MacBook Pro").await;
+    let iphone = bind_node(iphone_dir.path(), "iphone.db", "iPhone").await;
+
+    let (personal_id, work_id) = {
+        let mut guard = mac.store().lock().unwrap();
+        let personal = guard.ensure_personal_vault().unwrap();
+        let work = guard.create_vault("Travail", VaultKind::Shared).unwrap();
+        guard
+            .put_item(personal, login("Banque", "https://banque.test", "secret-1"))
+            .unwrap();
+        guard
+            .put_item(work, login("GitHub", "https://github.com", "secret-2"))
+            .unwrap();
+        (personal, work)
+    };
+
+    // Mac displays its pairing QR code; blank iPhone scans it and connects directly.
+    let qr = mac.pairing_payload().unwrap();
+    let parsed = vault_sync::parse_pairing_payload(&qr).unwrap();
+    assert_eq!(parsed.device_name, "MacBook Pro");
+    assert!(!parsed.addrs.is_empty());
+
+    let report = iphone.connect_with_pairing(&qr).await.unwrap();
+    assert!(report.applied_ops >= 2);
+
+    let iphone_vaults = iphone.store().lock().unwrap().list_vaults().unwrap();
+    assert_eq!(iphone_vaults.len(), 2);
+    assert_eq!(titles(&iphone, personal_id), vec!["Banque".to_string()]);
+    assert_eq!(titles(&iphone, work_id), vec!["GitHub".to_string()]);
+
+    // iPhone is enrolled as Owner and can write changes back to Mac.
+    {
+        let mut guard = iphone.store().lock().unwrap();
+        guard
+            .put_item(personal_id, login("Mail", "https://mail.test", "secret-3"))
+            .unwrap();
+    }
+    iphone.sync_now().await.unwrap();
+    assert_eq!(
+        titles(&mac, personal_id),
+        vec!["Banque".to_string(), "Mail".to_string()]
+    );
+
+    mac.shutdown().await;
+    iphone.shutdown().await;
+}
+
 async fn bind_node(dir: &Path, file: &str, name: &str) -> Node {
     let store = Store::create(&dir.join(file), PASSWORD, &KdfParams::testing()).unwrap();
     let mut opts = NodeOptions::new(name, dir.join("peers.db"));

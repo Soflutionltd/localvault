@@ -144,8 +144,27 @@ pub struct MobilePeer {
     pub endpoint_id: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct MobilePairingPreview {
+    pub device_name: String,
+    pub endpoint_id: String,
+    pub expires_unix: u64,
+    pub has_direct_addrs: bool,
+}
+
 pub fn vault_exists(path: String) -> bool {
     Path::new(&path).is_file()
+}
+
+pub fn preview_pairing_qr(payload: String) -> Result<MobilePairingPreview, String> {
+    let parsed = vault_sync::parse_pairing_payload(&payload)
+        .map_err(|_| "Code QR invalide ou expiré. Générez un nouveau QR code dans les réglages de votre autre appareil.".to_string())?;
+    Ok(MobilePairingPreview {
+        device_name: parsed.device_name,
+        endpoint_id: parsed.endpoint_id,
+        expires_unix: parsed.expires_unix,
+        has_direct_addrs: !parsed.addrs.is_empty(),
+    })
 }
 
 pub fn has_recovery_code_on_disk(path: String) -> bool {
@@ -188,6 +207,108 @@ pub fn recover_with_code(
     let store = Store::recover_with_code(&db_path, &recovery_code, &new_password)
         .map_err(|err| err.to_string())?;
     activate_session(store, db_path, device_name)
+}
+
+pub fn link_device_from_qr(
+    path: String,
+    password: String,
+    device_name: String,
+    qr_payload: String,
+) -> Result<MobileStatus, String> {
+    let _ = vault_sync::parse_pairing_payload(&qr_payload).map_err(|_| {
+        "Code QR invalide ou expiré. Générez un nouveau QR code sur votre autre appareil."
+            .to_string()
+    })?;
+    let db_path = PathBuf::from(&path);
+    if db_path.exists() {
+        return Err("Un coffre existe déjà sur cet appareil.".into());
+    }
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+
+    let peers_path = parent.join("peers.db");
+    let endpoint_key_path = parent.join("endpoint.key");
+    let had_peers = peers_path.exists();
+    let had_endpoint_key = endpoint_key_path.exists();
+
+    let cleanup = |db: &Path, peers: &Path, ep: &Path| {
+        let _ = std::fs::remove_file(db);
+        let _ = std::fs::remove_file(format!("{}-wal", db.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", db.display()));
+        if !had_peers {
+            let _ = std::fs::remove_file(peers);
+            let _ = std::fs::remove_file(format!("{}-wal", peers.display()));
+            let _ = std::fs::remove_file(format!("{}-shm", peers.display()));
+        }
+        if !had_endpoint_key {
+            let _ = std::fs::remove_file(ep);
+        }
+    };
+
+    let store = Store::create(&db_path, &password, &KdfParams::default())
+        .map_err(|err| err.to_string())?;
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            drop(store);
+            cleanup(&db_path, &peers_path, &endpoint_key_path);
+            return Err(err.to_string());
+        }
+    };
+
+    let mut options = NodeOptions::new(device_name, peers_path.clone());
+    options.auto_sync = true;
+    let node = match runtime.block_on(Node::bind(store, options)) {
+        Ok(node) => node,
+        Err(err) => {
+            cleanup(&db_path, &peers_path, &endpoint_key_path);
+            return Err(err.to_string());
+        }
+    };
+
+    if let Err(err) = runtime.block_on(node.connect_with_pairing(&qr_payload)) {
+        runtime.block_on(node.shutdown());
+        drop(node);
+        drop(runtime);
+        cleanup(&db_path, &peers_path, &endpoint_key_path);
+        return Err(format!(
+            "Connexion impossible à votre autre appareil ({err}). Vérifiez que LocalVault est ouvert, déverrouillé et sur le même Wi-Fi."
+        ));
+    }
+
+    let (vault_count, item_count, has_recovery_code) = {
+        let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+        if store.list_vaults().map(|v| v.is_empty()).unwrap_or(true) {
+            let _ = store.ensure_personal_vault();
+        }
+        let vaults = store.list_vaults().map(|v| v.len() as u32).unwrap_or(0);
+        let items = store.list_all_items().map(|i| i.len() as u32).unwrap_or(0);
+        let recovery = store.has_recovery_code().ok().flatten().is_some();
+        (vaults, items, recovery)
+    };
+
+    let previous = {
+        let mut guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.replace(ActiveSession {
+            runtime,
+            node,
+            path: db_path.clone(),
+        })
+    };
+    if let Some(prev) = previous {
+        prev.runtime.block_on(prev.node.shutdown());
+    }
+
+    Ok(MobileStatus {
+        unlocked: true,
+        path: db_path.display().to_string(),
+        vault_count,
+        item_count,
+        has_recovery_code,
+    })
 }
 
 fn activate_session(
@@ -591,18 +712,25 @@ pub fn get_pairing_payload() -> Result<String, String> {
 pub fn accept_pairing(payload: String) -> Result<(), String> {
     let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.as_ref().ok_or("coffre verrouillé")?;
-    active.node.accept_pairing(&payload).map_err(|e| e.to_string())
+    active
+        .runtime
+        .block_on(active.node.connect_with_pairing(&payload))
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn list_peers() -> Result<Vec<MobilePeer>, String> {
     let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.as_ref().ok_or("coffre verrouillé")?;
-    let peers = active.node.trusted_peers().map_err(|e| e.to_string())?;
+    let peers = active
+        .node
+        .trusted_peer_summaries()
+        .map_err(|e| e.to_string())?;
     Ok(peers
         .into_iter()
         .map(|peer| MobilePeer {
-            device_name: peer.clone(),
-            endpoint_id: peer,
+            device_name: peer.device_name,
+            endpoint_id: peer.endpoint_id,
         })
         .collect())
 }
@@ -711,5 +839,61 @@ mod tests {
 
         lock_vault().unwrap();
         assert!(!is_unlocked());
+
+        // Link a blank mobile vault to an existing Mac node via QR payload.
+        let mac_dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut mac_store =
+            Store::create(&mac_dir.path().join("mac.db"), "mac-pass-strong", &KdfParams::default())
+                .unwrap();
+        let personal = mac_store.ensure_personal_vault().unwrap();
+        mac_store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "Compte Mac".into(),
+                    urls: vec!["https://mac.test".into()],
+                    username: "user@mac.test".into(),
+                    password: Zeroizing::new("secret-from-mac".into()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: vec![],
+                    tags: vec![],
+                    favorite: true,
+                },
+            )
+            .unwrap();
+        let mut mac_opts = NodeOptions::new("MacBook Test", mac_dir.path().join("peers.db"));
+        mac_opts.auto_sync = false;
+        let mac_node = rt.block_on(Node::bind(mac_store, mac_opts)).unwrap();
+        let qr = mac_node.pairing_payload().unwrap();
+
+        let preview = preview_pairing_qr(qr.clone()).unwrap();
+        assert_eq!(preview.device_name, "MacBook Test");
+
+        let linked_dir = tempfile::tempdir().unwrap();
+        let linked_db = linked_dir.path().join("linked.db");
+        let linked_status = link_device_from_qr(
+            linked_db.display().to_string(),
+            "mot-de-passe-iphone".into(),
+            "iPhone Test".into(),
+            qr,
+        )
+        .unwrap();
+        assert!(linked_status.unlocked);
+        assert_eq!(linked_status.vault_count, 1);
+        assert_eq!(linked_status.item_count, 1);
+
+        let items = list_items(None, "all".into()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Compte Mac");
+
+        lock_vault().unwrap();
+        rt.block_on(mac_node.shutdown());
     }
 }
