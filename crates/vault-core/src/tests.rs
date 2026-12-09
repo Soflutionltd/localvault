@@ -1031,3 +1031,33 @@ fn import_1pux_attachments_and_attach_only_mode() {
     assert_eq!(rep3.items_updated, 0);
     assert_eq!(rep3.attachments_imported, 0);
 }
+
+#[test]
+fn totp_now_handles_issuer_mismatch_lowercase_spaces_and_raw_secrets() {
+    // 1. Issuer mismatch between path and query (frequent in Microsoft / 1Password exports)
+    let mismatched = crate::totp_now(
+        "otpauth://totp/Live:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Microsoft%20Account",
+    )
+    .unwrap();
+    assert_eq!(mismatched.code.len(), 6);
+    assert_eq!(mismatched.period, 30);
+
+    // 2. Lowercase algorithm, lowercase secret with spaces & hyphens, no padding
+    let messy = crate::totp_now(
+        "otpauth://totp/Service Account:alice@example.com?secret=jbsw-y3dp ehpk 3pxp&algorithm=sha1&digits=6&period=30",
+    )
+    .unwrap();
+    assert_eq!(messy.code, mismatched.code);
+
+    // 3. Raw Base32 secret without otpauth:// scheme
+    let raw = crate::totp_now("jbsw y3dp ehpk 3pxp").unwrap();
+    assert_eq!(raw.code, mismatched.code);
+
+    // 4. SHA-256 + 8 digits + 60s period
+    let sha256 = crate::totp_now(
+        "otpauth://totp/Demo:alice?secret=JBSWY3DPEHPK3PXP&algorithm=sha-256&digits=8&period=60",
+    )
+    .unwrap();
+    assert_eq!(sha256.code.len(), 8);
+    assert_eq!(sha256.period, 60);
+}
