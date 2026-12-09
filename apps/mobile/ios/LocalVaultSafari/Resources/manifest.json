@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LocalVault",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Remplissage automatique des identifiants, identités et cartes bancaires 100 % local dans Safari.",
   "icons": {
     "16": "icons/icon-16.png",

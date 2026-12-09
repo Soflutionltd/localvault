@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/utils/recovery_codes.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class ItemDetailScreen extends StatefulWidget {
@@ -26,6 +27,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   bool _loading = true;
   String? _error;
   bool _revealPassword = false;
+  bool _revealRecoveryCodes = false;
   final Set<int> _revealedFields = <int>{};
   String? _totpCode;
   int _totpSeconds = 0;
@@ -250,6 +252,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                     ],
                     const SizedBox(height: 14),
                     _buildPrimaryFieldsCard(item),
+                    ..._buildRecoveryCodesSections(item, scheme),
                     ..._buildCustomFieldSections(item),
                     if (item.kind == 'wifi') ...[
                       const SizedBox(height: 14),
@@ -431,10 +434,170 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     );
   }
 
+  Future<void> _toggleRecoveryCodeUsed(
+    MobileItemDetail item,
+    int fieldIndex,
+    List<RecoveryCodeEntry> entries,
+    int codeIndex,
+  ) async {
+    final updatedEntries = <RecoveryCodeEntry>[
+      for (var i = 0; i < entries.length; i++)
+        i == codeIndex ? entries[i].copyWith(used: !entries[i].used) : entries[i],
+    ];
+    final nextFields = <MobileCustomField>[
+      for (var i = 0; i < item.customFields.length; i++)
+        i == fieldIndex
+            ? MobileCustomField(
+                name: item.customFields[i].name,
+                value: serializeRecoveryCodes(updatedEntries),
+                kind: item.customFields[i].kind,
+                section: item.customFields[i].section,
+              )
+            : item.customFields[i],
+    ];
+    final draft = MobileItemDraft(
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      urls: item.urls,
+      username: item.username,
+      password: item.password,
+      totpUri: item.totpUri,
+      notes: item.notes,
+      customFields: nextFields,
+      tags: item.tags,
+      favorite: item.favorite,
+    );
+    await saveItem(vaultId: item.vaultId, draft: draft);
+    await _load();
+  }
+
+  List<Widget> _buildRecoveryCodesSections(MobileItemDetail item, ColorScheme scheme) {
+    final widgets = <Widget>[];
+    for (var idx = 0; idx < item.customFields.length; idx++) {
+      final field = item.customFields[idx];
+      if (field.kind != 'recovery_codes') continue;
+      final entries = parseRecoveryCodes(field.value);
+      if (entries.isEmpty) continue;
+      final available = entries.where((e) => !e.used).length;
+
+      widgets.add(const SizedBox(height: 14));
+      widgets.add(
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${field.name.isNotEmpty ? field.name : "Codes de secours 2FA"} · $available/${entries.length}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _revealRecoveryCodes = !_revealRecoveryCodes),
+                      child: Text(_revealRecoveryCodes ? 'Masquer' : 'Afficher'),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.copy_all_rounded, size: 20),
+                      tooltip: 'Copier les codes',
+                      onPressed: () {
+                        final active = entries.where((e) => !e.used).map((e) => e.code).toList();
+                        final text = (active.isNotEmpty ? active : entries.map((e) => e.code)).join('\n');
+                        _copy(text, 'Codes de secours');
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: 3.1,
+                  ),
+                  itemCount: entries.length,
+                  itemBuilder: (_, i) {
+                    final entry = entries[i];
+                    final display = _revealRecoveryCodes
+                        ? entry.code
+                        : (entry.code.length >= 4
+                            ? '${entry.code.substring(0, 2)}••••${entry.code.substring(entry.code.length - 2)}'
+                            : '••••••');
+                    return Opacity(
+                      opacity: entry.used ? 0.45 : 1.0,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: scheme.outlineVariant),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
+                                onTap: () => _copy(entry.code, 'Code de secours'),
+                                child: Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    child: Text(
+                                      display,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontFamily: 'Menlo',
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        decoration: entry.used ? TextDecoration.lineThrough : null,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
+                              onTap: () => _toggleRecoveryCodeUsed(item, idx, entries, i),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                child: Icon(
+                                  entry.used ? Icons.replay_rounded : Icons.check_rounded,
+                                  size: 16,
+                                  color: entry.used ? scheme.onSurfaceVariant : scheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return widgets;
+  }
+
   List<Widget> _buildCustomFieldSections(MobileItemDetail item) {
     final grouped = <String, List<MapEntry<int, MobileCustomField>>>{};
     for (var i = 0; i < item.customFields.length; i++) {
       final f = item.customFields[i];
+      if (f.kind == 'recovery_codes') continue;
       if (f.name.isEmpty && f.value.isEmpty) continue;
       final sec = f.section.trim();
       grouped.putIfAbsent(sec, () => []).add(MapEntry(i, f));

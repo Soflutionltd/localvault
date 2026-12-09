@@ -965,6 +965,138 @@
     return matches[0];
   }
 
+  function parseRecoveryCodes(raw) {
+    if (Array.isArray(raw)) {
+      const seen = new Set();
+      const out = [];
+      for (const entry of raw) {
+        const code = typeof entry === "string" ? entry.trim() : String(entry?.code || "").trim();
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        out.push({ code, used: Boolean(typeof entry === "object" && entry?.used) });
+      }
+      return out;
+    }
+    const text = String(raw || "").trim();
+    if (!text) return [];
+    if (text.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) return parseRecoveryCodes(parsed);
+      } catch {
+        /* Fallback to plain-text parsing */
+      }
+    }
+    const tokens = [];
+    for (const line of text.split(/[\r\n,;\t]+/)) {
+      const cleaned = line.trim().replace(/^[\d.)\-•*\s]+(?=[A-Za-z0-9]{4,})/, "").trim();
+      if (!cleaned) continue;
+      if (/^[A-Za-z0-9]{3,6}(?:[\s-][A-Za-z0-9]{3,6}){1,3}$/.test(cleaned)) {
+        tokens.push(cleaned);
+      } else {
+        for (const part of cleaned.split(/\s+/)) {
+          if (part.length >= 4 && part.length <= 64) tokens.push(part);
+        }
+      }
+    }
+    const seen = new Set();
+    const out = [];
+    for (const code of tokens) {
+      if (seen.has(code)) continue;
+      seen.add(code);
+      out.push({ code, used: false });
+    }
+    return out;
+  }
+
+  function serializeRecoveryCodes(entries) {
+    return JSON.stringify(parseRecoveryCodes(entries));
+  }
+
+  function hasRecoveryContext(pageText) {
+    const t = norm(pageText || "");
+    return (
+      t.includes("codes de secours") ||
+      t.includes("code de secours") ||
+      t.includes("codes de recuperation") ||
+      t.includes("code de recuperation") ||
+      t.includes("recovery codes") ||
+      t.includes("backup codes") ||
+      t.includes("emergency codes") ||
+      t.includes("scratch codes")
+    );
+  }
+
+  function recoveryCodeShape(token) {
+    const trimmed = String(token || "").trim();
+    if (trimmed.length < 6 || trimmed.length > 28) return null;
+    if (/^\d{4}[-/]\d{2}[-/]\d{2}$/.test(trimmed) || /^\d{2}[-/]\d{2}[-/]\d{4}$/.test(trimmed)) {
+      return null;
+    }
+    const grouped = trimmed.match(/^([A-Za-z0-9]{3,8})(?:([- ])([A-Za-z0-9]{3,8})){1,3}$/);
+    if (grouped) {
+      const sep = trimmed.includes("-") ? "-" : " ";
+      const parts = trimmed.split(sep);
+      const hasDigit = /\d/.test(trimmed);
+      const hasUpperAndLower = /[A-Z]/.test(trimmed) && /[a-z]/.test(trimmed);
+      if (!hasDigit && !hasUpperAndLower && parts.every((p) => p.length >= 4)) return null;
+      return `${sep}:${parts.map((p) => p.length).join("-")}`;
+    }
+    if (/^[A-Za-z0-9]{8,20}$/.test(trimmed) && /\d/.test(trimmed)) {
+      return `solid:${trimmed.length}`;
+    }
+    return null;
+  }
+
+  function extractRecoveryCodesFromCandidates(pageText, candidates, { requireContext = true } = {}) {
+    if (requireContext && !hasRecoveryContext(pageText)) return [];
+    const byShape = new Map();
+    const seenGlobal = new Set();
+
+    for (const raw of candidates || []) {
+      const text = String(raw || "").trim();
+      if (!text || text.length > 60) continue;
+      const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+      for (const item of lines) {
+        const shape = recoveryCodeShape(item);
+        if (!shape || seenGlobal.has(item)) continue;
+        seenGlobal.add(item);
+        if (!byShape.has(shape)) byShape.set(shape, []);
+        byShape.get(shape).push(item);
+      }
+    }
+
+    let best = [];
+    for (const list of byShape.values()) {
+      if (list.length > best.length) best = list;
+    }
+    if (best.length < 4 || best.length > 24) return [];
+    return best.map((code) => ({ code, used: false }));
+  }
+
+  function evaluatePasswordStrength(password) {
+    const value = String(password || "");
+    if (!value) return { label: "", tone: "" };
+    let score = 0;
+    if (value.length >= 8) score += 1;
+    if (value.length >= 12) score += 1;
+    if (value.length >= 16) score += 1;
+    if (/[a-z]/.test(value) && /[A-Z]/.test(value)) score += 1;
+    if (/\d/.test(value)) score += 1;
+    if (/[^a-zA-Z0-9]/.test(value)) score += 1;
+    if (score >= 5) return { label: "Fort", tone: "strong" };
+    if (score >= 4) return { label: "Bon", tone: "good" };
+    if (score >= 3) return { label: "Moyen", tone: "medium" };
+    return { label: "Faible", tone: "weak" };
+  }
+
+  function formatTotpDisplay(code) {
+    const clean = String(code || "").replace(/\s+/g, "");
+    if (clean.length === 6) return `${clean.slice(0, 3)} • ${clean.slice(3)}`;
+    if (clean.length === 8) return `${clean.slice(0, 4)} • ${clean.slice(4)}`;
+    return clean;
+  }
+
   return {
     PENDING_MS,
     classifyField,
@@ -983,6 +1115,12 @@
     normalizeTotpInput,
     isQrCandidateRect,
     matchAccountForOtp,
+    parseRecoveryCodes,
+    serializeRecoveryCodes,
+    hasRecoveryContext,
+    extractRecoveryCodesFromCandidates,
+    evaluatePasswordStrength,
+    formatTotpDisplay,
     registrableDomain,
     isSignup,
     hasCaptcha,

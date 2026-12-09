@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/utils/recovery_codes.dart';
 
 class ItemEditorScreen extends StatefulWidget {
   final List<MobileVault> vaults;
@@ -47,6 +48,8 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _urlCtrl;
   late final TextEditingController _totpCtrl;
+  late final TextEditingController _recoveryCodesCtrl;
+  final Set<String> _usedRecoveryCodes = <String>{};
   late final TextEditingController _tagsCtrl;
   late final TextEditingController _notesCtrl;
   final List<_EditableField> _fields = [];
@@ -70,9 +73,21 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     _notesCtrl = TextEditingController(text: ex?.notes ?? '');
 
     final initialFields = ex?.customFields ?? defaultFieldsForKind(_kind);
+    final initialRecovery = <RecoveryCodeEntry>[];
     for (final f in initialFields) {
+      if (f.kind == 'recovery_codes') {
+        final parsed = parseRecoveryCodes(f.value);
+        initialRecovery.addAll(parsed);
+        for (final entry in parsed) {
+          if (entry.used) _usedRecoveryCodes.add(entry.code);
+        }
+        continue;
+      }
       _fields.add(_EditableField(name: f.name, value: f.value, kind: f.kind, section: f.section));
     }
+    _recoveryCodesCtrl = TextEditingController(
+      text: initialRecovery.map((e) => e.code).join('\n'),
+    );
   }
 
   @override
@@ -82,6 +97,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     _passwordCtrl.dispose();
     _urlCtrl.dispose();
     _totpCtrl.dispose();
+    _recoveryCodesCtrl.dispose();
     _tagsCtrl.dispose();
     _notesCtrl.dispose();
     for (final f in _fields) {
@@ -133,6 +149,29 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           .where((t) => t.isNotEmpty)
           .toList();
       final urls = _urlCtrl.text.trim().isEmpty ? <String>[] : <String>[_urlCtrl.text.trim()];
+      final customFields = _fields
+          .map(
+            (f) => MobileCustomField(
+              name: f.nameCtrl.text.trim(),
+              value: f.valueCtrl.text,
+              kind: f.kind,
+              section: f.section,
+            ),
+          )
+          .toList();
+      final parsedRecovery = parseRecoveryCodes(_recoveryCodesCtrl.text)
+          .map((e) => e.copyWith(used: _usedRecoveryCodes.contains(e.code)))
+          .toList();
+      if (parsedRecovery.isNotEmpty) {
+        customFields.add(
+          MobileCustomField(
+            name: 'Codes de secours 2FA',
+            value: serializeRecoveryCodes(parsedRecovery),
+            kind: 'recovery_codes',
+            section: 'Sécurité',
+          ),
+        );
+      }
       final draft = MobileItemDraft(
         id: widget.existing?.id,
         kind: _kind,
@@ -142,16 +181,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
         password: _passwordCtrl.text,
         totpUri: _totpCtrl.text.trim().isEmpty ? null : _totpCtrl.text.trim(),
         notes: _notesCtrl.text,
-        customFields: _fields
-            .map(
-              (f) => MobileCustomField(
-                name: f.nameCtrl.text.trim(),
-                value: f.valueCtrl.text,
-                kind: f.kind,
-                section: f.section,
-              ),
-            )
-            .toList(),
+        customFields: customFields,
         tags: tags,
         favorite: _favorite,
       );
@@ -264,8 +294,20 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             const SizedBox(height: 12),
             TextField(
               controller: _totpCtrl,
-              decoration: const InputDecoration(labelText: 'URI 2FA (otpauth://…)'),
+              decoration: const InputDecoration(labelText: 'URI 2FA (otpauth://… ou clé Base32)'),
               autocorrect: false,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _recoveryCodesCtrl,
+              minLines: 3,
+              maxLines: 6,
+              autocorrect: false,
+              style: const TextStyle(fontFamily: 'Menlo', fontSize: 13),
+              decoration: const InputDecoration(
+                labelText: 'Codes de secours 2FA (un par ligne ou collés en bloc)',
+                alignLabelWithHint: true,
+              ),
             ),
             const SizedBox(height: 12),
           ],
