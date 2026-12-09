@@ -32,6 +32,14 @@ let identities = [];
 let cards = [];
 let searchResults = [];
 let pendingSave = null;
+let allVaults = [];
+let allAccounts = [];
+let enabledVaultIds = [];
+let activeVaultScopeId = null;
+
+let showAccountsDrawer = false;
+let editingVaultFilter = false;
+let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
 let listFilter = "favorites"; // favorites | suggestions | all | identities | cards
@@ -64,6 +72,122 @@ function el(tag, text = "", className = "") {
   if (text) node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SVG_PATHS = {
+  "chevrons-right": [
+    ["polyline", { points: "6 17 11 12 6 7" }],
+    ["polyline", { points: "13 17 18 12 13 7" }],
+  ],
+  search: [
+    ["circle", { cx: "11", cy: "11", r: "7" }],
+    ["line", { x1: "21", y1: "21", x2: "16.65", y2: "16.65" }],
+  ],
+  key: [
+    ["circle", { cx: "7.5", cy: "15.5", r: "4.5" }],
+    ["path", { d: "M10.8 12.2 20 3" }],
+    ["path", { d: "M16 7 19 10" }],
+    ["path", { d: "M19 4 21 6" }],
+  ],
+  settings: [
+    ["circle", { cx: "12", cy: "12", r: "3" }],
+    [
+      "path",
+      {
+        d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z",
+      },
+    ],
+  ],
+  pencil: [
+    ["path", { d: "M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" }],
+  ],
+  close: [
+    ["line", { x1: "18", y1: "6", x2: "6", y2: "18" }],
+    ["line", { x1: "6", y1: "6", x2: "18", y2: "18" }],
+  ],
+  lock: [
+    ["rect", { x: "4", y: "11", width: "16", height: "10", rx: "2" }],
+    ["path", { d: "M8 11V7a4 4 0 0 1 8 0v4" }],
+  ],
+  help: [
+    ["circle", { cx: "12", cy: "12", r: "9" }],
+    ["path", { d: "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.5-3 4" }],
+    ["line", { x1: "12", y1: "17.5", x2: "12.01", y2: "17.5" }],
+  ],
+  alert: [
+    ["circle", { cx: "12", cy: "12", r: "9" }],
+    ["line", { x1: "12", y1: "8", x2: "12", y2: "12.5" }],
+    ["line", { x1: "12", y1: "16.5", x2: "12.01", y2: "16.5" }],
+  ],
+  plus: [
+    ["line", { x1: "12", y1: "5", x2: "12", y2: "19" }],
+    ["line", { x1: "5", y1: "12", x2: "19", y2: "12" }],
+  ],
+  vault: [
+    ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }],
+    ["circle", { cx: "12", cy: "12", r: "3.5" }],
+    ["line", { x1: "12", y1: "8.5", x2: "12", y2: "12" }],
+  ],
+};
+
+function svgIcon(name, size = 16) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.9");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of SVG_PATHS[name] || []) {
+    const child = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) child.setAttribute(k, v);
+    svg.append(child);
+  }
+  return svg;
+}
+
+const ACCOUNT_PALETTE = {
+  blue: "#2563eb",
+  indigo: "#4f46e5",
+  purple: "#7c3aed",
+  pink: "#db2777",
+  red: "#dc2626",
+  orange: "#d97706",
+  amber: "#b45309",
+  green: "#16a34a",
+  teal: "#0d9488",
+  cyan: "#0891b2",
+  slate: "#475569",
+};
+
+const VAULT_SWATCHES = ["#64748b", "#c26d1f", "#3b82f6", "#0d9488", "#b45309", "#db2777", "#6366f1", "#16a34a"];
+
+function colorForAccount(colorName) {
+  return ACCOUNT_PALETTE[String(colorName || "").toLowerCase()] || "#2563eb";
+}
+
+function colorForVault(vault) {
+  if (!vault) return "#64748b";
+  if (vault.kind === "personal") return "#64748b";
+  const key = String(vault.id || vault.name || "");
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return VAULT_SWATCHES[hash % VAULT_SWATCHES.length];
+}
+
+function isVaultEnabled(vaultId) {
+  if (!enabledVaultIds || enabledVaultIds.length === 0) return true;
+  return enabledVaultIds.includes(vaultId);
+}
+
+function getVaultById(vaultId) {
+  return allVaults.find((v) => v.id === vaultId) || null;
 }
 
 function send(message) {
@@ -194,18 +318,46 @@ async function loadState() {
   }
 
   if (statusState.unlocked) {
-    const [matchRes, itemsRes, profilesRes] = await Promise.all([
+    const [prefsRes, vaultsRes, matchRes, itemsRes, profilesRes] = await Promise.all([
+      send({ cmd: "get-prefs" }),
+      send({ cmd: "vaults", ignoreVaultFilter: true }),
       pageInfo.url ? send({ cmd: "matches", url: pageInfo.url }) : Promise.resolve({ matches: [] }),
       statusState.browserAutofillOnly ? Promise.resolve({ items: [] }) : send({ cmd: "list_items" }),
       statusState.browserAutofillOnly
         ? Promise.resolve({ identities: [], cards: [] })
         : send({ cmd: "autofill_profiles" }),
     ]);
+    enabledVaultIds =
+      prefsRes && Array.isArray(prefsRes.enabledVaultIds) ? prefsRes.enabledVaultIds : [];
+    allVaults = vaultsRes && Array.isArray(vaultsRes.vaults) ? vaultsRes.vaults : [];
+    if (vaultsRes && Array.isArray(vaultsRes.accounts) && vaultsRes.accounts.length > 0) {
+      allAccounts = vaultsRes.accounts;
+    } else {
+      const accMap = new Map();
+      for (const v of allVaults) {
+        const accId = v.account_id || "primary";
+        if (!accMap.has(accId)) {
+          accMap.set(accId, {
+            id: accId,
+            name: v.account_name || "LocalVault",
+            color: v.account_color || "blue",
+            unlocked: true,
+          });
+        }
+      }
+      allAccounts = [...accMap.values()];
+    }
+    if (activeVaultScopeId && (!allVaults.some((v) => v.id === activeVaultScopeId) || !isVaultEnabled(activeVaultScopeId))) {
+      activeVaultScopeId = null;
+    }
     siteMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
     allItems = itemsRes && Array.isArray(itemsRes.items) ? itemsRes.items : [];
     identities = profilesRes && Array.isArray(profilesRes.identities) ? profilesRes.identities : [];
     cards = profilesRes && Array.isArray(profilesRes.cards) ? profilesRes.cards : [];
   } else {
+    allVaults = [];
+    allAccounts = [];
+    activeVaultScopeId = null;
     siteMatches = [];
     allItems = [];
     identities = [];
@@ -272,45 +424,68 @@ async function selectItem(itemId, redraw = true) {
   if (redraw) renderPanesOnly();
 }
 
+function matchesVaultScope(item) {
+  if (!activeVaultScopeId) return true;
+  if (item.vault_id) return item.vault_id === activeVaultScopeId;
+  const known = allItems.find((entry) => entry.id === item.id);
+  return known ? known.vault_id === activeVaultScopeId : true;
+}
+
 function getVisibleList() {
   if (searchQuery.trim()) {
-    return searchResults.map((item) => ({
+    return searchResults.filter(matchesVaultScope).map((item) => ({
       id: item.id,
       kind: item.kind || "login",
       title: item.title,
       subtitle: item.username || item.kind || "",
+      favorite: Boolean(item.favorite),
     }));
   }
-  if (listFilter === "identities") return identities;
-  if (listFilter === "cards") return cards;
+  if (listFilter === "identities") {
+    return identities.filter(matchesVaultScope);
+  }
+  if (listFilter === "cards") {
+    return cards.filter(matchesVaultScope);
+  }
   if (listFilter === "favorites") {
     return allItems
-      .filter((item) => item.favorite)
+      .filter((item) => item.favorite && matchesVaultScope(item))
       .map((item) => ({
         id: item.id,
         kind: item.kind || "login",
         title: item.title,
         subtitle: item.username || "",
+        favorite: true,
       }));
   }
   if (listFilter === "all") {
-    return allItems.slice(0, 80).map((item) => ({
-      id: item.id,
-      kind: item.kind || "login",
-      title: item.title,
-      subtitle: item.username || "",
-    }));
+    return allItems
+      .filter(matchesVaultScope)
+      .slice(0, 80)
+      .map((item) => ({
+        id: item.id,
+        kind: item.kind || "login",
+        title: item.title,
+        subtitle: item.username || "",
+        favorite: Boolean(item.favorite),
+      }));
   }
 
   // "suggestions": site matches first, then favorite items (1Password-style)
   const out = [];
   const seen = new Set();
-  for (const m of siteMatches) {
+  for (const m of siteMatches.filter(matchesVaultScope)) {
     if (seen.has(m.id)) continue;
     seen.add(m.id);
-    out.push({ id: m.id, kind: "login", title: m.title, subtitle: m.username || pageInfo.domain });
+    out.push({
+      id: m.id,
+      kind: "login",
+      title: m.title,
+      subtitle: m.username || pageInfo.domain,
+      favorite: Boolean(m.favorite),
+    });
   }
-  for (const fav of allItems.filter((item) => item.favorite)) {
+  for (const fav of allItems.filter((item) => item.favorite && matchesVaultScope(item))) {
     if (seen.has(fav.id)) continue;
     seen.add(fav.id);
     out.push({
@@ -318,17 +493,18 @@ function getVisibleList() {
       kind: fav.kind || "login",
       title: fav.title,
       subtitle: fav.username || (fav.kind === "identity" ? "Identité" : fav.kind === "card" ? "Carte" : ""),
+      favorite: true,
     });
   }
-  for (const id of identities.slice(0, 6)) {
+  for (const id of identities.filter(matchesVaultScope).slice(0, 6)) {
     if (seen.has(id.id)) continue;
     seen.add(id.id);
-    out.push({ id: id.id, kind: "identity", title: id.title, subtitle: id.subtitle || "Identité" });
+    out.push({ id: id.id, kind: "identity", title: id.title, subtitle: id.subtitle || "Identité", favorite: false });
   }
-  for (const c of cards.slice(0, 6)) {
+  for (const c of cards.filter(matchesVaultScope).slice(0, 6)) {
     if (seen.has(c.id)) continue;
     seen.add(c.id);
-    out.push({ id: c.id, kind: "card", title: c.title, subtitle: c.subtitle || c.brand || "Carte" });
+    out.push({ id: c.id, kind: "card", title: c.title, subtitle: c.subtitle || c.brand || "Carte", favorite: false });
   }
   return out;
 }
@@ -336,21 +512,43 @@ function getVisibleList() {
 function renderTopbar() {
   const bar = el("header", "", "topbar");
 
-  const brandBtn = el("button", "", "brand-btn");
+  const brandBtn = el("button", "", `brand-btn${showAccountsDrawer ? " active" : ""}`);
   brandBtn.type = "button";
-  brandBtn.title = "Paramètres LocalVault";
+  brandBtn.title = statusState.unlocked ? "Comptes et coffres" : "Paramètres LocalVault";
+  brandBtn.setAttribute("aria-label", brandBtn.title);
   const img = document.createElement("img");
   img.src = "icons/icon-32.png";
   img.alt = "LocalVault";
   brandBtn.append(img);
-  if (siteMatches.length > 0) {
+  const chev = el("span", "", "brand-chevrons");
+  chev.append(svgIcon("chevrons-right", 14));
+  brandBtn.append(chev);
+  if (siteMatches.length > 0 && !showAccountsDrawer) {
     brandBtn.append(el("span", siteMatches.length > 9 ? "9+" : String(siteMatches.length), "brand-badge"));
   }
-  brandBtn.addEventListener("click", () => ext.runtime.openOptionsPage());
+  brandBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!statusState.unlocked) {
+      ext.runtime.openOptionsPage();
+      return;
+    }
+    showAccountsDrawer = !showAccountsDrawer;
+    editingVaultFilter = false;
+    draw();
+  });
+
+  const settingsBtn = el("button", "", "icon-btn");
+  settingsBtn.type = "button";
+  settingsBtn.title = "Paramètres";
+  settingsBtn.setAttribute("aria-label", "Paramètres");
+  settingsBtn.append(svgIcon("settings", 17));
+  settingsBtn.addEventListener("click", () => ext.runtime.openOptionsPage());
 
   if (statusState.browserAutofillOnly) {
     const searchBox = el("div", "", "search-box");
-    searchBox.append(el("span", "🔍", "search-icon"));
+    const sIcon = el("span", "", "search-icon");
+    sIcon.append(svgIcon("search", 14));
+    searchBox.append(sIcon);
     const input = document.createElement("input");
     input.type = "search";
     input.className = "search-input";
@@ -371,22 +569,26 @@ function renderTopbar() {
     });
     searchBox.append(input);
 
-    const lockBtn = el("button", "🔒", "icon-btn");
+    const lockBtn = el("button", "", "icon-btn");
     lockBtn.type = "button";
     lockBtn.title = "Verrouiller LocalVault";
+    lockBtn.setAttribute("aria-label", "Verrouiller LocalVault");
     lockBtn.disabled = !statusState.unlocked;
+    lockBtn.append(svgIcon("lock", 16));
     lockBtn.addEventListener("click", async () => {
       await send({ cmd: "lock" });
       await loadState();
       draw();
     });
 
-    bar.append(brandBtn, searchBox, lockBtn);
+    bar.append(brandBtn, searchBox, settingsBtn, lockBtn);
     return bar;
   }
 
   const searchBox = el("div", "", "search-box");
-  searchBox.append(el("span", "🔍", "search-icon"));
+  const sIcon = el("span", "", "search-icon");
+  sIcon.append(svgIcon("search", 14));
+  searchBox.append(sIcon);
   const input = document.createElement("input");
   input.type = "search";
   input.className = "search-input";
@@ -405,36 +607,30 @@ function renderTopbar() {
   });
   searchBox.append(input);
 
-  const genBtn = el("button", "🔑", `icon-btn${rightMode === "generator" ? " active" : ""}`);
+  const genBtn = el("button", "", `icon-btn${rightMode === "generator" ? " active" : ""}`);
   genBtn.type = "button";
   genBtn.title = "Générateur de mot de passe";
+  genBtn.setAttribute("aria-label", "Générateur de mot de passe");
+  genBtn.append(svgIcon("key", 17));
   genBtn.addEventListener("click", () => {
     rightMode = "generator";
     selectedId = null;
     draw();
   });
 
-  const lockBtn = el("button", "🔒", "icon-btn");
-  lockBtn.type = "button";
-  lockBtn.title = "Verrouiller LocalVault";
-  lockBtn.disabled = !statusState.unlocked;
-  lockBtn.addEventListener("click", async () => {
-    await send({ cmd: "lock" });
-    await loadState();
-    draw();
-  });
-
-  const addBtn = el("button", "+", "add-btn");
+  const addBtn = el("button", "", "add-btn");
   addBtn.type = "button";
   addBtn.title = "Nouvel élément";
+  addBtn.setAttribute("aria-label", "Nouvel élément");
   addBtn.disabled = !statusState.unlocked;
+  addBtn.append(svgIcon("plus", 18));
   addBtn.addEventListener("click", () => {
     rightMode = "create";
     selectedId = null;
     draw();
   });
 
-  bar.append(brandBtn, searchBox, genBtn, lockBtn, addBtn);
+  bar.append(brandBtn, searchBox, genBtn, settingsBtn, addBtn);
   return bar;
 }
 
@@ -451,15 +647,19 @@ function renderLeftPane(left) {
       ),
     );
   } else {
+    const scopedItems = allItems.filter(matchesVaultScope);
+    const scopedMatches = siteMatches.filter(matchesVaultScope);
+    const scopedIdentities = identities.filter(matchesVaultScope);
+    const scopedCards = cards.filter(matchesVaultScope);
     const select = document.createElement("select");
     select.className = "filter-select";
-    const favCount = allItems.filter((item) => item.favorite).length;
+    const favCount = scopedItems.filter((item) => item.favorite).length;
     const opts = [
       ["favorites", `★ Favoris (${favCount})`],
-      ["suggestions", `Pour ce site (${siteMatches.length})`],
-      ["all", `Tous les éléments (${allItems.length})`],
-      ["identities", `Identités (${identities.length})`],
-      ["cards", `Cartes bancaires (${cards.length})`],
+      ["suggestions", `Pour ce site (${scopedMatches.length})`],
+      ["all", `Tous les éléments (${scopedItems.length})`],
+      ["identities", `Identités (${scopedIdentities.length})`],
+      ["cards", `Cartes bancaires (${scopedCards.length})`],
     ];
     for (const [val, label] of opts) {
       const o = document.createElement("option");
@@ -486,6 +686,31 @@ function renderLeftPane(left) {
   }
   left.append(filterBar);
 
+  if (activeVaultScopeId) {
+    const scopedVault = getVaultById(activeVaultScopeId);
+    if (scopedVault) {
+      const chipBar = el("div", "", "vault-scope-bar");
+      const dot = el("span", "", "vault-scope-dot");
+      dot.style.background = colorForVault(scopedVault);
+      chipBar.append(dot, el("span", scopedVault.name, "vault-scope-name"));
+      const clearBtn = el("button", "×", "vault-scope-clear");
+      clearBtn.type = "button";
+      clearBtn.title = "Afficher tous les coffres actifs";
+      clearBtn.addEventListener("click", () => {
+        activeVaultScopeId = null;
+        const nextList = getVisibleList();
+        if (nextList[0]) selectItem(nextList[0].id, true).catch(() => {});
+        else {
+          selectedId = null;
+          selectedDetail = null;
+          renderPanesOnly();
+        }
+      });
+      chipBar.append(clearBtn);
+      left.append(chipBar);
+    }
+  }
+
   const scroll = el("div", "", "list-scroll");
 
   const items = getVisibleList();
@@ -501,7 +726,11 @@ function renderLeftPane(left) {
       const row = el("button", "", `list-row${isSelected ? " selected" : ""}`);
       row.type = "button";
       const avatarText = item.kind === "card" ? "💳" : item.kind === "identity" ? "🪪" : initials(item.title);
-      row.append(el("div", avatarText, `row-avatar ${item.kind || ""}`));
+      const av = el("div", avatarText, `row-avatar ${item.kind || ""}`);
+      if (item.favorite) {
+        av.append(el("span", "★", "row-fav-badge"));
+      }
+      row.append(av);
       const meta = el("div", "", "row-meta");
       meta.append(
         el("div", item.title || "Sans titre", "row-title"),
@@ -746,33 +975,23 @@ function renderDetailPane(right) {
     return;
   }
 
-  const head = el("div", "", "detail-head");
-  const avatarText = item.kind === "card" ? "💳" : item.kind === "identity" ? "🪪" : initials(item.title);
-  head.append(el("div", avatarText, `row-avatar ${item.kind || ""}`));
-  const meta = el("div", "", "detail-meta");
-  meta.append(
-    el("h2", `${item.favorite ? "★ " : ""}${item.title || "Sans titre"}`, "detail-title"),
-    el(
-      "p",
-      item.kind === "card" ? "Carte bancaire" : item.kind === "identity" ? "Identité" : item.urls?.[0] || "Connexion",
-      "detail-sub",
-    ),
-  );
-  head.append(meta);
-
-  // Action bar with "Remplir automatiquement" + ⋮ menu (1Password style)
-  const actionsBar = el("div", "", "detail-actions detail-topbar");
-  if (pageInfo.url && (!item.kind || item.kind === "login" || item.kind === "card" || item.kind === "identity")) {
-    const fillBtn = el("button", "Remplir automatiquement", "btn btn-outline-accent");
-    fillBtn.type = "button";
-    fillBtn.style.flex = "1";
-    fillBtn.addEventListener("click", async () => {
-      const res = await send({ cmd: "fill-tab", itemId: item.id, kind: item.kind || "login" });
-      if (res && res.ok === false) showToast(res.error || "Remplissage impossible");
-      else window.close();
-    });
-    actionsBar.append(fillBtn);
+  // Vault & account breadcrumb + ⋮ menu (1Password style)
+  const itemVault = getVaultById(item.vault_id);
+  const vaultBar = el("div", "", "detail-vault-bar");
+  const crumb = el("div", "", "detail-crumb");
+  const accAvatar = el("span", initials(item.account_name || "LV"), "crumb-avatar");
+  accAvatar.style.background = colorForAccount(item.account_color);
+  crumb.append(accAvatar);
+  if (itemVault) {
+    crumb.append(el("span", "", "crumb-sep"));
+    const vBadge = el("span", "", "crumb-vault-dot");
+    vBadge.style.background = colorForVault(itemVault);
+    vBadge.append(svgIcon("vault", 11));
+    crumb.append(vBadge, el("span", itemVault.name, "crumb-vault-name"));
+  } else if (item.account_name) {
+    crumb.append(el("span", item.account_name, "crumb-vault-name"));
   }
+  vaultBar.append(crumb);
 
   if (!isAutofillOnly) {
     const menuWrap = el("div", "", "menu-wrap");
@@ -789,9 +1008,42 @@ function renderDetailPane(right) {
     if (showMenu) {
       menuWrap.append(buildItemActionsMenu(item));
     }
-    actionsBar.append(menuWrap);
+    vaultBar.append(menuWrap);
   }
-  right.append(actionsBar, head);
+  right.append(vaultBar);
+
+  const head = el("div", "", "detail-head");
+  const avatarText = item.kind === "card" ? "💳" : item.kind === "identity" ? "🪪" : initials(item.title);
+  const headAvatar = el("div", avatarText, `row-avatar detail-avatar ${item.kind || ""}`);
+  if (item.favorite) {
+    headAvatar.append(el("span", "★", "row-fav-badge"));
+  }
+  head.append(headAvatar);
+  const meta = el("div", "", "detail-meta");
+  meta.append(
+    el("h2", item.title || "Sans titre", "detail-title"),
+    el(
+      "p",
+      item.kind === "card" ? "Carte bancaire" : item.kind === "identity" ? "Identité" : item.urls?.[0] || "Connexion",
+      "detail-sub",
+    ),
+  );
+  head.append(meta);
+  right.append(head);
+
+  if (pageInfo.url && (!item.kind || item.kind === "login" || item.kind === "card" || item.kind === "identity")) {
+    const actionsBar = el("div", "", "detail-actions detail-topbar");
+    const fillBtn = el("button", "Remplir automatiquement", "btn btn-outline-accent");
+    fillBtn.type = "button";
+    fillBtn.style.flex = "1";
+    fillBtn.addEventListener("click", async () => {
+      const res = await send({ cmd: "fill-tab", itemId: item.id, kind: item.kind || "login" });
+      if (res && res.ok === false) showToast(res.error || "Remplissage impossible");
+      else window.close();
+    });
+    actionsBar.append(fillBtn);
+    right.append(actionsBar);
+  }
 
   if (pendingReplaceTotp) {
     const warn = el("div", "", "pending-banner");
@@ -1879,12 +2131,296 @@ function renderPanesOnly() {
   else renderDetailPane(right);
 }
 
+function openFilterAccountsMode() {
+  if (statusState.browserRestricted) {
+    showToast("Coffres gérés dans LocalVault Desktop (mode restreint)");
+    return;
+  }
+  const initialIds =
+    enabledVaultIds.length > 0 ? enabledVaultIds : allVaults.map((v) => v.id);
+  draftEnabledVaultIds = new Set(initialIds);
+  editingVaultFilter = true;
+  draw();
+}
+
+async function saveVaultFilterSelection() {
+  if (allVaults.length > 0 && draftEnabledVaultIds.size === 0) {
+    showToast("Sélectionnez au moins un coffre");
+    return;
+  }
+  const normalized =
+    draftEnabledVaultIds.size === allVaults.length ? [] : [...draftEnabledVaultIds];
+  enabledVaultIds = normalized;
+  await send({ cmd: "set-prefs", prefs: { enabledVaultIds: normalized } });
+  if (activeVaultScopeId && !isVaultEnabled(activeVaultScopeId)) {
+    activeVaultScopeId = null;
+  }
+  editingVaultFilter = false;
+  await loadState();
+  draw();
+  showToast("Filtre des coffres enregistré");
+}
+
+function renderAccountsDrawer() {
+  const overlay = el("div", "", "accounts-drawer");
+  overlay.addEventListener("click", (event) => event.stopPropagation());
+
+  // Left column: Accounts and vaults
+  const leftCol = el("div", "", "drawer-left");
+  const leftHead = el("div", "", `drawer-left-head${editingVaultFilter ? " editing" : ""}`);
+
+  if (editingVaultFilter) {
+    leftHead.append(el("h3", "Comptes et coffres", "drawer-title"));
+    const editActions = el("div", "", "drawer-edit-actions");
+    const saveBtn = el("button", "Enregistrer", "btn drawer-save-btn");
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", () => {
+      saveVaultFilterSelection().catch(() => {});
+    });
+    const cancelBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => {
+      editingVaultFilter = false;
+      draw();
+    });
+    editActions.append(saveBtn, cancelBtn);
+    leftHead.append(editActions);
+  } else {
+    leftHead.append(el("h3", "Comptes et coffres", "drawer-title"));
+    const editBtn = el("button", "", "icon-btn drawer-edit-btn");
+    editBtn.type = "button";
+    editBtn.title = "Filtrer les comptes";
+    editBtn.setAttribute("aria-label", "Filtrer les comptes");
+    editBtn.append(svgIcon("pencil", 15));
+    editBtn.addEventListener("click", () => openFilterAccountsMode());
+    leftHead.append(editBtn);
+  }
+  leftCol.append(leftHead);
+
+  const scroll = el("div", "", "drawer-scroll");
+
+  // Group unlocked accounts + their vaults, then locked accounts
+  const unlockedAccounts = allAccounts.filter((acc) => acc.unlocked !== false);
+  const lockedAccounts = allAccounts.filter((acc) => acc.unlocked === false);
+
+  if (!editingVaultFilter && activeVaultScopeId) {
+    const allBtn = el("button", "", "drawer-vault-row drawer-all-row");
+    allBtn.type = "button";
+    allBtn.append(el("span", "★", "drawer-vault-badge all-badge"), el("span", "Tous les coffres actifs", "drawer-row-label"));
+    allBtn.addEventListener("click", () => {
+      activeVaultScopeId = null;
+      showAccountsDrawer = false;
+      const nextList = getVisibleList();
+      if (nextList[0]) {
+        selectItem(nextList[0].id, false).then(() => draw()).catch(() => draw());
+      } else {
+        selectedId = null;
+        selectedDetail = null;
+        draw();
+      }
+    });
+    scroll.append(allBtn);
+  }
+
+  for (const acc of unlockedAccounts) {
+    const accVaults = allVaults.filter((v) => (v.account_id || "primary") === acc.id);
+    const visibleVaults = editingVaultFilter
+      ? accVaults
+      : accVaults.filter((v) => isVaultEnabled(v.id));
+
+    if (!editingVaultFilter && visibleVaults.length === 0 && accVaults.length > 0) {
+      continue;
+    }
+
+    const group = el("div", "", "drawer-account-group");
+
+    const accRow = el("div", "", "drawer-account-row");
+    const accAvatar = el("span", initials(acc.name || "LV"), "drawer-acc-avatar");
+    accAvatar.style.background = colorForAccount(acc.color);
+    accRow.append(accAvatar, el("span", acc.name || "LocalVault", "drawer-acc-name"));
+    if (editingVaultFilter && accVaults.length > 1) {
+      const allChecked = accVaults.every((v) => draftEnabledVaultIds.has(v.id));
+      const accCb = document.createElement("input");
+      accCb.type = "checkbox";
+      accCb.className = "drawer-checkbox";
+      accCb.checked = allChecked;
+      accCb.title = allChecked ? "Tout décocher pour ce compte" : "Tout cocher pour ce compte";
+      accCb.addEventListener("change", () => {
+        for (const v of accVaults) {
+          if (accCb.checked) draftEnabledVaultIds.add(v.id);
+          else draftEnabledVaultIds.delete(v.id);
+        }
+        draw();
+      });
+      accRow.append(accCb);
+    }
+    group.append(accRow);
+
+    for (const v of visibleVaults) {
+      if (editingVaultFilter) {
+        const row = el("label", "", "drawer-vault-row editing");
+        const badge = el("span", "", "drawer-vault-badge");
+        badge.style.background = colorForVault(v);
+        badge.append(svgIcon("vault", 13));
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.className = "drawer-checkbox";
+        cb.checked = draftEnabledVaultIds.has(v.id);
+        cb.addEventListener("change", () => {
+          if (cb.checked) draftEnabledVaultIds.add(v.id);
+          else draftEnabledVaultIds.delete(v.id);
+        });
+        row.append(badge, el("span", v.name, "drawer-row-label"), cb);
+        group.append(row);
+      } else {
+        const isScoped = activeVaultScopeId === v.id;
+        const row = el("button", "", `drawer-vault-row${isScoped ? " selected" : ""}`);
+        row.type = "button";
+        const badge = el("span", "", "drawer-vault-badge");
+        badge.style.background = colorForVault(v);
+        badge.append(svgIcon("vault", 13));
+        row.append(badge, el("span", v.name, "drawer-row-label"));
+        row.addEventListener("click", () => {
+          activeVaultScopeId = activeVaultScopeId === v.id ? null : v.id;
+          showAccountsDrawer = false;
+          rightMode = "detail";
+          const nextList = getVisibleList();
+          if (nextList[0]) {
+            selectItem(nextList[0].id, false).then(() => draw()).catch(() => draw());
+          } else {
+            selectedId = null;
+            selectedDetail = null;
+            draw();
+          }
+        });
+        group.append(row);
+      }
+    }
+
+    scroll.append(group);
+  }
+
+  if (lockedAccounts.length > 0) {
+    const lockedWrap = el("div", "", "drawer-locked-section");
+    for (const acc of lockedAccounts) {
+      const row = el("button", "", "drawer-account-row locked");
+      row.type = "button";
+      row.title = "Cliquer pour déverrouiller dans LocalVault Desktop";
+      const accAvatar = el("span", initials(acc.name || "LV"), "drawer-acc-avatar locked");
+      const lockSpan = el("span", "", "drawer-lock-icon");
+      lockSpan.append(svgIcon("lock", 15));
+      row.append(accAvatar, el("span", acc.name || "Compte verrouillé", "drawer-acc-name"), lockSpan);
+      row.addEventListener("click", async () => {
+        await send({ cmd: "focus_desktop" });
+        showAccountsDrawer = false;
+        draw();
+      });
+      lockedWrap.append(row);
+    }
+    scroll.append(lockedWrap);
+  }
+
+  const addAccBtn = el("button", "", "drawer-add-account-btn");
+  addAccBtn.type = "button";
+  addAccBtn.append(svgIcon("plus", 15), el("span", "Ajouter un compte"));
+  addAccBtn.addEventListener("click", async () => {
+    const res = await send({ cmd: "focus_desktop" });
+    if (res && res.ok === false) {
+      showToast("Ouvrez LocalVault sur votre Mac pour ajouter un compte");
+    } else {
+      showAccountsDrawer = false;
+      draw();
+    }
+  });
+  scroll.append(addAccBtn);
+
+  leftCol.append(scroll);
+
+  // Right column: Notifications + bottom quick actions
+  const rightCol = el("div", "", "drawer-right");
+
+  const notifPane = el("div", "", "drawer-notif-pane");
+  const notifHead = el("div", "", "drawer-notif-head");
+  notifHead.append(el("h3", "Notifications", "drawer-title"));
+  const closeBtn = el("button", "", "icon-btn");
+  closeBtn.type = "button";
+  closeBtn.title = "Fermer";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(svgIcon("close", 16));
+  closeBtn.addEventListener("click", () => {
+    showAccountsDrawer = false;
+    editingVaultFilter = false;
+    draw();
+  });
+  notifHead.append(closeBtn);
+  notifPane.append(notifHead);
+
+  const notifBody = el("div", "", "drawer-notif-body");
+  if (pendingSave && pendingSave.url) {
+    const card = el("div", "", "drawer-notif-card");
+    card.append(
+      el("strong", `Enregistrer ${pendingSave.title || "cet identifiant"} ?`),
+      el("span", pendingSave.username || pendingSave.url, "note"),
+    );
+    const viewBtn = el("button", "Afficher", "btn btn-sm");
+    viewBtn.type = "button";
+    viewBtn.addEventListener("click", () => {
+      showAccountsDrawer = false;
+      rightMode = "detail";
+      draw();
+    });
+    card.append(viewBtn);
+    notifBody.append(card);
+  } else if (statusState.browserRestricted) {
+    notifBody.append(
+      el("p", "Mode navigateur restreint actif sur ce profil.", "drawer-notif-empty"),
+    );
+  } else {
+    notifBody.append(el("p", "Vous êtes à jour.", "drawer-notif-empty"));
+  }
+  notifPane.append(notifBody);
+
+  const footerMenu = el("div", "", "drawer-footer-menu");
+  function addFooterAction(iconName, label, onClick) {
+    const btn = el("button", "", "drawer-footer-item");
+    btn.type = "button";
+    const ic = el("span", "", "drawer-footer-icon");
+    ic.append(svgIcon(iconName, 16));
+    btn.append(ic, el("span", label));
+    btn.addEventListener("click", onClick);
+    footerMenu.append(btn);
+  }
+
+  addFooterAction("lock", "Verrouiller LocalVault", async () => {
+    showAccountsDrawer = false;
+    editingVaultFilter = false;
+    await send({ cmd: "lock" });
+    await loadState();
+    draw();
+  });
+  addFooterAction("settings", "Paramètres", () => {
+    ext.runtime.openOptionsPage();
+  });
+  addFooterAction("help", "Besoin d'aide ?", () => {
+    ext.tabs.create({ url: ext.runtime.getURL("options.html#about") });
+  });
+  addFooterAction("alert", "Signaler un problème", () => {
+    ext.tabs.create({ url: "https://github.com/Soflutionltd/localvault/issues" });
+  });
+
+  rightCol.append(notifPane, footerMenu);
+  overlay.append(leftCol, rightCol);
+  return overlay;
+}
+
 function draw() {
   if (!root) return;
   root.replaceChildren();
   root.append(renderTopbar());
 
   if (!statusState.unlocked) {
+    showAccountsDrawer = false;
+    editingVaultFilter = false;
     renderOffline(root);
     return;
   }
@@ -1897,6 +2433,10 @@ function draw() {
   split.append(left, right);
   root.append(split);
   renderPanesOnly();
+
+  if (showAccountsDrawer) {
+    root.append(renderAccountsDrawer());
+  }
 }
 
 draw();
@@ -1915,5 +2455,19 @@ document.addEventListener("click", () => {
   if (showMenu) {
     showMenu = false;
     renderPanesOnly();
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    if (editingVaultFilter) {
+      editingVaultFilter = false;
+      draw();
+    } else if (showAccountsDrawer) {
+      showAccountsDrawer = false;
+      draw();
+    } else if (showMenu) {
+      showMenu = false;
+      renderPanesOnly();
+    }
   }
 });

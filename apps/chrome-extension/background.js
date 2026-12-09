@@ -209,6 +209,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     getPrefs().then(async (current) => {
       const next = { ...current, ...(message.prefs || {}) };
       await chrome.storage.local.set({ lv_prefs: next });
+      chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+        if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+      });
       sendResponse({ ok: true, prefs: next });
     });
     return true;

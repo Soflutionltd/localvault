@@ -1873,7 +1873,21 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 })?;
                 all.extend(vaults);
             }
-            Ok(json!({ "vaults": all }))
+            let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+            let accounts_out: Vec<Value> = current_settings
+                .accounts
+                .iter()
+                .map(|acc| {
+                    json!({
+                        "id": acc.id,
+                        "name": acc.name,
+                        "email": acc.email,
+                        "color": acc.color,
+                        "unlocked": sessions.contains_key(&acc.id),
+                    })
+                })
+                .collect();
+            Ok(json!({ "vaults": all, "accounts": accounts_out }))
         }
         "list_items" => {
             if force_autofill_only {
