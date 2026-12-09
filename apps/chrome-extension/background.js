@@ -240,7 +240,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const payload = {
         cmd: "apply-card-frame",
         item: {
-          id: revealed.id,
+          id: revealed.item_id || message.itemId,
           title: revealed.title,
           kind: revealed.kind,
           custom_fields: revealed.custom_fields || [],
@@ -320,7 +320,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           {
             cmd: "apply-card-frame",
             item: {
-              id: revealed.id,
+              id: revealed.item_id || message.itemId,
               title: revealed.title,
               kind: revealed.kind,
               custom_fields: revealed.custom_fields || [],

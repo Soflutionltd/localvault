@@ -152,7 +152,10 @@ async function selectItem(itemId, redraw = true) {
   revealedFields = new Set();
   showTotpSetup = false;
   const detail = await send({ cmd: "reveal", itemId });
-  selectedDetail = detail && detail.ok !== false ? detail : null;
+  selectedDetail =
+    detail && detail.ok !== false
+      ? { ...detail, id: detail.item_id || itemId }
+      : null;
   if (redraw) renderPanesOnly();
 }
 
@@ -842,7 +845,8 @@ function renderCreatePane(right) {
       showToast("Enregistré dans LocalVault");
       rightMode = "detail";
       await loadState();
-      if (res.id) await selectItem(res.id, false);
+      const savedId = res.item_id || (typeof res.id === "string" ? res.id : null);
+      if (savedId) await selectItem(savedId, false);
       draw();
     } else {
       showToast(res?.error || "Échec de l'enregistrement");

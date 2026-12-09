@@ -1114,7 +1114,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             let saved = ui(store.put_item(vault_id, draft))?;
             let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
             Ok(json!({
-                "id": saved.id,
+                "item_id": saved.id,
                 "updated": existing.is_some(),
                 "totp": totp.as_ref().map(|c| c.code.clone()),
                 "totp_seconds": totp.as_ref().map(|c| c.seconds_remaining),
@@ -1485,6 +1485,7 @@ fn item_secret(item: &Item) -> Result<Value, String> {
         .collect();
     Ok(json!({
         "id": item.id,
+        "item_id": item.id,
         "vault_id": item.vault_id,
         "kind": item.kind.as_str(),
         "title": item.title,
@@ -2117,5 +2118,56 @@ mod tests {
         .expect("otpauth valid");
         assert!(from_uri.starts_with("otpauth://totp/"));
         assert!(normalize_totp_uri("pas-valide", "MonApp", "").is_err());
+    }
+
+    #[tokio::test]
+    async fn ipc_save_and_reveal_preserve_item_id_without_request_id_collision() {
+        let db_path = std::env::temp_dir().join(format!("lv-ipc-id-{}.db", Uuid::new_v4()));
+        let peers_path = std::env::temp_dir().join(format!("lv-ipc-peers-{}.db", Uuid::new_v4()));
+        let mut store =
+            Store::create(&db_path, "master-pass-1234", &KdfParams::default()).unwrap();
+        let vault_id = store.ensure_personal_vault().unwrap();
+        let mut options = NodeOptions::new("test-mac", peers_path.clone());
+        options.auto_sync = false;
+        let node = Node::bind(store, options).await.unwrap();
+        let state = test_state(Settings::default());
+        *state.session.lock().unwrap() = Some(Session {
+            node,
+            path: db_path.clone(),
+        });
+
+        let saved = handle_ipc(
+            &state,
+            json!({
+                "id": 999999,
+                "cmd": "save",
+                "vault_id": vault_id.to_string(),
+                "kind": "login",
+                "title": "MonSite",
+                "username": "alice@example.com",
+                "password": "secret-password",
+                "totp_uri": "JBSWY3DPEHPK3PXP",
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["id"], 999999);
+        let item_id = saved["item_id"].as_str().expect("item_id UUID");
+        assert!(Uuid::parse_str(item_id).is_ok());
+        assert_eq!(saved["totp"].as_str().unwrap().len(), 6);
+
+        let revealed = handle_ipc(
+            &state,
+            json!({
+                "id": 888888,
+                "cmd": "reveal",
+                "item_id": item_id,
+            }),
+        )
+        .unwrap();
+        assert_eq!(revealed["id"], 888888);
+        assert_eq!(revealed["item_id"].as_str().unwrap(), item_id);
+        assert_eq!(revealed["totp"].as_str().unwrap().len(), 6);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&peers_path);
     }
 }
