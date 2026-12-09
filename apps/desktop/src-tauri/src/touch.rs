@@ -16,18 +16,31 @@ const SERVICE: &str = "com.localvault.desktop";
 const ACCOUNT: &str = "master-password";
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
-fn marker_path() -> PathBuf {
-    localvault_dir().join("touchid.enabled")
+fn keychain_account(account_id: &str) -> String {
+    if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+        ACCOUNT.to_string()
+    } else {
+        format!("{ACCOUNT}-{account_id}")
+    }
 }
 
-pub fn is_enabled() -> bool {
-    marker_path().exists()
+fn marker_path_for(account_id: &str) -> PathBuf {
+    if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+        localvault_dir().join("touchid.enabled")
+    } else {
+        localvault_dir().join(format!("touchid.{account_id}.enabled"))
+    }
 }
 
-pub fn store_password(password: &str) -> Result<(), String> {
-    let _ = delete_generic_password(SERVICE, ACCOUNT);
-    set_generic_password(SERVICE, ACCOUNT, password.as_bytes()).map_err(|err| err.to_string())?;
-    let marker = marker_path();
+pub fn is_enabled_for(account_id: &str) -> bool {
+    marker_path_for(account_id).exists()
+}
+
+pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String> {
+    let key = keychain_account(account_id);
+    let _ = delete_generic_password(SERVICE, &key);
+    set_generic_password(SERVICE, &key, password.as_bytes()).map_err(|err| err.to_string())?;
+    let marker = marker_path_for(account_id);
     if let Some(parent) = marker.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -35,12 +48,14 @@ pub fn store_password(password: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn clear_password() {
-    let _ = delete_generic_password(SERVICE, ACCOUNT);
-    let _ = std::fs::remove_file(marker_path());
+pub fn clear_password_for(account_id: &str) {
+    let key = keychain_account(account_id);
+    let _ = delete_generic_password(SERVICE, &key);
+    let _ = std::fs::remove_file(marker_path_for(account_id));
 }
 
-pub async fn load_password(
+pub async fn load_password_for(
+    account_id: &str,
     allow_biometrics: bool,
     allow_device_password: bool,
 ) -> Result<Zeroizing<String>, String> {
@@ -48,11 +63,12 @@ pub async fn load_password(
         return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
     }
     authenticate(allow_biometrics, allow_device_password).await?;
-    let options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
+    let key = keychain_account(account_id);
+    let options = PasswordOptions::new_generic_password(SERVICE, &key);
     let mut bytes = match generic_password(options) {
         Ok(bytes) => bytes,
         Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
-            let _ = std::fs::remove_file(marker_path());
+            let _ = std::fs::remove_file(marker_path_for(account_id));
             return Err(
                 "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe maître."
                     .to_string(),

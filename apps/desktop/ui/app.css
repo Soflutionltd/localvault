@@ -3660,6 +3660,144 @@ textarea.input {
   background: var(--border);
 }
 
+.vault-create-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.vault-create-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.nav-account-subhead {
+  padding: 8px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.nav-vault-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nav-vault-row .nav-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.nav-vault-share {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.nav-vault-row:hover .nav-vault-share,
+.nav-vault-row:focus-within .nav-vault-share {
+  opacity: 1;
+}
+
+.nav-vault-share:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+
+.menu-lock-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.menu-add-account {
+  color: var(--accent);
+}
+
+.accounts-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.modal-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.copy-vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.copy-vault-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.copy-vault-option:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.copy-vault-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.copy-vault-meta strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

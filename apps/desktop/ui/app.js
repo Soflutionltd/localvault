@@ -57,6 +57,18 @@ let profileModalOpen = false;
 /** @type {boolean} */
 let accountsModalOpen = false;
 /** @type {boolean} */
+let addAccountModalOpen = false;
+/** @type {"create" | "join"} */
+let addAccountTab = "create";
+/** @type {string} */
+let unlockAccountId = "";
+/** @type {{ item: any, selectedVaultIds: Set<string> } | null} */
+let copyItemState = null;
+/** @type {string} */
+let shareVaultId = "";
+/** @type {string} */
+let pairDeviceAccountId = "";
+/** @type {boolean} */
 let collectionsModalOpen = false;
 /** @type {{ id: string, name: string, vault_ids: string[], include_new_vaults: boolean, isNew: boolean } | null} */
 let collectionDraft = null;
@@ -603,12 +615,12 @@ function activeCollection(settings) {
 }
 
 /**
- * @param {any} settings
+ * @param {{ name?: string, color?: string }} account
  * @param {"sm" | "md" | "lg"} [size]
  */
-function profileAvatarNode(settings, size = "md") {
-  const name = (settings?.profile_name || "LocalVault").trim();
-  const color = settings?.profile_color || "blue";
+function accountAvatarNode(account, size = "md") {
+  const name = (account?.name || "LocalVault").trim();
+  const color = account?.color || "blue";
   const node = el("span", "", `profile-avatar profile-avatar-${size} pav-${color}`);
   if (name === "LocalVault") {
     node.append(icon(ICONS.lock, size === "lg" ? 18 : size === "sm" ? 12 : 14));
@@ -616,6 +628,17 @@ function profileAvatarNode(settings, size = "md") {
     node.textContent = initials(name);
   }
   return node;
+}
+
+/**
+ * @param {any} settings
+ * @param {"sm" | "md" | "lg"} [size]
+ */
+function profileAvatarNode(settings, size = "md") {
+  return accountAvatarNode(
+    { name: settings?.profile_name || "LocalVault", color: settings?.profile_color || "blue" },
+    size,
+  );
 }
 
 /** @returns {string} */
@@ -779,22 +802,30 @@ function closeTopModals() {
   accountMenuOpen = false;
   profileModalOpen = false;
   accountsModalOpen = false;
+  addAccountModalOpen = false;
+  unlockAccountId = "";
+  copyItemState = null;
   collectionsModalOpen = false;
   collectionDraft = null;
   pairDeviceModalOpen = false;
   settingsOpen = false;
 }
 
-async function openPairDeviceModal() {
+/** @param {string} [accountId] */
+async function openPairDeviceModal(accountId = "") {
   closeTopModals();
   pairDeviceModalOpen = true;
+  pairDeviceAccountId = accountId || currentSettings?.active_account_id || "";
   pairDeviceView = "qr";
   pairDeviceQrData = null;
   pairDeviceLoading = true;
   pairDeviceError = "";
   await draw();
   try {
-    const res = await api({ cmd: "pairing_qr" });
+    const res = await api({
+      cmd: "pairing_qr",
+      account_id: pairDeviceAccountId || null,
+    });
     pairDeviceQrData = { svg: res.svg, payload: res.payload };
     pairDeviceLoading = false;
   } catch (error) {
@@ -842,10 +873,15 @@ function openItemEditor(kind, vaults, existing = null) {
     vaults.some((v) => v.id === currentSettings.default_save_vault)
       ? currentSettings.default_save_vault
       : "";
+  const activeAccId = currentSettings?.active_account_id || "";
+  const personalForActive = activeAccId
+    ? vaults.find((v) => v.kind === "personal" && v.account_id === activeAccId)
+    : vaults.find((v) => v.kind === "personal" && v.account_id === "primary") ||
+      vaults.find((v) => v.kind === "personal");
   const defaultVault =
     existing?.vault_id ||
-    (navSection === "vault" && selectedVault) ||
     configuredDefaultVault ||
+    personalForActive?.id ||
     vaults.find((v) => v.kind === "personal")?.id ||
     vaults[0]?.id ||
     "";
@@ -1299,8 +1335,22 @@ async function drawShell(status) {
   cachedAllItems = allItems;
 
   const settings = status.settings || currentSettings || {};
+  const accounts = Array.isArray(status.accounts) ? status.accounts : [];
+  const unlockedAccounts = accounts.filter((/** @type {any} */ a) => a.unlocked);
   const currentCol = activeCollection(settings);
-  const allowedVaultSet = currentCol ? new Set(currentCol.vault_ids || []) : null;
+  const activeAccountId = !currentCol && settings.active_account_id ? settings.active_account_id : "";
+  const activeAccount = activeAccountId
+    ? accounts.find((/** @type {any} */ a) => a.id === activeAccountId && a.unlocked) || null
+    : null;
+  const allowedVaultSet = currentCol
+    ? new Set(currentCol.vault_ids || [])
+    : activeAccount
+      ? new Set(
+          vaults
+            .filter((/** @type {any} */ v) => v.account_id === activeAccount.id)
+            .map((/** @type {any} */ v) => v.id),
+        )
+      : null;
   const visibleVaults = allowedVaultSet
     ? vaults.filter((/** @type {any} */ v) => allowedVaultSet.has(v.id))
     : vaults;
@@ -1350,6 +1400,15 @@ async function drawShell(status) {
     const colBadge = el("span", "", "profile-avatar profile-avatar-md pav-indigo");
     colBadge.append(icon(ICONS.collection, 14));
     accountLeft.append(colBadge, el("span", currentCol.name, "account-name"));
+  } else if (activeAccount) {
+    accountLeft.append(
+      accountAvatarNode(activeAccount, "md"),
+      el("span", activeAccount.name, "account-name"),
+    );
+  } else if (accounts.length > 1) {
+    const allBadge = el("span", "", "menu-all-icon");
+    allBadge.append(icon(ICONS.lock, 14));
+    accountLeft.append(allBadge, el("span", "Tous les comptes", "account-name"));
   } else {
     accountLeft.append(
       profileAvatarNode(settings, "md"),
@@ -1446,8 +1505,15 @@ async function drawShell(status) {
   vaultHead.append(addVaultBtn);
   vaultSection.append(vaultHead);
 
+  const showAccountGroups = !activeAccount && unlockedAccounts.length > 1;
+  let lastAccountHeader = "";
   for (const vault of visibleVaults) {
+    if (showAccountGroups && vault.account_id && vault.account_id !== lastAccountHeader) {
+      lastAccountHeader = vault.account_id;
+      vaultSection.append(el("div", vault.account_name || "Compte", "nav-account-subhead"));
+    }
     const isPersonal = vault.kind === "personal";
+    const rowWrap = el("div", "", "nav-vault-row");
     const btn = el("button", "", "nav-item");
     btn.type = "button";
     if (navSection === "vault" && vault.id === selectedVault && activeView === "item") {
@@ -1461,6 +1527,8 @@ async function drawShell(status) {
       sharedMark.title = "Coffre partagé";
       sharedMark.append(icon(ICONS.users, 13));
       btn.append(sharedMark);
+    } else {
+      btn.title = "Coffre Personnel (privé, non partageable)";
     }
     btn.addEventListener("click", () => {
       navSection = "vault";
@@ -1469,29 +1537,65 @@ async function drawShell(status) {
       activeView = "item";
       draw().catch(() => {});
     });
-    vaultSection.append(btn);
+    rowWrap.append(btn);
+    if (!isPersonal) {
+      const quickShare = el("button", "", "nav-vault-share");
+      quickShare.type = "button";
+      quickShare.title = `Partager « ${vault.name} »…`;
+      quickShare.setAttribute("aria-label", `Partager ${vault.name}`);
+      quickShare.append(icon(ICONS.share, 13));
+      quickShare.addEventListener("click", (event) => {
+        event.stopPropagation();
+        selectedVault = vault.id;
+        shareVaultId = vault.id;
+        activeView = "share";
+        draw().catch(() => {});
+      });
+      rowWrap.append(quickShare);
+    }
+    vaultSection.append(rowWrap);
   }
 
   if (showNewVault) {
     const form = document.createElement("form");
     form.className = "vault-create";
+    let accountSelect = null;
+    if (!activeAccount && unlockedAccounts.length > 1) {
+      accountSelect = document.createElement("select");
+      accountSelect.className = "input";
+      for (const acc of unlockedAccounts) {
+        const opt = document.createElement("option");
+        opt.value = acc.id;
+        opt.textContent = acc.name;
+        accountSelect.append(opt);
+      }
+      form.append(accountSelect);
+    }
+    const row = el("div", "", "vault-create-row");
     const input = document.createElement("input");
     input.className = "input";
-    input.placeholder = "Nom du coffre…";
+    input.placeholder = "Nom du coffre partagé…";
     const ok = el("button", "Créer", "btn btn-primary btn-sm");
     ok.type = "submit";
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (!input.value.trim()) return;
-      const created = await api({ cmd: "create_vault", name: input.value.trim(), kind: "shared" });
+      const targetAccountId = activeAccount?.id || accountSelect?.value || null;
+      const created = await api({
+        cmd: "create_vault",
+        account_id: targetAccountId,
+        name: input.value.trim(),
+        kind: "shared",
+      });
       selectedVault = created.id;
       navSection = "vault";
       showNewVault = false;
       activeView = "item";
-      showToast("Coffre partagé créé.");
+      showToast("Coffre partagé créé. Cliquez sur l'icône de partage pour inviter un proche.");
       await draw();
     });
-    form.append(input, ok);
+    row.append(input, ok);
+    form.append(row);
     vaultSection.append(form);
     window.setTimeout(() => input.focus(), 0);
   }
@@ -1675,7 +1779,21 @@ async function drawShell(status) {
     drawCollectionsModal(status, vaults);
   }
   if (accountsModalOpen) {
-    drawAccountsModal(status, vaults, allItems.length);
+    drawAccountsModal(status, vaults, allItems);
+  }
+  if (addAccountModalOpen) {
+    drawAddAccountModal();
+  }
+  if (unlockAccountId) {
+    const targetAcc = accounts.find((/** @type {any} */ a) => a.id === unlockAccountId);
+    if (targetAcc) {
+      drawUnlockAccountModal(targetAcc);
+    } else {
+      unlockAccountId = "";
+    }
+  }
+  if (copyItemState) {
+    drawCopyToVaultsModal(copyItemState.item, vaults);
   }
   if (pairDeviceModalOpen) {
     drawPairDeviceModal();
@@ -1700,8 +1818,11 @@ async function drawShell(status) {
  */
 function drawAccountMenu(status, vaults) {
   const settings = status.settings || currentSettings || {};
+  const accounts = Array.isArray(status.accounts) ? status.accounts : [];
+  const unlockedAccounts = accounts.filter((/** @type {any} */ a) => a.unlocked);
   const cols = Array.isArray(settings.collections) ? settings.collections : [];
   const activeColId = settings.active_collection_id || "";
+  const activeAccId = !activeColId && settings.active_account_id ? settings.active_account_id : "";
 
   const menu = el("div", "", "account-menu");
   menu.addEventListener("click", (event) => event.stopPropagation());
@@ -1713,39 +1834,69 @@ function drawAccountMenu(status, vaults) {
   allIcon.append(icon(ICONS.lock, 14));
   const allMeta = el("span", "Tous les comptes", "menu-account-label");
   allAccBtn.append(allIcon, allMeta);
-  if (!activeColId) {
+  if (!activeColId && !activeAccId) {
     const chk = el("span", "", "menu-check");
     chk.append(icon(ICONS.check, 15));
     allAccBtn.append(chk);
   }
   allAccBtn.addEventListener("click", async () => {
     accountMenuOpen = false;
-    if (activeColId) {
-      await updateSettings({ active_collection_id: "" });
+    if (activeColId || activeAccId) {
+      await updateSettings({ active_collection_id: "", active_account_id: "" });
     }
     await draw();
   });
   menu.append(allAccBtn);
 
-  const profileRow = el("button", "", "menu-account-row");
-  profileRow.type = "button";
-  profileRow.append(
-    profileAvatarNode(settings, "md"),
-    el("span", settings.profile_name || "LocalVault", "menu-account-label"),
-  );
-  if (!activeColId) {
-    const chk = el("span", "", "menu-check");
-    chk.append(icon(ICONS.check, 15));
-    profileRow.append(chk);
-  }
-  profileRow.addEventListener("click", async () => {
-    accountMenuOpen = false;
-    if (activeColId) {
-      await updateSettings({ active_collection_id: "" });
+  for (const acc of accounts) {
+    const row = el("button", "", "menu-account-row");
+    row.type = "button";
+    const labelWrap = el("span", "", "menu-account-label-stack");
+    labelWrap.append(el("span", acc.name || "Compte", "menu-account-label"));
+    if (acc.email) {
+      labelWrap.append(el("span", acc.email, "menu-account-sub"));
+    } else if (!acc.unlocked) {
+      labelWrap.append(el("span", "Verrouillé · cliquer pour ouvrir", "menu-account-sub"));
     }
-    await draw();
+    row.append(accountAvatarNode(acc, "md"), labelWrap);
+    if (!acc.unlocked) {
+      const lockMark = el("span", "", "menu-lock-mark");
+      lockMark.title = "Compte verrouillé";
+      lockMark.append(icon(ICONS.lock, 13));
+      row.append(lockMark);
+    } else if (!activeColId && activeAccId === acc.id) {
+      const chk = el("span", "", "menu-check");
+      chk.append(icon(ICONS.check, 15));
+      row.append(chk);
+    }
+    row.addEventListener("click", async () => {
+      accountMenuOpen = false;
+      if (!acc.unlocked) {
+        closeTopModals();
+        unlockAccountId = acc.id;
+        await draw();
+        return;
+      }
+      await updateSettings({ active_collection_id: "", active_account_id: acc.id });
+      navSection = "all";
+      activeView = "item";
+      await draw();
+    });
+    menu.append(row);
+  }
+
+  const addAccBtn = el("button", "", "menu-account-row menu-add-account");
+  addAccBtn.type = "button";
+  const addIc = el("span", "", "menu-all-icon");
+  addIc.append(icon(ICONS.plus, 14));
+  addAccBtn.append(addIc, el("span", "Ajouter ou rejoindre un compte…", "menu-account-label"));
+  addAccBtn.addEventListener("click", () => {
+    closeTopModals();
+    addAccountTab = "create";
+    addAccountModalOpen = true;
+    draw().catch(() => {});
   });
-  menu.append(profileRow);
+  menu.append(addAccBtn);
 
   if (cols.length) {
     menu.append(el("div", "", "menu-sep"));
@@ -1768,7 +1919,7 @@ function drawAccountMenu(status, vaults) {
       }
       colRow.addEventListener("click", async () => {
         accountMenuOpen = false;
-        await updateSettings({ active_collection_id: col.id });
+        await updateSettings({ active_collection_id: col.id, active_account_id: "" });
         navSection = "all";
         activeView = "item";
         await draw();
@@ -1806,7 +1957,7 @@ function drawAccountMenu(status, vaults) {
     draw().catch(() => {});
   });
   addEntry("Configurer un autre appareil…", "", () => {
-    openPairDeviceModal().catch(() => {});
+    openPairDeviceModal(activeAccId).catch(() => {});
   });
   menu.append(el("div", "", "menu-sep"));
   addEntry("Réglages…", "⌘,", () => {
@@ -1814,7 +1965,16 @@ function drawAccountMenu(status, vaults) {
     settingsOpen = true;
     draw().catch(() => {});
   });
-  addEntry("Verrouiller", "⇧⌘L", () => {
+  if (activeAccId && unlockedAccounts.length > 1) {
+    const currentAcc = accounts.find((/** @type {any} */ a) => a.id === activeAccId);
+    addEntry(`Verrouiller ${currentAcc?.name || "ce compte"}`, "", async () => {
+      await api({ cmd: "lock", account_id: activeAccId });
+      await updateSettings({ active_account_id: "" });
+      showToast("Compte verrouillé.");
+      await draw();
+    });
+  }
+  addEntry(unlockedAccounts.length > 1 ? "Tout verrouiller" : "Verrouiller", "⇧⌘L", () => {
     lockNow().catch(() => {});
   });
 
@@ -2178,10 +2338,10 @@ function drawCollectionsModal(status, vaults) {
 /**
  * @param {any} status
  * @param {any[]} vaults
- * @param {number} itemCount
+ * @param {any[]} allItems
  */
-function drawAccountsModal(status, vaults, itemCount) {
-  const settings = status.settings || currentSettings || {};
+function drawAccountsModal(status, vaults, allItems) {
+  const accounts = Array.isArray(status.accounts) ? status.accounts : [];
   const backdrop = el("div", "", "modal-backdrop");
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) {
@@ -2195,6 +2355,15 @@ function drawAccountsModal(status, vaults, itemCount) {
 
   const head = el("div", "", "compact-modal-head");
   head.append(el("h2", "Gérer les comptes"));
+  const headRight = el("div", "", "actions-row");
+  const addBtn = el("button", "+ Ajouter / rejoindre un compte", "btn btn-primary btn-sm");
+  addBtn.type = "button";
+  addBtn.addEventListener("click", () => {
+    accountsModalOpen = false;
+    addAccountTab = "create";
+    addAccountModalOpen = true;
+    draw().catch(() => {});
+  });
   const closeBtn = el("button", "", "btn-icon");
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", "Fermer");
@@ -2203,34 +2372,98 @@ function drawAccountsModal(status, vaults, itemCount) {
     accountsModalOpen = false;
     draw().catch(() => {});
   });
-  head.append(closeBtn);
+  headRight.append(addBtn, closeBtn);
+  head.append(headRight);
 
-  const card = el("div", "", "account-summary-card");
-  const top = el("div", "", "account-summary-top");
-  top.append(profileAvatarNode(settings, "lg"));
-  const info = el("div", "", "account-summary-info");
-  info.append(
-    el("strong", settings.profile_name || "LocalVault"),
-    el("span", settings.profile_email || "Coffre chiffré 100 % local (sans compte cloud)", "sec-note"),
-    el("span", `${vaults.length} coffre(s) · ${itemCount} élément(s)`, "account-summary-stats"),
-  );
-  const editProfileBtn = el("button", "Modifier le profil", "btn btn-secondary btn-sm");
-  editProfileBtn.type = "button";
-  editProfileBtn.addEventListener("click", () => {
-    accountsModalOpen = false;
-    profileModalOpen = true;
-    draw().catch(() => {});
-  });
-  top.append(info, editProfileBtn);
-  card.append(top, el("pre", status.path || "~/.localvault/vault.db", "code-block"));
+  const accountsList = el("div", "", "accounts-list-stack");
+  for (const acc of accounts) {
+    const accVaults = vaults.filter((/** @type {any} */ v) => v.account_id === acc.id);
+    const accItems = allItems.filter((/** @type {any} */ it) => it.account_id === acc.id);
+    const card = el("div", "", "account-summary-card");
+    const top = el("div", "", "account-summary-top");
+    top.append(accountAvatarNode(acc, "lg"));
+    const info = el("div", "", "account-summary-info");
+    const stateLabel = acc.unlocked
+      ? `${accVaults.length} coffre(s) · ${accItems.length} élément(s)`
+      : "Verrouillé";
+    info.append(
+      el("strong", acc.name || "Compte"),
+      el("span", acc.email || "Coffre chiffré local", "sec-note"),
+      el("span", stateLabel, "account-summary-stats"),
+    );
+
+    const rowActs = el("div", "", "actions-row");
+    if (acc.unlocked) {
+      const shareAccBtn = el("button", "Partager ce compte (QR)", "btn btn-secondary btn-sm");
+      shareAccBtn.type = "button";
+      shareAccBtn.title = "Afficher le QR / code pour donner accès à tout ce compte sur un autre appareil";
+      shareAccBtn.addEventListener("click", () => {
+        openPairDeviceModal(acc.id).catch(() => {});
+      });
+      rowActs.append(shareAccBtn);
+
+      if (accounts.filter((/** @type {any} */ a) => a.unlocked).length > 1) {
+        const lockAccBtn = el("button", "Verrouiller", "btn btn-secondary btn-sm");
+        lockAccBtn.type = "button";
+        lockAccBtn.addEventListener("click", async () => {
+          await api({ cmd: "lock", account_id: acc.id });
+          showToast(`Compte « ${acc.name} » verrouillé.`);
+          await draw();
+        });
+        rowActs.append(lockAccBtn);
+      }
+    } else {
+      const unlockBtn = el("button", "Déverrouiller", "btn btn-primary btn-sm");
+      unlockBtn.type = "button";
+      unlockBtn.addEventListener("click", () => {
+        accountsModalOpen = false;
+        unlockAccountId = acc.id;
+        draw().catch(() => {});
+      });
+      rowActs.append(unlockBtn);
+    }
+
+    if (acc.id === "primary") {
+      const editProfileBtn = el("button", "Profil", "btn btn-secondary btn-sm");
+      editProfileBtn.type = "button";
+      editProfileBtn.addEventListener("click", () => {
+        accountsModalOpen = false;
+        profileModalOpen = true;
+        draw().catch(() => {});
+      });
+      rowActs.append(editProfileBtn);
+    } else {
+      const removeBtn = el("button", "Retirer", "btn btn-danger btn-sm");
+      removeBtn.type = "button";
+      removeBtn.title = "Retirer ce compte de la liste (le fichier chiffré sur disque reste conservé)";
+      removeBtn.addEventListener("click", async () => {
+        try {
+          await api({ cmd: "remove_account", account_id: acc.id });
+          showToast(`Compte « ${acc.name} » retiré de l'application.`);
+          await draw();
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+      });
+      rowActs.append(removeBtn);
+    }
+
+    top.append(info, rowActs);
+    card.append(top, el("pre", acc.path || "~/.localvault/vault.db", "code-block"));
+    accountsList.append(card);
+  }
 
   const quickActions = el("div", "", "accounts-actions-grid");
   const actionSpecs = [
     {
-      title: "Configurer un autre appareil",
-      desc: "Afficher le code QR pour jumeler un iPhone ou un autre Mac en Wi-Fi.",
-      ic: ICONS.qrCode,
-      onClick: () => openPairDeviceModal().catch(() => {}),
+      title: "Partager un coffre précis",
+      desc: "Partager un coffre partagé (jamais Personnel) et révoquer l'accès à tout moment.",
+      ic: ICONS.share,
+      onClick: () => {
+        accountsModalOpen = false;
+        activeView = "share";
+        draw().catch(() => {});
+      },
     },
     {
       title: "Code de récupération",
@@ -2239,16 +2472,6 @@ function drawAccountsModal(status, vaults, itemCount) {
       onClick: () => {
         accountsModalOpen = false;
         recoveryModalOpen = true;
-        draw().catch(() => {});
-      },
-    },
-    {
-      title: "Partager un coffre",
-      desc: "Inviter un proche ou un appareil en pair-à-pair chiffré.",
-      ic: ICONS.share,
-      onClick: () => {
-        accountsModalOpen = false;
-        activeView = "share";
         draw().catch(() => {});
       },
     },
@@ -2275,7 +2498,435 @@ function drawAccountsModal(status, vaults, itemCount) {
     quickActions.append(btn);
   }
 
-  modal.append(head, card, quickActions);
+  modal.append(head, accountsList, quickActions);
+  backdrop.append(modal);
+  app?.append(backdrop);
+}
+
+/**
+ * Add or join a secondary account modal
+ */
+function drawAddAccountModal() {
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      addAccountModalOpen = false;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("form", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Ajouter un compte"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    addAccountModalOpen = false;
+    draw().catch(() => {});
+  });
+  head.append(closeBtn);
+
+  const modeSeg = el("div", "", "segmented");
+  const createTabBtn = el("button", "Créer un compte local");
+  createTabBtn.type = "button";
+  if (addAccountTab === "create") createTabBtn.classList.add("active");
+  const joinTabBtn = el("button", "Rejoindre un compte partagé");
+  joinTabBtn.type = "button";
+  if (addAccountTab === "join") joinTabBtn.classList.add("active");
+  createTabBtn.addEventListener("click", () => {
+    addAccountTab = "create";
+    draw().catch(() => {});
+  });
+  joinTabBtn.addEventListener("click", () => {
+    addAccountTab = "join";
+    draw().catch(() => {});
+  });
+  modeSeg.append(createTabBtn, joinTabBtn);
+
+  const hint = el(
+    "p",
+    addAccountTab === "create"
+      ? "Crée un compte entièrement isolé avec sa propre base chiffrée et son propre mot de passe maître."
+      : "Rejoignez un compte existant (par exemple celui d'une entreprise ou d'un partenaire) en collant le code d'appairage affiché dans « Configurer un autre appareil » sur l'autre appareil.",
+    "section-desc",
+  );
+
+  const nameInput = document.createElement("input");
+  nameInput.className = "input";
+  nameInput.required = true;
+  nameInput.placeholder = addAccountTab === "create" ? "Ex. Entreprise, Perso 2…" : "Ex. Compte Équipe…";
+
+  const emailInput = document.createElement("input");
+  emailInput.type = "email";
+  emailInput.className = "input";
+  emailInput.placeholder = "contact@exemple.fr (optionnel)";
+
+  const colors = ["indigo", "emerald", "amber", "rose", "blue", "slate"];
+  let chosenColor = addAccountTab === "create" ? "indigo" : "emerald";
+  const swatches = el("div", "", "color-swatches");
+  for (const col of colors) {
+    const sw = el("button", "", `color-swatch pav-${col}${col === chosenColor ? " active" : ""}`);
+    sw.type = "button";
+    sw.setAttribute("aria-label", col);
+    sw.addEventListener("click", () => {
+      chosenColor = col;
+      for (const node of swatches.querySelectorAll(".color-swatch")) {
+        node.classList.remove("active");
+      }
+      sw.classList.add("active");
+    });
+    swatches.append(sw);
+  }
+
+  let payloadArea = null;
+  if (addAccountTab === "join") {
+    payloadArea = document.createElement("textarea");
+    payloadArea.className = "input input-mono";
+    payloadArea.rows = 3;
+    payloadArea.required = true;
+    payloadArea.placeholder = "Coller le code d'appairage du compte à rejoindre…";
+  }
+
+  const passInput = document.createElement("input");
+  passInput.type = "password";
+  passInput.className = "input";
+  passInput.required = true;
+  passInput.minLength = 8;
+  passInput.placeholder = "Mot de passe maître local (8 caractères min.)";
+
+  const touchLabel = el("label", "", "check-inline");
+  const touchCheck = document.createElement("input");
+  touchCheck.type = "checkbox";
+  touchCheck.checked = true;
+  touchLabel.append(touchCheck, el("span", "Mémoriser avec Touch ID sur ce Mac"));
+
+  const errNode = el("p", "", "gate-error");
+  errNode.hidden = true;
+
+  const foot = el("div", "", "modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => {
+    addAccountModalOpen = false;
+    draw().catch(() => {});
+  });
+  const submitBtn = el(
+    "button",
+    addAccountTab === "create" ? "Créer le compte" : "Rejoindre et synchroniser",
+    "btn btn-primary",
+  );
+  submitBtn.type = "submit";
+  foot.append(cancelBtn, submitBtn);
+
+  modal.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errNode.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      if (addAccountTab === "create") {
+        await api({
+          cmd: "add_account",
+          name: nameInput.value.trim(),
+          email: emailInput.value.trim(),
+          color: chosenColor,
+          password: passInput.value,
+          remember_touch_id: touchCheck.checked,
+        });
+        showToast(`Compte « ${nameInput.value.trim()} » créé et déverrouillé.`);
+      } else {
+        const res = await api({
+          cmd: "join_account",
+          name: nameInput.value.trim(),
+          email: emailInput.value.trim(),
+          color: chosenColor,
+          password: passInput.value,
+          payload: payloadArea?.value.trim() || "",
+          remember_touch_id: touchCheck.checked,
+        });
+        showToast(
+          `Compte « ${nameInput.value.trim()} » rejoint (${res.applied_ops || 0} opération(s) synchronisée(s)).`,
+        );
+      }
+      addAccountModalOpen = false;
+      await draw();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+
+  const body = el("div", "", "modal-form-stack");
+  body.append(
+    modeSeg,
+    hint,
+    el("label", "Nom du compte", "field-label"),
+    nameInput,
+    el("label", "Email (optionnel)", "field-label"),
+    emailInput,
+    el("label", "Couleur", "field-label"),
+    swatches,
+  );
+  if (payloadArea) {
+    body.append(el("label", "Code d'appairage", "field-label"), payloadArea);
+  }
+  body.append(
+    el("label", "Mot de passe maître local", "field-label"),
+    passInput,
+    touchLabel,
+    errNode,
+  );
+
+  modal.append(head, body, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  window.setTimeout(() => nameInput.focus(), 0);
+}
+
+/**
+ * Unlock a locked secondary account modal
+ * @param {any} acc
+ */
+function drawUnlockAccountModal(acc) {
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      unlockAccountId = "";
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("form", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  const titleWrap = el("div", "", "actions-row");
+  titleWrap.append(accountAvatarNode(acc, "md"), el("h2", `Déverrouiller ${acc.name || "le compte"}`));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    unlockAccountId = "";
+    draw().catch(() => {});
+  });
+  head.append(titleWrap, closeBtn);
+
+  const body = el("div", "", "modal-form-stack");
+  const errNode = el("p", "", "gate-error");
+  errNode.hidden = true;
+
+  if (acc.touch_id && acc.can_device_unlock) {
+    const touchBtn = el("button", "Déverrouiller avec Touch ID", "btn btn-primary");
+    touchBtn.type = "button";
+    touchBtn.addEventListener("click", async () => {
+      errNode.hidden = true;
+      touchBtn.disabled = true;
+      try {
+        await api({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
+        unlockAccountId = "";
+        await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+        showToast(`Compte « ${acc.name} » déverrouillé.`);
+        await draw();
+      } catch (error) {
+        errNode.textContent = errorMessage(error);
+        errNode.hidden = false;
+        touchBtn.disabled = false;
+      }
+    });
+    body.append(touchBtn);
+  }
+
+  const passInput = document.createElement("input");
+  passInput.type = "password";
+  passInput.className = "input";
+  passInput.required = true;
+  passInput.placeholder = "Mot de passe maître de ce compte";
+
+  const rememberLabel = el("label", "", "check-inline");
+  const rememberCheck = document.createElement("input");
+  rememberCheck.type = "checkbox";
+  rememberCheck.checked = Boolean(acc.touch_id);
+  rememberLabel.append(rememberCheck, el("span", "Mémoriser avec Touch ID"));
+
+  body.append(el("label", "Mot de passe maître", "field-label"), passInput, rememberLabel, errNode);
+
+  const foot = el("div", "", "modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => {
+    unlockAccountId = "";
+    draw().catch(() => {});
+  });
+  const submitBtn = el("button", "Déverrouiller", "btn btn-primary");
+  submitBtn.type = "submit";
+  foot.append(cancelBtn, submitBtn);
+
+  modal.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errNode.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      await api({
+        cmd: "unlock",
+        account_id: acc.id,
+        path: acc.path,
+        password: passInput.value,
+        create: !acc.exists,
+        remember_touch_id: rememberCheck.checked,
+      });
+      unlockAccountId = "";
+      await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+      showToast(`Compte « ${acc.name} » déverrouillé.`);
+      await draw();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+
+  modal.append(head, body, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  window.setTimeout(() => passInput.focus(), 0);
+}
+
+/**
+ * Copy item to one or more other vaults while keeping the original intact
+ * @param {any} item
+ * @param {any[]} vaults
+ */
+function drawCopyToVaultsModal(item, vaults) {
+  const sourceVault = vaults.find((v) => v.id === item.vault_id);
+  const candidateVaults = vaults.filter((v) => v.id !== item.vault_id && v.role !== "readonly");
+
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      copyItemState = null;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("div", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", `Copier « ${item.title || "Élément"} »`));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => {
+    copyItemState = null;
+    draw().catch(() => {});
+  });
+  head.append(closeBtn);
+
+  const body = el("div", "", "modal-form-stack");
+  body.append(
+    el(
+      "p",
+      `L'original reste intact dans « ${sourceVault?.name || "Personnel"} ». Sélectionnez les coffres dans lesquels copier cet élément (mot de passe, 2FA, codes de secours, notes et champs) :`,
+      "section-desc",
+    ),
+  );
+
+  const listWrap = el("div", "", "copy-vault-list");
+  if (!candidateVaults.length) {
+    listWrap.append(
+      el(
+        "p",
+        "Aucun autre coffre disponible. Créez un coffre partagé dans la barre latérale ou déverrouillez un autre compte.",
+        "sec-note",
+      ),
+    );
+  } else {
+    const multiAccounts = new Set(candidateVaults.map((v) => v.account_id)).size > 1;
+    for (const v of candidateVaults) {
+      const row = el("label", "", "copy-vault-option");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(copyItemState?.selectedVaultIds.has(v.id));
+      cb.addEventListener("change", () => {
+        if (!copyItemState) return;
+        if (cb.checked) {
+          copyItemState.selectedVaultIds.add(v.id);
+        } else {
+          copyItemState.selectedVaultIds.delete(v.id);
+        }
+        updateCopyBtn();
+      });
+      const copyInfo = el("span", "", "copy-vault-meta");
+      copyInfo.append(
+        el("strong", v.name),
+        el(
+          "span",
+          multiAccounts
+            ? `${v.account_name || "Compte"} · ${v.kind === "personal" ? "Personnel" : "Partagé"}`
+            : v.kind === "personal"
+              ? "Coffre Personnel"
+              : "Coffre partagé",
+          "sec-note",
+        ),
+      );
+      row.append(cb, copyInfo);
+      listWrap.append(row);
+    }
+  }
+  body.append(listWrap);
+
+  const errNode = el("p", "", "gate-error");
+  errNode.hidden = true;
+  body.append(errNode);
+
+  const foot = el("div", "", "modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => {
+    copyItemState = null;
+    draw().catch(() => {});
+  });
+  const confirmBtn = el("button", "Copier", "btn btn-primary");
+  confirmBtn.type = "button";
+
+  function updateCopyBtn() {
+    const count = copyItemState?.selectedVaultIds.size || 0;
+    confirmBtn.disabled = count === 0;
+    confirmBtn.textContent = count > 0 ? `Copier vers ${count} coffre${count > 1 ? "s" : ""}` : "Copier";
+  }
+  updateCopyBtn();
+
+  confirmBtn.addEventListener("click", async () => {
+    if (!copyItemState || !copyItemState.selectedVaultIds.size) return;
+    errNode.hidden = true;
+    confirmBtn.disabled = true;
+    try {
+      const targets = [...copyItemState.selectedVaultIds];
+      const res = await api({
+        cmd: "copy_item_to_vaults",
+        item_id: item.id,
+        target_vault_ids: targets,
+      });
+      copyItemState = null;
+      showToast(
+        `Copié dans ${res.copied} coffre${res.copied > 1 ? "s" : ""}. L'original reste dans « ${sourceVault?.name || "Personnel"} ».`,
+      );
+      await draw();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      updateCopyBtn();
+    }
+  });
+
+  foot.append(cancelBtn, confirmBtn);
+  modal.append(head, body, foot);
   backdrop.append(modal);
   app?.append(backdrop);
 }
@@ -2407,7 +3058,11 @@ function drawPairDeviceModal() {
     acceptBtn.addEventListener("click", async () => {
       errNode.hidden = true;
       try {
-        await api({ cmd: "accept_pairing", payload: pasteArea.value.trim() });
+        await api({
+          cmd: "accept_pairing",
+          account_id: pairDeviceAccountId || null,
+          payload: pasteArea.value.trim(),
+        });
         pasteArea.value = "";
         showToast("Appareil jumelé et synchronisé.");
         pairDeviceModalOpen = false;
@@ -2763,6 +3418,14 @@ async function drawItemView(inner, vaults, vaultMap) {
       openItemEditor(item.kind, vaults, item);
     });
 
+    const copyToVaultBtn = el("button", "Copier vers…", "btn btn-secondary btn-sm");
+    copyToVaultBtn.type = "button";
+    copyToVaultBtn.title = "Copier cet élément dans un ou plusieurs autres coffres sans le retirer d'ici";
+    copyToVaultBtn.addEventListener("click", () => {
+      copyItemState = { item, selectedVaultIds: new Set() };
+      draw().catch(() => {});
+    });
+
     const archiveBtn = el("button", "Archiver", "btn btn-secondary btn-sm");
     archiveBtn.type = "button";
     archiveBtn.addEventListener("click", async () => {
@@ -2781,7 +3444,7 @@ async function drawItemView(inner, vaults, vaultMap) {
       await draw();
     });
 
-    actions.append(favBtn, editBtn, archiveBtn, deleteBtn);
+    actions.append(favBtn, editBtn, copyToVaultBtn, archiveBtn, deleteBtn);
   }
   head.append(identity, actions);
   inner.append(head);
@@ -4087,19 +4750,54 @@ function toolHeader(title, subtitle) {
  * @param {any[]} vaults
  */
 async function drawShareView(inner, vaults) {
-  const currentVault = vaults.find((vault) => vault.id === selectedVault) || vaults[0];
+  const shareableVaults = vaults.filter((vault) => vault.kind !== "personal");
+  const unlockedAccountIds = [...new Set(vaults.map((v) => v.account_id).filter(Boolean))];
+  const accountNameById = new Map(
+    vaults.map((v) => [v.account_id || "primary", v.account_name || "LocalVault"]),
+  );
+  let targetVault =
+    shareableVaults.find((v) => v.id === shareVaultId) ||
+    shareableVaults.find((v) => v.id === selectedVault) ||
+    shareableVaults[0] ||
+    null;
+  if (targetVault) {
+    shareVaultId = targetVault.id;
+  }
+
   const head = toolHeader(
     "Partage de coffre",
-    currentVault
-      ? `Coffre actif : ${currentVault.name}. LocalVault n'envoie aucun email, vous transmettez le fichier vous-même.`
-      : "Sélectionnez un coffre à gauche.",
+    targetVault
+      ? `Coffre sélectionné : « ${targetVault.name} ». Le coffre Personnel n'est jamais partageable. Synchronisation chiffrée en Wi-Fi local et via relais E2EE à distance.`
+      : "Le coffre Personnel est strictement privé. Créez un coffre partagé pour collaborer et retirer l'accès à tout moment.",
   );
+
+  let selectedIdentityAccount =
+    currentSettings?.active_account_id || unlockedAccountIds[0] || "primary";
 
   const myCard = el("div", "", "section-card");
   myCard.append(
     el("h3", "1. Ma carte d'identité"),
-    el("p", "À envoyer à la personne qui vous partage un coffre. Elle ne contient aucun secret.", "section-desc"),
+    el(
+      "p",
+      "À envoyer à la personne qui vous partage un coffre. Elle ne contient aucun secret.",
+      "section-desc",
+    ),
   );
+  if (unlockedAccountIds.length > 1) {
+    const accSel = document.createElement("select");
+    accSel.className = "input";
+    for (const accId of unlockedAccountIds) {
+      const opt = document.createElement("option");
+      opt.value = accId;
+      opt.textContent = `Compte : ${accountNameById.get(accId) || accId}`;
+      opt.selected = accId === selectedIdentityAccount;
+      accSel.append(opt);
+    }
+    accSel.addEventListener("change", () => {
+      selectedIdentityAccount = accSel.value;
+    });
+    myCard.append(accSel);
+  }
   const cardQr = el("div", "", "qr-box");
   cardQr.hidden = true;
   const cardText = document.createElement("textarea");
@@ -4113,7 +4811,10 @@ async function drawShareView(inner, vaults) {
   copyCardBtn.type = "button";
   copyCardBtn.hidden = true;
   showCardBtn.addEventListener("click", async () => {
-    const result = await api({ cmd: "identity_card" });
+    const result = await api({
+      cmd: "identity_card",
+      account_id: selectedIdentityAccount || null,
+    });
     cardText.value = result.payload;
     cardText.hidden = false;
     cardQr.innerHTML = result.svg;
@@ -4129,81 +4830,144 @@ async function drawShareView(inner, vaults) {
 
   const inviteCard = el("div", "", "section-card");
   inviteCard.append(
-    el("h3", "2. Inviter une personne"),
-    el("p", "Collez sa carte, saisissez son email comme repère et choisissez son rôle.", "section-desc"),
+    el("h3", "2. Inviter une personne sur un coffre partagé"),
+    el(
+      "p",
+      "Choisissez le coffre partagé (jamais Personnel), collez la carte reçue et choisissez le niveau d'accès.",
+      "section-desc",
+    ),
   );
-  const incoming = document.createElement("textarea");
-  incoming.className = "input input-mono";
-  incoming.placeholder = "Coller la carte reçue…";
-  const email = document.createElement("input");
-  email.type = "email";
-  email.className = "input";
-  email.placeholder = "prenom@exemple.fr";
 
-  let chosenRole = "readonly";
-  const roleSeg = el("div", "", "segmented");
-  const roBtn = el("button", "Lecture seule");
-  roBtn.type = "button";
-  roBtn.className = "active";
-  const edBtn = el("button", "Édition");
-  edBtn.type = "button";
-  roBtn.addEventListener("click", () => {
-    chosenRole = "readonly";
-    roBtn.classList.add("active");
-    edBtn.classList.remove("active");
-  });
-  edBtn.addEventListener("click", () => {
-    chosenRole = "editor";
-    edBtn.classList.add("active");
-    roBtn.classList.remove("active");
-  });
-  roleSeg.append(roBtn, edBtn);
-
-  const inviteOut = document.createElement("textarea");
-  inviteOut.className = "input input-mono";
-  inviteOut.readOnly = true;
-  inviteOut.hidden = true;
-  const inviteErr = el("p", "", "gate-error");
-  inviteErr.hidden = true;
-  const inviteActions = el("div", "", "actions-row");
-  const prepBtn = el("button", "Préparer l'invitation", "btn btn-primary");
-  prepBtn.type = "button";
-  const copyInviteBtn = el("button", "Copier l'invitation", "btn btn-secondary");
-  copyInviteBtn.type = "button";
-  copyInviteBtn.hidden = true;
-  prepBtn.addEventListener("click", async () => {
-    if (!currentVault) return;
-    inviteErr.hidden = true;
-    try {
-      const result = await api({
-        cmd: "share_invite",
-        vault_id: currentVault.id,
-        card: incoming.value.trim(),
-        label: email.value.trim(),
-        role: chosenRole,
+  if (!shareableVaults.length) {
+    const emptyNote = el(
+      "p",
+      "Vous n'avez pas encore de coffre partagé. Créez-en un maintenant pour y copier des mots de passe depuis votre coffre Personnel.",
+      "sec-note",
+    );
+    const quickCreateForm = document.createElement("form");
+    quickCreateForm.className = "vault-create-row";
+    const quickName = document.createElement("input");
+    quickName.className = "input";
+    quickName.placeholder = "Ex. Projet, Équipe, Partenaire…";
+    const quickBtn = el("button", "Créer un coffre partagé", "btn btn-primary btn-sm");
+    quickBtn.type = "submit";
+    quickCreateForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!quickName.value.trim()) return;
+      const created = await api({
+        cmd: "create_vault",
+        account_id: selectedIdentityAccount || null,
+        name: quickName.value.trim(),
+        kind: "shared",
       });
-      inviteOut.value = result.payload;
-      inviteOut.hidden = false;
-      copyInviteBtn.hidden = false;
-      await api({ cmd: "copy", text: result.payload });
-      showToast("Invitation copiée. Envoyez-la par email ou AirDrop.");
-      await renderMembers();
-    } catch (error) {
-      inviteErr.textContent = errorMessage(error);
-      inviteErr.hidden = false;
+      shareVaultId = created.id;
+      selectedVault = created.id;
+      showToast("Coffre partagé créé.");
+      await draw();
+    });
+    quickCreateForm.append(quickName, quickBtn);
+    inviteCard.append(emptyNote, quickCreateForm);
+  } else {
+    const vaultSelect = document.createElement("select");
+    vaultSelect.className = "input";
+    for (const v of shareableVaults) {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent =
+        unlockedAccountIds.length > 1
+          ? `${v.name} (${v.account_name || "Compte"})`
+          : v.name;
+      opt.selected = targetVault && v.id === targetVault.id;
+      vaultSelect.append(opt);
     }
-  });
-  copyInviteBtn.addEventListener("click", async () => {
-    await api({ cmd: "copy", text: inviteOut.value });
-    showToast("Invitation copiée.");
-  });
-  inviteActions.append(prepBtn, copyInviteBtn);
-  inviteCard.append(incoming, email, roleSeg, inviteActions, inviteErr, inviteOut);
+    vaultSelect.addEventListener("change", async () => {
+      shareVaultId = vaultSelect.value;
+      targetVault = shareableVaults.find((v) => v.id === shareVaultId) || null;
+      await renderMembers();
+    });
+
+    const incoming = document.createElement("textarea");
+    incoming.className = "input input-mono";
+    incoming.placeholder = "Coller la carte reçue…";
+    const email = document.createElement("input");
+    email.type = "email";
+    email.className = "input";
+    email.placeholder = "prenom@exemple.fr";
+
+    let chosenRole = "editor";
+    const roleSeg = el("div", "", "segmented");
+    const edBtn = el("button", "Édition");
+    edBtn.type = "button";
+    edBtn.className = "active";
+    const roBtn = el("button", "Lecture seule");
+    roBtn.type = "button";
+    const owBtn = el("button", "Propriétaire");
+    owBtn.type = "button";
+    const roleBtns = [
+      { btn: edBtn, role: "editor" },
+      { btn: roBtn, role: "readonly" },
+      { btn: owBtn, role: "owner" },
+    ];
+    for (const entry of roleBtns) {
+      entry.btn.addEventListener("click", () => {
+        chosenRole = entry.role;
+        for (const other of roleBtns) {
+          other.btn.classList.toggle("active", other.role === chosenRole);
+        }
+      });
+      roleSeg.append(entry.btn);
+    }
+
+    const inviteOut = document.createElement("textarea");
+    inviteOut.className = "input input-mono";
+    inviteOut.readOnly = true;
+    inviteOut.hidden = true;
+    const inviteErr = el("p", "", "gate-error");
+    inviteErr.hidden = true;
+    const inviteActions = el("div", "", "actions-row");
+    const prepBtn = el("button", "Préparer l'invitation", "btn btn-primary");
+    prepBtn.type = "button";
+    const copyInviteBtn = el("button", "Copier l'invitation", "btn btn-secondary");
+    copyInviteBtn.type = "button";
+    copyInviteBtn.hidden = true;
+    prepBtn.addEventListener("click", async () => {
+      if (!targetVault) return;
+      inviteErr.hidden = true;
+      try {
+        const result = await api({
+          cmd: "share_invite",
+          vault_id: targetVault.id,
+          card: incoming.value.trim(),
+          label: email.value.trim(),
+          role: chosenRole,
+        });
+        inviteOut.value = result.payload;
+        inviteOut.hidden = false;
+        copyInviteBtn.hidden = false;
+        await api({ cmd: "copy", text: result.payload });
+        showToast("Invitation copiée. Envoyez-la par message, email ou AirDrop.");
+        await renderMembers();
+      } catch (error) {
+        inviteErr.textContent = errorMessage(error);
+        inviteErr.hidden = false;
+      }
+    });
+    copyInviteBtn.addEventListener("click", async () => {
+      await api({ cmd: "copy", text: inviteOut.value });
+      showToast("Invitation copiée.");
+    });
+    inviteActions.append(prepBtn, copyInviteBtn);
+    inviteCard.append(vaultSelect, incoming, email, roleSeg, inviteActions, inviteErr, inviteOut);
+  }
 
   const acceptCard = el("div", "", "section-card");
   acceptCard.append(
     el("h3", "3. Accepter une invitation reçue"),
-    el("p", "Les éléments arriveront dès que les deux appareils seront sur le même Wi-Fi.", "section-desc"),
+    el(
+      "p",
+      "Les éléments (mots de passe, 2FA, notes) se synchronisent automatiquement en chiffré de bout en bout, en Wi-Fi ou à distance.",
+      "section-desc",
+    ),
   );
   const received = document.createElement("textarea");
   received.className = "input input-mono";
@@ -4215,9 +4979,13 @@ async function drawShareView(inner, vaults) {
   acceptBtn.addEventListener("click", async () => {
     acceptErr.hidden = true;
     try {
-      await api({ cmd: "accept_share", payload: received.value.trim() });
+      await api({
+        cmd: "accept_share",
+        account_id: selectedIdentityAccount || null,
+        payload: received.value.trim(),
+      });
       received.value = "";
-      showToast("Invitation acceptée.");
+      showToast("Invitation acceptée et synchronisation lancée.");
       await draw();
     } catch (error) {
       acceptErr.textContent = errorMessage(error);
@@ -4229,17 +4997,20 @@ async function drawShareView(inner, vaults) {
   acceptCard.append(received, acceptErr, acceptRow);
 
   const membersCard = el("div", "", "section-card");
-  membersCard.append(el("h3", "Membres du coffre"));
+  membersCard.append(el("h3", "Membres et révocation d'accès"));
   const membersList = el("div");
   membersCard.append(membersList);
 
   async function renderMembers() {
     membersList.replaceChildren();
-    if (!currentVault) return;
-    const rows = await api({ cmd: "list_members", vault_id: currentVault.id });
+    if (!targetVault) {
+      membersList.append(el("p", "Aucun coffre partagé sélectionné.", "section-desc"));
+      return;
+    }
+    const rows = await api({ cmd: "list_members", vault_id: targetVault.id });
     const visible = rows.filter((/** @type {any} */ member) => !member.removed);
     if (!visible.length) {
-      membersList.append(el("p", "Aucun membre.", "section-desc"));
+      membersList.append(el("p", "Aucun membre invité.", "section-desc"));
       return;
     }
     for (const member of visible) {
@@ -4253,11 +5024,13 @@ async function drawShareView(inner, vaults) {
       );
       row.append(info);
       if (member.role !== "owner") {
-        const removeBtn = el("button", "Retirer", "btn btn-danger btn-sm");
+        const removeBtn = el("button", "Retirer l'accès", "btn btn-danger btn-sm");
         removeBtn.type = "button";
         removeBtn.addEventListener("click", async () => {
-          await api({ cmd: "revoke_member", vault_id: currentVault.id, ed25519: member.ed25519 });
-          showToast("Accès retiré. Effectif au prochain contact Wi-Fi.");
+          await api({ cmd: "revoke_member", vault_id: targetVault.id, ed25519: member.ed25519 });
+          showToast(
+            "Accès retiré et clé du coffre renouvelée. Synchronisation de la révocation en cours.",
+          );
           await renderMembers();
         });
         row.append(removeBtn);
@@ -5886,6 +6659,23 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   }
 
   if (settingsTab === "advanced") {
+    const syncGrp = el("div", "", "setting-group");
+    syncGrp.append(el("h3", "Synchronisation réseau"));
+    const syncToggle = makeSettingCheckBlock(
+      "Synchronisation à distance chiffrée (relais E2EE iroh)",
+      "Permet de synchroniser vos coffres partagés et révocations à distance (en plus du Wi-Fi local). Le relais ne transmet que des paquets QUIC chiffrés de bout en bout, sans jamais pouvoir lire vos données. Effet au prochain déverrouillage.",
+      settings.remote_relay_sync !== false,
+      async (checked) => {
+        await updateSettings({ remote_relay_sync: checked });
+        showToast(
+          checked
+            ? "Relais chiffré E2EE activé (effectif au prochain déverrouillage)."
+            : "Mode Wi-Fi local uniquement activé (effectif au prochain déverrouillage).",
+        );
+      },
+    );
+    syncGrp.append(syncToggle.wrap);
+
     const backupGrp = el("div", "", "setting-group");
     backupGrp.append(
       el("h3", "Sauvegarde chiffrée"),
@@ -5948,7 +6738,15 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       el("h3", "Base locale"),
       el("pre", status.path || "~/.localvault/vault.db", "code-block"),
     );
-    pane.append(backupGrp, el("div", "", "sec-divider"), toolsGrp, el("div", "", "sec-divider"), pathGrp);
+    pane.append(
+      syncGrp,
+      el("div", "", "sec-divider"),
+      backupGrp,
+      el("div", "", "sec-divider"),
+      toolsGrp,
+      el("div", "", "sec-divider"),
+      pathGrp,
+    );
     return;
   }
 

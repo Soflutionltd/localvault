@@ -2,7 +2,7 @@ mod macos;
 mod settings;
 mod touch;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,10 +23,13 @@ use vault_native_host::{
     mcp_key_path, mcp_pub_path, native_manifest, public_key_of, save_trusted_hosts, socket_path,
     trusted_hosts_path,
 };
-use vault_sync::{Node, NodeOptions};
+use vault_sync::{Node, NodeOptions, SyncMode};
 use zeroize::Zeroizing;
 
-use crate::settings::{Settings, apply_launch_at_login};
+use crate::settings::{
+    AccountRecord, PRIMARY_ACCOUNT_ID, Settings, account_dir, account_peers_path,
+    apply_launch_at_login, primary_db_path,
+};
 
 const TRAY_ID: &str = "main-tray";
 
@@ -41,23 +44,23 @@ struct Copied {
 }
 
 struct AppState {
-    session: Mutex<Option<Session>>,
+    sessions: Mutex<HashMap<String, Session>>,
     last_activity: Mutex<Instant>,
     server: IpcServer,
     copied: Mutex<Copied>,
     copy_generation: Mutex<u64>,
     settings: Mutex<Settings>,
-    master_unlocked_this_run: Mutex<bool>,
+    master_unlocked_this_run: Mutex<HashSet<String>>,
     keep_awake: Mutex<macos::KeepAwake>,
 }
 
 pub fn run() {
     let trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
-    let initial_settings = Settings::load();
+    let initial_settings = Settings::load().normalized();
     let initial_keep_in_menu_bar = initial_settings.keep_in_menu_bar;
     let initial_menu_bar_click_action = initial_settings.menu_bar_click_action.clone();
     let state = Arc::new(AppState {
-        session: Mutex::new(None),
+        sessions: Mutex::new(HashMap::new()),
         last_activity: Mutex::new(Instant::now()),
         server: IpcServer::new(trusted),
         copied: Mutex::new(Copied {
@@ -66,7 +69,7 @@ pub fn run() {
         }),
         copy_generation: Mutex::new(0),
         settings: Mutex::new(initial_settings),
-        master_unlocked_this_run: Mutex::new(false),
+        master_unlocked_this_run: Mutex::new(HashSet::new()),
         keep_awake: Mutex::new(macos::KeepAwake::default()),
     });
     let ipc_state = state.clone();
@@ -112,11 +115,11 @@ pub fn run() {
                             .unwrap_or_else(|err| err.into_inner());
                         (s.auto_lock_minutes, s.lock_on_sleep_or_screen_lock)
                     };
-                    let unlocked = lock_state
-                        .session
+                    let unlocked = !lock_state
+                        .sessions
                         .lock()
                         .unwrap_or_else(|err| err.into_inner())
-                        .is_some();
+                        .is_empty();
                     if !unlocked {
                         continue;
                     }
@@ -132,7 +135,7 @@ pub fn run() {
                                 .elapsed()
                         });
                     if screen_or_sleep || autolock_due(idle, minutes) {
-                        lock_session(&lock_state).await;
+                        lock_account(&lock_state, None).await;
                         let _ = handle.emit("vault-locked", ());
                     }
                 }
@@ -220,7 +223,7 @@ fn setup_tray(
                 let state = state.clone();
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    lock_session(&state).await;
+                    lock_account(&state, None).await;
                     let _ = handle.emit("vault-locked", ());
                 });
             }
@@ -228,7 +231,7 @@ fn setup_tray(
                 let state = state.clone();
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    lock_session(&state).await;
+                    lock_account(&state, None).await;
                     handle.exit(0);
                 });
             }
@@ -260,30 +263,79 @@ enum Command {
     SaveSettings {
         settings: Settings,
     },
+    AddAccount {
+        name: String,
+        #[serde(default)]
+        email: String,
+        #[serde(default)]
+        color: String,
+        password: String,
+        #[serde(default)]
+        remember_touch_id: bool,
+    },
+    JoinAccount {
+        name: String,
+        #[serde(default)]
+        email: String,
+        #[serde(default)]
+        color: String,
+        password: String,
+        payload: String,
+        #[serde(default)]
+        remember_touch_id: bool,
+    },
+    RemoveAccount {
+        account_id: String,
+    },
     EnableTouchId {
+        #[serde(default)]
+        account_id: Option<String>,
         password: String,
     },
-    DisableTouchId,
-    CreateRecoveryCode,
-    RevokeRecoveryCode,
+    DisableTouchId {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    CreateRecoveryCode {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    RevokeRecoveryCode {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
     RecoverWithCode {
-        path: String,
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
         recovery_code: String,
         new_password: String,
         remember_touch_id: bool,
     },
     Unlock {
-        path: String,
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
         password: String,
         create: bool,
         remember_touch_id: bool,
     },
     UnlockTouchId {
-        path: String,
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
     },
-    Lock,
+    Lock {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
     ListVaults,
     CreateVault {
+        #[serde(default)]
+        account_id: Option<String>,
         name: String,
         kind: String,
     },
@@ -303,6 +355,10 @@ enum Command {
         vault_id: String,
         item: ItemDraft,
     },
+    CopyItemToVaults {
+        item_id: String,
+        target_vault_ids: Vec<String>,
+    },
     ToggleFavorite {
         item_id: String,
         favorite: bool,
@@ -320,7 +376,10 @@ enum Command {
     PurgeItem {
         item_id: String,
     },
-    EmptyTrash,
+    EmptyTrash {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
     WifiQr {
         ssid: String,
         password: String,
@@ -351,6 +410,8 @@ enum Command {
     },
     #[serde(rename = "import_1pux")]
     Import1Pux {
+        #[serde(default)]
+        account_id: Option<String>,
         path: String,
         mode: String,
         vault_id: Option<String>,
@@ -362,9 +423,14 @@ enum Command {
         path: String,
     },
     ExportBackup {
+        #[serde(default)]
+        account_id: Option<String>,
         passphrase: String,
     },
-    IdentityCard,
+    IdentityCard {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
     ShareInvite {
         vault_id: String,
         card: String,
@@ -372,6 +438,8 @@ enum Command {
         role: String,
     },
     AcceptShare {
+        #[serde(default)]
+        account_id: Option<String>,
         payload: String,
     },
     ListMembers {
@@ -381,12 +449,23 @@ enum Command {
         vault_id: String,
         ed25519: String,
     },
-    PairingQr,
+    PairingQr {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
     AcceptPairing {
+        #[serde(default)]
+        account_id: Option<String>,
         payload: String,
     },
-    Peers,
-    SyncNow,
+    Peers {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    SyncNow {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
     PendingHost,
     ApproveHost {
         accept: bool,
@@ -439,16 +518,141 @@ async fn api(
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
             Ok(json!(normalized))
         }
-        Command::EnableTouchId { password } => {
+        Command::AddAccount {
+            name,
+            email,
+            color,
+            password,
+            remember_touch_id,
+        } => {
+            let trimmed_name = name.trim().to_string();
+            if trimmed_name.is_empty() {
+                return Err("le nom du compte est requis".into());
+            }
+            if password.len() < 8 {
+                return Err("le mot de passe maître doit contenir au moins 8 caractères".into());
+            }
             let password = Zeroizing::new(password);
-            let verified = with_store(&state, |store| {
+            let account_id = format!("acc-{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let db_path = account_dir(&account_id).join("vault.db");
+            let record = AccountRecord {
+                id: account_id.clone(),
+                name: trimmed_name,
+                email: email.trim().to_string(),
+                color: if color.trim().is_empty() {
+                    "indigo".into()
+                } else {
+                    color.trim().to_string()
+                },
+                db_path: db_path.display().to_string(),
+            };
+            open_account_vault(&state, &account_id, &db_path, &password, true, true, true).await?;
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.accounts.push(record);
+                *current = current.clone().normalized();
+                current.save()?;
+            }
+            if remember_touch_id {
+                let _ = touch::store_password_for(&account_id, &password);
+            }
+            Ok(status(&state))
+        }
+        Command::JoinAccount {
+            name,
+            email,
+            color,
+            password,
+            payload,
+            remember_touch_id,
+        } => {
+            let trimmed_name = name.trim().to_string();
+            if trimmed_name.is_empty() {
+                return Err("le nom du compte est requis".into());
+            }
+            if password.len() < 8 {
+                return Err("le mot de passe maître local doit contenir au moins 8 caractères".into());
+            }
+            let trimmed_payload = payload.trim().to_string();
+            if trimmed_payload.is_empty() {
+                return Err("collez le code d'appairage du compte à rejoindre".into());
+            }
+            let password = Zeroizing::new(password);
+            let account_id = format!("acc-{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let dir = account_dir(&account_id);
+            let db_path = dir.join("vault.db");
+            open_account_vault(&state, &account_id, &db_path, &password, true, true, false).await?;
+            let node = node_for_account(&state, Some(&account_id))?;
+            let report = match node.connect_with_pairing(&trimmed_payload).await {
+                Ok(report) => report,
+                Err(err) => {
+                    lock_account(&state, Some(&account_id)).await;
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(format!("échec de la connexion au compte : {err}"));
+                }
+            };
+            {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                let _ = store.ensure_personal_vault();
+            }
+            let record = AccountRecord {
+                id: account_id.clone(),
+                name: trimmed_name,
+                email: email.trim().to_string(),
+                color: if color.trim().is_empty() {
+                    "emerald".into()
+                } else {
+                    color.trim().to_string()
+                },
+                db_path: db_path.display().to_string(),
+            };
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.accounts.push(record);
+                *current = current.clone().normalized();
+                current.save()?;
+            }
+            if remember_touch_id {
+                let _ = touch::store_password_for(&account_id, &password);
+            }
+            let mut reply = status(&state);
+            if let Some(obj) = reply.as_object_mut() {
+                obj.insert("joined_account_id".into(), json!(account_id));
+                obj.insert("applied_ops".into(), json!(report.applied_ops));
+            }
+            Ok(reply)
+        }
+        Command::RemoveAccount { account_id } => {
+            if account_id == PRIMARY_ACCOUNT_ID {
+                return Err("le compte principal ne peut pas être retiré".into());
+            }
+            lock_account(&state, Some(&account_id)).await;
+            touch::clear_password_for(&account_id);
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.accounts.retain(|a| a.id != account_id);
+                if current.active_account_id == account_id {
+                    current.active_account_id.clear();
+                }
+                *current = current.clone().normalized();
+                current.save()?;
+            }
+            Ok(status(&state))
+        }
+        Command::EnableTouchId {
+            account_id,
+            password,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let password = Zeroizing::new(password);
+            let verified = with_account_store(&state, &acc_id, |store| {
                 let ok = ui(store.verify_master_password(&password))?;
                 Ok(json!(ok))
             })?;
             if verified != json!(true) {
                 return Err("mot de passe maître incorrect".into());
             }
-            touch::store_password(&password)?;
+            touch::store_password_for(&acc_id, &password)?;
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.unlock_with_touch_id = true;
@@ -456,92 +660,158 @@ async fn api(
             }
             Ok(status(&state))
         }
-        Command::DisableTouchId => {
-            touch::clear_password();
-            {
+        Command::DisableTouchId { account_id } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            touch::clear_password_for(&acc_id);
+            if acc_id == PRIMARY_ACCOUNT_ID {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.unlock_with_touch_id = false;
                 let _ = current.save();
             }
             Ok(status(&state))
         }
-        Command::CreateRecoveryCode => with_store_mut(&state, |store| {
-            let code = ui(store.create_recovery_code())?;
-            let created_at = ui(store.has_recovery_code())?;
-            Ok(json!({
-                "code": code.as_str(),
-                "created_at": created_at,
-            }))
-        }),
-        Command::RevokeRecoveryCode => with_store_mut(&state, |store| {
-            ui(store.revoke_recovery_code())?;
-            Ok(json!({ "ok": true }))
-        }),
+        Command::CreateRecoveryCode { account_id } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            with_account_store_mut(&state, &acc_id, |store| {
+                let code = ui(store.create_recovery_code())?;
+                let created_at = ui(store.has_recovery_code())?;
+                Ok(json!({
+                    "code": code.as_str(),
+                    "created_at": created_at,
+                }))
+            })
+        }
+        Command::RevokeRecoveryCode { account_id } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            with_account_store_mut(&state, &acc_id, |store| {
+                ui(store.revoke_recovery_code())?;
+                Ok(json!({ "ok": true }))
+            })
+        }
         Command::RecoverWithCode {
+            account_id,
             path,
             recovery_code,
             new_password,
             remember_touch_id,
         } => {
+            let acc_id = account_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(PRIMARY_ACCOUNT_ID)
+                .to_string();
+            let resolved_path = resolve_account_path(&state, &acc_id, path.as_deref());
             let recovery_code = Zeroizing::new(recovery_code);
             let new_password = Zeroizing::new(new_password);
-            let store =
-                ui(Store::recover_with_code(Path::new(&path), &recovery_code, &new_password))?;
-            let value = bind_store(&state, store, Path::new(&path), true).await?;
+            let store = ui(Store::recover_with_code(
+                &resolved_path,
+                &recovery_code,
+                &new_password,
+            ))?;
+            let value =
+                bind_account_store(&state, &acc_id, store, &resolved_path, true, true).await?;
             if remember_touch_id {
-                let _ = touch::store_password(&new_password);
+                let _ = touch::store_password_for(&acc_id, &new_password);
             } else {
-                touch::clear_password();
+                touch::clear_password_for(&acc_id);
             }
             Ok(value)
         }
         Command::Unlock {
+            account_id,
             path,
             password,
             create,
             remember_touch_id,
         } => {
+            let acc_id = account_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(PRIMARY_ACCOUNT_ID)
+                .to_string();
+            let resolved_path = resolve_account_path(&state, &acc_id, path.as_deref());
             let password = Zeroizing::new(password);
-            let value = open_vault(&state, Path::new(&path), &password, create, true).await?;
+            let value = open_account_vault(
+                &state,
+                &acc_id,
+                &resolved_path,
+                &password,
+                create,
+                true,
+                true,
+            )
+            .await?;
             if remember_touch_id {
-                if let Err(err) = touch::store_password(&password) {
-                    lock_session(&state).await;
+                if let Err(err) = touch::store_password_for(&acc_id, &password) {
+                    lock_account(&state, Some(&acc_id)).await;
                     return Err(err);
                 }
             } else {
-                touch::clear_password();
+                touch::clear_password_for(&acc_id);
             }
             Ok(value)
         }
-        Command::UnlockTouchId { path } => {
-            let policy = device_unlock_policy(&state);
+        Command::UnlockTouchId { account_id, path } => {
+            let acc_id = account_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(PRIMARY_ACCOUNT_ID)
+                .to_string();
+            let resolved_path = resolve_account_path(&state, &acc_id, path.as_deref());
+            let policy = device_unlock_policy_for(&state, &acc_id);
             if !policy.allowed {
                 return Err(policy.reason.unwrap_or_else(|| {
                     "saisissez votre mot de passe maître pour déverrouiller".into()
                 }));
             }
-            let password = touch::load_password(
+            let password = touch::load_password_for(
+                &acc_id,
                 policy.allow_biometrics,
                 policy.allow_mac_password,
             )
             .await?;
-            open_vault(&state, Path::new(&path), &password, false, false).await
+            open_account_vault(
+                &state,
+                &acc_id,
+                &resolved_path,
+                &password,
+                false,
+                false,
+                true,
+            )
+            .await
         }
-        Command::Lock => {
-            lock_session(&state).await;
+        Command::Lock { account_id } => {
+            lock_account(&state, account_id.as_deref()).await;
             Ok(status(&state))
         }
-        Command::ListVaults => with_store(&state, |store| {
-            let vaults = vaults_json(store)?;
-            Ok(json!(vaults))
-        }),
-        Command::CreateVault { name, kind } => {
+        Command::ListVaults => {
+            let ids = ordered_unlocked_account_ids(&state);
+            if ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut all = Vec::new();
+            for acc_id in ids {
+                let (acc_name, acc_color) = account_meta(&state, &acc_id);
+                let vaults = with_account_store(&state, &acc_id, |store| {
+                    vaults_json_for(store, &acc_id, &acc_name, &acc_color)
+                })?;
+                all.extend(vaults);
+            }
+            Ok(json!(all))
+        }
+        Command::CreateVault {
+            account_id,
+            name,
+            kind,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
             let mut created_id: Option<String> = None;
-            let res = with_store_mut(&state, |store| {
+            let res = with_account_store_mut(&state, &acc_id, |store| {
                 let kind = VaultKind::parse(&kind).ok_or("type de coffre inconnu")?;
                 let id = ui(store.create_vault(&name, kind))?;
                 created_id = Some(id.to_string());
-                Ok(json!({ "id": id }))
+                Ok(json!({ "id": id, "account_id": acc_id }))
             })?;
             if let Some(id_str) = created_id {
                 let mut settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -559,8 +829,9 @@ async fn api(
             Ok(res)
         }
         Command::DeleteVault { vault_id } => {
-            let res = with_store_mut(&state, |store| {
-                ui(store.delete_vault(parse_uuid(&vault_id)?))?;
+            let vid = parse_uuid(&vault_id)?;
+            let res = with_vault_store_mut(&state, vid, |store| {
+                ui(store.delete_vault(vid))?;
                 Ok(json!({ "ok": true }))
             })?;
             let mut settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -581,55 +852,184 @@ async fn api(
             }
             Ok(res)
         }
-        Command::ListItems { vault_id } => with_store(&state, |store| {
-            let id = parse_uuid(&vault_id)?;
-            let items = ui(store.list_items(id))?;
-            Ok(json!(items_public(&items)))
-        }),
-        Command::ListAllItems => with_store(&state, |store| {
-            let items = ui(store.list_all_items())?;
-            Ok(json!(items_public(&items)))
-        }),
-        Command::ListArchivedItems => with_store(&state, |store| {
-            let items = ui(store.list_archived_items())?;
-            Ok(json!(items_public(&items)))
-        }),
-        Command::ListDeletedItems => with_store(&state, |store| {
-            let items = ui(store.list_deleted_items())?;
-            Ok(json!(items_public(&items)))
-        }),
-        Command::GetItem { item_id } => with_store(&state, |store| {
-            let item = ui(store.get_item_any(parse_uuid(&item_id)?))?;
-            item_secret(&item)
-        }),
-        Command::PutItem { vault_id, item } => with_store_mut(&state, |store| {
-            let saved = ui(store.put_item(parse_uuid(&vault_id)?, item))?;
-            item_secret(&saved)
-        }),
-        Command::ToggleFavorite { item_id, favorite } => with_store_mut(&state, |store| {
-            let saved = ui(store.set_favorite(parse_uuid(&item_id)?, favorite))?;
-            item_secret(&saved)
-        }),
-        Command::ArchiveItem { item_id, archived } => with_store_mut(&state, |store| {
-            let saved = ui(store.archive_item(parse_uuid(&item_id)?, archived))?;
-            item_secret(&saved)
-        }),
-        Command::DeleteItem { item_id } => with_store_mut(&state, |store| {
-            ui(store.delete_item(parse_uuid(&item_id)?))?;
-            Ok(json!({ "ok": true }))
-        }),
-        Command::RestoreItem { item_id } => with_store_mut(&state, |store| {
-            let saved = ui(store.restore_item(parse_uuid(&item_id)?))?;
-            item_secret(&saved)
-        }),
-        Command::PurgeItem { item_id } => with_store_mut(&state, |store| {
-            ui(store.purge_item(parse_uuid(&item_id)?))?;
-            Ok(json!({ "ok": true }))
-        }),
-        Command::EmptyTrash => with_store_mut(&state, |store| {
-            let count = ui(store.empty_trash())?;
-            Ok(json!({ "purged": count }))
-        }),
+        Command::ListItems { vault_id } => {
+            let vid = parse_uuid(&vault_id)?;
+            let (acc_id, items) = with_vault_store(&state, vid, |acc_id, store| {
+                let list = ui(store.list_items(vid))?;
+                Ok((acc_id.to_string(), list))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            Ok(json!(items_public_for(&items, &acc_id, &acc_name, &acc_color)))
+        }
+        Command::ListAllItems => {
+            let ids = ordered_unlocked_account_ids(&state);
+            if ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut all = Vec::new();
+            for acc_id in ids {
+                let (acc_name, acc_color) = account_meta(&state, &acc_id);
+                let list = with_account_store(&state, &acc_id, |store| {
+                    let items = ui(store.list_all_items())?;
+                    Ok(items_public_for(&items, &acc_id, &acc_name, &acc_color))
+                })?;
+                all.extend(list);
+            }
+            Ok(json!(all))
+        }
+        Command::ListArchivedItems => {
+            let ids = ordered_unlocked_account_ids(&state);
+            if ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut all = Vec::new();
+            for acc_id in ids {
+                let (acc_name, acc_color) = account_meta(&state, &acc_id);
+                let list = with_account_store(&state, &acc_id, |store| {
+                    let items = ui(store.list_archived_items())?;
+                    Ok(items_public_for(&items, &acc_id, &acc_name, &acc_color))
+                })?;
+                all.extend(list);
+            }
+            Ok(json!(all))
+        }
+        Command::ListDeletedItems => {
+            let ids = ordered_unlocked_account_ids(&state);
+            if ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut all = Vec::new();
+            for acc_id in ids {
+                let (acc_name, acc_color) = account_meta(&state, &acc_id);
+                let list = with_account_store(&state, &acc_id, |store| {
+                    let items = ui(store.list_deleted_items())?;
+                    Ok(items_public_for(&items, &acc_id, &acc_name, &acc_color))
+                })?;
+                all.extend(list);
+            }
+            Ok(json!(all))
+        }
+        Command::GetItem { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            let (acc_id, item) = with_item_store(&state, id, |acc_id, store| {
+                let found = ui(store.get_item_any(id))?;
+                Ok((acc_id.to_string(), found))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+        }
+        Command::PutItem { vault_id, item } => {
+            let vid = parse_uuid(&vault_id)?;
+            let (acc_id, saved) = with_vault_store_mut_tagged(&state, vid, |acc_id, store| {
+                let saved = ui(store.put_item(vid, item))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::CopyItemToVaults {
+            item_id,
+            target_vault_ids,
+        } => {
+            if target_vault_ids.is_empty() {
+                return Err("sélectionnez au moins un coffre de destination".into());
+            }
+            let source_id = parse_uuid(&item_id)?;
+            let (_, source_item) = with_item_store(&state, source_id, |acc_id, store| {
+                let found = ui(store.get_item_any(source_id))?;
+                Ok((acc_id.to_string(), found))
+            })?;
+            let mut seen = HashSet::new();
+            let mut copied = Vec::new();
+            for raw_vid in target_vault_ids {
+                let vid = parse_uuid(&raw_vid)?;
+                if !seen.insert(vid) || vid == source_item.vault_id {
+                    continue;
+                }
+                let draft = ItemDraft {
+                    id: None,
+                    kind: source_item.kind,
+                    title: source_item.title.clone(),
+                    urls: source_item.urls.clone(),
+                    username: source_item.username.clone(),
+                    password: source_item.password.clone(),
+                    totp_uri: source_item.totp_uri.clone(),
+                    notes: source_item.notes.clone(),
+                    custom_fields: source_item.custom_fields.clone(),
+                    tags: source_item.tags.clone(),
+                    favorite: source_item.favorite,
+                };
+                let (acc_id, saved) = with_vault_store_mut_tagged(&state, vid, |acc_id, store| {
+                    let saved = ui(store.put_item(vid, draft))?;
+                    Ok((acc_id.to_string(), saved))
+                })?;
+                copied.push(json!({
+                    "id": saved.id,
+                    "vault_id": saved.vault_id,
+                    "account_id": acc_id,
+                }));
+            }
+            Ok(json!({
+                "copied": copied.len(),
+                "items": copied,
+            }))
+        }
+        Command::ToggleFavorite { item_id, favorite } => {
+            let id = parse_uuid(&item_id)?;
+            let (acc_id, saved) = with_item_store_mut_tagged(&state, id, |acc_id, store| {
+                let saved = ui(store.set_favorite(id, favorite))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::ArchiveItem { item_id, archived } => {
+            let id = parse_uuid(&item_id)?;
+            let (acc_id, saved) = with_item_store_mut_tagged(&state, id, |acc_id, store| {
+                let saved = ui(store.archive_item(id, archived))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::DeleteItem { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            with_item_store_mut(&state, id, |store| {
+                ui(store.delete_item(id))?;
+                Ok(json!({ "ok": true }))
+            })
+        }
+        Command::RestoreItem { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            let (acc_id, saved) = with_item_store_mut_tagged(&state, id, |acc_id, store| {
+                let saved = ui(store.restore_item(id))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::PurgeItem { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            with_item_store_mut(&state, id, |store| {
+                ui(store.purge_item(id))?;
+                Ok(json!({ "ok": true }))
+            })
+        }
+        Command::EmptyTrash { account_id } => {
+            let targets = match account_id.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => vec![id.to_string()],
+                None => ordered_unlocked_account_ids(&state),
+            };
+            if targets.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut total = 0u64;
+            for acc_id in targets {
+                let n = with_account_store_mut(&state, &acc_id, |store| ui(store.empty_trash()))?;
+                total += n;
+            }
+            Ok(json!({ "purged": total }))
+        }
         Command::WifiQr {
             ssid,
             password,
@@ -651,23 +1051,37 @@ async fn api(
                 .set_active(active && keep_awake_enabled);
             Ok(json!({ "ok": true }))
         }
-        Command::Search { query } => with_store(&state, |store| {
-            let items = search_items(store, &query)?;
-            Ok(json!(items))
-        }),
-        Command::Totp { item_id } => with_store(&state, |store| {
-            let item = ui(store.get_item(parse_uuid(&item_id)?))?;
-            let uri = item
-                .totp_uri
-                .as_deref()
-                .ok_or("cette entrée n'a pas de code 2FA")?;
-            let code = ui(totp_now(uri))?;
-            Ok(json!({
-                "code": code.code,
-                "seconds_remaining": code.seconds_remaining,
-                "period": code.period
-            }))
-        }),
+        Command::Search { query } => {
+            let ids = ordered_unlocked_account_ids(&state);
+            if ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut all = Vec::new();
+            for acc_id in ids {
+                let (acc_name, acc_color) = account_meta(&state, &acc_id);
+                let hits = with_account_store(&state, &acc_id, |store| {
+                    search_items_filtered_for(store, &query, None, &acc_id, &acc_name, &acc_color)
+                })?;
+                all.extend(hits);
+            }
+            Ok(json!(all))
+        }
+        Command::Totp { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            with_item_store(&state, id, |_, store| {
+                let item = ui(store.get_item(id))?;
+                let uri = item
+                    .totp_uri
+                    .as_deref()
+                    .ok_or("cette entrée n'a pas de code 2FA")?;
+                let code = ui(totp_now(uri))?;
+                Ok(json!({
+                    "code": code.code,
+                    "seconds_remaining": code.seconds_remaining,
+                    "period": code.period
+                }))
+            })
+        }
         Command::Generate {
             length,
             digits,
@@ -682,16 +1096,19 @@ async fn api(
             let password = ui(generate_password(options))?;
             Ok(json!({ "password": password }))
         }
-        Command::ImportCsv { vault_id, csv } => with_store_mut(&state, |store| {
-            let count = ui(store.import_1password_csv(parse_uuid(&vault_id)?, &csv))?;
-            Ok(json!({ "count": count }))
-        }),
+        Command::ImportCsv { vault_id, csv } => {
+            let vid = parse_uuid(&vault_id)?;
+            with_vault_store_mut(&state, vid, |store| {
+                let count = ui(store.import_1password_csv(vid, &csv))?;
+                Ok(json!({ "count": count }))
+            })
+        }
         Command::PickImportFile => {
             if state
-                .session
+                .sessions
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .is_none()
+                .is_empty()
             {
                 return Err("coffre verrouillé".into());
             }
@@ -712,10 +1129,10 @@ async fn api(
         }
         Command::Preview1Pux { path } => {
             if state
-                .session
+                .sessions
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .is_none()
+                .is_empty()
             {
                 return Err("coffre verrouillé".into());
             }
@@ -727,6 +1144,7 @@ async fn api(
             Ok(json!(preview))
         }
         Command::Import1Pux {
+            account_id,
             path,
             mode,
             vault_id,
@@ -743,10 +1161,21 @@ async fn api(
                 _ => return Err("mode d'import inconnu".into()),
             };
             let file_path = PathBuf::from(&path);
-            let mut report = with_store_mut(&state, |store| {
-                let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
-                Ok(json!(rep))
-            })?;
+            let mut report = match (&import_mode, vault_id.as_deref()) {
+                (OnePuxImportMode::SingleVault(vid), _) => {
+                    with_vault_store_mut(&state, *vid, |store| {
+                        let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
+                        Ok(json!(rep))
+                    })?
+                }
+                _ => {
+                    let acc_id = resolve_account_id(&state, account_id.as_deref());
+                    with_account_store_mut(&state, &acc_id, |store| {
+                        let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
+                        Ok(json!(rep))
+                    })?
+                }
+            };
             let mut source_deleted = false;
             let mut delete_error: Option<String> = None;
             if delete_source
@@ -767,6 +1196,7 @@ async fn api(
             Ok(report)
         }
         Command::ImportCsvFile { vault_id, path } => {
+            let vid = parse_uuid(&vault_id)?;
             let file_path = PathBuf::from(&path);
             let metadata = std::fs::metadata(&file_path)
                 .map_err(|err| format!("fichier CSV introuvable : {err}"))?;
@@ -775,28 +1205,36 @@ async fn api(
             }
             let csv = std::fs::read_to_string(&file_path)
                 .map_err(|err| format!("lecture du CSV impossible : {err}"))?;
-            with_store_mut(&state, |store| {
-                let count = ui(store.import_1password_csv(parse_uuid(&vault_id)?, &csv))?;
+            with_vault_store_mut(&state, vid, |store| {
+                let count = ui(store.import_1password_csv(vid, &csv))?;
                 Ok(json!({ "count": count }))
             })
         }
-        Command::ExportBackup { passphrase } => with_store(&state, |store| {
-            if passphrase.len() < 8 {
-                return Err("la phrase secrète de sauvegarde doit faire au moins 8 caractères".into());
-            }
-            let bytes = ui(store.export_backup(&passphrase))?;
-            let dir = localvault_dir().join("backups");
-            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let out = dir.join(format!("localvault-{stamp}.lvbk"));
-            std::fs::write(&out, bytes).map_err(|err| err.to_string())?;
-            Ok(json!({ "path": out.display().to_string() }))
-        }),
-        Command::IdentityCard => {
-            let card = current_node(&state)?
+        Command::ExportBackup {
+            account_id,
+            passphrase,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            with_account_store(&state, &acc_id, |store| {
+                if passphrase.len() < 8 {
+                    return Err(
+                        "la phrase secrète de sauvegarde doit faire au moins 8 caractères".into(),
+                    );
+                }
+                let bytes = ui(store.export_backup(&passphrase))?;
+                let dir = localvault_dir().join("backups");
+                std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+                let stamp = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let out = dir.join(format!("localvault-{acc_id}-{stamp}.lvbk"));
+                std::fs::write(&out, bytes).map_err(|err| err.to_string())?;
+                Ok(json!({ "path": out.display().to_string() }))
+            })
+        }
+        Command::IdentityCard { account_id } => {
+            let card = node_for_account(&state, account_id.as_deref())?
                 .identity_card()
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "payload": card, "svg": qr_svg(&card)? }))
@@ -807,61 +1245,91 @@ async fn api(
             label,
             role,
         } => {
+            let vid = parse_uuid(&vault_id)?;
             let role = Role::parse(&role).ok_or("rôle inconnu")?;
-            let payload = current_node(&state)?
-                .share_invite(parse_uuid(&vault_id)?, &card, &label, role)
+            let node = node_for_vault(&state, vid)?;
+            let payload = node
+                .share_invite(vid, &card, &label, role)
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "payload": payload, "svg": qr_svg(&payload).unwrap_or_default() }))
         }
-        Command::AcceptShare { payload } => {
-            current_node(&state)?
-                .accept_share(&payload)
+        Command::AcceptShare {
+            account_id,
+            payload,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            node.accept_share(&payload)
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "ok": true }))
         }
-        Command::ListMembers { vault_id } => with_store(&state, |store| {
-            let members = ui(store.list_members(parse_uuid(&vault_id)?))?;
-            Ok(json!(
-                members
-                    .into_iter()
-                    .map(|member| json!({
-                        "ed25519": encode_public_key(&member.ed25519),
-                        "role": member.role.as_str(),
-                        "label": member.label,
-                        "removed": member.removed,
-                    }))
-                    .collect::<Vec<_>>()
-            ))
-        }),
-        Command::RevokeMember { vault_id, ed25519 } => with_store_mut(&state, |store| {
+        Command::ListMembers { vault_id } => {
+            let vid = parse_uuid(&vault_id)?;
+            with_vault_store(&state, vid, |_, store| {
+                let members = ui(store.list_members(vid))?;
+                Ok(json!(
+                    members
+                        .into_iter()
+                        .map(|member| json!({
+                            "ed25519": encode_public_key(&member.ed25519),
+                            "role": member.role.as_str(),
+                            "label": member.label,
+                            "removed": member.removed,
+                        }))
+                        .collect::<Vec<_>>()
+                ))
+            })
+        }
+        Command::RevokeMember { vault_id, ed25519 } => {
+            let vid = parse_uuid(&vault_id)?;
             let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
-            ui(store.revoke(parse_uuid(&vault_id)?, &key))?;
+            let node = node_for_vault(&state, vid)?;
+            {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                ui(store.revoke(vid, &key))?;
+            }
+            node.request_sync();
             Ok(json!({ "ok": true }))
-        }),
-        Command::PairingQr => {
-            let payload = current_node(&state)?
+        }
+        Command::PairingQr { account_id } => {
+            let payload = node_for_account(&state, account_id.as_deref())?
                 .pairing_payload()
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
         }
-        Command::AcceptPairing { payload } => {
-            let node = current_node(&state)?;
+        Command::AcceptPairing {
+            account_id,
+            payload,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
             let report = node
                 .connect_with_pairing(&payload)
                 .await
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "ok": true, "applied_ops": report.applied_ops }))
         }
-        Command::Peers => {
-            let peers = current_node(&state)?
+        Command::Peers { account_id } => {
+            let peers = node_for_account(&state, account_id.as_deref())?
                 .trusted_peers()
                 .map_err(|err| err.to_string())?;
             Ok(json!(peers))
         }
-        Command::SyncNow => {
-            let node = current_node(&state)?;
-            let reports = node.sync_now().await.map_err(|err| err.to_string())?;
-            Ok(json!({ "peers": reports.len() }))
+        Command::SyncNow { account_id } => {
+            if let Some(acc_id) = account_id.as_deref().filter(|s| !s.is_empty()) {
+                let node = node_for_account(&state, Some(acc_id))?;
+                let reports = node.sync_now().await.map_err(|err| err.to_string())?;
+                return Ok(json!({ "peers": reports.len() }));
+            }
+            let nodes = all_unlocked_nodes(&state);
+            if nodes.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut total = 0usize;
+            for node in nodes {
+                if let Ok(reports) = node.sync_now().await {
+                    total += reports.len();
+                }
+            }
+            Ok(json!({ "peers": total }))
         }
         Command::PendingHost => Ok(json!({ "public_key": state.server.pending_key() })),
         Command::ApproveHost { accept } => {
@@ -940,26 +1408,30 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .stop();
-        let taken = state
-            .session
+        let taken: Vec<Session> = state
+            .sessions
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .take();
-        if let Some(session) = taken
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        if !taken.is_empty()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             handle.spawn(async move {
-                session.node.shutdown().await;
+                for session in taken {
+                    session.node.shutdown().await;
+                }
             });
         }
         return Ok(json!({ "id": id, "ok": true, "unlocked": false }));
     }
 
     if state
-        .session
+        .sessions
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .is_none()
+        .is_empty()
     {
         return Ok(
             json!({ "id": id, "ok": false, "unlocked": false, "error": "coffre verrouillé" }),
@@ -990,10 +1462,17 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 },
             }))
         }
-        "vaults" => with_store(state, |store| {
-            let vaults = vaults_json(store)?;
-            Ok(json!({ "vaults": vaults }))
-        }),
+        "vaults" => {
+            let mut all = Vec::new();
+            for acc_id in ordered_unlocked_account_ids(state) {
+                let (acc_name, acc_color) = account_meta(state, &acc_id);
+                let vaults = with_account_store(state, &acc_id, |store| {
+                    vaults_json_for(store, &acc_id, &acc_name, &acc_color)
+                })?;
+                all.extend(vaults);
+            }
+            Ok(json!({ "vaults": all }))
+        }
         "list_items" => {
             let vault_id = request
                 .get("vault_id")
@@ -1007,11 +1486,13 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .get("kind")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            with_store(state, |store| {
-                let items = match vault_id.as_deref().filter(|value| !value.is_empty()) {
-                    Some(raw) => ui(store.list_items(parse_uuid(raw)?))?,
-                    None => ui(store.list_all_items())?,
-                };
+            let mut all_out = Vec::new();
+            if let Some(raw) = vault_id.as_deref().filter(|value| !value.is_empty()) {
+                let vid = parse_uuid(raw)?;
+                let (acc_id, items) = with_vault_store(state, vid, |acc_id, store| {
+                    Ok((acc_id.to_string(), ui(store.list_items(vid))?))
+                })?;
+                let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let filtered: Vec<Item> = items
                     .into_iter()
                     .filter(|item| vault_allowed(item.vault_id, vault_ids.as_ref()))
@@ -1022,23 +1503,57 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         _ => true,
                     })
                     .collect();
-                Ok(json!({ "items": items_public(&filtered) }))
-            })
+                all_out.extend(items_public_for(&filtered, &acc_id, &acc_name, &acc_color));
+            } else {
+                for acc_id in ordered_unlocked_account_ids(state) {
+                    let (acc_name, acc_color) = account_meta(state, &acc_id);
+                    let items = with_account_store(state, &acc_id, |store| ui(store.list_all_items()))?;
+                    let filtered: Vec<Item> = items
+                        .into_iter()
+                        .filter(|item| vault_allowed(item.vault_id, vault_ids.as_ref()))
+                        .filter(|item| !favorites_only || item.favorite)
+                        .filter(|item| match kind_filter.as_deref() {
+                            Some(raw) if !raw.is_empty() => ItemKind::parse(raw)
+                                .is_some_and(|expected| item.kind == expected),
+                            _ => true,
+                        })
+                        .collect();
+                    all_out.extend(items_public_for(&filtered, &acc_id, &acc_name, &acc_color));
+                }
+            }
+            Ok(json!({ "items": all_out }))
         }
-        "autofill_profiles" => with_store(state, |store| {
-            let items = ui(store.list_all_items())?;
-            Ok(autofill_profiles_json(&items, vault_ids.as_ref()))
-        }),
+        "autofill_profiles" => {
+            let mut all_items = Vec::new();
+            for acc_id in ordered_unlocked_account_ids(state) {
+                if let Ok(items) = with_account_store(state, &acc_id, |store| ui(store.list_all_items())) {
+                    all_items.extend(items);
+                }
+            }
+            Ok(autofill_profiles_json(&all_items, vault_ids.as_ref()))
+        }
         "search" => {
             let query = request
                 .get("query")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            with_store(state, |store| {
-                let items = search_items_filtered(store, &query, vault_ids.as_ref())?;
-                Ok(json!({ "items": items }))
-            })
+            let mut all = Vec::new();
+            for acc_id in ordered_unlocked_account_ids(state) {
+                let (acc_name, acc_color) = account_meta(state, &acc_id);
+                let items = with_account_store(state, &acc_id, |store| {
+                    search_items_filtered_for(
+                        store,
+                        &query,
+                        vault_ids.as_ref(),
+                        &acc_id,
+                        &acc_name,
+                        &acc_color,
+                    )
+                })?;
+                all.extend(items);
+            }
+            Ok(json!({ "items": all }))
         }
         "matches" => {
             let url = request
@@ -1046,205 +1561,240 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            with_store(state, |store| {
-                let matches = search_items_filtered(store, &url, vault_ids.as_ref())?;
-                Ok(json!({ "matches": matches }))
-            })
+            let mut all = Vec::new();
+            for acc_id in ordered_unlocked_account_ids(state) {
+                let (acc_name, acc_color) = account_meta(state, &acc_id);
+                let matches = with_account_store(state, &acc_id, |store| {
+                    search_items_filtered_for(
+                        store,
+                        &url,
+                        vault_ids.as_ref(),
+                        &acc_id,
+                        &acc_name,
+                        &acc_color,
+                    )
+                })?;
+                all.extend(matches);
+            }
+            Ok(json!({ "matches": all }))
         }
         "reveal" | "totp" => {
             let item_id = request.get("item_id").and_then(Value::as_str).unwrap_or("");
-            with_store(state, |store| {
-                let item = ui(store.get_item(parse_uuid(item_id)?))?;
-                if cmd == "totp" {
-                    let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
-                    let code = ui(totp_now(uri))?;
-                    return Ok(
-                        json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }),
-                    );
+            let id = parse_uuid(item_id)?;
+            let (acc_id, item) = with_item_store(state, id, |acc_id, store| {
+                Ok((acc_id.to_string(), ui(store.get_item(id))?))
+            })?;
+            if cmd == "totp" {
+                let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
+                let code = ui(totp_now(uri))?;
+                Ok(json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }))
+            } else {
+                let (acc_name, acc_color) = account_meta(state, &acc_id);
+                item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+            }
+        }
+        "save" => {
+            let existing_item_id = request
+                .get("item_id")
+                .and_then(Value::as_str)
+                .filter(|raw| !raw.is_empty())
+                .map(parse_uuid)
+                .transpose()?;
+            let requested_vault_id = request
+                .get("vault_id")
+                .and_then(Value::as_str)
+                .filter(|raw| !raw.is_empty())
+                .map(parse_uuid)
+                .transpose()?;
+            let target_acc_id = if let Some(item_uuid) = existing_item_id {
+                find_account_for_item(state, item_uuid)?
+            } else if let Some(vid) = requested_vault_id {
+                find_account_for_vault(state, vid)?
+            } else {
+                resolve_account_id(state, None)
+            };
+            with_account_store_mut(state, &target_acc_id, |store| {
+                let existing = match existing_item_id {
+                    Some(item_uuid) => Some(ui(store.get_item(item_uuid))?),
+                    None => None,
+                };
+                let vault_id = match requested_vault_id {
+                    Some(vid) => vid,
+                    None => match existing.as_ref() {
+                        Some(item) => item.vault_id,
+                        None => ui(store.ensure_personal_vault())?,
+                    },
+                };
+                let kind = request
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(ItemKind::parse)
+                    .or_else(|| existing.as_ref().map(|item| item.kind))
+                    .unwrap_or(ItemKind::Login);
+
+                let title = request
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| existing.as_ref().map(|item| item.title.clone()))
+                    .unwrap_or_else(|| "Site".to_string());
+
+                let urls = if let Some(url) = request
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    let mut list = existing
+                        .as_ref()
+                        .map(|item| item.urls.clone())
+                        .unwrap_or_default();
+                    if !list.iter().any(|u| u == url) {
+                        list.push(url.to_string());
+                    }
+                    list
+                } else {
+                    existing
+                        .as_ref()
+                        .map(|item| item.urls.clone())
+                        .unwrap_or_default()
+                };
+
+                let username = request
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| existing.as_ref().map(|item| item.username.clone()))
+                    .unwrap_or_default();
+
+                let password = request
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .map(|value| Zeroizing::new(value.to_string()))
+                    .or_else(|| existing.as_ref().map(|item| item.password.clone()))
+                    .unwrap_or_else(|| Zeroizing::new(String::new()));
+
+                let notes = request
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .map(|value| Zeroizing::new(value.to_string()))
+                    .or_else(|| existing.as_ref().map(|item| item.notes.clone()))
+                    .unwrap_or_else(|| Zeroizing::new(String::new()));
+
+                let mut custom_fields = match request.get("custom_fields").and_then(Value::as_array)
+                {
+                    Some(entries) => entries
+                        .iter()
+                        .filter_map(|entry| {
+                            let name = entry.get("name").and_then(Value::as_str)?.trim();
+                            if name.is_empty() {
+                                return None;
+                            }
+                            let value = entry.get("value").and_then(Value::as_str).unwrap_or("");
+                            let field_kind = entry
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("text")
+                                .to_string();
+                            let section = entry
+                                .get("section")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            Some(CustomField {
+                                name: name.to_string(),
+                                value: Zeroizing::new(value.to_string()),
+                                kind: field_kind,
+                                section,
+                            })
+                        })
+                        .collect(),
+                    None => existing
+                        .as_ref()
+                        .map(|item| item.custom_fields.clone())
+                        .unwrap_or_default(),
+                };
+
+                if let Some(raw_codes) = request.get("recovery_codes").and_then(Value::as_array) {
+                    let mut normalized_codes: Vec<Value> = Vec::new();
+                    let mut seen: HashSet<String> = HashSet::new();
+                    for entry in raw_codes {
+                        let (code_str, used) = if let Some(s) = entry.as_str() {
+                            (s.trim().to_string(), false)
+                        } else if let Some(obj) = entry.as_object() {
+                            let c = obj
+                                .get("code")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            let u = obj.get("used").and_then(Value::as_bool).unwrap_or(false);
+                            (c, u)
+                        } else {
+                            continue;
+                        };
+                        if code_str.is_empty() || !seen.insert(code_str.clone()) {
+                            continue;
+                        }
+                        normalized_codes.push(json!({ "code": code_str, "used": used }));
+                    }
+                    custom_fields.retain(|f| f.kind != "recovery_codes");
+                    if !normalized_codes.is_empty() {
+                        let serialized = serde_json::to_string(&normalized_codes)
+                            .map_err(|err| err.to_string())?;
+                        custom_fields.push(CustomField {
+                            name: "Codes de secours 2FA".to_string(),
+                            value: Zeroizing::new(serialized),
+                            kind: "recovery_codes".to_string(),
+                            section: "Sécurité".to_string(),
+                        });
+                    }
                 }
-                item_secret(&item)
+
+                let totp_uri = if request.get("clear_totp").and_then(Value::as_bool) == Some(true) {
+                    None
+                } else {
+                    match request
+                        .get("totp_uri")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                    {
+                        Some(raw) => {
+                            let normalized = normalize_totp_uri(raw, &title, &username)?;
+                            Some(Zeroizing::new(normalized))
+                        }
+                        None => existing.as_ref().and_then(|item| item.totp_uri.clone()),
+                    }
+                };
+
+                let draft = ItemDraft {
+                    id: existing.as_ref().map(|item| item.id),
+                    kind,
+                    title,
+                    urls,
+                    username,
+                    password,
+                    totp_uri,
+                    notes,
+                    custom_fields,
+                    tags: existing
+                        .as_ref()
+                        .map(|item| item.tags.clone())
+                        .unwrap_or_default(),
+                    favorite: existing.as_ref().is_some_and(|item| item.favorite),
+                };
+                let saved = ui(store.put_item(vault_id, draft))?;
+                let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
+                Ok(json!({
+                    "item_id": saved.id,
+                    "updated": existing.is_some(),
+                    "totp": totp.as_ref().map(|c| c.code.clone()),
+                    "totp_seconds": totp.as_ref().map(|c| c.seconds_remaining),
+                }))
             })
         }
-        "save" => with_store_mut(state, |store| {
-            let existing = match request.get("item_id").and_then(Value::as_str) {
-                Some(raw) if !raw.is_empty() => Some(ui(store.get_item(parse_uuid(raw)?))?),
-                _ => None,
-            };
-            let vault_id = match request.get("vault_id").and_then(Value::as_str) {
-                Some(value) if !value.is_empty() => parse_uuid(value)?,
-                _ => match existing.as_ref() {
-                    Some(item) => item.vault_id,
-                    None => ui(store.ensure_personal_vault())?,
-                },
-            };
-            let kind = request
-                .get("kind")
-                .and_then(Value::as_str)
-                .and_then(ItemKind::parse)
-                .or_else(|| existing.as_ref().map(|item| item.kind))
-                .unwrap_or(ItemKind::Login);
-
-            let title = request
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_string)
-                .or_else(|| existing.as_ref().map(|item| item.title.clone()))
-                .unwrap_or_else(|| "Site".to_string());
-
-            let urls = if let Some(url) = request
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-            {
-                let mut list = existing
-                    .as_ref()
-                    .map(|item| item.urls.clone())
-                    .unwrap_or_default();
-                if !list.iter().any(|u| u == url) {
-                    list.push(url.to_string());
-                }
-                list
-            } else {
-                existing
-                    .as_ref()
-                    .map(|item| item.urls.clone())
-                    .unwrap_or_default()
-            };
-
-            let username = request
-                .get("username")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| existing.as_ref().map(|item| item.username.clone()))
-                .unwrap_or_default();
-
-            let password = request
-                .get("password")
-                .and_then(Value::as_str)
-                .map(|value| Zeroizing::new(value.to_string()))
-                .or_else(|| existing.as_ref().map(|item| item.password.clone()))
-                .unwrap_or_else(|| Zeroizing::new(String::new()));
-
-            let notes = request
-                .get("notes")
-                .and_then(Value::as_str)
-                .map(|value| Zeroizing::new(value.to_string()))
-                .or_else(|| existing.as_ref().map(|item| item.notes.clone()))
-                .unwrap_or_else(|| Zeroizing::new(String::new()));
-
-            let mut custom_fields = match request.get("custom_fields").and_then(Value::as_array) {
-                Some(entries) => entries
-                    .iter()
-                    .filter_map(|entry| {
-                        let name = entry.get("name").and_then(Value::as_str)?.trim();
-                        if name.is_empty() {
-                            return None;
-                        }
-                        let value = entry.get("value").and_then(Value::as_str).unwrap_or("");
-                        let field_kind = entry
-                            .get("kind")
-                            .and_then(Value::as_str)
-                            .unwrap_or("text")
-                            .to_string();
-                        let section = entry
-                            .get("section")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        Some(CustomField {
-                            name: name.to_string(),
-                            value: Zeroizing::new(value.to_string()),
-                            kind: field_kind,
-                            section,
-                        })
-                    })
-                    .collect(),
-                None => existing
-                    .as_ref()
-                    .map(|item| item.custom_fields.clone())
-                    .unwrap_or_default(),
-            };
-
-            if let Some(raw_codes) = request.get("recovery_codes").and_then(Value::as_array) {
-                let mut normalized_codes: Vec<Value> = Vec::new();
-                let mut seen: HashSet<String> = HashSet::new();
-                for entry in raw_codes {
-                    let (code_str, used) = if let Some(s) = entry.as_str() {
-                        (s.trim().to_string(), false)
-                    } else if let Some(obj) = entry.as_object() {
-                        let c = obj
-                            .get("code")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let u = obj.get("used").and_then(Value::as_bool).unwrap_or(false);
-                        (c, u)
-                    } else {
-                        continue;
-                    };
-                    if code_str.is_empty() || !seen.insert(code_str.clone()) {
-                        continue;
-                    }
-                    normalized_codes.push(json!({ "code": code_str, "used": used }));
-                }
-                custom_fields.retain(|f| f.kind != "recovery_codes");
-                if !normalized_codes.is_empty() {
-                    let serialized = serde_json::to_string(&normalized_codes)
-                        .map_err(|err| err.to_string())?;
-                    custom_fields.push(CustomField {
-                        name: "Codes de secours 2FA".to_string(),
-                        value: Zeroizing::new(serialized),
-                        kind: "recovery_codes".to_string(),
-                        section: "Sécurité".to_string(),
-                    });
-                }
-            }
-
-            let totp_uri = if request.get("clear_totp").and_then(Value::as_bool) == Some(true) {
-                None
-            } else {
-                match request
-                    .get("totp_uri")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                {
-                    Some(raw) => {
-                        let normalized = normalize_totp_uri(raw, &title, &username)?;
-                        Some(Zeroizing::new(normalized))
-                    }
-                    None => existing.as_ref().and_then(|item| item.totp_uri.clone()),
-                }
-            };
-
-            let draft = ItemDraft {
-                id: existing.as_ref().map(|item| item.id),
-                kind,
-                title,
-                urls,
-                username,
-                password,
-                totp_uri,
-                notes,
-                custom_fields,
-                tags: existing
-                    .as_ref()
-                    .map(|item| item.tags.clone())
-                    .unwrap_or_default(),
-                favorite: existing.as_ref().is_some_and(|item| item.favorite),
-            };
-            let saved = ui(store.put_item(vault_id, draft))?;
-            let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
-            Ok(json!({
-                "item_id": saved.id,
-                "updated": existing.is_some(),
-                "totp": totp.as_ref().map(|c| c.code.clone()),
-                "totp_seconds": totp.as_ref().map(|c| c.seconds_remaining),
-            }))
-        }),
-        "set_favorite" => with_store_mut(state, |store| {
+        "set_favorite" => {
             let item_id = parse_uuid(
                 request
                     .get("item_id")
@@ -1255,10 +1805,12 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .get("favorite")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "paramètre favorite manquant".to_string())?;
-            let item = ui(store.set_favorite(item_id, favorite))?;
-            Ok(json!({ "item_id": item.id, "favorite": item.favorite }))
-        }),
-        "archive_item" => with_store_mut(state, |store| {
+            with_item_store_mut(state, item_id, |store| {
+                let item = ui(store.set_favorite(item_id, favorite))?;
+                Ok(json!({ "item_id": item.id, "favorite": item.favorite }))
+            })
+        }
+        "archive_item" => {
             let item_id = parse_uuid(
                 request
                     .get("item_id")
@@ -1269,19 +1821,23 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .get("archived")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let item = ui(store.archive_item(item_id, archived))?;
-            Ok(json!({ "item_id": item.id, "archived": item.archived }))
-        }),
-        "delete_item" => with_store_mut(state, |store| {
+            with_item_store_mut(state, item_id, |store| {
+                let item = ui(store.archive_item(item_id, archived))?;
+                Ok(json!({ "item_id": item.id, "archived": item.archived }))
+            })
+        }
+        "delete_item" => {
             let item_id = parse_uuid(
                 request
                     .get("item_id")
                     .and_then(Value::as_str)
                     .unwrap_or_default(),
             )?;
-            ui(store.delete_item(item_id))?;
-            Ok(json!({ "item_id": item_id, "deleted": true }))
-        }),
+            with_item_store_mut(state, item_id, |store| {
+                ui(store.delete_item(item_id))?;
+                Ok(json!({ "item_id": item_id, "deleted": true }))
+            })
+        }
         _ => Err("commande inconnue".to_string()),
     };
     match result {
@@ -1296,12 +1852,14 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
     }
 }
 
-async fn open_vault(
+async fn open_account_vault(
     state: &AppState,
+    account_id: &str,
     path: &Path,
     password: &str,
     create: bool,
     via_master_password: bool,
+    ensure_personal: bool,
 ) -> Result<Value, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
@@ -1312,33 +1870,65 @@ async fn open_vault(
         Store::open(path, password)
     }
     .map_err(|err| err.to_string())?;
-    bind_store(state, store, path, via_master_password).await
+    bind_account_store(
+        state,
+        account_id,
+        store,
+        path,
+        via_master_password,
+        ensure_personal,
+    )
+    .await
 }
 
-async fn bind_store(
+async fn bind_account_store(
     state: &AppState,
+    account_id: &str,
     mut store: Store,
     path: &Path,
     via_master_password: bool,
+    ensure_personal: bool,
 ) -> Result<Value, String> {
-    store
-        .ensure_personal_vault()
-        .map_err(|err| err.to_string())?;
+    if ensure_personal {
+        store
+            .ensure_personal_vault()
+            .map_err(|err| err.to_string())?;
+    }
     let _ = store.purge_expired_trash(30 * 86_400);
-    let mut options = NodeOptions::new(device_name(), localvault_dir().join("peers.db"));
-    options.auto_sync = true;
+    let (remote_relay_sync, lan_auto_sync) = {
+        let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+        (s.remote_relay_sync, s.labs_lan_auto_sync)
+    };
+    let mut options = NodeOptions::new(device_name(), account_peers_path(account_id));
+    options.auto_sync = lan_auto_sync || remote_relay_sync;
+    options.mode = if remote_relay_sync {
+        SyncMode::Relay
+    } else {
+        SyncMode::LocalOnly
+    };
     let node = Node::bind(store, options)
         .await
         .map_err(|err| err.to_string())?;
-    *state.session.lock().unwrap_or_else(|err| err.into_inner()) = Some(Session {
-        node,
-        path: path.to_path_buf(),
-    });
+    let previous = state
+        .sessions
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(
+            account_id.to_string(),
+            Session {
+                node,
+                path: path.to_path_buf(),
+            },
+        );
+    if let Some(old) = previous {
+        old.node.shutdown().await;
+    }
     if via_master_password {
-        *state
+        state
             .master_unlocked_this_run
             .lock()
-            .unwrap_or_else(|err| err.into_inner()) = true;
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(account_id.to_string());
         let now = now_epoch_secs();
         let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
         current.last_master_unlock_epoch = now;
@@ -1348,28 +1938,123 @@ async fn bind_store(
     Ok(status(state))
 }
 
-async fn lock_session(state: &AppState) {
-    state
-        .keep_awake
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .stop();
-    let session = state
-        .session
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .take();
-    if let Some(session) = session {
-        session.node.shutdown().await;
+async fn lock_account(state: &AppState, account_id: Option<&str>) {
+    match account_id.filter(|s| !s.is_empty()) {
+        Some(acc_id) => {
+            let taken = state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(acc_id);
+            if let Some(session) = taken {
+                session.node.shutdown().await;
+            }
+            if state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty()
+            {
+                state
+                    .keep_awake
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .stop();
+            }
+        }
+        None => {
+            state
+                .keep_awake
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .stop();
+            let taken: Vec<Session> = state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .drain()
+                .map(|(_, s)| s)
+                .collect();
+            for session in taken {
+                session.node.shutdown().await;
+            }
+        }
     }
 }
 
-fn with_store(
+fn resolve_account_path(state: &AppState, account_id: &str, explicit: Option<&str>) -> PathBuf {
+    if let Some(raw) = explicit.filter(|s| !s.trim().is_empty()) {
+        return PathBuf::from(raw);
+    }
+    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(acc) = settings.accounts.iter().find(|a| a.id == account_id)
+        && !acc.db_path.is_empty()
+    {
+        return PathBuf::from(&acc.db_path);
+    }
+    if account_id == PRIMARY_ACCOUNT_ID || account_id.is_empty() {
+        primary_db_path()
+    } else {
+        account_dir(account_id).join("vault.db")
+    }
+}
+
+fn ordered_unlocked_account_ids(state: &AppState) -> Vec<String> {
+    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    let mut ids: Vec<String> = settings
+        .accounts
+        .iter()
+        .filter(|acc| sessions.contains_key(&acc.id))
+        .map(|acc| acc.id.clone())
+        .collect();
+    for key in sessions.keys() {
+        if !ids.contains(key) {
+            ids.push(key.clone());
+        }
+    }
+    ids
+}
+
+fn resolve_account_id(state: &AppState, requested: Option<&str>) -> String {
+    if let Some(id) = requested.filter(|s| !s.is_empty()) {
+        return id.to_string();
+    }
+    let active = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .active_account_id
+        .clone();
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    if !active.is_empty() && sessions.contains_key(&active) {
+        return active;
+    }
+    if sessions.contains_key(PRIMARY_ACCOUNT_ID) {
+        return PRIMARY_ACCOUNT_ID.to_string();
+    }
+    drop(sessions);
+    ordered_unlocked_account_ids(state)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string())
+}
+
+fn account_meta(state: &AppState, account_id: &str) -> (String, String) {
+    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(acc) = settings.accounts.iter().find(|a| a.id == account_id) {
+        return (acc.name.clone(), acc.color.clone());
+    }
+    (settings.profile_name.clone(), settings.profile_color.clone())
+}
+
+fn with_account_store<T>(
     state: &AppState,
-    run: impl FnOnce(&Store) -> Result<Value, String>,
-) -> Result<Value, String> {
-    let session = state.session.lock().unwrap_or_else(|err| err.into_inner());
-    let session = session.as_ref().ok_or("coffre verrouillé")?;
+    account_id: &str,
+    run: impl FnOnce(&Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    let session = sessions.get(account_id).ok_or("coffre verrouillé")?;
     let store = session
         .node
         .store()
@@ -1378,12 +2063,13 @@ fn with_store(
     run(&store)
 }
 
-fn with_store_mut(
+fn with_account_store_mut<T>(
     state: &AppState,
-    run: impl FnOnce(&mut Store) -> Result<Value, String>,
-) -> Result<Value, String> {
-    let session = state.session.lock().unwrap_or_else(|err| err.into_inner());
-    let session = session.as_ref().ok_or("coffre verrouillé")?;
+    account_id: &str,
+    run: impl FnOnce(&mut Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    let session = sessions.get(account_id).ok_or("coffre verrouillé")?;
     let mut store = session
         .node
         .store()
@@ -1392,14 +2078,126 @@ fn with_store_mut(
     run(&mut store)
 }
 
-fn current_node(state: &AppState) -> Result<Node, String> {
+fn find_account_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, String> {
+    let ids = ordered_unlocked_account_ids(state);
+    if ids.is_empty() {
+        return Err("coffre verrouillé".into());
+    }
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    for acc_id in ids {
+        if let Some(session) = sessions.get(&acc_id) {
+            let store = session
+                .node
+                .store()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Ok(vaults) = store.list_vaults()
+                && vaults.iter().any(|v| v.id == vault_id)
+            {
+                return Ok(acc_id);
+            }
+        }
+    }
+    Err("coffre introuvable".into())
+}
+
+fn find_account_for_item(state: &AppState, item_id: Uuid) -> Result<String, String> {
+    let ids = ordered_unlocked_account_ids(state);
+    if ids.is_empty() {
+        return Err("coffre verrouillé".into());
+    }
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    for acc_id in ids {
+        if let Some(session) = sessions.get(&acc_id) {
+            let store = session
+                .node
+                .store()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if store.get_item_any(item_id).is_ok() {
+                return Ok(acc_id);
+            }
+        }
+    }
+    Err("élément introuvable".into())
+}
+
+fn with_vault_store<T>(
+    state: &AppState,
+    vault_id: Uuid,
+    run: impl FnOnce(&str, &Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let acc_id = find_account_for_vault(state, vault_id)?;
+    with_account_store(state, &acc_id, |store| run(&acc_id, store))
+}
+
+fn with_vault_store_mut<T>(
+    state: &AppState,
+    vault_id: Uuid,
+    run: impl FnOnce(&mut Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let acc_id = find_account_for_vault(state, vault_id)?;
+    with_account_store_mut(state, &acc_id, run)
+}
+
+fn with_vault_store_mut_tagged<T>(
+    state: &AppState,
+    vault_id: Uuid,
+    run: impl FnOnce(&str, &mut Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let acc_id = find_account_for_vault(state, vault_id)?;
+    with_account_store_mut(state, &acc_id, |store| run(&acc_id, store))
+}
+
+fn with_item_store<T>(
+    state: &AppState,
+    item_id: Uuid,
+    run: impl FnOnce(&str, &Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let acc_id = find_account_for_item(state, item_id)?;
+    with_account_store(state, &acc_id, |store| run(&acc_id, store))
+}
+
+fn with_item_store_mut<T>(
+    state: &AppState,
+    item_id: Uuid,
+    run: impl FnOnce(&mut Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let acc_id = find_account_for_item(state, item_id)?;
+    with_account_store_mut(state, &acc_id, run)
+}
+
+fn with_item_store_mut_tagged<T>(
+    state: &AppState,
+    item_id: Uuid,
+    run: impl FnOnce(&str, &mut Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let acc_id = find_account_for_item(state, item_id)?;
+    with_account_store_mut(state, &acc_id, |store| run(&acc_id, store))
+}
+
+fn node_for_account(state: &AppState, requested: Option<&str>) -> Result<Node, String> {
+    let acc_id = resolve_account_id(state, requested);
     state
-        .session
+        .sessions
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .as_ref()
+        .get(&acc_id)
         .map(|session| session.node.clone())
         .ok_or("coffre verrouillé".to_string())
+}
+
+fn node_for_vault(state: &AppState, vault_id: Uuid) -> Result<Node, String> {
+    let acc_id = find_account_for_vault(state, vault_id)?;
+    node_for_account(state, Some(&acc_id))
+}
+
+fn all_unlocked_nodes(state: &AppState) -> Vec<Node> {
+    let ids = ordered_unlocked_account_ids(state);
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    ids.into_iter()
+        .filter_map(|id| sessions.get(&id).map(|s| s.node.clone()))
+        .collect()
 }
 
 struct DeviceUnlockPolicy {
@@ -1468,17 +2266,23 @@ fn evaluate_device_unlock(
     }
 }
 
-fn device_unlock_policy(state: &AppState) -> DeviceUnlockPolicy {
+fn device_unlock_policy_for(state: &AppState, account_id: &str) -> DeviceUnlockPolicy {
     let settings = state
         .settings
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
-    let master_done = *state
+    let master_done = state
         .master_unlocked_this_run
         .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    evaluate_device_unlock(&settings, touch::is_enabled(), master_done, now_epoch_secs())
+        .unwrap_or_else(|err| err.into_inner())
+        .contains(account_id);
+    evaluate_device_unlock(
+        &settings,
+        touch::is_enabled_for(account_id),
+        master_done,
+        now_epoch_secs(),
+    )
 }
 
 fn now_epoch_secs() -> u64 {
@@ -1489,48 +2293,85 @@ fn now_epoch_secs() -> u64 {
 }
 
 fn status(state: &AppState) -> Value {
-    let session = state.session.lock().unwrap_or_else(|err| err.into_inner());
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
     let current_settings = state
         .settings
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
-    let default_path = default_vault_path();
-    let resolved_path = session
-        .as_ref()
-        .map(|session| session.path.clone())
-        .unwrap_or(default_path);
-    let recovery_created_at = session.as_ref().and_then(|s| {
-        s.node
-            .store()
-            .lock()
-            .ok()
-            .and_then(|store| store.has_recovery_code().ok().flatten())
-    });
-    let has_recovery = if session.is_some() {
-        recovery_created_at.is_some()
-    } else {
-        Store::has_recovery_code_on_disk(&resolved_path)
-    };
-    let master_done = *state
+    let master_set = state
         .master_unlocked_this_run
         .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let policy = evaluate_device_unlock(
-        &current_settings,
-        touch::is_enabled(),
-        master_done,
-        now_epoch_secs(),
-    );
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let now = now_epoch_secs();
+
+    let mut accounts_json = Vec::new();
+    for acc in &current_settings.accounts {
+        let session = sessions.get(&acc.id);
+        let path = session
+            .map(|s| s.path.clone())
+            .unwrap_or_else(|| PathBuf::from(&acc.db_path));
+        let recovery_created_at = session.and_then(|s| {
+            s.node
+                .store()
+                .lock()
+                .ok()
+                .and_then(|store| store.has_recovery_code().ok().flatten())
+        });
+        let has_recovery = if session.is_some() {
+            recovery_created_at.is_some()
+        } else {
+            Store::has_recovery_code_on_disk(&path)
+        };
+        let touch_enabled = touch::is_enabled_for(&acc.id);
+        let policy = evaluate_device_unlock(
+            &current_settings,
+            touch_enabled,
+            master_set.contains(&acc.id),
+            now,
+        );
+        accounts_json.push(json!({
+            "id": acc.id,
+            "name": acc.name,
+            "email": acc.email,
+            "color": acc.color,
+            "path": path.display().to_string(),
+            "exists": path.exists(),
+            "unlocked": session.is_some(),
+            "touch_id": touch_enabled,
+            "can_device_unlock": policy.allowed,
+            "device_unlock_reason": policy.reason,
+            "has_recovery_code": has_recovery,
+            "recovery_code_created_at": recovery_created_at,
+        }));
+    }
+
+    let primary = accounts_json.first().cloned().unwrap_or_else(|| {
+        let path = primary_db_path();
+        json!({
+            "id": PRIMARY_ACCOUNT_ID,
+            "path": path.display().to_string(),
+            "exists": path.exists(),
+            "unlocked": false,
+            "touch_id": touch::is_enabled_for(PRIMARY_ACCOUNT_ID),
+            "can_device_unlock": false,
+            "device_unlock_reason": Value::Null,
+            "has_recovery_code": Store::has_recovery_code_on_disk(&path),
+            "recovery_code_created_at": Value::Null,
+        })
+    });
+
     json!({
-        "unlocked": session.is_some(),
-        "path": resolved_path.display().to_string(),
-        "exists": resolved_path.exists(),
-        "touch_id": touch::is_enabled(),
-        "can_device_unlock": policy.allowed,
-        "device_unlock_reason": policy.reason,
-        "has_recovery_code": has_recovery,
-        "recovery_code_created_at": recovery_created_at,
+        "unlocked": !sessions.is_empty(),
+        "path": primary["path"],
+        "exists": primary["exists"],
+        "touch_id": primary["touch_id"],
+        "can_device_unlock": primary["can_device_unlock"],
+        "device_unlock_reason": primary["device_unlock_reason"],
+        "has_recovery_code": primary["has_recovery_code"],
+        "recovery_code_created_at": primary["recovery_code_created_at"],
+        "accounts": accounts_json,
         "pending_host": state.server.pending_key(),
         "trusted_hosts_count": state.server.trusted_count(),
         "host_path": suggested_binary_path("vault-native-host"),
@@ -1592,7 +2433,12 @@ fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
     Ok(())
 }
 
-fn vaults_json(store: &Store) -> Result<Vec<Value>, String> {
+fn vaults_json_for(
+    store: &Store,
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
+) -> Result<Vec<Value>, String> {
     Ok(store
         .list_vaults()
         .map_err(|err| err.to_string())?
@@ -1602,19 +2448,30 @@ fn vaults_json(store: &Store) -> Result<Vec<Value>, String> {
                 "id": vault.id,
                 "name": vault.name,
                 "kind": vault.kind.as_str(),
-                "role": vault.role.as_str()
+                "role": vault.role.as_str(),
+                "account_id": account_id,
+                "account_name": account_name,
+                "account_color": account_color,
             })
         })
         .collect())
 }
 
-fn items_public(items: &[Item]) -> Vec<Value> {
+fn items_public_for(
+    items: &[Item],
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
+) -> Vec<Value> {
     items
         .iter()
         .map(|item| {
             json!({
                 "id": item.id,
                 "vault_id": item.vault_id,
+                "account_id": account_id,
+                "account_name": account_name,
+                "account_color": account_color,
                 "kind": item.kind.as_str(),
                 "title": item.title,
                 "username": item.username,
@@ -1631,7 +2488,12 @@ fn items_public(items: &[Item]) -> Vec<Value> {
         .collect()
 }
 
-fn item_secret(item: &Item) -> Result<Value, String> {
+fn item_secret_for(
+    item: &Item,
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
+) -> Result<Value, String> {
     let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
     let custom_fields: Vec<Value> = item
         .custom_fields
@@ -1649,6 +2511,9 @@ fn item_secret(item: &Item) -> Result<Value, String> {
         "id": item.id,
         "item_id": item.id,
         "vault_id": item.vault_id,
+        "account_id": account_id,
+        "account_name": account_name,
+        "account_color": account_color,
         "kind": item.kind.as_str(),
         "title": item.title,
         "username": item.username,
@@ -1881,14 +2746,13 @@ fn autofill_profiles_json(items: &[Item], allowed_vaults: Option<&HashSet<Uuid>>
     })
 }
 
-fn search_items(store: &Store, query: &str) -> Result<Vec<Value>, String> {
-    search_items_filtered(store, query, None)
-}
-
-fn search_items_filtered(
+fn search_items_filtered_for(
     store: &Store,
     query: &str,
     allowed_vaults: Option<&HashSet<Uuid>>,
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
 ) -> Result<Vec<Value>, String> {
     let query = query.trim();
     if query.is_empty() {
@@ -1902,7 +2766,12 @@ fn search_items_filtered(
             .filter(|item| vault_allowed(item.vault_id, allowed_vaults))
             .collect();
         if !domain_matches.is_empty() {
-            return Ok(items_public(&domain_matches));
+            return Ok(items_public_for(
+                &domain_matches,
+                account_id,
+                account_name,
+                account_color,
+            ));
         }
     }
     let needle = query.to_lowercase();
@@ -1929,7 +2798,12 @@ fn search_items_filtered(
             found.push(item);
         }
     }
-    Ok(items_public(&found))
+    Ok(items_public_for(
+        &found,
+        account_id,
+        account_name,
+        account_color,
+    ))
 }
 
 fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
@@ -1965,10 +2839,6 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
         return Err("aucun dossier de navigateur".into());
     }
     Ok(())
-}
-
-fn default_vault_path() -> PathBuf {
-    localvault_dir().join("vault.db")
 }
 
 fn suggested_binary_path(name: &str) -> String {
@@ -2048,7 +2918,7 @@ mod tests {
 
     fn test_state(settings: Settings) -> AppState {
         AppState {
-            session: Mutex::new(None),
+            sessions: Mutex::new(HashMap::new()),
             last_activity: Mutex::new(Instant::now()),
             server: IpcServer::new(Default::default()),
             copied: Mutex::new(Copied {
@@ -2056,8 +2926,8 @@ mod tests {
                 generation: 0,
             }),
             copy_generation: Mutex::new(0),
-            settings: Mutex::new(settings),
-            master_unlocked_this_run: Mutex::new(false),
+            settings: Mutex::new(settings.normalized()),
+            master_unlocked_this_run: Mutex::new(HashSet::new()),
             keep_awake: Mutex::new(macos::KeepAwake::default()),
         }
     }
@@ -2293,10 +3163,13 @@ mod tests {
         options.auto_sync = false;
         let node = Node::bind(store, options).await.unwrap();
         let state = test_state(Settings::default());
-        *state.session.lock().unwrap() = Some(Session {
-            node,
-            path: db_path.clone(),
-        });
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.to_string(),
+            Session {
+                node,
+                path: db_path.clone(),
+            },
+        );
 
         let saved = handle_ipc(
             &state,
@@ -2383,5 +3256,152 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(&peers_path);
+    }
+
+    #[tokio::test]
+    async fn multi_account_copy_preserves_original_in_personal_and_reaches_other_account() {
+        let dir = std::env::temp_dir().join(format!("lv-multi-acc-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db1 = dir.join("acc1.db");
+        let peers1 = dir.join("acc1.peers.db");
+        let db2 = dir.join("acc2.db");
+        let peers2 = dir.join("acc2.peers.db");
+
+        let mut store1 = Store::create(&db1, "pass-one-1234", &KdfParams::default()).unwrap();
+        let personal1 = store1.ensure_personal_vault().unwrap();
+        let shared1 = store1.create_vault("Équipe Alpha", VaultKind::Shared).unwrap();
+        let orig = store1
+            .put_item(
+                personal1,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "GitHub".into(),
+                    urls: vec!["https://github.com".into()],
+                    username: "dev@example.com".into(),
+                    password: Zeroizing::new("super-secret-42".into()),
+                    totp_uri: Some(Zeroizing::new(
+                        "otpauth://totp/GitHub:dev@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+                            .into(),
+                    )),
+                    notes: Zeroizing::new("Accès principal".into()),
+                    custom_fields: vec![CustomField {
+                        name: "Clé API".into(),
+                        value: Zeroizing::new("tok_test_123".into()),
+                        kind: "concealed".into(),
+                        section: String::new(),
+                    }],
+                    tags: vec!["dev".into()],
+                    favorite: true,
+                },
+            )
+            .unwrap();
+
+        let mut store2 = Store::create(&db2, "pass-two-1234", &KdfParams::default()).unwrap();
+        let _personal2 = store2.ensure_personal_vault().unwrap();
+        let shared2 = store2.create_vault("Partenaire", VaultKind::Shared).unwrap();
+
+        let mut opts1 = NodeOptions::new("mac-1", peers1);
+        opts1.auto_sync = false;
+        let node1 = Node::bind(store1, opts1).await.unwrap();
+
+        let mut opts2 = NodeOptions::new("mac-2", peers2);
+        opts2.auto_sync = false;
+        let node2 = Node::bind(store2, opts2).await.unwrap();
+
+        let settings = Settings {
+            accounts: vec![
+                AccountRecord {
+                    id: PRIMARY_ACCOUNT_ID.into(),
+                    name: "Compte Principal".into(),
+                    email: "principal@example.com".into(),
+                    color: "blue".into(),
+                    db_path: db1.display().to_string(),
+                },
+                AccountRecord {
+                    id: "acc-partner".into(),
+                    name: "Compte Partenaire".into(),
+                    email: "partner@example.com".into(),
+                    color: "emerald".into(),
+                    db_path: db2.display().to_string(),
+                },
+            ],
+            ..Settings::default()
+        };
+        let state = test_state(settings);
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.into(),
+            Session {
+                node: node1,
+                path: db1.clone(),
+            },
+        );
+        state.sessions.lock().unwrap().insert(
+            "acc-partner".into(),
+            Session {
+                node: node2,
+                path: db2.clone(),
+            },
+        );
+
+        // Verify IPC sees vaults across both unlocked accounts
+        let vaults_reply = handle_ipc(&state, json!({ "id": 1, "cmd": "vaults" })).unwrap();
+        assert_eq!(vaults_reply["vaults"].as_array().unwrap().len(), 4);
+
+        // Copy item from personal1 -> shared1 (same account) and shared2 (other account)
+        let (_, source_item) = with_item_store(&state, orig.id, |acc, s| {
+            Ok((acc.to_string(), ui(s.get_item_any(orig.id))?))
+        })
+        .unwrap();
+        for target_vid in [shared1, shared2] {
+            let draft = ItemDraft {
+                id: None,
+                kind: source_item.kind,
+                title: source_item.title.clone(),
+                urls: source_item.urls.clone(),
+                username: source_item.username.clone(),
+                password: source_item.password.clone(),
+                totp_uri: source_item.totp_uri.clone(),
+                notes: source_item.notes.clone(),
+                custom_fields: source_item.custom_fields.clone(),
+                tags: source_item.tags.clone(),
+                favorite: source_item.favorite,
+            };
+            with_vault_store_mut(&state, target_vid, |s| {
+                ui(s.put_item(target_vid, draft))
+            })
+            .unwrap();
+        }
+
+        // Original is still in personal1
+        let orig_items = with_vault_store(&state, personal1, |_, s| ui(s.list_items(personal1))).unwrap();
+        assert_eq!(orig_items.len(), 1);
+        assert_eq!(orig_items[0].id, orig.id);
+
+        // Both target vaults received full copies including TOTP & custom fields
+        for target_vid in [shared1, shared2] {
+            let copied = with_vault_store(&state, target_vid, |_, s| ui(s.list_items(target_vid))).unwrap();
+            assert_eq!(copied.len(), 1);
+            assert_ne!(copied[0].id, orig.id);
+            assert_eq!(copied[0].title, "GitHub");
+            assert_eq!(copied[0].password.as_str(), "super-secret-42");
+            assert!(copied[0].totp_uri.is_some());
+            assert_eq!(copied[0].custom_fields.len(), 1);
+        }
+
+        // Verify new multi-account commands deserialize cleanly
+        for payload in [
+            json!({ "cmd": "add_account", "name": "Organisation", "password": "secret-password" }),
+            json!({ "cmd": "join_account", "name": "Partenaire", "password": "secret-password", "payload": "{}" }),
+            json!({ "cmd": "copy_item_to_vaults", "item_id": orig.id.to_string(), "target_vault_ids": [shared1.to_string()] }),
+            json!({ "cmd": "lock", "account_id": "acc-partner" }),
+            json!({ "cmd": "lock" }),
+        ] {
+            serde_json::from_value::<Command>(payload.clone())
+                .unwrap_or_else(|err| panic!("échec désérialisation {payload}: {err}"));
+        }
+
+        lock_account(&state, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -5,6 +5,23 @@ use serde::{Deserialize, Serialize};
 use vault_native_host::localvault_dir;
 
 const LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
+pub const PRIMARY_ACCOUNT_ID: &str = "primary";
+
+pub fn primary_db_path() -> PathBuf {
+    localvault_dir().join("vault.db")
+}
+
+pub fn account_dir(account_id: &str) -> PathBuf {
+    if account_id == PRIMARY_ACCOUNT_ID || account_id.is_empty() {
+        localvault_dir()
+    } else {
+        localvault_dir().join("accounts").join(account_id)
+    }
+}
+
+pub fn account_peers_path(account_id: &str) -> PathBuf {
+    account_dir(account_id).join("peers.db")
+}
 
 fn default_true() -> bool {
     true
@@ -52,6 +69,16 @@ fn default_profile_color() -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AccountRecord {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub color: String,
+    pub db_path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VaultCollection {
     pub id: String,
     pub name: String,
@@ -62,12 +89,14 @@ pub struct VaultCollection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /* Profile & Collections */
+    /* Profile, Accounts & Collections */
     #[serde(default = "default_profile_name")]
     pub profile_name: String,
     pub profile_email: String,
     #[serde(default = "default_profile_color")]
     pub profile_color: String,
+    pub accounts: Vec<AccountRecord>,
+    pub active_account_id: String,
     pub collections: Vec<VaultCollection>,
     pub active_collection_id: String,
 
@@ -143,13 +172,15 @@ pub struct Settings {
     pub show_developer: bool,
     pub mcp_enabled: bool,
 
-    /* Labs */
+    /* Labs & Network */
     #[serde(default = "default_true")]
     pub labs_qr_2fa_detect: bool,
     #[serde(default = "default_true")]
     pub labs_recovery_codes_detect: bool,
     #[serde(default = "default_true")]
     pub labs_lan_auto_sync: bool,
+    #[serde(default = "default_true")]
+    pub remote_relay_sync: bool,
 }
 
 impl Default for Settings {
@@ -158,6 +189,14 @@ impl Default for Settings {
             profile_name: default_profile_name(),
             profile_email: String::new(),
             profile_color: default_profile_color(),
+            accounts: vec![AccountRecord {
+                id: PRIMARY_ACCOUNT_ID.into(),
+                name: default_profile_name(),
+                email: String::new(),
+                color: default_profile_color(),
+                db_path: primary_db_path().display().to_string(),
+            }],
+            active_account_id: String::new(),
             collections: Vec::new(),
             active_collection_id: String::new(),
             keep_in_menu_bar: true,
@@ -197,6 +236,7 @@ impl Default for Settings {
             labs_qr_2fa_detect: true,
             labs_recovery_codes_detect: true,
             labs_lan_auto_sync: true,
+            remote_relay_sync: true,
         }
     }
 }
@@ -213,6 +253,71 @@ impl Settings {
             "blue" | "indigo" | "emerald" | "amber" | "rose" | "slate"
         ) {
             self.profile_color = default_profile_color();
+        }
+
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut cleaned_accounts = Vec::new();
+        for mut acc in self.accounts.drain(..) {
+            acc.id = acc.id.trim().to_string();
+            if acc.id.is_empty() || !seen_ids.insert(acc.id.clone()) {
+                continue;
+            }
+            acc.name = acc.name.trim().to_string();
+            if acc.name.is_empty() {
+                acc.name = if acc.id == PRIMARY_ACCOUNT_ID {
+                    self.profile_name.clone()
+                } else {
+                    "Compte".into()
+                };
+            }
+            acc.email = acc.email.trim().to_string();
+            if !matches!(
+                acc.color.as_str(),
+                "blue" | "indigo" | "emerald" | "amber" | "rose" | "slate"
+            ) {
+                acc.color = default_profile_color();
+            }
+            acc.db_path = acc.db_path.trim().to_string();
+            if acc.db_path.is_empty() {
+                if acc.id == PRIMARY_ACCOUNT_ID {
+                    acc.db_path = primary_db_path().display().to_string();
+                } else {
+                    acc.db_path = account_dir(&acc.id).join("vault.db").display().to_string();
+                }
+            }
+            cleaned_accounts.push(acc);
+        }
+        if let Some(pos) = cleaned_accounts
+            .iter()
+            .position(|a| a.id == PRIMARY_ACCOUNT_ID)
+        {
+            if pos > 0 {
+                let primary = cleaned_accounts.remove(pos);
+                cleaned_accounts.insert(0, primary);
+            }
+            cleaned_accounts[0].name = self.profile_name.clone();
+            cleaned_accounts[0].email = self.profile_email.clone();
+            cleaned_accounts[0].color = self.profile_color.clone();
+        } else {
+            cleaned_accounts.insert(
+                0,
+                AccountRecord {
+                    id: PRIMARY_ACCOUNT_ID.into(),
+                    name: self.profile_name.clone(),
+                    email: self.profile_email.clone(),
+                    color: self.profile_color.clone(),
+                    db_path: primary_db_path().display().to_string(),
+                },
+            );
+        }
+        self.accounts = cleaned_accounts;
+        if !self.active_account_id.is_empty()
+            && !self
+                .accounts
+                .iter()
+                .any(|a| a.id == self.active_account_id)
+        {
+            self.active_account_id.clear();
         }
         self.collections.retain(|c| !c.id.trim().is_empty() && !c.name.trim().is_empty());
         for col in &mut self.collections {
