@@ -42,6 +42,12 @@ function compareExtensionItemsAlpha(a, b) {
     .localeCompare(String(b?.username || "").trim(), "fr", { sensitivity: "base" });
 }
 
+function compareFavThenAlpha(a, b) {
+  const favDiff = (b?.favorite ? 1 : 0) - (a?.favorite ? 1 : 0);
+  if (favDiff !== 0) return favDiff;
+  return compareExtensionItemsAlpha(a, b);
+}
+
 let allVaults = [];
 let allAccounts = [];
 let enabledVaultIds = [];
@@ -464,10 +470,10 @@ function getVisibleList() {
     }));
   }
   if (listFilter === "identities") {
-    return identities.filter(matchesVaultScope);
+    return identities.filter(matchesVaultScope).sort(compareFavThenAlpha);
   }
   if (listFilter === "cards") {
-    return cards.filter(matchesVaultScope);
+    return cards.filter(matchesVaultScope).sort(compareFavThenAlpha);
   }
   if (listFilter === "favorites") {
     return allItems
@@ -518,15 +524,27 @@ function getVisibleList() {
       favorite: true,
     });
   }
-  for (const id of identities.filter(matchesVaultScope).slice(0, 6)) {
+  for (const id of identities.filter(matchesVaultScope).sort(compareFavThenAlpha).slice(0, 6)) {
     if (seen.has(id.id)) continue;
     seen.add(id.id);
-    out.push({ id: id.id, kind: "identity", title: id.title, subtitle: id.subtitle || "Identité", favorite: false });
+    out.push({
+      id: id.id,
+      kind: "identity",
+      title: id.title,
+      subtitle: id.subtitle || "Identité",
+      favorite: Boolean(id.favorite),
+    });
   }
-  for (const c of cards.filter(matchesVaultScope).slice(0, 6)) {
+  for (const c of cards.filter(matchesVaultScope).sort(compareFavThenAlpha).slice(0, 6)) {
     if (seen.has(c.id)) continue;
     seen.add(c.id);
-    out.push({ id: c.id, kind: "card", title: c.title, subtitle: c.subtitle || c.brand || "Carte", favorite: false });
+    out.push({
+      id: c.id,
+      kind: "card",
+      title: c.title,
+      subtitle: c.subtitle || c.brand || "Carte",
+      favorite: Boolean(c.favorite),
+    });
   }
   return out;
 }
