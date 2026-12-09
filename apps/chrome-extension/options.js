@@ -4,6 +4,7 @@ const root = document.querySelector("#options-root");
 let activeSection = location.hash.replace("#", "") || "general";
 let prefs = {
   desktopIntegration: true,
+  defaultPasswordManager: true,
   showInlineIcons: true,
   showQuickSignInBanner: true,
   showSaveBanner: true,
@@ -11,6 +12,12 @@ let prefs = {
   defaultAutosubmit: false,
   enabledVaultIds: [],
   excludedDomains: [],
+};
+let browserOverride = {
+  supported: false,
+  controlled: false,
+  blockedByOther: false,
+  blockedByPolicy: false,
 };
 let status = { unlocked: false, hostMissing: false, offline: false, browserRestricted: false, browserAutofillOnly: false };
 let vaults = [];
@@ -28,7 +35,10 @@ function send(message) {
 
 async function savePrefs(patch) {
   prefs = { ...prefs, ...patch };
-  await send({ cmd: "set-prefs", prefs });
+  const res = await send({ cmd: "set-prefs", prefs });
+  if (res && res.browserOverride) {
+    browserOverride = res.browserOverride;
+  }
   draw();
 }
 
@@ -50,8 +60,13 @@ function makeToggleRow(title, desc, checked, onChange) {
 }
 
 async function load() {
-  const [p, s] = await Promise.all([send({ cmd: "get-prefs" }), send({ cmd: "status" })]);
+  const [p, s, bo] = await Promise.all([
+    send({ cmd: "get-prefs" }),
+    send({ cmd: "status" }),
+    send({ cmd: "get-browser-override-status" }),
+  ]);
   if (p) prefs = { ...prefs, ...p };
+  if (bo) browserOverride = bo;
   status = {
     unlocked: Boolean(s && s.unlocked),
     hostMissing: Boolean(s && s.hostMissing),
@@ -89,6 +104,34 @@ function renderGeneral(main) {
         : "État de l'intégration : Coffre verrouillé";
   statusLine.append(el("span", label), el("span", "", `dot${status.unlocked ? "" : " warn"}`));
   main.append(statusLine);
+
+  main.append(
+    makeToggleRow(
+      "Définir LocalVault comme gestionnaire de mots de passe par défaut dans ce navigateur",
+      "Désactive l'enregistrement et les suggestions intégrés (mots de passe, adresses et cartes) dans Brave, Chrome, Edge, Arc et les autres navigateurs Chromium.",
+      prefs.defaultPasswordManager !== false,
+      (val) => savePrefs({ defaultPasswordManager: val }),
+    ),
+  );
+
+  if (browserOverride.supported) {
+    const overrideLine = el("div", "", "status-line");
+    const overrideLabel =
+      prefs.defaultPasswordManager === false
+        ? "Gestionnaire intégré du navigateur : Réactivé"
+        : browserOverride.controlled
+          ? "Gestionnaire intégré du navigateur : Contrôlé par LocalVault"
+          : browserOverride.blockedByOther
+            ? "Gestionnaire intégré du navigateur : Contrôlé par une autre extension"
+            : browserOverride.blockedByPolicy
+              ? "Gestionnaire intégré du navigateur : Verrouillé par stratégie système"
+              : "Gestionnaire intégré du navigateur : Non contrôlé";
+    overrideLine.append(
+      el("span", overrideLabel),
+      el("span", "", `dot${browserOverride.controlled ? "" : " warn"}`),
+    );
+    main.append(overrideLine);
+  }
 
   main.append(
     el("h3", "Coffres actifs dans ce navigateur"),

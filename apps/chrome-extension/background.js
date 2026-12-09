@@ -3,6 +3,7 @@ const ACCENT_BLUE = "#1A6DFF";
 
 const DEFAULT_PREFS = {
   desktopIntegration: true,
+  defaultPasswordManager: true,
   showInlineIcons: true,
   showQuickSignInBanner: true,
   showSaveBanner: true,
@@ -11,6 +12,99 @@ const DEFAULT_PREFS = {
   enabledVaultIds: [],
   excludedDomains: [],
 };
+
+function privacySettingGet(setting) {
+  return new Promise((resolve) => {
+    if (!setting || typeof setting.get !== "function") {
+      resolve(null);
+      return;
+    }
+    setting.get({}, (details) => {
+      if (chrome.runtime.lastError) {
+        resolve(null);
+        return;
+      }
+      resolve(details || null);
+    });
+  });
+}
+
+function privacySettingSet(setting, value) {
+  return new Promise((resolve) => {
+    if (!setting || typeof setting.set !== "function") {
+      resolve(false);
+      return;
+    }
+    setting.set({ value }, () => {
+      resolve(!chrome.runtime.lastError);
+    });
+  });
+}
+
+function privacySettingClear(setting) {
+  return new Promise((resolve) => {
+    if (!setting || typeof setting.clear !== "function") {
+      resolve(false);
+      return;
+    }
+    setting.clear({}, () => {
+      resolve(!chrome.runtime.lastError);
+    });
+  });
+}
+
+async function applyBrowserPasswordManagerOverride(enabled) {
+  const services = chrome.privacy?.services;
+  if (!services) {
+    return { supported: false, controlled: false, blockedByOther: false, blockedByPolicy: false };
+  }
+  const targets = [
+    services.passwordSavingEnabled,
+    services.autofillAddressEnabled,
+    services.autofillCreditCardEnabled,
+  ].filter(Boolean);
+
+  if (!targets.length) {
+    return { supported: false, controlled: false, blockedByOther: false, blockedByPolicy: false };
+  }
+
+  let controlledCount = 0;
+  let blockedByOther = false;
+  let blockedByPolicy = false;
+
+  for (const setting of targets) {
+    const info = await privacySettingGet(setting);
+    if (!info) continue;
+    const level = info.levelOfControl;
+    if (level === "not_controllable") {
+      blockedByPolicy = true;
+      continue;
+    }
+    if (level === "controlled_by_other_extensions") {
+      blockedByOther = true;
+      continue;
+    }
+    if (enabled) {
+      if (await privacySettingSet(setting, false)) {
+        controlledCount += 1;
+      }
+    } else {
+      await privacySettingClear(setting);
+    }
+  }
+
+  return {
+    supported: true,
+    controlled: enabled && controlledCount > 0,
+    blockedByOther,
+    blockedByPolicy,
+  };
+}
+
+async function syncBrowserDefaultManager() {
+  const prefs = await getPrefs();
+  return applyBrowserPasswordManagerOverride(prefs.defaultPasswordManager !== false);
+}
 
 const LOGIN_FLOW_TTL_MS = 90_000;
 /** @type {Map<number, { itemId: string, host: string, autoSubmit: boolean, expiresAt: number }>} */
@@ -104,8 +198,15 @@ function setupContextMenus() {
   });
 }
 
-chrome.runtime.onInstalled.addListener(setupContextMenus);
-chrome.runtime.onStartup.addListener(setupContextMenus);
+chrome.runtime.onInstalled.addListener(() => {
+  setupContextMenus();
+  syncBrowserDefaultManager().catch(() => {});
+});
+chrome.runtime.onStartup.addListener(() => {
+  setupContextMenus();
+  syncBrowserDefaultManager().catch(() => {});
+});
+syncBrowserDefaultManager().catch(() => {});
 
 chrome.contextMenus?.onClicked.addListener(async (info) => {
   if (info.menuItemId === "lv-settings") {
@@ -205,14 +306,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.cmd === "get-browser-override-status") {
+    syncBrowserDefaultManager().then(sendResponse);
+    return true;
+  }
+
   if (message.cmd === "set-prefs") {
     getPrefs().then(async (current) => {
       const next = { ...current, ...(message.prefs || {}) };
       await chrome.storage.local.set({ lv_prefs: next });
+      const browserOverride = await applyBrowserPasswordManagerOverride(
+        next.defaultPasswordManager !== false,
+      );
       chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
         if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
       });
-      sendResponse({ ok: true, prefs: next });
+      sendResponse({ ok: true, prefs: next, browserOverride });
     });
     return true;
   }
