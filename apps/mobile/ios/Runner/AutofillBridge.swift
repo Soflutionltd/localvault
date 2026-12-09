@@ -46,6 +46,46 @@ enum AutofillChannel {
                         result(entries.count)
                     }
                 }
+            case "syncProfiles":
+                guard
+                    let args = call.arguments as? [String: Any],
+                    let rawList = args["profiles"] as? [[String: Any]]
+                else {
+                    result(0)
+                    return
+                }
+                let profiles: [AutofillProfile] = rawList.compactMap { dict in
+                    guard
+                        let id = dict["id"] as? String,
+                        let kind = dict["kind"] as? String,
+                        let title = dict["title"] as? String
+                    else { return nil }
+                    let rawFields = dict["custom_fields"] as? [[String: Any]] ?? []
+                    let fields: [AutofillProfileField] = rawFields.compactMap { f in
+                        guard let name = f["name"] as? String, let value = f["value"] as? String else { return nil }
+                        return AutofillProfileField(
+                            name: name,
+                            value: value,
+                            kind: (f["kind"] as? String) ?? "text",
+                            section: (f["section"] as? String) ?? ""
+                        )
+                    }
+                    return AutofillProfile(
+                        id: id,
+                        kind: kind,
+                        title: title,
+                        subtitle: (dict["subtitle"] as? String) ?? "",
+                        brand: (dict["brand"] as? String) ?? "",
+                        last4: (dict["last4"] as? String) ?? "",
+                        customFields: fields
+                    )
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    AutofillSharedStore.saveProfiles(profiles)
+                    DispatchQueue.main.async {
+                        result(profiles.count)
+                    }
+                }
             case "clearEntries":
                 AutofillSharedStore.clear()
                 result(nil)

@@ -869,6 +869,131 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct MobileAutofillProfile {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub brand: String,
+    pub last4: String,
+    pub custom_fields: Vec<MobileCustomField>,
+}
+
+pub fn list_autofill_profiles() -> Result<Vec<MobileAutofillProfile>, String> {
+    with_store(|store, _| {
+        let items = store.list_all_items().map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for item in items {
+            if item.archived || item.deleted {
+                continue;
+            }
+            if !matches!(item.kind, ItemKind::Identity | ItemKind::Card) {
+                continue;
+            }
+            let fields: Vec<MobileCustomField> = item
+                .custom_fields
+                .iter()
+                .map(|f| MobileCustomField {
+                    name: f.name.clone(),
+                    value: f.value.as_str().to_string(),
+                    kind: f.kind.clone(),
+                    section: f.section.clone(),
+                })
+                .collect();
+            let (subtitle, brand, last4) = if item.kind == ItemKind::Card {
+                let raw_num = find_mobile_field(
+                    &item,
+                    &["numéro", "numero", "number", "ccnum", "card number"],
+                    &["vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin"],
+                )
+                .unwrap_or("");
+                let digits: String = raw_num.chars().filter(char::is_ascii_digit).collect();
+                let l4 = if digits.len() >= 4 {
+                    digits[digits.len() - 4..].to_string()
+                } else {
+                    String::new()
+                };
+                let b = find_mobile_field(&item, &["type", "brand", "réseau", "network"], &[])
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        if digits.starts_with('4') {
+                            "Visa".into()
+                        } else if digits.starts_with("34") || digits.starts_with("37") {
+                            "Amex".into()
+                        } else if digits.starts_with('5') {
+                            "Mastercard".into()
+                        } else {
+                            "Carte".into()
+                        }
+                    });
+                let sub = if l4.is_empty() {
+                    b.clone()
+                } else {
+                    format!("{b} •••• {l4}")
+                };
+                (sub, b, l4)
+            } else {
+                let first =
+                    find_mobile_field(&item, &["prénom", "prenom", "first name", "given"], &[]);
+                let last = find_mobile_field(
+                    &item,
+                    &["nom", "nom de famille", "last name", "family", "surname"],
+                    &["prénom", "prenom", "first", "utilisateur", "user"],
+                );
+                let email = find_mobile_field(&item, &["e-mail", "email", "courriel", "mail"], &[]);
+                let name = match (first, last) {
+                    (Some(f), Some(l)) if f != l => format!("{f} {l}"),
+                    (Some(f), _) => f.to_string(),
+                    (_, Some(l)) => l.to_string(),
+                    (None, None) => String::new(),
+                };
+                let sub = match (name.is_empty(), email) {
+                    (false, Some(m)) => format!("{name} · {m}"),
+                    (true, Some(m)) => m.to_string(),
+                    (false, None) => name,
+                    (true, None) => "Identité".to_string(),
+                };
+                (sub, String::new(), String::new())
+            };
+
+            out.push(MobileAutofillProfile {
+                id: item.id.to_string(),
+                kind: item.kind.as_str().to_string(),
+                title: item.title,
+                subtitle,
+                brand,
+                last4,
+                custom_fields: fields,
+            });
+        }
+        Ok(out)
+    })
+}
+
+fn find_mobile_field<'a>(item: &'a Item, patterns: &[&str], exclude: &[&str]) -> Option<&'a str> {
+    let matches_name = |name: &str, exact: bool| -> bool {
+        if exclude.iter().any(|ex| name.contains(ex)) {
+            return false;
+        }
+        if exact {
+            patterns.contains(&name)
+        } else {
+            patterns.iter().any(|p| name.contains(p))
+        }
+    };
+    item.custom_fields
+        .iter()
+        .find(|f| matches_name(&f.name.trim().to_lowercase(), true))
+        .or_else(|| {
+            item.custom_fields
+                .iter()
+                .find(|f| matches_name(&f.name.trim().to_lowercase(), false))
+        })
+        .map(|f| f.value.as_str().trim())
+        .filter(|v| !v.is_empty())
+}
+
 fn is_weak_password(pw: &str) -> bool {
     if pw.chars().count() < 12 {
         return true;

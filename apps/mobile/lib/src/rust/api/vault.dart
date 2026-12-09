@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveSession`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<bool> vaultExists({required String path}) =>
     RustLib.instance.api.crateApiVaultVaultExists(path: path);
@@ -161,6 +161,9 @@ Future<MobileSecurityAudit> securityAudit() =>
 Future<List<MobileAutofillEntry>> listAutofillEntries() =>
     RustLib.instance.api.crateApiVaultListAutofillEntries();
 
+Future<List<MobileAutofillProfile>> listAutofillProfiles() =>
+    RustLib.instance.api.crateApiVaultListAutofillProfiles();
+
 class Mobile1PuxPreview {
   final String accountName;
   final List<Mobile1PuxVaultPreview> vaults;
@@ -303,6 +306,49 @@ class MobileAutofillEntry {
           username == other.username &&
           password == other.password &&
           totpUri == other.totpUri;
+}
+
+class MobileAutofillProfile {
+  final String id;
+  final String kind;
+  final String title;
+  final String subtitle;
+  final String brand;
+  final String last4;
+  final List<MobileCustomField> customFields;
+
+  const MobileAutofillProfile({
+    required this.id,
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    required this.brand,
+    required this.last4,
+    required this.customFields,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      kind.hashCode ^
+      title.hashCode ^
+      subtitle.hashCode ^
+      brand.hashCode ^
+      last4.hashCode ^
+      customFields.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileAutofillProfile &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          kind == other.kind &&
+          title == other.title &&
+          subtitle == other.subtitle &&
+          brand == other.brand &&
+          last4 == other.last4 &&
+          customFields == other.customFields;
 }
 
 class MobileCustomField {

@@ -42,6 +42,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobileAutofillEntry> dco_decode_list_mobile_autofill_entry(dynamic raw);
 
   @protected
+  List<MobileAutofillProfile> dco_decode_list_mobile_autofill_profile(
+    dynamic raw,
+  );
+
+  @protected
   List<MobileCustomField> dco_decode_list_mobile_custom_field(dynamic raw);
 
   @protected
@@ -67,6 +72,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileAutofillEntry dco_decode_mobile_autofill_entry(dynamic raw);
+
+  @protected
+  MobileAutofillProfile dco_decode_mobile_autofill_profile(dynamic raw);
 
   @protected
   MobileCustomField dco_decode_mobile_custom_field(dynamic raw);
@@ -141,6 +149,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileAutofillProfile> sse_decode_list_mobile_autofill_profile(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobileCustomField> sse_decode_list_mobile_custom_field(
     SseDeserializer deserializer,
   );
@@ -174,6 +187,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileAutofillEntry sse_decode_mobile_autofill_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileAutofillProfile sse_decode_mobile_autofill_profile(
     SseDeserializer deserializer,
   );
 
@@ -264,6 +282,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_autofill_profile(
+    List<MobileAutofillProfile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_custom_field(
     List<MobileCustomField> self,
     SseSerializer serializer,
@@ -314,6 +338,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_autofill_entry(
     MobileAutofillEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_autofill_profile(
+    MobileAutofillProfile self,
     SseSerializer serializer,
   );
 

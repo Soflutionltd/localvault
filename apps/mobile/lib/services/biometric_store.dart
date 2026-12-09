@@ -125,6 +125,27 @@ class AutofillBridge {
               })
           .toList();
       final count = await _channel.invokeMethod<int>('syncEntries', {'entries': payload});
+
+      final profiles = await listAutofillProfiles();
+      final profilePayload = profiles
+          .map((p) => {
+                'id': p.id,
+                'kind': p.kind,
+                'title': p.title,
+                'subtitle': p.subtitle,
+                'brand': p.brand,
+                'last4': p.last4,
+                'custom_fields': p.customFields
+                    .map((f) => {
+                          'name': f.name,
+                          'value': f.value,
+                          'kind': f.kind,
+                          'section': f.section,
+                        })
+                    .toList(),
+              })
+          .toList();
+      await _channel.invokeMethod<int>('syncProfiles', {'profiles': profilePayload});
       return count ?? entries.length;
     } catch (_) {
       return 0;

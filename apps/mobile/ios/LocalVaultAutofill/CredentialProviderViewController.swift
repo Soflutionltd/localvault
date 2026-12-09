@@ -201,10 +201,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     ) -> Bool {
         let target = normalizeDomain(entryDomain)
         let host = normalizeServiceHost(serviceIdentifier)
-        guard !target.isEmpty, !host.isEmpty else { return false }
-        return host == target
-            || host.hasSuffix("." + target)
-            || target.hasSuffix("." + host)
+        guard !target.isEmpty, !host.isEmpty, target.contains("."), host.contains(".") else {
+            return false
+        }
+        return host == target || host.hasSuffix("." + target)
     }
 
     private func normalizeServiceHost(_ identifier: ASCredentialServiceIdentifier) -> String {

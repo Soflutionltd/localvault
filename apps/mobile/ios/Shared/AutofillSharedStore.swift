@@ -17,6 +17,28 @@ struct AutofillEntry: Identifiable, Codable {
     }
 }
 
+struct AutofillProfileField: Codable {
+    var name: String
+    var value: String
+    var kind: String
+    var section: String
+}
+
+struct AutofillProfile: Identifiable, Codable {
+    var id: String
+    var kind: String
+    var title: String
+    var subtitle: String
+    var brand: String
+    var last4: String
+    var customFields: [AutofillProfileField]
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, subtitle, brand, last4
+        case customFields = "custom_fields"
+    }
+}
+
 enum AutofillSharedStore {
     static let appGroup = "group.com.soflution.localvault"
     static var keychainGroup: String {
@@ -24,8 +46,10 @@ enum AutofillSharedStore {
         return prefix.isEmpty ? "com.soflution.localvault" : "\(prefix)com.soflution.localvault"
     }
     static let fileName = "autofill.idx"
+    static let profilesFileName = "autofill_profiles.idx"
     private static let magic = Data("LVIX".utf8)
     private static let aad = Data("localvault-autofill-v1".utf8)
+    private static let profilesAad = Data("localvault-profiles-v1".utf8)
 
     static func save(_ entries: [AutofillEntry]) {
         guard let directory = FileManager.default.containerURL(
@@ -65,11 +89,49 @@ enum AutofillSharedStore {
         return entries
     }
 
+    static func saveProfiles(_ profiles: [AutofillProfile]) {
+        guard let directory = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroup
+        ) else {
+            return
+        }
+        do {
+            let key = loadOrCreateKey()
+            let plain = try JSONEncoder().encode(profiles)
+            let sealed = try AES.GCM.seal(plain, using: key, authenticating: profilesAad)
+            var output = Data()
+            output.append(magic)
+            output.append(1)
+            output.append(contentsOf: sealed.nonce)
+            output.append(sealed.ciphertext)
+            output.append(sealed.tag)
+            let target = directory.appendingPathComponent(profilesFileName)
+            try output.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            return
+        }
+    }
+
+    static func loadProfiles() -> [AutofillProfile] {
+        guard
+            let directory = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: appGroup
+            ),
+            let keyData = KeychainHelper.read(account: "autofill-index-key", accessGroup: keychainGroup),
+            let data = try? Data(contentsOf: directory.appendingPathComponent(profilesFileName)),
+            let profiles: [AutofillProfile] = try? decryptPayload(data, keyData: keyData, aad: profilesAad)
+        else {
+            return []
+        }
+        return profiles
+    }
+
     static func clear() {
         if let directory = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroup
         ) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(profilesFileName))
         }
         KeychainHelper.delete(account: "autofill-index-key", accessGroup: keychainGroup)
         ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
@@ -88,6 +150,10 @@ enum AutofillSharedStore {
     }
 
     private static func decrypt(_ data: Data, keyData: Data) throws -> [AutofillEntry] {
+        try decryptPayload(data, keyData: keyData, aad: aad)
+    }
+
+    private static func decryptPayload<T: Decodable>(_ data: Data, keyData: Data, aad: Data) throws -> T {
         guard data.count > 17 + 16, data.starts(with: magic), data[4] == 1 else {
             throw NSError(domain: "LocalVaultAutofill", code: 1)
         }
@@ -97,7 +163,7 @@ enum AutofillSharedStore {
         let ciphertext = body.prefix(body.count - 16)
         let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
         let plain = try AES.GCM.open(box, using: SymmetricKey(data: keyData), authenticating: aad)
-        return try JSONDecoder().decode([AutofillEntry].self, from: plain)
+        return try JSONDecoder().decode(T.self, from: plain)
     }
 
     private static func registerIdentities(_ entries: [AutofillEntry]) {
