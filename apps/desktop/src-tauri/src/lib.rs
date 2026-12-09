@@ -896,6 +896,9 @@ enum Command {
         path: String,
     },
     OpenDataFolder,
+    OpenExternalUrl {
+        url: String,
+    },
     IdentityCard {
         #[serde(default)]
         account_id: Option<String>,
@@ -2021,6 +2024,14 @@ async fn api(
             let dir = localvault_dir();
             std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
             open_path_in_os(&dir, false)?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::OpenExternalUrl { url } => {
+            let trimmed = url.trim();
+            if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+                return Err("seules les adresses http:// ou https:// peuvent être ouvertes".into());
+            }
+            open_url_in_os(trimmed)?;
             Ok(json!({ "ok": true }))
         }
         Command::IdentityCard { account_id } => {
@@ -3812,7 +3823,13 @@ fn item_secret_for(
     account_name: &str,
     account_color: &str,
 ) -> Result<Value, String> {
-    let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
+    let (totp, totp_error) = match item.totp_uri.as_ref() {
+        Some(uri) => match totp_now(uri) {
+            Ok(code) => (Some(code), None),
+            Err(err) => (None, Some(err.to_string())),
+        },
+        None => (None, None),
+    };
     let custom_fields: Vec<Value> = item
         .custom_fields
         .iter()
@@ -3862,6 +3879,7 @@ fn item_secret_for(
         "totp": totp.as_ref().map(|code| code.code.clone()),
         "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
         "totp_period": totp.as_ref().map(|code| code.period),
+        "totp_error": totp_error,
     }))
 }
 

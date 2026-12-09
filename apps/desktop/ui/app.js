@@ -619,7 +619,167 @@ function initials(title) {
 
 /** @param {string} code */
 function formatTotp(code) {
-  return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+  const clean = String(code || "").replace(/\s+/g, "");
+  if (clean.length === 6) return `${clean.slice(0, 3)} • ${clean.slice(3)}`;
+  if (clean.length === 8) return `${clean.slice(0, 4)} • ${clean.slice(4)}`;
+  return clean;
+}
+
+/** @type {Array<{ domains: string[], service: string, setupUrl: string }>} */
+const PASSKEY_DIRECTORY = [
+  { domains: ["microsoft.com", "live.com", "outlook.com", "office.com", "xbox.com"], service: "Microsoft", setupUrl: "https://account.microsoft.com/security" },
+  { domains: ["google.com", "gmail.com", "youtube.com"], service: "Google", setupUrl: "https://myaccount.google.com/signinoptions/passkeys" },
+  { domains: ["apple.com", "icloud.com"], service: "Apple", setupUrl: "https://account.apple.com/" },
+  { domains: ["github.com"], service: "GitHub", setupUrl: "https://github.com/settings/security" },
+  { domains: ["cloudflare.com"], service: "Cloudflare", setupUrl: "https://dash.cloudflare.com/profile/authentication" },
+  { domains: ["amazon.com", "amazon.fr", "amazon.co.uk", "amazon.de"], service: "Amazon", setupUrl: "https://www.amazon.fr/a/settings/approval" },
+  { domains: ["paypal.com"], service: "PayPal", setupUrl: "https://www.paypal.com/myaccount/security/" },
+  { domains: ["stripe.com"], service: "Stripe", setupUrl: "https://dashboard.stripe.com/settings/user" },
+  { domains: ["linkedin.com"], service: "LinkedIn", setupUrl: "https://www.linkedin.com/mypreferences/d/categories/sign-in-and-security" },
+  { domains: ["discord.com"], service: "Discord", setupUrl: "https://discord.com/channels/@me" },
+  { domains: ["x.com", "twitter.com"], service: "X", setupUrl: "https://x.com/settings/security" },
+  { domains: ["dropbox.com"], service: "Dropbox", setupUrl: "https://www.dropbox.com/account/security" },
+  { domains: ["adobe.com"], service: "Adobe", setupUrl: "https://account.adobe.com/security" },
+  { domains: ["shopify.com"], service: "Shopify", setupUrl: "https://accounts.shopify.com/security" },
+  { domains: ["notion.so", "notion.site"], service: "Notion", setupUrl: "https://www.notion.so/" },
+  { domains: ["slack.com"], service: "Slack", setupUrl: "https://slack.com/account/settings" },
+  { domains: ["atlassian.com", "jira.com", "bitbucket.org"], service: "Atlassian", setupUrl: "https://id.atlassian.com/manage-profile/security" },
+  { domains: ["proton.me", "protonmail.com"], service: "Proton", setupUrl: "https://account.proton.me/u/0/mail/account-password" },
+  { domains: ["uber.com"], service: "Uber", setupUrl: "https://myprivacy.uber.com/privacy/exploreyourdata" },
+  { domains: ["booking.com"], service: "Booking.com", setupUrl: "https://account.booking.com/mysettings/security" },
+  { domains: ["airbnb.com", "airbnb.fr"], service: "Airbnb", setupUrl: "https://www.airbnb.fr/account-settings/login-and-security" },
+  { domains: ["binance.com"], service: "Binance", setupUrl: "https://www.binance.com/en/my/security" },
+  { domains: ["coinbase.com"], service: "Coinbase", setupUrl: "https://www.coinbase.com/settings/security_settings" },
+  { domains: ["tiktok.com"], service: "TikTok", setupUrl: "https://www.tiktok.com/setting" },
+  { domains: ["ebay.com", "ebay.fr"], service: "eBay", setupUrl: "https://accountsettings.ebay.fr/uas" },
+  { domains: ["kayak.com", "kayak.fr"], service: "KAYAK", setupUrl: "https://www.kayak.fr/profile" },
+  { domains: ["playstation.com", "sony.com"], service: "PlayStation", setupUrl: "https://www.playstation.com/acct/management" },
+  { domains: ["nintendo.com", "nintendo.fr"], service: "Nintendo", setupUrl: "https://accounts.nintendo.com/security" },
+  { domains: ["whatsapp.com"], service: "WhatsApp", setupUrl: "https://www.whatsapp.com/" },
+  { domains: ["ovh.com", "ovhcloud.com"], service: "OVHcloud", setupUrl: "https://www.ovh.com/manager/" },
+];
+
+const DISMISSED_PASSKEYS_KEY = "lv_dismissed_passkeys";
+
+/** @returns {Set<string>} */
+function readDismissedPasskeys() {
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_PASSKEYS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** @param {string} itemId */
+function dismissPasskeyForItem(itemId) {
+  try {
+    const set = readDismissedPasskeys();
+    set.add(String(itemId));
+    window.localStorage.setItem(DISMISSED_PASSKEYS_KEY, JSON.stringify([...set]));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+/** @param {any} item */
+function findPasskeyRecommendation(item) {
+  if (!item || item.kind !== "login" || item.deleted || item.archived || item.autofill_only) {
+    return null;
+  }
+  if (readDismissedPasskeys().has(String(item.id))) return null;
+  const tags = Array.isArray(item.tags) ? item.tags : [];
+  const fields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
+  const hasPasskey =
+    tags.some((/** @type {string} */ t) => /passkey|cl[eé]\s*d['’]acc[eè]s/i.test(t)) ||
+    fields.some((/** @type {any} */ f) => /passkey|cl[eé]\s*d['’]acc[eè]s/i.test(`${f?.name || ""} ${f?.kind || ""}`));
+  if (hasPasskey) return null;
+
+  const hosts = [];
+  for (const rawUrl of Array.isArray(item.urls) ? item.urls : []) {
+    try {
+      const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      hosts.push(new URL(normalized).hostname.toLowerCase().replace(/^www\./, ""));
+    } catch {
+      /* ignore invalid url */
+    }
+  }
+  const titleLower = String(item.title || "").trim().toLowerCase();
+  for (const entry of PASSKEY_DIRECTORY) {
+    const domainMatch = hosts.some((host) =>
+      entry.domains.some((d) => host === d || host.endsWith(`.${d}`)),
+    );
+    const titleMatch =
+      !hosts.length && titleLower === entry.service.toLowerCase();
+    if (domainMatch || titleMatch) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {string} password
+ * @returns {{ label: string, tone: "weak" | "medium" | "good" | "strong", ratio: number } | null}
+ */
+function evaluatePasswordStrength(password) {
+  const value = String(password || "");
+  if (!value) return null;
+  let score = 0;
+  if (value.length >= 8) score += 1;
+  if (value.length >= 12) score += 1;
+  if (value.length >= 16) score += 1;
+  if (/[a-z]/.test(value) && /[A-Z]/.test(value)) score += 1;
+  if (/\d/.test(value)) score += 1;
+  if (/[^a-zA-Z0-9]/.test(value)) score += 1;
+  if (score >= 5) return { label: "Fort", tone: "strong", ratio: 1 };
+  if (score >= 4) return { label: "Bon", tone: "good", ratio: 0.78 };
+  if (score >= 3) return { label: "Moyen", tone: "medium", ratio: 0.52 };
+  return { label: "Faible", tone: "weak", ratio: 0.25 };
+}
+
+/**
+ * @param {number} ratio
+ * @param {string} color
+ * @param {number} [size]
+ */
+function makeRingSvg(ratio, color, size = 18) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("lv-ring-svg");
+
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(0, Math.min(1, ratio));
+
+  const track = document.createElementNS(ns, "circle");
+  track.setAttribute("cx", "10");
+  track.setAttribute("cy", "10");
+  track.setAttribute("r", String(radius));
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "currentColor");
+  track.setAttribute("stroke-opacity", "0.16");
+  track.setAttribute("stroke-width", "2.6");
+
+  const arc = document.createElementNS(ns, "circle");
+  arc.setAttribute("cx", "10");
+  arc.setAttribute("cy", "10");
+  arc.setAttribute("r", String(radius));
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", color);
+  arc.setAttribute("stroke-width", "2.6");
+  arc.setAttribute("stroke-linecap", "round");
+  arc.setAttribute("stroke-dasharray", circumference.toFixed(2));
+  arc.setAttribute("stroke-dashoffset", (circumference * (1 - clamped)).toFixed(2));
+  arc.setAttribute("transform", "rotate(-90 10 10)");
+
+  svg.append(track, arc);
+  return { svg, arc, circumference };
 }
 
 /** @param {string} kind */
@@ -3772,6 +3932,59 @@ async function drawItemView(inner, vaults, vaultMap) {
     inner.append(banner);
   }
 
+  const passkeyRec = findPasskeyRecommendation(item);
+  if (passkeyRec) {
+    let passkeyExpanded = true;
+    const pkCard = el("div", "", "passkey-banner");
+    const pkHead = el("button", "", "passkey-banner-head");
+    pkHead.type = "button";
+    const pkHeadLeft = el("span", "", "passkey-banner-title-wrap");
+    pkHeadLeft.append(
+      icon(ICONS.key, 15),
+      el("strong", "Clé d'accès disponible", "passkey-banner-title"),
+    );
+    const pkChevron = el("span", "", "passkey-banner-chevron");
+    pkChevron.append(icon(ICONS.chevronDown, 15));
+    pkHead.append(pkHeadLeft, pkChevron);
+
+    const pkBody = el("div", "", "passkey-banner-body");
+    pkBody.append(
+      el(
+        "p",
+        "Vous pouvez désormais utiliser une clé d'accès pour cet élément. Cela est plus facile et plus sûr qu'un mot de passe.",
+        "passkey-banner-text",
+      ),
+    );
+    const pkActions = el("div", "", "actions-row");
+    const usePkBtn = el("button", "Utiliser une clé d'accès", "btn btn-secondary btn-sm");
+    usePkBtn.type = "button";
+    usePkBtn.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "open_external_url", url: passkeyRec.setupUrl });
+        showToast(`Page de sécurité ${passkeyRec.service} ouverte dans votre navigateur.`);
+      } catch (error) {
+        showToast(errorMessage(error));
+      }
+    });
+    const ignorePkBtn = el("button", "Ignorer", "btn btn-ghost btn-sm");
+    ignorePkBtn.type = "button";
+    ignorePkBtn.addEventListener("click", () => {
+      dismissPasskeyForItem(item.id);
+      pkCard.remove();
+    });
+    pkActions.append(usePkBtn, ignorePkBtn);
+    pkBody.append(pkActions);
+
+    pkHead.addEventListener("click", () => {
+      passkeyExpanded = !passkeyExpanded;
+      pkBody.hidden = !passkeyExpanded;
+      pkCard.classList.toggle("is-collapsed", !passkeyExpanded);
+    });
+
+    pkCard.append(pkHead, pkBody);
+    inner.append(pkCard);
+  }
+
   const head = el("div", "", "detail-head");
   const identity = el("div", "", "detail-identity");
   identity.append(makeCategoryBadge(item.kind, "lg"));
@@ -3847,7 +4060,7 @@ async function drawItemView(inner, vaults, vaultMap) {
   /**
    * @param {string} label
    * @param {string} value
-   * @param {{ secret?: boolean, cardNumber?: boolean, primaryCopy?: boolean }} [opts]
+   * @param {{ secret?: boolean, cardNumber?: boolean, primaryCopy?: boolean, showStrength?: boolean, isUrl?: boolean }} [opts]
    */
   function makeDetailRow(label, value, opts = {}) {
     const row = el("div", "", "group-row");
@@ -3858,6 +4071,22 @@ async function drawItemView(inner, vaults, vaultMap) {
       const valNode = el("span", "", "group-value group-value-mono");
       copyCol.append(el("span", label, "group-label"), valNode);
       const btns = el("div", "", "actions-row");
+
+      if (opts.showStrength && value) {
+        const strength = evaluatePasswordStrength(value);
+        if (strength) {
+          const colorMap = {
+            strong: "#248a3d",
+            good: "#68b92e",
+            medium: "#f59e0b",
+            weak: "#ff3b30",
+          };
+          const badge = el("span", "", `pwd-strength-pill tone-${strength.tone}`);
+          const ring = makeRingSvg(strength.ratio, colorMap[strength.tone], 16);
+          badge.append(el("span", strength.label), ring.svg);
+          btns.append(badge);
+        }
+      }
 
       const revealBtn = el("button", "", "btn-icon");
       revealBtn.type = "button";
@@ -3898,6 +4127,26 @@ async function drawItemView(inner, vaults, vaultMap) {
       });
       btns.append(largeBtn, revealBtn, copyBtn);
       row.append(copyCol, btns);
+    } else if (opts.isUrl && value) {
+      const normalizedUrl = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+      const linkBtn = el("button", value, "group-value group-url-link");
+      linkBtn.type = "button";
+      linkBtn.title = `Ouvrir ${normalizedUrl}`;
+      linkBtn.addEventListener("click", async () => {
+        try {
+          await api({ cmd: "open_external_url", url: normalizedUrl });
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+      });
+      copyCol.append(el("span", label, "group-label"), linkBtn);
+      const copyBtn = el("button", "Copier", "btn btn-secondary btn-sm");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async () => {
+        await api({ cmd: "copy", text: value });
+        copiedToast(label);
+      });
+      row.append(copyCol, copyBtn);
     } else {
       copyCol.append(el("span", label, "group-label"), el("span", value || "-", "group-value"));
       const copyBtn = el("button", "Copier", "btn btn-secondary btn-sm");
@@ -3916,7 +4165,7 @@ async function drawItemView(inner, vaults, vaultMap) {
   const mainCard = el("div", "", "group-card");
 
   if (item.username || item.kind === "login") {
-    mainCard.append(makeDetailRow("Identifiant", item.username || ""));
+    mainCard.append(makeDetailRow("Nom d'utilisateur", item.username || ""));
   }
 
   if (item.autofill_only && (item.has_password || item.kind === "login")) {
@@ -3929,42 +4178,90 @@ async function drawItemView(inner, vaults, vaultMap) {
     row.append(copyCol);
     mainCard.append(row);
   } else if (item.password || item.kind === "login") {
-    mainCard.append(makeDetailRow("Mot de passe", item.password || "", { secret: true, primaryCopy: true }));
+    mainCard.append(
+      makeDetailRow("Mot de passe", item.password || "", {
+        secret: true,
+        primaryCopy: true,
+        showStrength: true,
+      }),
+    );
   }
 
   if (item.totp) {
-    const totpRow = el("div", "", "group-row");
+    const totpRow = el("div", "", "group-row totp-row");
     const totpCopy = el("div", "", "group-copy");
+    const codeLine = el("div", "", "totp-inline-line");
     const codeNode = el("span", formatTotp(item.totp), "totp-digits");
-    const leftNode = el("span", `${item.totp_seconds} s`, "totp-timer");
-    totpCopy.append(el("span", "Code à usage unique (2FA)", "group-label"), codeNode);
+    const period = Math.max(1, Number(item.totp_period || 30));
+    const initialLeft = Math.max(0, Number(item.totp_seconds || 0));
+    const ringColorFor = (/** @type {number} */ sec) =>
+      sec <= 5 ? "#ff3b30" : sec <= 10 ? "#f59e0b" : "#34c759";
+    const ring = makeRingSvg(initialLeft / period, ringColorFor(initialLeft), 17);
+    const leftNode = el("span", String(initialLeft), "totp-timer");
+    const countdownWrap = el("span", "", "totp-countdown");
+    countdownWrap.append(ring.svg, leftNode);
+    codeLine.append(codeNode, countdownWrap);
+    totpCopy.append(el("span", "Mot de passe à usage unique", "group-label"), codeLine);
+
     const right = el("div", "", "actions-row");
+    let currentCode = String(item.totp);
+    const largeCodeBtn = el("button", "", "btn-icon");
+    largeCodeBtn.type = "button";
+    largeCodeBtn.title = "Gros caractères";
+    largeCodeBtn.append(icon(ICONS.largeType, 15));
+    largeCodeBtn.addEventListener("click", () => {
+      openLargeType("Mot de passe à usage unique", formatTotp(currentCode)).catch(() => {});
+    });
     const copyCode = el("button", "Copier", "btn btn-secondary btn-sm");
     copyCode.type = "button";
     copyCode.addEventListener("click", async () => {
       const next = await api({ cmd: "totp", item_id: item.id });
-      await api({ cmd: "copy", text: next.code });
+      currentCode = String(next.code || currentCode);
+      await api({ cmd: "copy", text: currentCode });
       copiedToast("Code 2FA");
     });
-    right.append(leftNode, copyCode);
+    right.append(largeCodeBtn, copyCode);
     totpRow.append(totpCopy, right);
     mainCard.append(totpRow);
 
     totpTimer = window.setInterval(async () => {
       try {
         const next = await api({ cmd: "totp", item_id: item.id });
-        codeNode.textContent = formatTotp(next.code);
-        leftNode.textContent = `${next.seconds_remaining} s`;
+        currentCode = String(next.code || "");
+        const rem = Math.max(0, Number(next.seconds_remaining || 0));
+        const p = Math.max(1, Number(next.period || period));
+        codeNode.textContent = formatTotp(currentCode);
+        leftNode.textContent = String(rem);
+        ring.arc.setAttribute(
+          "stroke-dashoffset",
+          (ring.circumference * (1 - Math.min(1, rem / p))).toFixed(2),
+        );
+        ring.arc.setAttribute("stroke", ringColorFor(rem));
       } catch {
         // Ignore tick while switching item
       }
     }, 1000);
+  } else if (item.totp_uri || item.totp_error) {
+    const totpErrRow = el("div", "", "group-row");
+    const totpErrCopy = el("div", "", "group-copy");
+    totpErrCopy.append(
+      el("span", "Mot de passe à usage unique", "group-label"),
+      el(
+        "span",
+        `Clé 2FA illisible (${item.totp_error || "format non reconnu"}) — modifiez la fiche pour la corriger.`,
+        "group-value totp-error-text",
+      ),
+    );
+    totpErrRow.append(totpErrCopy);
+    mainCard.append(totpErrRow);
   }
 
   if (Array.isArray(item.urls)) {
     item.urls.forEach((/** @type {string} */ siteUrl, /** @type {number} */ idx) => {
       if (siteUrl) {
-        mainCard.append(makeDetailRow(idx === 0 ? "Site web" : `Site web ${idx + 1}`, siteUrl));
+        mainCard.append(
+          makeDetailRow(idx === 0 ? "Site web" : `Site web ${idx + 1}`, siteUrl, { isUrl: true }),
+        );
       }
     });
   }

@@ -1135,16 +1135,127 @@ textarea.input {
 .totp-digits {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 25px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: var(--accent);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.totp-inline-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.totp-countdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-secondary);
 }
 
 .totp-timer {
   font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
+  color: var(--ink-secondary);
+  min-width: 18px;
+}
+
+.totp-error-text {
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.lv-ring-svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.pwd-strength-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-right: 4px;
+}
+
+.group-url-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font: inherit;
+  word-break: break-all;
+}
+
+.group-url-link:hover {
+  opacity: 0.82;
+}
+
+/* Passkey available banner (1Password-inspired) */
+.passkey-banner {
+  border-radius: 13px;
+  border: 1px solid rgba(94, 92, 230, 0.28);
+  background: rgba(94, 92, 230, 0.06);
+  overflow: hidden;
+}
+
+.passkey-banner-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 15px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.passkey-banner-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #5856d6;
+}
+
+.passkey-banner-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.passkey-banner-chevron {
+  color: var(--ink-secondary);
+  transition: transform 0.16s ease;
+  display: inline-flex;
+}
+
+.passkey-banner.is-collapsed .passkey-banner-chevron {
+  transform: rotate(-90deg);
+}
+
+.passkey-banner-body {
+  padding: 0 15px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.passkey-banner-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
   color: var(--ink-secondary);
 }
 
