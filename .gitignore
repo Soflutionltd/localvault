@@ -1,4 +1,6 @@
 /target
+/apps/mobile/rust/target
+/apps/mobile/rust/target
 **/*.db
 **/*.sqlite
 **/*.sqlite-wal

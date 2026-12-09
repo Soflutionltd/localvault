@@ -9,7 +9,7 @@ members = [
     "crates/vault-ffi",
     "apps/desktop/src-tauri",
 ]
-exclude = []
+exclude = ["apps/mobile/rust"]
 
 [workspace.package]
 edition = "2024"
