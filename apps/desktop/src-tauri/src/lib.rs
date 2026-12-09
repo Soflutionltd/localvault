@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
@@ -92,13 +92,49 @@ pub fn run() {
     let lock_state = state.clone();
     let close_state = state.clone();
     let tray_state = state.clone();
+    let menu_state = state.clone();
+    let menu_event_state = state.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .on_menu_event(move |app_handle, event| {
+            let id = event.id().as_ref();
+            match id {
+                "menu_lock" => {
+                    let state = menu_event_state.clone();
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        lock_account(&state, None).await;
+                        let _ = handle.emit("vault-locked", ());
+                    });
+                }
+                "menu_quit" => {
+                    let state = menu_event_state.clone();
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        lock_account(&state, None).await;
+                        handle.exit(0);
+                    });
+                }
+                "menu_show_window" => show_main_window(app_handle),
+                "menu_open_data_folder" => {
+                    let _ = open_path_in_os(&localvault_dir(), false);
+                }
+                "menu_report_issue" => {
+                    let _ = open_url_in_os("https://github.com/Soflutionltd/localvault/issues/new");
+                }
+                other if other.starts_with("menu_") => {
+                    show_main_window(app_handle);
+                    let _ = app_handle.emit("menu-action", other);
+                }
+                _ => {}
+            }
+        })
         .setup(move |app| {
             updater::start_background_checks(app.handle().clone());
+            let _ = build_and_set_app_menu(app.handle(), &menu_state);
             setup_tray(
                 app,
                 tray_state.clone(),
@@ -282,6 +318,376 @@ fn show_main_window(app_handle: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn open_path_in_os(path: &Path, reveal: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(path)
+            .spawn()
+            .map_err(|err| format!("ouverture dans le Finder impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, reveal);
+        Ok(())
+    }
+}
+
+fn open_url_in_os(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|err| format!("ouverture du navigateur impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        Ok(())
+    }
+}
+
+fn refresh_app_menu(state: &AppState) {
+    let handle = state
+        .app_handle
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    if let Some(app_handle) = handle {
+        let _ = build_and_set_app_menu(&app_handle, state);
+    }
+}
+
+fn build_and_set_app_menu(app: &AppHandle, state: &AppState) -> tauri::Result<()> {
+    // 1. LocalVault menu
+    let about_item = MenuItem::with_id(app, "menu_about", "À propos de LocalVault", true, None::<&str>)?;
+    let updates_item = MenuItem::with_id(
+        app,
+        "menu_check_updates",
+        "Rechercher des mises à jour…",
+        true,
+        None::<&str>,
+    )?;
+    let settings_item = MenuItem::with_id(
+        app,
+        "menu_settings",
+        "Paramètres…",
+        true,
+        Some("CmdOrCtrl+,"),
+    )?;
+    let lock_item = MenuItem::with_id(
+        app,
+        "menu_lock",
+        "Verrouiller LocalVault",
+        true,
+        Some("CmdOrCtrl+Shift+L"),
+    )?;
+    let hide_item = PredefinedMenuItem::hide(app, Some("Masquer LocalVault"))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some("Masquer les autres"))?;
+    let show_all = PredefinedMenuItem::show_all(app, Some("Tout afficher"))?;
+    let quit_item = MenuItem::with_id(
+        app,
+        "menu_quit",
+        "Quitter LocalVault",
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+    let app_submenu = Submenu::with_items(
+        app,
+        "LocalVault",
+        true,
+        &[
+            &about_item,
+            &updates_item,
+            &PredefinedMenuItem::separator(app)?,
+            &settings_item,
+            &PredefinedMenuItem::separator(app)?,
+            &lock_item,
+            &PredefinedMenuItem::separator(app)?,
+            &hide_item,
+            &hide_others,
+            &show_all,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )?;
+
+    // 2. Fichier menu
+    let new_item = MenuItem::with_id(app, "menu_new_item", "Nouvel élément…", true, Some("CmdOrCtrl+N"))?;
+    let new_login = MenuItem::with_id(app, "menu_new_kind:login", "Identifiant", true, None::<&str>)?;
+    let new_note = MenuItem::with_id(app, "menu_new_kind:note", "Note sécurisée", true, None::<&str>)?;
+    let new_card = MenuItem::with_id(app, "menu_new_kind:card", "Carte bancaire", true, None::<&str>)?;
+    let new_identity = MenuItem::with_id(app, "menu_new_kind:identity", "Identité", true, None::<&str>)?;
+    let new_password = MenuItem::with_id(app, "menu_new_kind:password", "Mot de passe", true, None::<&str>)?;
+    let new_ssh = MenuItem::with_id(app, "menu_new_kind:ssh_key", "Clé SSH", true, None::<&str>)?;
+    let new_api = MenuItem::with_id(app, "menu_new_kind:api_credential", "Identifiant API", true, None::<&str>)?;
+    let new_wifi = MenuItem::with_id(app, "menu_new_kind:wifi", "Routeur Wi-Fi", true, None::<&str>)?;
+    let new_by_kind = Submenu::with_items(
+        app,
+        "Nouvel élément par catégorie",
+        true,
+        &[
+            &new_login,
+            &new_note,
+            &new_card,
+            &new_identity,
+            &new_password,
+            &new_ssh,
+            &new_api,
+            &new_wifi,
+        ],
+    )?;
+    let new_vault = MenuItem::with_id(
+        app,
+        "menu_new_vault",
+        "Nouveau coffre…",
+        true,
+        Some("CmdOrCtrl+Shift+N"),
+    )?;
+    let import_item = MenuItem::with_id(
+        app,
+        "menu_import",
+        "Importer (.1pux / CSV)…",
+        true,
+        Some("CmdOrCtrl+Shift+I"),
+    )?;
+    let export_item = MenuItem::with_id(
+        app,
+        "menu_export",
+        "Exporter les données…",
+        true,
+        Some("CmdOrCtrl+Shift+E"),
+    )?;
+    let open_data = MenuItem::with_id(
+        app,
+        "menu_open_data_folder",
+        "Ouvrir le dossier de données",
+        true,
+        None::<&str>,
+    )?;
+    let close_win = PredefinedMenuItem::close_window(app, Some("Fermer la fenêtre"))?;
+    let file_submenu = Submenu::with_items(
+        app,
+        "Fichier",
+        true,
+        &[
+            &new_item,
+            &new_by_kind,
+            &new_vault,
+            &PredefinedMenuItem::separator(app)?,
+            &import_item,
+            &export_item,
+            &PredefinedMenuItem::separator(app)?,
+            &open_data,
+            &close_win,
+        ],
+    )?;
+
+    // 3. Modifier menu
+    let copy_password = MenuItem::with_id(
+        app,
+        "menu_copy_password",
+        "Copier le mot de passe",
+        true,
+        Some("CmdOrCtrl+Shift+C"),
+    )?;
+    let copy_totp = MenuItem::with_id(
+        app,
+        "menu_copy_totp",
+        "Copier le code 2FA",
+        true,
+        Some("CmdOrCtrl+Shift+O"),
+    )?;
+    let copy_username = MenuItem::with_id(
+        app,
+        "menu_copy_username",
+        "Copier l'identifiant",
+        true,
+        Some("CmdOrCtrl+Shift+U"),
+    )?;
+    let focus_search = MenuItem::with_id(app, "menu_focus_search", "Rechercher", true, Some("CmdOrCtrl+F"))?;
+    let generator_item = MenuItem::with_id(
+        app,
+        "menu_generator",
+        "Générateur de mot de passe",
+        true,
+        Some("CmdOrCtrl+G"),
+    )?;
+    let edit_submenu = Submenu::with_items(
+        app,
+        "Modifier",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, Some("Annuler"))?,
+            &PredefinedMenuItem::redo(app, Some("Rétablir"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, Some("Couper"))?,
+            &PredefinedMenuItem::copy(app, Some("Copier"))?,
+            &PredefinedMenuItem::paste(app, Some("Coller"))?,
+            &PredefinedMenuItem::select_all(app, Some("Tout sélectionner"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &copy_password,
+            &copy_totp,
+            &copy_username,
+            &PredefinedMenuItem::separator(app)?,
+            &focus_search,
+            &generator_item,
+        ],
+    )?;
+
+    // 4. Élément menu
+    let edit_item = MenuItem::with_id(app, "menu_edit_item", "Modifier l'élément", true, Some("CmdOrCtrl+E"))?;
+    let fav_item = MenuItem::with_id(
+        app,
+        "menu_toggle_favorite",
+        "Ajouter / retirer des favoris",
+        true,
+        Some("CmdOrCtrl+D"),
+    )?;
+    let dup_item = MenuItem::with_id(app, "menu_duplicate_item", "Dupliquer l'élément", true, None::<&str>)?;
+    let arch_item = MenuItem::with_id(app, "menu_toggle_archive", "Archiver / désarchiver", true, None::<&str>)?;
+    let del_item = MenuItem::with_id(app, "menu_delete_item", "Placer dans la corbeille", true, None::<&str>)?;
+    let item_submenu = Submenu::with_items(
+        app,
+        "Élément",
+        true,
+        &[
+            &edit_item,
+            &fav_item,
+            &dup_item,
+            &PredefinedMenuItem::separator(app)?,
+            &arch_item,
+            &del_item,
+        ],
+    )?;
+
+    // 5. Afficher menu
+    let toggle_sidebar = MenuItem::with_id(
+        app,
+        "menu_toggle_sidebar",
+        "Afficher / masquer la barre latérale",
+        true,
+        Some("CmdOrCtrl+Alt+S"),
+    )?;
+    let toggle_secrets = MenuItem::with_id(
+        app,
+        "menu_toggle_reveal_secrets",
+        "Afficher / masquer tous les secrets",
+        true,
+        Some("CmdOrCtrl+Alt+R"),
+    )?;
+    let zoom_in = MenuItem::with_id(app, "menu_zoom_in", "Agrandir l'interface", true, Some("CmdOrCtrl+="))?;
+    let zoom_out = MenuItem::with_id(app, "menu_zoom_out", "Réduire l'interface", true, Some("CmdOrCtrl+-"))?;
+    let zoom_reset = MenuItem::with_id(app, "menu_zoom_reset", "Taille réelle", true, Some("CmdOrCtrl+0"))?;
+    let view_submenu = Submenu::with_items(
+        app,
+        "Afficher",
+        true,
+        &[
+            &toggle_sidebar,
+            &toggle_secrets,
+            &PredefinedMenuItem::separator(app)?,
+            &zoom_in,
+            &zoom_out,
+            &zoom_reset,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::fullscreen(app, Some("Mode plein écran"))?,
+        ],
+    )?;
+
+    // 6. Comptes menu (dynamic from settings.accounts + sessions)
+    let accounts_snapshot: Vec<(String, String, bool)> = {
+        let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+        let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        settings
+            .accounts
+            .iter()
+            .map(|acc| (acc.id.clone(), acc.name.clone(), sessions.contains_key(&acc.id)))
+            .collect()
+    };
+    let accounts_submenu = Submenu::new(app, "Comptes", true)?;
+    for (acc_id, acc_name, unlocked) in accounts_snapshot {
+        let label = if unlocked {
+            acc_name
+        } else {
+            format!("{acc_name} (verrouillé)")
+        };
+        let entry = MenuItem::with_id(app, format!("menu_account:{acc_id}"), label, true, None::<&str>)?;
+        accounts_submenu.append(&entry)?;
+    }
+    accounts_submenu.append(&PredefinedMenuItem::separator(app)?)?;
+    let add_account_item = MenuItem::with_id(app, "menu_add_account", "Ajouter un compte…", true, None::<&str>)?;
+    let manage_accounts_item =
+        MenuItem::with_id(app, "menu_manage_accounts", "Gérer les comptes…", true, None::<&str>)?;
+    accounts_submenu.append(&add_account_item)?;
+    accounts_submenu.append(&manage_accounts_item)?;
+
+    // 7. Fenêtre menu
+    let show_win = MenuItem::with_id(app, "menu_show_window", "Afficher LocalVault", true, None::<&str>)?;
+    let window_submenu = Submenu::with_items(
+        app,
+        "Fenêtre",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some("Réduire"))?,
+            &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &show_win,
+        ],
+    )?;
+
+    // 8. Aide menu
+    let shortcuts_item = MenuItem::with_id(
+        app,
+        "menu_shortcuts",
+        "Raccourcis clavier",
+        true,
+        Some("CmdOrCtrl+/"),
+    )?;
+    let issue_item = MenuItem::with_id(
+        app,
+        "menu_report_issue",
+        "Signaler un problème sur GitHub",
+        true,
+        None::<&str>,
+    )?;
+    let data_folder_help = MenuItem::with_id(
+        app,
+        "menu_open_data_folder",
+        "Ouvrir le dossier ~/.localvault",
+        true,
+        None::<&str>,
+    )?;
+    let help_submenu = Submenu::with_items(
+        app,
+        "Aide",
+        true,
+        &[&shortcuts_item, &issue_item, &data_folder_help],
+    )?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &app_submenu,
+            &file_submenu,
+            &edit_submenu,
+            &item_submenu,
+            &view_submenu,
+            &accounts_submenu,
+            &window_submenu,
+            &help_submenu,
+        ],
+    )?;
+    app.set_menu(menu)?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -477,7 +883,19 @@ enum Command {
         #[serde(default)]
         account_id: Option<String>,
         passphrase: String,
+        #[serde(default)]
+        choose_path: bool,
     },
+    ExportCsv {
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        vault_id: Option<String>,
+    },
+    RevealInFinder {
+        path: String,
+    },
+    OpenDataFolder,
     IdentityCard {
         #[serde(default)]
         account_id: Option<String>,
@@ -1476,9 +1894,10 @@ async fn api(
         Command::ExportBackup {
             account_id,
             passphrase,
+            choose_path,
         } => {
             let acc_id = resolve_account_id(&state, account_id.as_deref());
-            with_account_store(&state, &acc_id, |store| {
+            let bytes = with_account_store(&state, &acc_id, |store| {
                 if ui(store.list_vaults())?
                     .iter()
                     .any(|vault| !vault.role.can_reveal_secret())
@@ -1493,17 +1912,116 @@ async fn api(
                         "la phrase secrète de sauvegarde doit faire au moins 8 caractères".into(),
                     );
                 }
-                let bytes = ui(store.export_backup(&passphrase))?;
+                ui(store.export_backup(&passphrase))
+            })?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let default_name = format!("localvault-{acc_id}-{stamp}.lvbk");
+            let out = if choose_path {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                app_handle
+                    .dialog()
+                    .file()
+                    .set_title("Enregistrer la sauvegarde chiffrée")
+                    .set_file_name(&default_name)
+                    .add_filter("Sauvegarde chiffrée LocalVault", &["lvbk"])
+                    .save_file(move |picked| {
+                        let path = picked.and_then(|file| file.into_path().ok());
+                        let _ = tx.send(path);
+                    });
+                let Some(picked_path) = rx.await.ok().flatten() else {
+                    return Ok(json!({ "cancelled": true }));
+                };
+                picked_path
+            } else {
                 let dir = localvault_dir().join("backups");
                 std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-                let stamp = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let out = dir.join(format!("localvault-{acc_id}-{stamp}.lvbk"));
-                std::fs::write(&out, bytes).map_err(|err| err.to_string())?;
-                Ok(json!({ "path": out.display().to_string() }))
-            })
+                dir.join(default_name)
+            };
+            write_private_file(&out, &bytes)?;
+            Ok(json!({ "path": out.display().to_string() }))
+        }
+        Command::ExportCsv {
+            account_id,
+            vault_id,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let target_vault = match vault_id.as_deref().filter(|s| !s.is_empty()) {
+                Some(raw) => Some(parse_uuid(raw)?),
+                None => None,
+            };
+            let (csv_bytes, count) = with_account_store(&state, &acc_id, |store| {
+                let vaults = ui(store.list_vaults())?;
+                if vaults.iter().any(|v| {
+                    target_vault.is_none_or(|tv| tv == v.id) && !v.role.can_reveal_secret()
+                }) {
+                    return Err(
+                        "export refusé : un coffre sélectionné est en mode Remplissage seul".into(),
+                    );
+                }
+                let vault_names: HashMap<Uuid, String> =
+                    vaults.iter().map(|v| (v.id, v.name.clone())).collect();
+                let mut items = match target_vault {
+                    Some(vid) => ui(store.list_items(vid))?,
+                    None => ui(store.list_all_items())?,
+                };
+                items.retain(|it| !it.deleted);
+                let mut out = String::from("\u{FEFF}title,vault,category,website,username,password,totp,notes,tags\r\n");
+                for it in &items {
+                    let vname = vault_names.get(&it.vault_id).map(String::as_str).unwrap_or("");
+                    let row = [
+                        csv_escape(&it.title),
+                        csv_escape(vname),
+                        csv_escape(it.kind.as_str()),
+                        csv_escape(&it.urls.join(" ")),
+                        csv_escape(&it.username),
+                        csv_escape(it.password.as_str()),
+                        csv_escape(it.totp_uri.as_deref().map_or("", String::as_str)),
+                        csv_escape(it.notes.as_str()),
+                        csv_escape(&it.tags.join(", ")),
+                    ];
+                    out.push_str(&row.join(","));
+                    out.push_str("\r\n");
+                }
+                Ok((out.into_bytes(), items.len()))
+            })?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let default_name = format!("localvault-export-{stamp}.csv");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Exporter les données en CSV (non chiffré)")
+                .set_file_name(&default_name)
+                .add_filter("Fichier CSV", &["csv"])
+                .save_file(move |picked| {
+                    let path = picked.and_then(|file| file.into_path().ok());
+                    let _ = tx.send(path);
+                });
+            let Some(out_path) = rx.await.ok().flatten() else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            write_private_file(&out_path, &csv_bytes)?;
+            Ok(json!({ "path": out_path.display().to_string(), "count": count }))
+        }
+        Command::RevealInFinder { path } => {
+            let p = PathBuf::from(&path);
+            if !p.exists() {
+                return Err("fichier introuvable sur le disque".into());
+            }
+            open_path_in_os(&p, true)?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::OpenDataFolder => {
+            let dir = localvault_dir();
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            open_path_in_os(&dir, false)?;
+            Ok(json!({ "ok": true }))
         }
         Command::IdentityCard { account_id } => {
             let card = node_for_account(&state, account_id.as_deref())?
@@ -2687,6 +3205,7 @@ async fn bind_account_store(
         }
     }
     touch(state);
+    refresh_app_menu(state);
     Ok(status(state))
 }
 
@@ -2731,6 +3250,37 @@ async fn lock_account(state: &AppState, account_id: Option<&str>) {
                 session.node.shutdown().await;
             }
         }
+    }
+    refresh_app_menu(state);
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|err| format!("enregistrement impossible : {err}"))?;
+        f.write_all(bytes)
+            .map_err(|err| format!("écriture impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes).map_err(|err| format!("enregistrement impossible : {err}"))
+    }
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
     }
 }
 

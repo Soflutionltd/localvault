@@ -40,6 +40,10 @@ let presetMenuOpen = false;
 let touchConfirmOpen = false;
 /** @type {boolean} */
 let optionKeyHeld = false;
+/** @type {boolean} */
+let sidebarCollapsed = false;
+/** @type {boolean} */
+let secretsForceRevealed = false;
 /** @type {Array<(forceFlip: boolean) => void>} */
 let secretRowUpdaters = [];
 /** @type {string} */
@@ -1505,7 +1509,7 @@ async function drawShell(status) {
   const favoriteCount = scopedItems.filter((/** @type {any} */ item) => item.favorite).length;
   const vaultMap = new Map(vaults.map((/** @type {any} */ v) => [v.id, v]));
 
-  const shell = el("div", "", "app-shell");
+  const shell = el("div", "", `app-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`);
 
   /* Sidebar */
   const sidebar = el("aside", "", "sidebar");
@@ -7547,7 +7551,12 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       }
     });
     const row = el("div", "", "actions-row");
-    row.append(exportBtn);
+    const openExportModalBtn = el("button", "Assistant d'exportation (.lvbk / .csv)…", "btn btn-secondary");
+    openExportModalBtn.type = "button";
+    openExportModalBtn.addEventListener("click", () => {
+      openExportModal();
+    });
+    row.append(exportBtn, openExportModalBtn);
     backupGrp.append(pass, err, row);
 
     const toolsGrp = el("div", "", "setting-group");
@@ -7854,6 +7863,13 @@ if (tauriEvent?.listen) {
     draw().catch(() => {});
   });
 
+  tauriEvent.listen("menu-action", (/** @type {any} */ event) => {
+    const action = typeof event?.payload === "string" ? event.payload : "";
+    if (action) {
+      void handleMenuAction(action);
+    }
+  });
+
   /** @type {number | null} */
   let vaultChangedTimer = null;
   tauriEvent.listen("vault-changed", () => {
@@ -8127,6 +8143,440 @@ window.addEventListener("focus", maybeCheckForUpdates);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) maybeCheckForUpdates();
 });
+
+/**
+ * 3-step export assistant: format choice (.lvbk encrypted vs .csv plaintext) -> progress spinner -> Done + Reveal in Finder
+ */
+function openExportModal() {
+  const existing = document.getElementById("lv-export-modal");
+  if (existing) existing.remove();
+
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.id = "lv-export-modal";
+  const modal = el("div", "", "modal export-modal");
+  backdrop.append(modal);
+
+  /** @type {"choose" | "progress" | "done"} */
+  let step = "choose";
+  /** @type {"lvbk" | "csv"} */
+  let format = "lvbk";
+  let passphrase = "";
+  let errorText = "";
+  let exportedPath = "";
+  let exportedCount = 0;
+
+  function renderStep() {
+    modal.replaceChildren();
+    if (step === "choose") {
+      const head = el("div", "", "modal-header");
+      head.append(el("h3", "Exporter les données"));
+      const closeX = el("button", "✕", "btn btn-ghost btn-sm");
+      closeX.type = "button";
+      closeX.addEventListener("click", () => backdrop.remove());
+      head.append(closeX);
+
+      const list = el("div", "", "export-format-list");
+
+      const optLvbk = document.createElement("label");
+      optLvbk.className = `export-format-card${format === "lvbk" ? " is-selected" : ""}`;
+      const rLvbk = document.createElement("input");
+      rLvbk.type = "radio";
+      rLvbk.name = "export-format";
+      rLvbk.checked = format === "lvbk";
+      rLvbk.addEventListener("change", () => {
+        format = "lvbk";
+        errorText = "";
+        renderStep();
+      });
+      const bLvbk = el("div", "", "export-format-body");
+      bLvbk.append(
+        el("span", "Sauvegarde chiffrée LocalVault (.lvbk) · Recommandé", "export-format-title"),
+        el(
+          "span",
+          "Conserve tous vos coffres, pièces jointes, codes 2FA et champs personnalisés, chiffrés avec Argon2id + XChaCha20-Poly1305.",
+          "export-format-desc",
+        ),
+      );
+      optLvbk.append(rLvbk, bLvbk);
+
+      const optCsv = document.createElement("label");
+      optCsv.className = `export-format-card${format === "csv" ? " is-selected" : ""}`;
+      const rCsv = document.createElement("input");
+      rCsv.type = "radio";
+      rCsv.name = "export-format";
+      rCsv.checked = format === "csv";
+      rCsv.addEventListener("change", () => {
+        format = "csv";
+        errorText = "";
+        renderStep();
+      });
+      const bCsv = el("div", "", "export-format-body");
+      bCsv.append(
+        el("span", "Tableau CSV (.csv)", "export-format-title"),
+        el(
+          "span",
+          "Format lisible par les tableurs et autres gestionnaires de mots de passe (sans pièces jointes).",
+          "export-format-desc",
+        ),
+      );
+      optCsv.append(rCsv, bCsv);
+      list.append(optLvbk, optCsv);
+
+      modal.append(head, list);
+
+      if (format === "lvbk") {
+        const passInput = document.createElement("input");
+        passInput.type = "password";
+        passInput.className = "input";
+        passInput.placeholder = "Phrase secrète de sauvegarde (8 caractères min.)";
+        passInput.value = passphrase;
+        passInput.addEventListener("input", () => {
+          passphrase = passInput.value;
+        });
+        modal.append(passInput);
+      } else {
+        const warn = el(
+          "div",
+          "Attention : un fichier CSV contient vos mots de passe en clair, sans chiffrement. Stockez-le en lieu sûr et supprimez-le (Corbeille vidée) dès qu'il n'est plus nécessaire.",
+          "export-warn-box",
+        );
+        modal.append(warn);
+      }
+
+      if (errorText) {
+        modal.append(el("p", errorText, "gate-error"));
+      }
+
+      const actions = el("div", "", "actions-row");
+      const startBtn = el(
+        "button",
+        format === "lvbk" ? "Exporter en .lvbk…" : "Exporter en .csv…",
+        "btn btn-primary",
+      );
+      startBtn.type = "button";
+      startBtn.addEventListener("click", async () => {
+        if (format === "lvbk" && passphrase.length < 8) {
+          errorText = "La phrase secrète de sauvegarde doit faire au moins 8 caractères.";
+          renderStep();
+          return;
+        }
+        errorText = "";
+        step = "progress";
+        renderStep();
+        try {
+          const res =
+            format === "lvbk"
+              ? await api({ cmd: "export_backup", passphrase, choose_path: true })
+              : await api({ cmd: "export_csv" });
+          if (res?.cancelled) {
+            step = "choose";
+            renderStep();
+            return;
+          }
+          exportedPath = String(res?.path || "");
+          exportedCount = Number(res?.count || 0);
+          passphrase = "";
+          step = "done";
+          renderStep();
+        } catch (error) {
+          errorText = errorMessage(error);
+          step = "choose";
+          renderStep();
+        }
+      });
+      const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", () => backdrop.remove());
+      actions.append(startBtn, cancelBtn);
+      modal.append(actions);
+      return;
+    }
+
+    if (step === "progress") {
+      const box = el("div", "", "export-progress-box");
+      box.append(
+        el("div", "", "export-spinner"),
+        el("h3", "Exportation des données…"),
+        el(
+          "p",
+          format === "lvbk"
+            ? "Chiffrement et écriture de votre sauvegarde locale en cours."
+            : "Préparation du fichier CSV local en cours.",
+          "sec-note",
+        ),
+      );
+      modal.append(box);
+      return;
+    }
+
+    const doneBox = el("div", "", "export-done-box");
+    const badge = el("div", "", "export-done-badge");
+    badge.append(icon(ICONS.check, 22));
+    const subtitle =
+      format === "csv" && exportedCount > 0
+        ? `${exportedCount} élément(s) exporté(s) avec succès.`
+        : "Votre sauvegarde chiffrée a été enregistrée avec succès.";
+    doneBox.append(badge, el("h3", "Exportation finie"), el("p", subtitle, "sec-note"));
+    if (exportedPath) {
+      doneBox.append(el("div", exportedPath, "export-path-pill"));
+    }
+    const actions = el("div", "", "actions-row");
+    if (exportedPath) {
+      const revealBtn = el("button", "Afficher le fichier", "btn btn-secondary");
+      revealBtn.type = "button";
+      revealBtn.addEventListener("click", async () => {
+        try {
+          await api({ cmd: "reveal_in_finder", path: exportedPath });
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+      });
+      actions.append(revealBtn);
+    }
+    const okBtn = el("button", "OK", "btn btn-primary");
+    okBtn.type = "button";
+    okBtn.addEventListener("click", () => backdrop.remove());
+    actions.append(okBtn);
+    doneBox.append(actions);
+    modal.append(doneBox);
+  }
+
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop && step !== "progress") backdrop.remove();
+  });
+  renderStep();
+  document.body.append(backdrop);
+}
+
+/** @param {string} action */
+async function handleMenuAction(action) {
+  // Actions available even while locked
+  if (action === "menu_check_updates") {
+    await checkForUpdates({ manual: true });
+    return;
+  }
+  if (action === "menu_zoom_in" || action === "menu_zoom_out" || action === "menu_zoom_reset") {
+    const cur = Number(currentSettings?.ui_zoom) || 100;
+    const next =
+      action === "menu_zoom_reset"
+        ? 100
+        : Math.max(80, Math.min(130, cur + (action === "menu_zoom_in" ? 10 : -10)));
+    await updateSettings({ ui_zoom: next });
+    showToast(`Zoom de l'interface : ${next} %`);
+    return;
+  }
+
+  const status = await api({ cmd: "status" }).catch(() => null);
+  const unlocked = Boolean(status?.unlocked);
+
+  if (action === "menu_about" || action === "menu_shortcuts" || action === "menu_settings") {
+    if (!unlocked) {
+      showToast("Déverrouillez LocalVault pour accéder aux paramètres.");
+      return;
+    }
+    settingsOpen = true;
+    settingsTab =
+      action === "menu_about" ? "about" : action === "menu_shortcuts" ? "shortcuts" : "general";
+    await draw();
+    return;
+  }
+
+  if (!unlocked) {
+    if (action.startsWith("menu_account:")) {
+      const targetId = action.slice("menu_account:".length);
+      unlockAccountId = targetId;
+      await draw();
+      return;
+    }
+    showToast("Déverrouillez LocalVault pour effectuer cette action.");
+    return;
+  }
+
+  if (action === "menu_new_item") {
+    settingsOpen = false;
+    openNewItemPicker();
+    return;
+  }
+  if (action.startsWith("menu_new_kind:")) {
+    const kind = action.slice("menu_new_kind:".length);
+    settingsOpen = false;
+    openItemEditor(kind, cachedVaults);
+    return;
+  }
+  if (action === "menu_new_vault") {
+    settingsOpen = false;
+    sidebarCollapsed = false;
+    showNewVault = true;
+    await draw();
+    return;
+  }
+  if (action === "menu_import") {
+    settingsOpen = false;
+    activeView = "import";
+    await draw();
+    return;
+  }
+  if (action === "menu_export") {
+    openExportModal();
+    return;
+  }
+  if (action === "menu_generator") {
+    settingsOpen = false;
+    activeView = "generator";
+    await draw();
+    return;
+  }
+  if (action === "menu_focus_search") {
+    settingsOpen = false;
+    activeView = "item";
+    await draw();
+    const input = document.querySelector(".search-input");
+    if (input instanceof HTMLInputElement) {
+      input.focus();
+      input.select();
+    }
+    return;
+  }
+  if (action === "menu_toggle_sidebar") {
+    sidebarCollapsed = !sidebarCollapsed;
+    await draw();
+    return;
+  }
+  if (action === "menu_toggle_reveal_secrets") {
+    secretsForceRevealed = !secretsForceRevealed;
+    for (const update of secretRowUpdaters) update(secretsForceRevealed);
+    showToast(
+      secretsForceRevealed
+        ? "Secrets affichés sur la fiche courante."
+        : "Secrets masqués.",
+    );
+    return;
+  }
+  if (action === "menu_add_account") {
+    settingsOpen = false;
+    addAccountModalOpen = true;
+    await draw();
+    return;
+  }
+  if (action === "menu_manage_accounts") {
+    settingsOpen = false;
+    accountsModalOpen = true;
+    await draw();
+    return;
+  }
+  if (action.startsWith("menu_account:")) {
+    const targetId = action.slice("menu_account:".length);
+    const accList = Array.isArray(status?.accounts) ? status.accounts : [];
+    const targetAcc = accList.find((/** @type {any} */ a) => a.id === targetId);
+    if (targetAcc && !targetAcc.unlocked) {
+      unlockAccountId = targetId;
+      await draw();
+      return;
+    }
+    await updateSettings({ active_account_id: targetId, active_collection_id: "" });
+    navSection = "all";
+    activeView = "item";
+    await draw();
+    return;
+  }
+
+  // Item-scoped actions
+  if (
+    [
+      "menu_copy_password",
+      "menu_copy_totp",
+      "menu_copy_username",
+      "menu_edit_item",
+      "menu_toggle_favorite",
+      "menu_duplicate_item",
+      "menu_toggle_archive",
+      "menu_delete_item",
+    ].includes(action)
+  ) {
+    if (!selectedItem) {
+      showToast("Sélectionnez d'abord un élément.");
+      return;
+    }
+    try {
+      const detail = await api({ cmd: "get_item", item_id: selectedItem });
+      if (action === "menu_copy_password") {
+        if (!detail?.password) {
+          showToast("Aucun mot de passe sur cette fiche.");
+          return;
+        }
+        await api({ cmd: "copy", text: detail.password });
+        showToast("Mot de passe copié.");
+      } else if (action === "menu_copy_totp") {
+        if (!detail?.totp) {
+          showToast("Aucun code 2FA configuré sur cette fiche.");
+          return;
+        }
+        await api({ cmd: "copy", text: detail.totp });
+        showToast("Code 2FA copié.");
+      } else if (action === "menu_copy_username") {
+        if (!detail?.username) {
+          showToast("Aucun identifiant sur cette fiche.");
+          return;
+        }
+        await api({ cmd: "copy", text: detail.username });
+        showToast("Identifiant copié.");
+      } else if (action === "menu_edit_item") {
+        if (detail?.autofill_only) {
+          showToast("Modification désactivée en mode Remplissage seul.");
+          return;
+        }
+        openItemEditor(detail.kind, cachedVaults, detail);
+      } else if (action === "menu_toggle_favorite") {
+        await api({
+          cmd: "toggle_favorite",
+          item_id: detail.id,
+          favorite: !detail.favorite,
+        });
+        showToast(detail.favorite ? "Retiré des favoris." : "Ajouté aux favoris.");
+        await draw();
+      } else if (action === "menu_duplicate_item") {
+        if (detail?.autofill_only) {
+          showToast("Duplication désactivée en mode Remplissage seul.");
+          return;
+        }
+        const copy = await api({
+          cmd: "put_item",
+          vault_id: detail.vault_id,
+          item: {
+            kind: detail.kind,
+            title: `${detail.title || "Sans titre"} (copie)`,
+            urls: Array.isArray(detail.urls) ? detail.urls : [],
+            username: detail.username || "",
+            password: detail.password || "",
+            totp_uri: detail.totp_uri || null,
+            notes: detail.notes || "",
+            custom_fields: Array.isArray(detail.custom_fields) ? detail.custom_fields : [],
+            tags: Array.isArray(detail.tags) ? detail.tags : [],
+            favorite: false,
+          },
+        });
+        selectedItem = copy?.id || selectedItem;
+        showToast("Élément dupliqué.");
+        await draw();
+      } else if (action === "menu_toggle_archive") {
+        await api({
+          cmd: "archive_item",
+          item_id: detail.id,
+          archived: !detail.archived,
+        });
+        showToast(detail.archived ? "Élément désarchivé." : "Élément archivé.");
+        await draw();
+      } else if (action === "menu_delete_item") {
+        await api({ cmd: "delete_item", item_id: detail.id });
+        selectedItem = "";
+        showToast("Élément déplacé dans la corbeille.");
+        await draw();
+      }
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }
+}
 
 draw().catch((error) => {
   if (!app) return;
