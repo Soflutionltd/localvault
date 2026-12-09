@@ -6,18 +6,79 @@ use vault_native_host::localvault_dir;
 
 const LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_view() -> String {
+    "all".into()
+}
+
+fn default_theme() -> String {
+    "system".into()
+}
+
+fn default_density() -> String {
+    "comfortable".into()
+}
+
+fn default_ui_zoom() -> u16 {
+    100
+}
+
+fn default_clipboard_clear_seconds() -> u64 {
+    90
+}
+
+fn default_unlock_with_device() -> String {
+    "always".into()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default = "default_true")]
     pub keep_in_menu_bar: bool,
     pub launch_at_login: bool,
+    #[serde(default = "default_view")]
     pub default_view: String,
+    #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_density")]
     pub density: String,
+    #[serde(default = "default_ui_zoom")]
     pub ui_zoom: u16,
+
+    /* Security: Unlock */
+    #[serde(default = "default_true")]
+    pub unlock_with_touch_id: bool,
+    #[serde(default = "default_true")]
+    pub unlock_with_mac_password: bool,
+    #[serde(default = "default_unlock_with_device")]
+    pub unlock_with_device: String,
+    pub require_master_password_days: u32,
+    pub last_master_unlock_epoch: u64,
+
+    /* Security: Auto-lock */
+    pub lock_on_sleep_or_screen_lock: bool,
     pub auto_lock_minutes: u64,
+
+    /* Security: Clipboard */
+    #[serde(default = "default_true")]
+    pub clipboard_clear_enabled: bool,
+    #[serde(default = "default_clipboard_clear_seconds")]
     pub clipboard_clear_seconds: u64,
+    pub use_universal_clipboard: bool,
+
+    /* Security: Concealed fields */
+    pub keep_awake_large_type: bool,
     pub always_reveal_passwords: bool,
+    pub hold_option_to_reveal: bool,
+    #[serde(default = "default_true")]
+    pub always_show_wifi_qr: bool,
+
+    /* Developer */
+    #[serde(default = "default_true")]
     pub show_developer: bool,
     pub mcp_enabled: bool,
 }
@@ -27,13 +88,24 @@ impl Default for Settings {
         Self {
             keep_in_menu_bar: true,
             launch_at_login: false,
-            default_view: "all".into(),
-            theme: "system".into(),
-            density: "comfortable".into(),
-            ui_zoom: 100,
+            default_view: default_view(),
+            theme: default_theme(),
+            density: default_density(),
+            ui_zoom: default_ui_zoom(),
+            unlock_with_touch_id: true,
+            unlock_with_mac_password: true,
+            unlock_with_device: default_unlock_with_device(),
+            require_master_password_days: 0,
+            last_master_unlock_epoch: 0,
+            lock_on_sleep_or_screen_lock: false,
             auto_lock_minutes: 0,
-            clipboard_clear_seconds: 90,
+            clipboard_clear_enabled: true,
+            clipboard_clear_seconds: default_clipboard_clear_seconds(),
+            use_universal_clipboard: false,
+            keep_awake_large_type: false,
             always_reveal_passwords: false,
+            hold_option_to_reveal: false,
+            always_show_wifi_qr: true,
             show_developer: true,
             mcp_enabled: false,
         }
@@ -43,19 +115,30 @@ impl Default for Settings {
 impl Settings {
     pub fn normalized(mut self) -> Self {
         if !matches!(self.default_view.as_str(), "all" | "personal") {
-            self.default_view = "all".into();
+            self.default_view = default_view();
         }
         if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
-            self.theme = "system".into();
+            self.theme = default_theme();
         }
         if !matches!(self.density.as_str(), "comfortable" | "compact") {
-            self.density = "comfortable".into();
+            self.density = default_density();
+        }
+        if !matches!(
+            self.unlock_with_device.as_str(),
+            "always" | "after_master" | "never"
+        ) {
+            self.unlock_with_device = default_unlock_with_device();
+        }
+        if !matches!(self.require_master_password_days, 0 | 1 | 7 | 14 | 30) {
+            self.require_master_password_days = 0;
         }
         self.ui_zoom = self.ui_zoom.clamp(80, 130);
         if self.auto_lock_minutes > 1440 {
             self.auto_lock_minutes = 1440;
         }
-        if self.clipboard_clear_seconds > 0 {
+        if self.clipboard_clear_seconds == 0 {
+            self.clipboard_clear_seconds = default_clipboard_clear_seconds();
+        } else {
             self.clipboard_clear_seconds = self.clipboard_clear_seconds.clamp(10, 300);
         }
         self
@@ -150,6 +233,8 @@ mod tests {
             theme: "neon".into(),
             density: "huge".into(),
             default_view: "unknown".into(),
+            unlock_with_device: "maybe".into(),
+            require_master_password_days: 99,
             ui_zoom: 250,
             auto_lock_minutes: 99_999,
             clipboard_clear_seconds: 999,
@@ -159,6 +244,8 @@ mod tests {
         assert_eq!(normalized.theme, "system");
         assert_eq!(normalized.density, "comfortable");
         assert_eq!(normalized.default_view, "all");
+        assert_eq!(normalized.unlock_with_device, "always");
+        assert_eq!(normalized.require_master_password_days, 0);
         assert_eq!(normalized.ui_zoom, 130);
         assert_eq!(normalized.auto_lock_minutes, 1440);
         assert_eq!(normalized.clipboard_clear_seconds, 300);

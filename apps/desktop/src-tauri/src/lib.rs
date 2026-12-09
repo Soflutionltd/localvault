@@ -1,3 +1,4 @@
+mod macos;
 mod settings;
 mod touch;
 
@@ -44,6 +45,8 @@ struct AppState {
     copied: Mutex<Copied>,
     copy_generation: Mutex<u64>,
     settings: Mutex<Settings>,
+    master_unlocked_this_run: Mutex<bool>,
+    keep_awake: Mutex<macos::KeepAwake>,
 }
 
 pub fn run() {
@@ -60,6 +63,8 @@ pub fn run() {
         }),
         copy_generation: Mutex::new(0),
         settings: Mutex::new(initial_settings),
+        master_unlocked_this_run: Mutex::new(false),
+        keep_awake: Mutex::new(macos::KeepAwake::default()),
     });
     let ipc_state = state.clone();
     let lock_state = state.clone();
@@ -81,25 +86,43 @@ pub fn run() {
             });
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let mut last_wall = SystemTime::now();
                 loop {
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                    let minutes = lock_state
-                        .settings
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .auto_lock_minutes;
-                    let idle = lock_state
-                        .last_activity
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .elapsed();
-                    if autolock_due(idle, minutes)
-                        && lock_state
-                            .session
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let now_wall = SystemTime::now();
+                    let woke_from_sleep = now_wall
+                        .duration_since(last_wall)
+                        .map(|delta| delta > Duration::from_secs(12))
+                        .unwrap_or(false);
+                    last_wall = now_wall;
+
+                    let (minutes, lock_on_sleep) = {
+                        let s = lock_state
+                            .settings
                             .lock()
-                            .unwrap_or_else(|err| err.into_inner())
-                            .is_some()
-                    {
+                            .unwrap_or_else(|err| err.into_inner());
+                        (s.auto_lock_minutes, s.lock_on_sleep_or_screen_lock)
+                    };
+                    let unlocked = lock_state
+                        .session
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .is_some();
+                    if !unlocked {
+                        continue;
+                    }
+                    let screen_or_sleep =
+                        lock_on_sleep && (woke_from_sleep || macos::is_screen_locked());
+                    let idle = macos::system_idle_seconds()
+                        .map(Duration::from_secs_f64)
+                        .unwrap_or_else(|| {
+                            lock_state
+                                .last_activity
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner())
+                                .elapsed()
+                        });
+                    if screen_or_sleep || autolock_due(idle, minutes) {
                         lock_session(&lock_state).await;
                         let _ = handle.emit("vault-locked", ());
                     }
@@ -208,7 +231,18 @@ enum Command {
     SaveSettings {
         settings: Settings,
     },
+    EnableTouchId {
+        password: String,
+    },
     DisableTouchId,
+    CreateRecoveryCode,
+    RevokeRecoveryCode,
+    RecoverWithCode {
+        path: String,
+        recovery_code: String,
+        new_password: String,
+        remember_touch_id: bool,
+    },
     Unlock {
         path: String,
         password: String,
@@ -231,6 +265,8 @@ enum Command {
         vault_id: String,
     },
     ListAllItems,
+    ListArchivedItems,
+    ListDeletedItems,
     GetItem {
         item_id: String,
     },
@@ -242,8 +278,27 @@ enum Command {
         item_id: String,
         favorite: bool,
     },
+    ArchiveItem {
+        item_id: String,
+        archived: bool,
+    },
     DeleteItem {
         item_id: String,
+    },
+    RestoreItem {
+        item_id: String,
+    },
+    PurgeItem {
+        item_id: String,
+    },
+    EmptyTrash,
+    WifiQr {
+        ssid: String,
+        password: String,
+        security: String,
+    },
+    SetLargeTypeActive {
+        active: bool,
     },
     Search {
         query: String,
@@ -337,9 +392,61 @@ async fn api(
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
             Ok(json!(normalized))
         }
+        Command::EnableTouchId { password } => {
+            let password = Zeroizing::new(password);
+            let verified = with_store(&state, |store| {
+                let ok = ui(store.verify_master_password(&password))?;
+                Ok(json!(ok))
+            })?;
+            if verified != json!(true) {
+                return Err("mot de passe maître incorrect".into());
+            }
+            touch::store_password(&password)?;
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.unlock_with_touch_id = true;
+                let _ = current.save();
+            }
+            Ok(status(&state))
+        }
         Command::DisableTouchId => {
             touch::clear_password();
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.unlock_with_touch_id = false;
+                let _ = current.save();
+            }
             Ok(status(&state))
+        }
+        Command::CreateRecoveryCode => with_store_mut(&state, |store| {
+            let code = ui(store.create_recovery_code())?;
+            let created_at = ui(store.has_recovery_code())?;
+            Ok(json!({
+                "code": code.as_str(),
+                "created_at": created_at,
+            }))
+        }),
+        Command::RevokeRecoveryCode => with_store_mut(&state, |store| {
+            ui(store.revoke_recovery_code())?;
+            Ok(json!({ "ok": true }))
+        }),
+        Command::RecoverWithCode {
+            path,
+            recovery_code,
+            new_password,
+            remember_touch_id,
+        } => {
+            let recovery_code = Zeroizing::new(recovery_code);
+            let new_password = Zeroizing::new(new_password);
+            let store =
+                ui(Store::recover_with_code(Path::new(&path), &recovery_code, &new_password))?;
+            let value = bind_store(&state, store, Path::new(&path), true).await?;
+            if remember_touch_id {
+                let _ = touch::store_password(&new_password);
+            } else {
+                touch::clear_password();
+            }
+            Ok(value)
         }
         Command::Unlock {
             path,
@@ -348,7 +455,7 @@ async fn api(
             remember_touch_id,
         } => {
             let password = Zeroizing::new(password);
-            let value = open_vault(&state, Path::new(&path), &password, create).await?;
+            let value = open_vault(&state, Path::new(&path), &password, create, true).await?;
             if remember_touch_id {
                 if let Err(err) = touch::store_password(&password) {
                     lock_session(&state).await;
@@ -360,8 +467,18 @@ async fn api(
             Ok(value)
         }
         Command::UnlockTouchId { path } => {
-            let password = touch::load_password().await?;
-            open_vault(&state, Path::new(&path), &password, false).await
+            let policy = device_unlock_policy(&state);
+            if !policy.allowed {
+                return Err(policy.reason.unwrap_or_else(|| {
+                    "saisissez votre mot de passe maître pour déverrouiller".into()
+                }));
+            }
+            let password = touch::load_password(
+                policy.allow_biometrics,
+                policy.allow_mac_password,
+            )
+            .await?;
+            open_vault(&state, Path::new(&path), &password, false, false).await
         }
         Command::Lock => {
             lock_session(&state).await;
@@ -389,8 +506,16 @@ async fn api(
             let items = ui(store.list_all_items())?;
             Ok(json!(items_public(&items)))
         }),
+        Command::ListArchivedItems => with_store(&state, |store| {
+            let items = ui(store.list_archived_items())?;
+            Ok(json!(items_public(&items)))
+        }),
+        Command::ListDeletedItems => with_store(&state, |store| {
+            let items = ui(store.list_deleted_items())?;
+            Ok(json!(items_public(&items)))
+        }),
         Command::GetItem { item_id } => with_store(&state, |store| {
-            let item = ui(store.get_item(parse_uuid(&item_id)?))?;
+            let item = ui(store.get_item_any(parse_uuid(&item_id)?))?;
             item_secret(&item)
         }),
         Command::PutItem { vault_id, item } => with_store_mut(&state, |store| {
@@ -401,10 +526,47 @@ async fn api(
             let saved = ui(store.set_favorite(parse_uuid(&item_id)?, favorite))?;
             item_secret(&saved)
         }),
+        Command::ArchiveItem { item_id, archived } => with_store_mut(&state, |store| {
+            let saved = ui(store.archive_item(parse_uuid(&item_id)?, archived))?;
+            item_secret(&saved)
+        }),
         Command::DeleteItem { item_id } => with_store_mut(&state, |store| {
             ui(store.delete_item(parse_uuid(&item_id)?))?;
             Ok(json!({ "ok": true }))
         }),
+        Command::RestoreItem { item_id } => with_store_mut(&state, |store| {
+            let saved = ui(store.restore_item(parse_uuid(&item_id)?))?;
+            item_secret(&saved)
+        }),
+        Command::PurgeItem { item_id } => with_store_mut(&state, |store| {
+            ui(store.purge_item(parse_uuid(&item_id)?))?;
+            Ok(json!({ "ok": true }))
+        }),
+        Command::EmptyTrash => with_store_mut(&state, |store| {
+            let count = ui(store.empty_trash())?;
+            Ok(json!({ "purged": count }))
+        }),
+        Command::WifiQr {
+            ssid,
+            password,
+            security,
+        } => {
+            let payload = wifi_qr_payload(&ssid, &password, &security);
+            Ok(json!({ "svg": qr_svg(&payload)? }))
+        }
+        Command::SetLargeTypeActive { active } => {
+            let keep_awake_enabled = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .keep_awake_large_type;
+            state
+                .keep_awake
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .set_active(active && keep_awake_enabled);
+            Ok(json!({ "ok": true }))
+        }
         Command::Search { query } => with_store(&state, |store| {
             let items = search_items(store, &query)?;
             Ok(json!(items))
@@ -733,19 +895,30 @@ async fn open_vault(
     path: &Path,
     password: &str,
     create: bool,
+    via_master_password: bool,
 ) -> Result<Value, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    let mut store = if create {
+    let store = if create {
         Store::create(path, password, &KdfParams::default())
     } else {
         Store::open(path, password)
     }
     .map_err(|err| err.to_string())?;
+    bind_store(state, store, path, via_master_password).await
+}
+
+async fn bind_store(
+    state: &AppState,
+    mut store: Store,
+    path: &Path,
+    via_master_password: bool,
+) -> Result<Value, String> {
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
+    let _ = store.purge_expired_trash(30 * 86_400);
     let mut options = NodeOptions::new(device_name(), localvault_dir().join("peers.db"));
     options.auto_sync = true;
     let node = Node::bind(store, options)
@@ -755,11 +928,26 @@ async fn open_vault(
         node,
         path: path.to_path_buf(),
     });
+    if via_master_password {
+        *state
+            .master_unlocked_this_run
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = true;
+        let now = now_epoch_secs();
+        let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+        current.last_master_unlock_epoch = now;
+        let _ = current.save();
+    }
     touch(state);
     Ok(status(state))
 }
 
 async fn lock_session(state: &AppState) {
+    state
+        .keep_awake
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .stop();
     let session = state
         .session
         .lock()
@@ -808,6 +996,92 @@ fn current_node(state: &AppState) -> Result<Node, String> {
         .ok_or("coffre verrouillé".to_string())
 }
 
+struct DeviceUnlockPolicy {
+    allowed: bool,
+    allow_biometrics: bool,
+    allow_mac_password: bool,
+    reason: Option<String>,
+}
+
+fn evaluate_device_unlock(
+    settings: &Settings,
+    has_keychain_secret: bool,
+    master_unlocked_this_run: bool,
+    now_epoch: u64,
+) -> DeviceUnlockPolicy {
+    if !has_keychain_secret {
+        return DeviceUnlockPolicy {
+            allowed: false,
+            allow_biometrics: false,
+            allow_mac_password: false,
+            reason: None,
+        };
+    }
+    if settings.unlock_with_device == "never" {
+        return DeviceUnlockPolicy {
+            allowed: false,
+            allow_biometrics: false,
+            allow_mac_password: false,
+            reason: Some("Déverrouillage avec l'appareil désactivé dans les réglages.".into()),
+        };
+    }
+    if !settings.unlock_with_touch_id && !settings.unlock_with_mac_password {
+        return DeviceUnlockPolicy {
+            allowed: false,
+            allow_biometrics: false,
+            allow_mac_password: false,
+            reason: Some("Touch ID et mot de passe Mac sont désactivés dans Sécurité.".into()),
+        };
+    }
+    if settings.unlock_with_device == "after_master" && !master_unlocked_this_run {
+        return DeviceUnlockPolicy {
+            allowed: false,
+            allow_biometrics: false,
+            allow_mac_password: false,
+            reason: Some("Saisissez votre mot de passe maître une première fois pour activer Touch ID sur cette session.".into()),
+        };
+    }
+    if settings.require_master_password_days > 0 {
+        let max_age = u64::from(settings.require_master_password_days).saturating_mul(86_400);
+        if settings.last_master_unlock_epoch == 0
+            || now_epoch.saturating_sub(settings.last_master_unlock_epoch) >= max_age
+        {
+            return DeviceUnlockPolicy {
+                allowed: false,
+                allow_biometrics: false,
+                allow_mac_password: false,
+                reason: Some("Vérification périodique : saisissez votre mot de passe maître.".into()),
+            };
+        }
+    }
+    DeviceUnlockPolicy {
+        allowed: true,
+        allow_biometrics: settings.unlock_with_touch_id,
+        allow_mac_password: settings.unlock_with_mac_password,
+        reason: None,
+    }
+}
+
+fn device_unlock_policy(state: &AppState) -> DeviceUnlockPolicy {
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let master_done = *state
+        .master_unlocked_this_run
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    evaluate_device_unlock(&settings, touch::is_enabled(), master_done, now_epoch_secs())
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn status(state: &AppState) -> Value {
     let session = state.session.lock().unwrap_or_else(|err| err.into_inner());
     let current_settings = state
@@ -815,12 +1089,42 @@ fn status(state: &AppState) -> Value {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
-    let path = default_vault_path();
+    let default_path = default_vault_path();
+    let resolved_path = session
+        .as_ref()
+        .map(|session| session.path.clone())
+        .unwrap_or(default_path);
+    let recovery_created_at = session.as_ref().and_then(|s| {
+        s.node
+            .store()
+            .lock()
+            .ok()
+            .and_then(|store| store.has_recovery_code().ok().flatten())
+    });
+    let has_recovery = if session.is_some() {
+        recovery_created_at.is_some()
+    } else {
+        Store::has_recovery_code_on_disk(&resolved_path)
+    };
+    let master_done = *state
+        .master_unlocked_this_run
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let policy = evaluate_device_unlock(
+        &current_settings,
+        touch::is_enabled(),
+        master_done,
+        now_epoch_secs(),
+    );
     json!({
         "unlocked": session.is_some(),
-        "path": session.as_ref().map(|session| session.path.display().to_string()).unwrap_or_else(|| path.display().to_string()),
-        "exists": session.as_ref().map(|session| session.path.exists()).unwrap_or_else(|| path.exists()),
+        "path": resolved_path.display().to_string(),
+        "exists": resolved_path.exists(),
         "touch_id": touch::is_enabled(),
+        "can_device_unlock": policy.allowed,
+        "device_unlock_reason": policy.reason,
+        "has_recovery_code": has_recovery,
+        "recovery_code_created_at": recovery_created_at,
         "pending_host": state.server.pending_key(),
         "trusted_hosts_count": state.server.trusted_count(),
         "host_path": suggested_binary_path("vault-native-host"),
@@ -839,13 +1143,15 @@ fn touch(state: &AppState) {
 }
 
 fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
-    let clear_seconds = state
-        .settings
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clipboard_clear_seconds;
-    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
-    clipboard.set_text(&text).map_err(|err| err.to_string())?;
+    let (clear_enabled, clear_seconds, allow_universal) = {
+        let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+        (
+            s.clipboard_clear_enabled,
+            s.clipboard_clear_seconds,
+            s.use_universal_clipboard,
+        )
+    };
+    macos::copy_to_clipboard(&text, allow_universal)?;
     let generation = {
         let mut counter = state
             .copy_generation
@@ -858,7 +1164,7 @@ fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
         text: Zeroizing::new(text),
         generation,
     };
-    if clear_seconds == 0 {
+    if !clear_enabled || clear_seconds == 0 {
         return Ok(());
     }
     let state = Arc::clone(state);
@@ -909,6 +1215,9 @@ fn items_public(items: &[Item]) -> Vec<Value> {
                 "urls": item.urls,
                 "tags": item.tags,
                 "favorite": item.favorite,
+                "archived": item.archived,
+                "deleted": item.deleted,
+                "deleted_at": item.deleted_at,
                 "has_password": !item.password.is_empty(),
                 "has_totp": item.totp_uri.is_some()
             })
@@ -942,6 +1251,9 @@ fn item_secret(item: &Item) -> Result<Value, String> {
         "custom_fields": custom_fields,
         "tags": item.tags,
         "favorite": item.favorite,
+        "archived": item.archived,
+        "deleted": item.deleted,
+        "deleted_at": item.deleted_at,
         "totp_uri": item.totp_uri.as_ref().map(|value| value.as_str()),
         "totp": totp.as_ref().map(|code| code.code.clone()),
         "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
@@ -1047,6 +1359,31 @@ fn ui<T>(result: vault_core::Result<T>) -> Result<T, String> {
     result.map_err(|err| err.to_string())
 }
 
+fn wifi_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace(':', "\\:")
+        .replace('"', "\\\"")
+}
+
+fn wifi_qr_payload(ssid: &str, password: &str, security: &str) -> String {
+    let sec_upper = security.trim().to_ascii_uppercase();
+    let kind = if password.is_empty() || sec_upper == "NONE" || sec_upper == "OPEN" || sec_upper == "OUVERT" {
+        "nopass"
+    } else if sec_upper.contains("WEP") {
+        "WEP"
+    } else {
+        "WPA"
+    };
+    format!(
+        "WIFI:T:{kind};S:{};P:{};;",
+        wifi_escape(ssid.trim()),
+        wifi_escape(password),
+    )
+}
+
 fn qr_svg(payload: &str) -> Result<String, String> {
     let code = qrcode::QrCode::new(payload.as_bytes()).map_err(|err| err.to_string())?;
     Ok(code
@@ -1081,6 +1418,8 @@ mod tests {
             }),
             copy_generation: Mutex::new(0),
             settings: Mutex::new(settings),
+            master_unlocked_this_run: Mutex::new(false),
+            keep_awake: Mutex::new(macos::KeepAwake::default()),
         }
     }
 
@@ -1089,6 +1428,37 @@ mod tests {
         assert!(!autolock_due(Duration::from_secs(99_999), 0));
         assert!(!autolock_due(Duration::from_secs(299), 5));
         assert!(autolock_due(Duration::from_secs(300), 5));
+    }
+
+    #[test]
+    fn device_unlock_policy_enforces_mode_and_periodic_master() {
+        let mut settings = Settings::default();
+        assert!(evaluate_device_unlock(&settings, true, false, 10_000).allowed);
+
+        settings.unlock_with_device = "never".into();
+        assert!(!evaluate_device_unlock(&settings, true, true, 10_000).allowed);
+
+        settings.unlock_with_device = "after_master".into();
+        assert!(!evaluate_device_unlock(&settings, true, false, 10_000).allowed);
+        assert!(evaluate_device_unlock(&settings, true, true, 10_000).allowed);
+
+        settings.unlock_with_device = "always".into();
+        settings.require_master_password_days = 7;
+        settings.last_master_unlock_epoch = 1_000;
+        assert!(evaluate_device_unlock(&settings, true, false, 1_000 + 6 * 86_400).allowed);
+        assert!(!evaluate_device_unlock(&settings, true, false, 1_000 + 7 * 86_400).allowed);
+    }
+
+    #[test]
+    fn wifi_qr_escapes_special_chars() {
+        assert_eq!(
+            wifi_qr_payload("Maison;5G", "a:b\\c", "WPA3"),
+            "WIFI:T:WPA;S:Maison\\;5G;P:a\\:b\\\\c;;"
+        );
+        assert_eq!(
+            wifi_qr_payload("Invite", "", "WPA2"),
+            "WIFI:T:nopass;S:Invite;P:;;"
+        );
     }
 
     #[test]

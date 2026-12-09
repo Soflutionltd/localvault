@@ -38,8 +38,14 @@ pub fn clear_password() {
     let _ = std::fs::remove_file(marker_path());
 }
 
-pub async fn load_password() -> Result<Zeroizing<String>, String> {
-    authenticate().await?;
+pub async fn load_password(
+    allow_biometrics: bool,
+    allow_device_password: bool,
+) -> Result<Zeroizing<String>, String> {
+    if !allow_biometrics && !allow_device_password {
+        return Err("déverrouillage par appareil désactivé dans les réglages".to_string());
+    }
+    authenticate(allow_biometrics, allow_device_password).await?;
     let options = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
     let mut bytes = match generic_password(options) {
         Ok(bytes) => bytes,
@@ -54,12 +60,17 @@ pub async fn load_password() -> Result<Zeroizing<String>, String> {
     Ok(Zeroizing::new(text))
 }
 
-async fn authenticate() -> Result<(), String> {
-    let policy = PolicyBuilder::new()
-        .biometrics(Some(BiometricStrength::Strong))
-        .password(true)
+async fn authenticate(allow_biometrics: bool, allow_device_password: bool) -> Result<(), String> {
+    let mut builder = PolicyBuilder::new();
+    if allow_biometrics {
+        builder = builder.biometrics(Some(BiometricStrength::Strong));
+    }
+    if allow_device_password {
+        builder = builder.password(true);
+    }
+    let policy = builder
         .build()
-        .ok_or_else(|| "Touch ID indisponible".to_string())?;
+        .ok_or_else(|| "authentification système indisponible".to_string())?;
     let text = Text {
         android: AndroidText {
             title: "LocalVault",
@@ -73,14 +84,14 @@ async fn authenticate() -> Result<(), String> {
     let sender = Arc::new(Mutex::new(Some(tx)));
     Context::new(())
         .authenticate(text, &policy, move |result| {
-            let outcome = result.map_err(|_| "authentification Touch ID annulée".to_string());
+            let outcome = result.map_err(|_| "authentification annulée".to_string());
             if let Ok(mut slot) = sender.lock()
                 && let Some(tx) = slot.take()
             {
                 let _ = tx.send(outcome);
             }
         })
-        .map_err(|_| "Touch ID indisponible".to_string())?;
+        .map_err(|_| "authentification système indisponible".to_string())?;
     rx.await
-        .map_err(|_| "authentification Touch ID interrompue".to_string())?
+        .map_err(|_| "authentification système interrompue".to_string())?
 }
