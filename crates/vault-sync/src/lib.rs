@@ -1,4 +1,5 @@
 mod error;
+mod folder;
 mod peers;
 
 use std::path::PathBuf;
@@ -43,6 +44,9 @@ pub struct NodeOptions {
     pub mode: SyncMode,
     pub peer_db: PathBuf,
     pub auto_sync: bool,
+    /// Optional local/cloud directory (iCloud Drive, Google Drive, Dropbox, Syncthing, NAS)
+    /// used to exchange immutable end-to-end encrypted `.lvdelta` files asynchronously.
+    pub sync_folder: Option<PathBuf>,
 }
 
 impl NodeOptions {
@@ -52,6 +56,7 @@ impl NodeOptions {
             mode: SyncMode::LocalOnly,
             peer_db,
             auto_sync: true,
+            sync_folder: None,
         }
     }
 }
@@ -113,6 +118,7 @@ struct Inner {
     device_name: String,
     poke: Notify,
     change_tx: watch::Sender<u64>,
+    sync_folder: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -126,6 +132,7 @@ impl Node {
         attach_mdns(&endpoint).await;
         let peers = PeerDb::open(&opts.peer_db)?;
         let (change_tx, _) = watch::channel(0u64);
+        let has_sync_folder = opts.sync_folder.is_some();
         let inner = Arc::new(Inner {
             endpoint,
             peers: Mutex::new(peers),
@@ -133,12 +140,33 @@ impl Node {
             device_name: opts.device_name,
             poke: Notify::new(),
             change_tx,
+            sync_folder: Mutex::new(opts.sync_folder),
         });
         spawn_accept(inner.clone());
-        if opts.auto_sync {
+        if opts.auto_sync || has_sync_folder {
+            if has_sync_folder {
+                inner.poke.notify_one();
+            }
             spawn_auto(inner.clone());
         }
         Ok(Self { inner })
+    }
+
+    pub fn set_sync_folder(&self, path: Option<PathBuf>) {
+        *self
+            .inner
+            .sync_folder
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = path;
+        self.inner.poke.notify_one();
+    }
+
+    pub fn sync_folder(&self) -> Option<PathBuf> {
+        self.inner
+            .sync_folder
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     pub fn store(&self) -> &Mutex<Store> {
@@ -495,9 +523,14 @@ fn spawn_auto(inner: Arc<Inner>) {
 }
 
 async fn sync_all(inner: &Inner) -> Result<Vec<ApplyReport>> {
+    let mut reports = Vec::new();
+    if let Ok(folder_report) = folder::sync_folder_once(inner)
+        && (folder_report.applied_ops > 0 || !folder_report.conflicts.is_empty())
+    {
+        reports.push(folder_report);
+    }
     let peers = lock_peers(inner).list_peers()?;
     let mine = inner.endpoint.id().to_string();
-    let mut reports = Vec::new();
     for peer in peers {
         if peer.endpoint_id == mine {
             continue;

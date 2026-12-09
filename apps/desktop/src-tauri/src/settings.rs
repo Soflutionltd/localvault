@@ -204,6 +204,7 @@ pub struct Settings {
     pub labs_lan_auto_sync: bool,
     #[serde(default = "default_true")]
     pub remote_relay_sync: bool,
+    pub sync_folder_path: String,
 }
 
 impl Default for Settings {
@@ -264,6 +265,7 @@ impl Default for Settings {
             labs_recovery_codes_detect: true,
             labs_lan_auto_sync: true,
             remote_relay_sync: true,
+            sync_folder_path: String::new(),
         }
     }
 }
@@ -409,6 +411,7 @@ impl Settings {
         }
         self.browser_allowed_vault_ids.sort();
         self.browser_allowed_vault_ids.dedup();
+        self.sync_folder_path = self.sync_folder_path.trim().to_string();
         self
     }
 

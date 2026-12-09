@@ -775,6 +775,38 @@ pub fn sync_revision() -> u64 {
         .unwrap_or(0)
 }
 
+pub fn set_sync_folder(path: String) -> Result<u32, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let trimmed = path.trim().to_string();
+    let folder = if trimmed.is_empty() {
+        None
+    } else {
+        let dir = PathBuf::from(&trimmed);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Some(dir)
+    };
+    active.node.set_sync_folder(folder.clone());
+    if folder.is_some() {
+        let reports = active
+            .runtime
+            .block_on(active.node.sync_now())
+            .map_err(|e| e.to_string())?;
+        let applied: u64 = reports.iter().map(|r| r.applied_ops).sum();
+        return Ok(applied as u32);
+    }
+    Ok(0)
+}
+
+pub fn get_sync_folder() -> String {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    guard
+        .as_ref()
+        .and_then(|active| active.node.sync_folder())
+        .map(|p| p.display().to_string())
+        .unwrap_or_default()
+}
+
 pub fn security_audit() -> Result<MobileSecurityAudit, String> {
     with_store(|store, _| {
         let items = store.list_all_items().map_err(|e| e.to_string())?;

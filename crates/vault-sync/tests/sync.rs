@@ -207,6 +207,139 @@ async fn new_device_links_via_pairing_qr_and_receives_all_vaults() {
     iphone.shutdown().await;
 }
 
+#[tokio::test]
+async fn folder_sync_works_when_devices_are_never_online_together() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let iphone_dir = tempfile::tempdir().unwrap();
+    let cloud_dir = tempfile::tempdir().unwrap();
+
+    // Prepare iPhone identity up front (as after initial QR enrollment), then shut iPhone down.
+    let iphone_identity = {
+        let store = Store::create(
+            &iphone_dir.path().join("iphone.db"),
+            PASSWORD,
+            &KdfParams::testing(),
+        )
+        .unwrap();
+        store.identity().unwrap()
+    };
+
+    // 1. Mac is online alone: creates vault + password, pushes encrypted delta to cloud folder,
+    //    then shuts down completely.
+    let vault_id = {
+        let mut store = Store::create(
+            &mac_dir.path().join("mac.db"),
+            PASSWORD,
+            &KdfParams::testing(),
+        )
+        .unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        store.enroll_own_device(&iphone_identity).unwrap();
+        store
+            .put_item(personal, login("Banque", "https://bank.test", "secret-1"))
+            .unwrap();
+
+        let mut opts = NodeOptions::new("MacBook", mac_dir.path().join("peers.db"));
+        opts.auto_sync = false;
+        opts.sync_folder = Some(cloud_dir.path().to_path_buf());
+        let mac = Node::bind(store, opts).await.unwrap();
+        mac.sync_now().await.unwrap();
+        mac.shutdown().await;
+        personal
+    };
+
+    // 2. Mac is OFF. iPhone wakes up later, pulls from cloud folder, sees "Banque",
+    //    adds "Mail", pushes delta, then shuts down completely.
+    {
+        let store = Store::open(&iphone_dir.path().join("iphone.db"), PASSWORD).unwrap();
+        let mut opts = NodeOptions::new("iPhone", iphone_dir.path().join("peers.db"));
+        opts.auto_sync = false;
+        opts.sync_folder = Some(cloud_dir.path().to_path_buf());
+        let iphone = Node::bind(store, opts).await.unwrap();
+        let reports = iphone.sync_now().await.unwrap();
+        assert!(reports.iter().any(|r| r.applied_ops >= 1));
+        assert_eq!(titles(&iphone, vault_id), vec!["Banque".to_string()]);
+
+        {
+            let mut guard = iphone.store().lock().unwrap();
+            guard
+                .put_item(vault_id, login("Mail", "https://mail.test", "secret-2"))
+                .unwrap();
+        }
+        iphone.sync_now().await.unwrap();
+        iphone.shutdown().await;
+    }
+
+    // 3. iPhone is OFF. Mac reopens later, pulls from cloud folder, and immediately sees "Mail".
+    {
+        let store = Store::open(&mac_dir.path().join("mac.db"), PASSWORD).unwrap();
+        let mut opts = NodeOptions::new("MacBook", mac_dir.path().join("peers.db"));
+        opts.auto_sync = false;
+        opts.sync_folder = Some(cloud_dir.path().to_path_buf());
+        let mac = Node::bind(store, opts).await.unwrap();
+        let reports = mac.sync_now().await.unwrap();
+        assert!(reports.iter().any(|r| r.applied_ops >= 1));
+        assert_eq!(
+            titles(&mac, vault_id),
+            vec!["Banque".to_string(), "Mail".to_string()]
+        );
+        mac.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn folder_sync_converges_concurrent_offline_edits() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let cloud_dir = tempfile::tempdir().unwrap();
+
+    let mut store_a = Store::create(&a_dir.path().join("a.db"), PASSWORD, &KdfParams::testing()).unwrap();
+    let store_b = Store::create(&b_dir.path().join("b.db"), PASSWORD, &KdfParams::testing()).unwrap();
+    let id_b = store_b.identity().unwrap();
+
+    let personal = store_a.ensure_personal_vault().unwrap();
+    store_a.enroll_own_device(&id_b).unwrap();
+
+    let mut opts_a = NodeOptions::new("Mac", a_dir.path().join("peers.db"));
+    opts_a.auto_sync = false;
+    opts_a.sync_folder = Some(cloud_dir.path().to_path_buf());
+    let node_a = Node::bind(store_a, opts_a).await.unwrap();
+    node_a.sync_now().await.unwrap();
+
+    let mut opts_b = NodeOptions::new("iPhone", b_dir.path().join("peers.db"));
+    opts_b.auto_sync = false;
+    opts_b.sync_folder = Some(cloud_dir.path().to_path_buf());
+    let node_b = Node::bind(store_b, opts_b).await.unwrap();
+    node_b.sync_now().await.unwrap();
+
+    // Both edit offline without syncing in between.
+    {
+        node_a
+            .store()
+            .lock()
+            .unwrap()
+            .put_item(personal, login("GitHub", "https://github.com", "pw-a"))
+            .unwrap();
+        node_b
+            .store()
+            .lock()
+            .unwrap()
+            .put_item(personal, login("Stripe", "https://stripe.com", "pw-b"))
+            .unwrap();
+    }
+
+    node_a.sync_now().await.unwrap();
+    node_b.sync_now().await.unwrap();
+    node_a.sync_now().await.unwrap();
+
+    let expected = vec!["GitHub".to_string(), "Stripe".to_string()];
+    assert_eq!(titles(&node_a, personal), expected);
+    assert_eq!(titles(&node_b, personal), expected);
+
+    node_a.shutdown().await;
+    node_b.shutdown().await;
+}
+
 async fn bind_node(dir: &Path, file: &str, name: &str) -> Node {
     let store = Store::create(&dir.join(file), PASSWORD, &KdfParams::testing()).unwrap();
     let mut opts = NodeOptions::new(name, dir.join("peers.db"));

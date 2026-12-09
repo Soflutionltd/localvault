@@ -501,6 +501,11 @@ enum Command {
         #[serde(default)]
         account_id: Option<String>,
     },
+    DetectCloudFolders,
+    PickSyncFolder,
+    SetSyncFolder {
+        path: String,
+    },
     PendingHost,
     ApproveHost {
         accept: bool,
@@ -1429,6 +1434,68 @@ async fn api(
                 }
             }
             Ok(json!({ "peers": total }))
+        }
+        Command::DetectCloudFolders => {
+            let current = state
+                .settings
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .sync_folder_path
+                .clone();
+            Ok(json!({
+                "current": current,
+                "providers": detect_cloud_sync_folders(),
+            }))
+        }
+        Command::PickSyncFolder => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Choisir le dossier de synchronisation LocalVault")
+                .pick_folder(move |picked| {
+                    let path = picked
+                        .and_then(|folder| folder.into_path().ok())
+                        .map(|path| path.display().to_string());
+                    let _ = tx.send(path);
+                });
+            let selected = rx.await.ok().flatten();
+            Ok(json!({ "path": selected }))
+        }
+        Command::SetSyncFolder { path } => {
+            let trimmed = path.trim().to_string();
+            let folder_opt = if trimmed.is_empty() {
+                None
+            } else {
+                let dir = PathBuf::from(&trimmed);
+                std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+                Some(dir)
+            };
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                current.sync_folder_path = trimmed.clone();
+                let next = current.clone().normalized();
+                if state.persist_settings {
+                    next.save()?;
+                }
+                *current = next;
+            }
+            let nodes = all_unlocked_nodes(&state);
+            let mut applied_ops = 0u64;
+            for node in nodes {
+                node.set_sync_folder(folder_opt.clone());
+                if folder_opt.is_some()
+                    && let Ok(reports) = node.sync_now().await
+                {
+                    for rep in reports {
+                        applied_ops += rep.applied_ops;
+                    }
+                }
+            }
+            Ok(json!({
+                "path": trimmed,
+                "applied_ops": applied_ops,
+            }))
         }
         Command::PendingHost => Ok(json!({ "public_key": state.server.pending_key() })),
         Command::ApproveHost { accept } => {
@@ -2368,9 +2435,13 @@ async fn bind_account_store(
             .map_err(|err| err.to_string())?;
     }
     let _ = store.purge_expired_trash(30 * 86_400);
-    let (remote_relay_sync, lan_auto_sync) = {
+    let (remote_relay_sync, lan_auto_sync, sync_folder_path) = {
         let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-        (s.remote_relay_sync, s.labs_lan_auto_sync)
+        (
+            s.remote_relay_sync,
+            s.labs_lan_auto_sync,
+            s.sync_folder_path.clone(),
+        )
     };
     let peers_path = if state.persist_settings {
         account_peers_path(account_id)
@@ -2378,7 +2449,11 @@ async fn bind_account_store(
         path.with_extension("peers.db")
     };
     let mut options = NodeOptions::new(device_name(), peers_path);
-    options.auto_sync = state.persist_settings && (lan_auto_sync || remote_relay_sync);
+    if state.persist_settings && !sync_folder_path.trim().is_empty() {
+        options.sync_folder = Some(PathBuf::from(sync_folder_path.trim()));
+    }
+    options.auto_sync = state.persist_settings
+        && (lan_auto_sync || remote_relay_sync || options.sync_folder.is_some());
     options.mode = if state.persist_settings && remote_relay_sync {
         SyncMode::Relay
     } else {
@@ -3599,6 +3674,83 @@ fn suggested_binary_path(name: &str) -> String {
         }
     }
     String::new()
+}
+
+fn detect_cloud_sync_folders() -> Vec<Value> {
+    let mut providers = Vec::new();
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return providers;
+    };
+
+    let icloud_root = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    if icloud_root.is_dir() {
+        providers.push(json!({
+            "id": "icloud",
+            "label": "iCloud Drive",
+            "path": icloud_root.join("LocalVault/Sync").display().to_string(),
+        }));
+    }
+
+    let cloud_storage = home.join("Library/CloudStorage");
+    if let Ok(entries) = std::fs::read_dir(&cloud_storage) {
+        let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        names.sort();
+        let mut has_gdrive = false;
+        let mut has_dropbox = false;
+        let mut has_onedrive = false;
+        for entry_path in names {
+            if !entry_path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !has_gdrive && name.starts_with("GoogleDrive-") {
+                let target = if entry_path.join("My Drive").is_dir() {
+                    entry_path.join("My Drive/LocalVault/Sync")
+                } else if entry_path.join("Mon Drive").is_dir() {
+                    entry_path.join("Mon Drive/LocalVault/Sync")
+                } else {
+                    entry_path.join("LocalVault/Sync")
+                };
+                providers.push(json!({
+                    "id": "google_drive",
+                    "label": "Google Drive",
+                    "path": target.display().to_string(),
+                }));
+                has_gdrive = true;
+            } else if !has_dropbox && name.starts_with("Dropbox") {
+                providers.push(json!({
+                    "id": "dropbox",
+                    "label": "Dropbox",
+                    "path": entry_path.join("LocalVault/Sync").display().to_string(),
+                }));
+                has_dropbox = true;
+            } else if !has_onedrive && name.starts_with("OneDrive") {
+                providers.push(json!({
+                    "id": "onedrive",
+                    "label": "OneDrive",
+                    "path": entry_path.join("LocalVault/Sync").display().to_string(),
+                }));
+                has_onedrive = true;
+            }
+        }
+        if !has_dropbox && home.join("Dropbox").is_dir() {
+            providers.push(json!({
+                "id": "dropbox",
+                "label": "Dropbox",
+                "path": home.join("Dropbox/LocalVault/Sync").display().to_string(),
+            }));
+        }
+    } else if home.join("Dropbox").is_dir() {
+        providers.push(json!({
+            "id": "dropbox",
+            "label": "Dropbox",
+            "path": home.join("Dropbox/LocalVault/Sync").display().to_string(),
+        }));
+    }
+
+    providers
 }
 
 fn device_name() -> String {

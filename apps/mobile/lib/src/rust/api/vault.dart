@@ -158,6 +158,12 @@ Future<int> syncNow() => RustLib.instance.api.crateApiVaultSyncNow();
 Future<BigInt> syncRevision() =>
     RustLib.instance.api.crateApiVaultSyncRevision();
 
+Future<int> setSyncFolder({required String path}) =>
+    RustLib.instance.api.crateApiVaultSetSyncFolder(path: path);
+
+Future<String> getSyncFolder() =>
+    RustLib.instance.api.crateApiVaultGetSyncFolder();
+
 Future<MobileSecurityAudit> securityAudit() =>
     RustLib.instance.api.crateApiVaultSecurityAudit();
 

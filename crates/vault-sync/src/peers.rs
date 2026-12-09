@@ -33,6 +33,24 @@ impl PeerDb {
             CREATE TABLE IF NOT EXISTS issued_tokens (
                 token TEXT PRIMARY KEY,
                 expires_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS folder_applied (
+                folder_path TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                applied_at INTEGER NOT NULL,
+                PRIMARY KEY (folder_path, filename)
+            );
+            CREATE TABLE IF NOT EXISTS folder_marks (
+                folder_path TEXT NOT NULL,
+                vault_id BLOB NOT NULL,
+                actor BLOB NOT NULL,
+                ts INTEGER NOT NULL,
+                counter INTEGER NOT NULL,
+                PRIMARY KEY (folder_path, vault_id, actor)
+            );
+            CREATE TABLE IF NOT EXISTS folder_meta (
+                folder_path TEXT PRIMARY KEY,
+                meta_hash TEXT NOT NULL
             );",
         )
         .map_err(|err| Error::Db(err.to_string()))?;
@@ -206,6 +224,129 @@ impl PeerDb {
             ids.push(row.map_err(|err| Error::Db(err.to_string()))?);
         }
         Ok(ids)
+    }
+
+    pub(crate) fn is_folder_file_applied(&self, folder_path: &str, filename: &str) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM folder_applied WHERE folder_path = ?1 AND filename = ?2",
+                params![folder_path, filename],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(found.is_some())
+    }
+
+    pub(crate) fn mark_folder_file_applied(
+        &self,
+        folder_path: &str,
+        filename: &str,
+        applied_at: u64,
+    ) -> Result<()> {
+        let ts = i64::try_from(applied_at).unwrap_or(i64::MAX);
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO folder_applied (folder_path, filename, applied_at)
+                 VALUES (?1, ?2, ?3)",
+                params![folder_path, filename, ts],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn folder_marks(&self, folder_path: &str) -> Result<Vec<vault_core::Watermark>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT vault_id, actor, ts, counter FROM folder_marks WHERE folder_path = ?1",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![folder_path], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, u32>(3)?,
+                ))
+            })
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (vault_bytes, actor_bytes, ts, counter) =
+                row.map_err(|err| Error::Db(err.to_string()))?;
+            let vault_id = uuid::Uuid::from_slice(&vault_bytes)
+                .map_err(|_| Error::Db("identifiant de coffre invalide".into()))?;
+            let actor = fixed(actor_bytes)?;
+            out.push(vault_core::Watermark {
+                vault_id,
+                actor,
+                ts: u64::try_from(ts).unwrap_or(0),
+                counter,
+            });
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn set_folder_marks(
+        &self,
+        folder_path: &str,
+        marks: &[vault_core::Watermark],
+    ) -> Result<()> {
+        for mark in marks {
+            let ts = i64::try_from(mark.ts).unwrap_or(i64::MAX);
+            self.conn
+                .execute(
+                    "INSERT INTO folder_marks (folder_path, vault_id, actor, ts, counter)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(folder_path, vault_id, actor) DO UPDATE SET
+                        ts = CASE
+                            WHEN excluded.ts > folder_marks.ts
+                              OR (excluded.ts = folder_marks.ts AND excluded.counter > folder_marks.counter)
+                            THEN excluded.ts
+                            ELSE folder_marks.ts
+                        END,
+                        counter = CASE
+                            WHEN excluded.ts > folder_marks.ts
+                              OR (excluded.ts = folder_marks.ts AND excluded.counter > folder_marks.counter)
+                            THEN excluded.counter
+                            ELSE folder_marks.counter
+                        END",
+                    params![
+                        folder_path,
+                        mark.vault_id.as_bytes().as_slice(),
+                        mark.actor.as_slice(),
+                        ts,
+                        mark.counter
+                    ],
+                )
+                .map_err(|err| Error::Db(err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn folder_meta_hash(&self, folder_path: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT meta_hash FROM folder_meta WHERE folder_path = ?1",
+                params![folder_path],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| Error::Db(err.to_string()))
+    }
+
+    pub(crate) fn set_folder_meta_hash(&self, folder_path: &str, hash: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO folder_meta (folder_path, meta_hash) VALUES (?1, ?2)
+                 ON CONFLICT(folder_path) DO UPDATE SET meta_hash = excluded.meta_hash",
+                params![folder_path, hash],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
     }
 }
 

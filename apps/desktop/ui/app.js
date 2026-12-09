@@ -7205,6 +7205,111 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     );
     syncGrp.append(syncToggle.wrap);
 
+    const folderSyncCard = el("div", "", "byo-sync-card");
+    const folderHead = el("div", "", "byo-sync-head");
+    const folderCopy = el("div", "", "byo-sync-copy");
+    folderCopy.append(
+      el("strong", "Synchronisation par dossier chiffré (BYO Sync)"),
+      el(
+        "p",
+        "Synchronise vos appareils même quand l'un est éteint, via votre propre cloud (iCloud Drive, Google Drive, Dropbox, OneDrive, Syncthing ou NAS). Aucun serveur LocalVault : seuls des fichiers de deltas chiffrés (.lvdelta) sont déposés.",
+        "sec-note",
+      ),
+    );
+    folderHead.append(folderCopy);
+
+    const currentFolder = String(settings.sync_folder_path || "").trim();
+    const folderStatus = el(
+      "div",
+      currentFolder ? `Dossier actif : ${currentFolder}` : "Aucun dossier configuré (P2P / Relais uniquement).",
+      `byo-sync-status${currentFolder ? " is-active" : ""}`,
+    );
+
+    const providerRow = el("div", "", "byo-sync-providers");
+    /** @param {string} nextPath @param {string} [label] */
+    async function applySyncFolder(nextPath, label) {
+      try {
+        const res = await api({ cmd: "set_sync_folder", path: nextPath });
+        if (nextPath) {
+          const ops = Number(res?.applied_ops || 0);
+          showToast(
+            ops > 0
+              ? `Synchro ${label || "dossier"} activée (${ops} mise${ops > 1 ? "s" : ""} à jour importée${ops > 1 ? "s" : ""}).`
+              : `Synchro ${label || "dossier"} activée.`,
+          );
+        } else {
+          showToast("Synchronisation par dossier désactivée.");
+        }
+        await draw();
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    }
+
+    const pickBtn = el("button", "Choisir un dossier…", "btn btn-secondary");
+    pickBtn.type = "button";
+    pickBtn.addEventListener("click", async () => {
+      try {
+        const picked = await api({ cmd: "pick_sync_folder" });
+        if (picked?.path) {
+          await applySyncFolder(String(picked.path), "dossier personnalisé");
+        }
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    providerRow.append(pickBtn);
+
+    if (currentFolder) {
+      const syncNowBtn = el("button", "Synchroniser maintenant", "btn btn-primary");
+      syncNowBtn.type = "button";
+      syncNowBtn.addEventListener("click", async () => {
+        syncNowBtn.disabled = true;
+        syncNowBtn.textContent = "Synchronisation…";
+        try {
+          await api({ cmd: "sync_now" });
+          showToast("Synchronisation terminée.");
+          await draw();
+        } catch (err) {
+          showToast(errorMessage(err));
+        } finally {
+          syncNowBtn.disabled = false;
+          syncNowBtn.textContent = "Synchroniser maintenant";
+        }
+      });
+
+      const disableBtn = el("button", "Désactiver", "btn btn-secondary");
+      disableBtn.type = "button";
+      disableBtn.addEventListener("click", () => {
+        void applySyncFolder("", "");
+      });
+      providerRow.append(syncNowBtn, disableBtn);
+    }
+
+    api({ cmd: "detect_cloud_folders" })
+      .then((res) => {
+        const list = Array.isArray(res?.providers) ? res.providers : [];
+        for (const prov of list) {
+          if (!prov?.path || !prov?.label) continue;
+          const isCurrent = currentFolder === prov.path;
+          const btn = el(
+            "button",
+            isCurrent ? `✓ ${prov.label}` : prov.label,
+            isCurrent ? "btn btn-primary" : "btn btn-secondary",
+          );
+          btn.type = "button";
+          btn.disabled = isCurrent;
+          btn.addEventListener("click", () => {
+            void applySyncFolder(String(prov.path), String(prov.label));
+          });
+          providerRow.insertBefore(btn, pickBtn);
+        }
+      })
+      .catch(() => {});
+
+    folderSyncCard.append(folderHead, folderStatus, providerRow);
+    syncGrp.append(folderSyncCard);
+
     const backupGrp = el("div", "", "setting-group");
     backupGrp.append(
       el("h3", "Sauvegarde chiffrée"),
