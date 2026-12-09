@@ -1531,15 +1531,18 @@ function isForeignFrame() {
       const allMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
 
       ext.runtime.sendMessage({ cmd: "vaults" }, (vaultRes) => {
-        const vaults =
-          vaultRes && Array.isArray(vaultRes.vaults)
-            ? vaultRes.vaults.filter((v) => !v.autofill_only && v.role !== "readonly")
-            : [];
+        const rawVaults = vaultRes && Array.isArray(vaultRes.vaults) ? vaultRes.vaults : [];
+        const hasVaultMetadata = rawVaults.length > 0;
+        const vaults = rawVaults.filter((v) => !v.autofill_only && v.role !== "readonly");
         const writableVaultIds = new Set(vaults.map((v) => v.id));
+        if (hasVaultMetadata && writableVaultIds.size === 0) {
+          dismissSaveFloatingBanner(true);
+          return;
+        }
         const writableMatches = allMatches.filter(
           (m) =>
             !m.autofill_only &&
-            (writableVaultIds.size === 0 || !m.vault_id || writableVaultIds.has(m.vault_id)),
+            (!hasVaultMetadata || !m.vault_id || writableVaultIds.has(m.vault_id)),
         );
 
         const existing = writableMatches.find(
