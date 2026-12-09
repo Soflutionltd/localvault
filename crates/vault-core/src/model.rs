@@ -167,7 +167,13 @@ pub struct Item {
     pub tags: Vec<String>,
     #[serde(default)]
     pub favorite: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub deleted: bool,
+    #[serde(default)]
+    pub deleted_at: Option<u64>,
+    #[serde(default)]
+    pub purged: bool,
     pub updated: Hlc,
     pub key_version: u32,
 }

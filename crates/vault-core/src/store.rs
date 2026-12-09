@@ -7,8 +7,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::codec::random_uuid;
 use crate::crypto::{
-    WrappedDek, aead_decrypt, aead_encrypt, ed25519_public, generate_identity, item_aad,
-    random_bytes, sign, unwrap_dek, verify, wrap_dek, x25519_public,
+    WrappedDek, aead_decrypt, aead_encrypt, decode_recovery_code, derive_recovery_key,
+    ed25519_public, encode_recovery_code, generate_identity, item_aad, random_bytes, sign,
+    unwrap_dek, verify, wrap_dek, x25519_public,
 };
 use crate::error::{Error, Result};
 use crate::hlc::Hlc;
@@ -101,6 +102,12 @@ CREATE TABLE member_labels (
   PRIMARY KEY (vault_id, ed25519_pub),
   FOREIGN KEY (vault_id) REFERENCES vaults(id)
 );
+CREATE TABLE recovery_slot (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  nonce BLOB NOT NULL,
+  identity_ct BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE INDEX idx_ops_vault_actor ON ops_log(vault_id, actor_ed25519, hlc_ts, hlc_counter);
 CREATE INDEX idx_items_vault ON items(vault_id);
 ";
@@ -191,6 +198,7 @@ impl Store {
     pub fn open(path: &Path, master_password: &str) -> Result<Self> {
         let conn = open_conn(path, false)?;
         ensure_labels(&conn)?;
+        ensure_recovery_slot(&conn)?;
         let (salt, kdf, nonce, identity_ct, hlc_ts, hlc_counter): (
             Vec<u8>,
             KdfParams,
@@ -259,6 +267,201 @@ impl Store {
 
     pub fn is_unlocked(&self) -> bool {
         self.unlocked.is_some()
+    }
+
+    pub fn verify_master_password(&self, master_password: &str) -> Result<bool> {
+        let (salt, kdf, nonce, identity_ct): (Vec<u8>, KdfParams, Vec<u8>, Vec<u8>) =
+            self.conn.query_row(
+                "SELECT salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct FROM meta WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        KdfParams {
+                            memory_kib: row.get(1)?,
+                            iterations: row.get(2)?,
+                            parallelism: row.get(3)?,
+                        },
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )?;
+        let mut kek = match kdf.derive(master_password, &salt) {
+            Ok(key) => key,
+            Err(Error::ShortPassword) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let nonce_bytes = as_array::<24>(nonce)?;
+        let ok = aead_decrypt(&kek, &nonce_bytes, b"localvault-identity-v1", &identity_ct).is_ok();
+        zeroize_key(&mut kek);
+        Ok(ok)
+    }
+
+    pub fn create_recovery_code(&mut self) -> Result<Zeroizing<String>> {
+        ensure_recovery_slot(&self.conn)?;
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
+        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
+        let mut raw = random_bytes::<20>()?;
+        let mut key = derive_recovery_key(&raw)?;
+        let nonce = random_bytes::<24>()?;
+        let identity_ct = aead_encrypt(&key, &nonce, b"localvault-recovery-identity-v1", &identity);
+        identity.zeroize();
+        zeroize_key(&mut key);
+        let code = Zeroizing::new(encode_recovery_code(&raw));
+        raw.zeroize();
+        let identity_ct = identity_ct?;
+        let now = self.now();
+        self.conn.execute(
+            "INSERT OR REPLACE INTO recovery_slot (id, nonce, identity_ct, created_at)
+             VALUES (1, ?1, ?2, ?3)",
+            params![nonce.as_slice(), identity_ct, now as i64],
+        )?;
+        Ok(code)
+    }
+
+    pub fn has_recovery_code(&self) -> Result<Option<u64>> {
+        ensure_recovery_slot(&self.conn)?;
+        let created: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT created_at FROM recovery_slot WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(created.map(|value| value.max(0) as u64))
+    }
+
+    pub fn revoke_recovery_code(&mut self) -> Result<()> {
+        let _ = self.unlocked()?;
+        ensure_recovery_slot(&self.conn)?;
+        self.conn.execute("DELETE FROM recovery_slot WHERE id = 1", [])?;
+        Ok(())
+    }
+
+    pub fn has_recovery_code_on_disk(path: &Path) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        let Ok(conn) = open_conn(path, false) else {
+            return false;
+        };
+        let Ok(exists) = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recovery_slot'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()
+        else {
+            return false;
+        };
+        if exists != Some(true) {
+            return false;
+        }
+        conn.query_row("SELECT 1 FROM recovery_slot WHERE id = 1", [], |_| Ok(true))
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    pub fn recover_with_code(
+        path: &Path,
+        recovery_code: &str,
+        new_master_password: &str,
+    ) -> Result<Self> {
+        if new_master_password.chars().count() < 8 {
+            return Err(Error::Message(
+                "le nouveau mot de passe maître doit contenir au moins 8 caractères".into(),
+            ));
+        }
+        let conn = open_conn(path, false)?;
+        ensure_labels(&conn)?;
+        ensure_recovery_slot(&conn)?;
+        let slot: Option<(Vec<u8>, Vec<u8>)> = conn
+            .query_row(
+                "SELECT nonce, identity_ct FROM recovery_slot WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (rec_nonce, rec_ct) =
+            slot.ok_or_else(|| Error::Message("aucun code de récupération configuré".into()))?;
+        let mut raw = decode_recovery_code(recovery_code)?;
+        let mut rec_key = derive_recovery_key(&raw)?;
+        raw.zeroize();
+        let rec_nonce_bytes = as_array::<24>(rec_nonce)?;
+        let mut plain = aead_decrypt(
+            &rec_key,
+            &rec_nonce_bytes,
+            b"localvault-recovery-identity-v1",
+            &rec_ct,
+        )
+        .map_err(|_| Error::BadPassword)?;
+        zeroize_key(&mut rec_key);
+        if plain.len() != 64 {
+            plain.zeroize();
+            return Err(Error::Corrupt);
+        }
+
+        let (kdf, hlc_ts, hlc_counter): (KdfParams, u64, u32) = conn.query_row(
+            "SELECT memory_kib, iterations, parallelism, hlc_ts, hlc_counter FROM meta WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    KdfParams {
+                        memory_kib: row.get(0)?,
+                        iterations: row.get(1)?,
+                        parallelism: row.get(2)?,
+                    },
+                    get_u64(row, 3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+        let mut salt = random_bytes::<16>()?;
+        let mut kek = kdf.derive(new_master_password, &salt)?;
+        let new_nonce = random_bytes::<24>()?;
+        let new_ct = aead_encrypt(&kek, &new_nonce, b"localvault-identity-v1", &plain);
+        zeroize_key(&mut kek);
+        let new_ct = new_ct?;
+        conn.execute(
+            "UPDATE meta SET salt = ?1, identity_nonce = ?2, identity_ct = ?3 WHERE id = 1",
+            params![salt.as_slice(), new_nonce.as_slice(), new_ct],
+        )?;
+        salt.zeroize();
+
+        let mut signing_seed = [0u8; 32];
+        let mut exchange_seed = [0u8; 32];
+        signing_seed.copy_from_slice(&plain[..32]);
+        exchange_seed.copy_from_slice(&plain[32..]);
+        plain.zeroize();
+        let signing = ed25519_dalek::SigningKey::from_bytes(&signing_seed);
+        let exchange = x25519_dalek::StaticSecret::from(exchange_seed);
+        let actor = ed25519_public(&signing);
+        let x25519 = x25519_public(&exchange);
+        let mut store = Self {
+            conn,
+            unlocked: Some(Unlocked {
+                signing_seed: Zeroizing::new(signing_seed),
+                exchange_seed: Zeroizing::new(exchange.to_bytes()),
+                actor,
+                x25519,
+                deks: HashMap::new(),
+            }),
+            kdf,
+            time_override: None,
+            hlc_ts,
+            hlc_counter,
+        };
+        exchange_seed.zeroize();
+        store.observe_own_history()?;
+        store.refresh_deks()?;
+        Ok(store)
     }
 
     pub fn identity(&self) -> Result<IdentityPublic> {
@@ -701,11 +904,18 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
-        if let Some(existing) = self.find_item_row(id)?
-            && existing.vault_id != vault_id
-        {
-            return Err(Error::Message("entrée rattachée à un autre coffre".into()));
-        }
+        let existing_archived = if let Some(existing) = self.find_item_row(id)? {
+            if existing.vault_id != vault_id {
+                return Err(Error::Message("entrée rattachée à un autre coffre".into()));
+            }
+            if existing.deleted {
+                false
+            } else {
+                self.decrypt_row(&existing)?.archived
+            }
+        } else {
+            false
+        };
         let version = self.vault_version(vault_id)?;
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
@@ -730,7 +940,10 @@ impl Store {
             custom_fields: draft.custom_fields,
             tags,
             favorite: draft.favorite,
+            archived: existing_archived,
             deleted: false,
+            deleted_at: None,
+            purged: false,
             updated,
             key_version: version,
         };
@@ -753,6 +966,21 @@ impl Store {
         Ok(item)
     }
 
+    pub fn archive_item(&mut self, item_id: uuid::Uuid, archived: bool) -> Result<Item> {
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.archived = archived;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
     pub fn delete_item(&mut self, item_id: uuid::Uuid) -> Result<()> {
         let mut item = self.get_item(item_id)?;
         let role = self.role_of(item.vault_id)?;
@@ -761,10 +989,87 @@ impl Store {
         }
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
+        let now = self.now();
         item.deleted = true;
+        item.archived = false;
+        item.deleted_at = Some(now);
+        item.purged = false;
+        item.updated = Hlc::tick(&mut ts, &mut counter, now, self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
+        self.commit_item(&item, ts, counter)
+    }
+
+    pub fn restore_item(&mut self, item_id: uuid::Uuid) -> Result<Item> {
+        let mut item = self.get_item_any(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.deleted = false;
+        item.deleted_at = None;
+        item.archived = false;
+        item.purged = false;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn purge_item(&mut self, item_id: uuid::Uuid) -> Result<()> {
+        let mut item = self.get_item_any(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.title.clear();
+        item.urls.clear();
+        item.username.clear();
+        item.password = Zeroizing::new(String::new());
+        item.totp_uri = None;
+        item.notes = Zeroizing::new(String::new());
+        item.custom_fields.clear();
+        item.tags.clear();
+        item.favorite = false;
+        item.archived = false;
+        item.deleted = true;
+        item.deleted_at = None;
+        item.purged = true;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
         self.commit_item(&item, ts, counter)
+    }
+
+    pub fn empty_trash(&mut self) -> Result<u64> {
+        let deleted = self.list_deleted_items()?;
+        let mut count = 0u64;
+        for item in deleted {
+            if self.role_of(item.vault_id)?.can_write() {
+                self.purge_item(item.id)?;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn purge_expired_trash(&mut self, max_age_secs: u64) -> Result<u64> {
+        let now = self.now();
+        let max_age_ms = max_age_secs.saturating_mul(1_000);
+        let deleted = self.list_deleted_items()?;
+        let mut count = 0u64;
+        for item in deleted {
+            let deleted_at = item.deleted_at.unwrap_or(item.updated.ts);
+            if now.saturating_sub(deleted_at) >= max_age_ms
+                && self.role_of(item.vault_id)?.can_write()
+            {
+                self.purge_item(item.id)?;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     pub fn get_item(&self, item_id: uuid::Uuid) -> Result<Item> {
@@ -775,6 +1080,15 @@ impl Store {
         self.decrypt_row(&row)
     }
 
+    pub fn get_item_any(&self, item_id: uuid::Uuid) -> Result<Item> {
+        let row = self.find_item_row(item_id)?.ok_or(Error::ItemNotFound)?;
+        let item = self.decrypt_row(&row)?;
+        if item.purged {
+            return Err(Error::ItemNotFound);
+        }
+        Ok(item)
+    }
+
     pub fn list_items(&self, vault_id: uuid::Uuid) -> Result<Vec<Item>> {
         let _role = self.role_of(vault_id)?;
         let mut items = Vec::new();
@@ -782,13 +1096,60 @@ impl Store {
             if row.deleted {
                 continue;
             }
-            items.push(self.decrypt_row(&row)?);
+            let item = self.decrypt_row(&row)?;
+            if item.archived || item.purged {
+                continue;
+            }
+            items.push(item);
         }
         items.sort_by(|left, right| {
             left.title
                 .to_lowercase()
                 .cmp(&right.title.to_lowercase())
                 .then(left.id.cmp(&right.id))
+        });
+        Ok(items)
+    }
+
+    pub fn list_archived_items(&self) -> Result<Vec<Item>> {
+        let mut items = Vec::new();
+        for vault in self.list_vaults()? {
+            for row in self.raw_items(vault.id)? {
+                if row.deleted {
+                    continue;
+                }
+                let item = self.decrypt_row(&row)?;
+                if item.archived && !item.purged {
+                    items.push(item);
+                }
+            }
+        }
+        items.sort_by(|left, right| {
+            left.title
+                .to_lowercase()
+                .cmp(&right.title.to_lowercase())
+                .then(left.id.cmp(&right.id))
+        });
+        Ok(items)
+    }
+
+    pub fn list_deleted_items(&self) -> Result<Vec<Item>> {
+        let mut items = Vec::new();
+        for vault in self.list_vaults()? {
+            for row in self.raw_items(vault.id)? {
+                if !row.deleted {
+                    continue;
+                }
+                let item = self.decrypt_row(&row)?;
+                if !item.purged {
+                    items.push(item);
+                }
+            }
+        }
+        items.sort_by(|left, right| {
+            let lts = left.deleted_at.unwrap_or(left.updated.ts);
+            let rts = right.deleted_at.unwrap_or(right.updated.ts);
+            rts.cmp(&lts).then(left.id.cmp(&right.id))
         });
         Ok(items)
     }
@@ -1952,6 +2313,18 @@ fn ensure_labels(conn: &Connection) -> Result<()> {
             signature BLOB NOT NULL,
             PRIMARY KEY (vault_id, ed25519_pub),
             FOREIGN KEY (vault_id) REFERENCES vaults(id)
+        );",
+    )?;
+    Ok(())
+}
+
+fn ensure_recovery_slot(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS recovery_slot (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            nonce BLOB NOT NULL,
+            identity_ct BLOB NOT NULL,
+            created_at INTEGER NOT NULL
         );",
     )?;
     Ok(())

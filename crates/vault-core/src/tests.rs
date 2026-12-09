@@ -431,3 +431,76 @@ fn rich_categories_custom_fields_and_tags_roundtrip() {
     assert_eq!(loaded.custom_fields[0].section, "Détails complémentaires");
     assert_eq!(loaded.custom_fields[0].value.as_str(), "1234");
 }
+
+#[test]
+fn archive_restore_purge_and_expiry_work() {
+    let (_dir, mut store) = fresh("archive-trash.db");
+    store.set_time_ms(1_000_000);
+    let personal = store.ensure_personal_vault().unwrap();
+    let kept = store.put_item(personal, login("Actif", "https://a.test", "pw-1")).unwrap();
+    let old = store.put_item(personal, login("Ancien", "https://b.test", "pw-2")).unwrap();
+    let gone = store.put_item(personal, login("Supprimé", "https://c.test", "pw-3")).unwrap();
+
+    store.archive_item(old.id, true).unwrap();
+    assert_eq!(store.list_all_items().unwrap().len(), 2);
+    assert_eq!(store.list_archived_items().unwrap().len(), 1);
+    assert_eq!(store.list_archived_items().unwrap()[0].id, old.id);
+
+    store.archive_item(old.id, false).unwrap();
+    assert!(store.list_archived_items().unwrap().is_empty());
+    assert_eq!(store.list_all_items().unwrap().len(), 3);
+
+    store.delete_item(gone.id).unwrap();
+    assert!(store.get_item(gone.id).is_err());
+    assert_eq!(store.list_deleted_items().unwrap().len(), 1);
+    assert_eq!(store.get_item_any(gone.id).unwrap().title, "Supprimé");
+
+    store.restore_item(gone.id).unwrap();
+    assert!(store.list_deleted_items().unwrap().is_empty());
+    assert_eq!(store.get_item(gone.id).unwrap().title, "Supprimé");
+
+    store.delete_item(gone.id).unwrap();
+    store.set_time_ms(1_000_000 + 31 * 86_400 * 1_000);
+    let expired = store.purge_expired_trash(30 * 86_400).unwrap();
+    assert_eq!(expired, 1);
+    assert!(store.list_deleted_items().unwrap().is_empty());
+    assert!(store.get_item_any(gone.id).is_err());
+    assert_eq!(store.get_item(kept.id).unwrap().title, "Actif");
+}
+
+#[test]
+fn recovery_code_resets_master_password_and_preserves_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recovery.db");
+    let mut store = Store::create(&path, "mot-de-passe-initial", &KdfParams::testing()).unwrap();
+    let personal = store.ensure_personal_vault().unwrap();
+    let item = store
+        .put_item(personal, login("Banque", "https://banque.test", "secret-99"))
+        .unwrap();
+
+    assert!(store.verify_master_password("mot-de-passe-initial").unwrap());
+    assert!(!store.verify_master_password("mauvais").unwrap());
+    assert!(store.has_recovery_code().unwrap().is_none());
+    assert!(!Store::has_recovery_code_on_disk(&path));
+
+    let code = store.create_recovery_code().unwrap();
+    assert!(code.starts_with("LV-"));
+    assert!(store.has_recovery_code().unwrap().is_some());
+    assert!(Store::has_recovery_code_on_disk(&path));
+    drop(store);
+
+    assert!(Store::recover_with_code(&path, "LV-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH", "nouveau-mot-de-passe").is_err());
+
+    let recovered =
+        Store::recover_with_code(&path, &code.to_lowercase(), "nouveau-mot-de-passe").unwrap();
+    assert_eq!(recovered.get_item(item.id).unwrap().password.as_str(), "secret-99");
+    drop(recovered);
+
+    assert!(Store::open(&path, "mot-de-passe-initial").is_err());
+    let mut reopened = Store::open(&path, "nouveau-mot-de-passe").unwrap();
+    assert_eq!(reopened.get_item(item.id).unwrap().password.as_str(), "secret-99");
+
+    reopened.revoke_recovery_code().unwrap();
+    assert!(reopened.has_recovery_code().unwrap().is_none());
+    assert!(!Store::has_recovery_code_on_disk(&path));
+}

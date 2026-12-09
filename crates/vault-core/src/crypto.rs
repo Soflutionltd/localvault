@@ -148,6 +148,73 @@ pub fn item_aad(vault_id: &[u8; 16], item_id: &[u8; 16], key_version: u32) -> Ve
     aad
 }
 
+const RECOVERY_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+pub fn derive_recovery_key(raw: &[u8; 20]) -> Result<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(b"localvault-recovery-salt-v1"), raw);
+    let mut okm = [0u8; 32];
+    hk.expand(b"localvault-recovery-v1", &mut okm)
+        .map_err(|_| Error::Crypto("hkdf".into()))?;
+    Ok(okm)
+}
+
+pub fn encode_recovery_code(raw: &[u8; 20]) -> String {
+    let mut chars = Vec::with_capacity(32);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for &byte in raw {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let idx = ((buffer >> bits) & 0x1f) as usize;
+            chars.push(RECOVERY_ALPHABET[idx] as char);
+        }
+    }
+    let mut formatted = String::from("LV");
+    for chunk in chars.chunks(4) {
+        formatted.push('-');
+        for ch in chunk {
+            formatted.push(*ch);
+        }
+    }
+    formatted
+}
+
+pub fn decode_recovery_code(code: &str) -> Result<[u8; 20]> {
+    let cleaned: String = code
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect();
+    let payload = cleaned.strip_prefix("LV").unwrap_or(&cleaned);
+    if payload.len() != 32 {
+        return Err(Error::BadPassword);
+    }
+    let mut out = [0u8; 20];
+    let mut out_idx = 0usize;
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in payload.bytes() {
+        let val = RECOVERY_ALPHABET
+            .iter()
+            .position(|&candidate| candidate == byte)
+            .ok_or(Error::BadPassword)? as u32;
+        buffer = (buffer << 5) | val;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out[out_idx] = ((buffer >> bits) & 0xff) as u8;
+            out_idx += 1;
+        }
+    }
+    if out_idx != 20 {
+        return Err(Error::BadPassword);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
