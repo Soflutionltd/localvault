@@ -121,10 +121,21 @@
   box-sizing: border-box;
 }
 
-html,
-body {
-  margin: 0;
+html {
+  width: 100%;
   height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-window);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -135,7 +146,10 @@ body {
 }
 
 #app {
+  width: 100%;
   height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 button,
@@ -306,8 +320,9 @@ textarea.input {
 /* Unlock gate */
 
 .gate-screen {
-  height: 100vh;
+  height: 100%;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -552,8 +567,10 @@ textarea.input {
 .app-shell {
   display: grid;
   grid-template-columns: 232px 1fr;
-  height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-window);
 }
 
@@ -566,7 +583,9 @@ textarea.input {
   flex-direction: column;
   padding: 12px 10px 12px;
   gap: 14px;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   position: relative;
 }
 
@@ -784,7 +803,8 @@ textarea.input {
 .main-area {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -836,14 +856,18 @@ textarea.input {
 
 .content-split {
   flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: 304px 1fr;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 
 .content-single {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg-detail);
   padding: 28px 36px 48px;
 }
@@ -855,6 +879,7 @@ textarea.input {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -884,7 +909,9 @@ textarea.input {
 
 .items-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
@@ -1044,7 +1071,9 @@ textarea.input {
 
 .detail-col {
   background: var(--bg-detail);
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 26px 32px 48px;
 }
 
