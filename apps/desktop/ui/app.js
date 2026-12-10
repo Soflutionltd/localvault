@@ -158,18 +158,23 @@ function compareItemsAlphabetically(a, b) {
 }
 
 /**
- * Filter matching items and sort them alphabetically (ascending).
+ * Filter matching items and sort by relevance score descending, then alphabetically ascending
+ * (grouping domain variants like "Instagram" and "www.instagram.com" by username A -> Z).
  * @param {any[]} items
  * @param {string} query
  * @returns {any[]}
  */
 function rankItemsForSearch(items, query) {
-  const matched = [];
+  const scored = [];
   for (const item of items) {
-    if (scoreItemForSearch(item, query) > 0) matched.push(item);
+    const score = scoreItemForSearch(item, query);
+    if (score > 0) scored.push({ item, score });
   }
-  matched.sort(compareItemsAlphabetically);
-  return matched;
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return compareItemsAlphabetically(a.item, b.item);
+  });
+  return scored.map((entry) => entry.item);
 }
 
 function closeSearchPopover() {
@@ -4390,9 +4395,7 @@ async function drawItemsColumn(container, allItems, archivedItems, deletedItems,
       items = items.filter((/** @type {any} */ item) => matchesInlineListFilter(item, inlineQ));
     }
 
-    if (q) {
-      items.sort(compareItemsAlphabetically);
-    } else {
+    if (!q) {
       items.sort((/** @type {any} */ a, /** @type {any} */ b) => compareDesktopItems(a, b, sortMode));
     }
 

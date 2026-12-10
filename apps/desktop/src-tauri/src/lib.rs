@@ -4335,6 +4335,24 @@ fn score_item_for_query(item: &Item, query: &str) -> Option<u32> {
     Some(total)
 }
 
+fn normalized_alpha_title(raw: &str) -> String {
+    let cleaned = strip_url_prefix(&raw.trim().to_lowercase())
+        .trim_end_matches('/')
+        .to_string();
+    if let Some((stem, tld)) = cleaned.rsplit_once('.') {
+        let valid_stem = !stem.is_empty()
+            && !stem.contains('.')
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let valid_tld = tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic());
+        if valid_stem && valid_tld {
+            return stem.to_string();
+        }
+    }
+    cleaned
+}
+
 fn rank_search_items(items: Vec<Item>, query: &str) -> Vec<Item> {
     let mut scored: Vec<(u32, Item)> = items
         .into_iter()
@@ -4343,6 +4361,8 @@ fn rank_search_items(items: Vec<Item>, query: &str) -> Vec<Item> {
     scored.sort_by(|(score_a, a), (score_b, b)| {
         score_b
             .cmp(score_a)
+            .then_with(|| normalized_alpha_title(&a.title).cmp(&normalized_alpha_title(&b.title)))
+            .then_with(|| a.username.to_lowercase().cmp(&b.username.to_lowercase()))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
     scored.into_iter().map(|(_, item)| item).collect()
@@ -5696,6 +5716,12 @@ mod tests {
         store
             .put_item(
                 personal,
+                make_draft("www.instagram.com", "https://www.instagram.com", "alex", ""),
+            )
+            .unwrap();
+        store
+            .put_item(
+                personal,
                 make_draft("www.instagram.com", "https://www.instagram.com", "compte2", ""),
             )
             .unwrap();
@@ -5708,13 +5734,17 @@ mod tests {
 
         let all = store.list_all_items().unwrap();
         let ranked = rank_search_items(all, "insta");
-        let titles: Vec<String> = ranked.into_iter().map(|it| it.title).collect();
+        let pairs: Vec<(String, String)> = ranked
+            .into_iter()
+            .map(|it| (it.title, it.username))
+            .collect();
 
-        assert_eq!(titles.len(), 4);
-        assert_eq!(titles[0], "Instagram");
-        assert_eq!(titles[1], "www.instagram.com");
-        assert_eq!(titles[2], "http://alpha.example");
-        assert_eq!(titles[3], "global · Setup");
+        assert_eq!(pairs.len(), 5);
+        assert_eq!(pairs[0], ("www.instagram.com".into(), "alex".into()));
+        assert_eq!(pairs[1], ("Instagram".into(), "compte1".into()));
+        assert_eq!(pairs[2], ("www.instagram.com".into(), "compte2".into()));
+        assert_eq!(pairs[3].0, "http://alpha.example");
+        assert_eq!(pairs[4].0, "global · Setup");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
