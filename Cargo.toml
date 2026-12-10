@@ -13,7 +13,7 @@ exclude = ["apps/mobile/rust"]
 
 [workspace.package]
 edition = "2024"
-license = "Apache-2.0"
+license-file = "LICENSE"
 publish = false
 rust-version = "1.91"
 

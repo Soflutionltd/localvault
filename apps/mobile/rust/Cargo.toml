@@ -2,7 +2,7 @@
 name = "vault_mobile_ffi"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license-file = "../../../LICENSE"
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]

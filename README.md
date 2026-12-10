@@ -22,7 +22,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/Soflutionltd/localvault/ci.yml?branch=main&style=for-the-badge&label=CI%20macOS%20%7C%20Linux%20%7C%20Windows&labelColor=0F172A" alt="CI Status" />
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-Apache--2.0-10B981?style=for-the-badge&labelColor=0F172A" alt="Apache-2.0 License" />
+    <img src="https://img.shields.io/badge/License-PolyForm%20Shield%201.0.0-10B981?style=for-the-badge&labelColor=0F172A" alt="PolyForm Shield 1.0.0 License" />
   </a>
 </p>
 
@@ -96,7 +96,7 @@ Most modern password managers force a false trade-off: either hand your entire d
 | Capability | **LocalVault** | Typical Cloud / Electron Managers |
 | :--- | :--- | :--- |
 | **Where your vault lives** | Single encrypted SQLite file on **your disk** (`~/.localvault/vault.db`) | Vendor cloud servers (centralized honeypot) |
-| **Account or subscription required** | **Never** — free & open source (`Apache-2.0`) | Mandatory account + recurring per-seat fee |
+| **Account or subscription required** | **Never** — free & source-available (`PolyForm Shield 1.0.0`) | Mandatory account + recurring per-seat fee |
 | **Core engine** | **100% Rust** (`unsafe_code = "forbid"`) | JavaScript / Electron / closed-source runtime |
 | **Desktop installer size** | **10.97 MB** (measured on macOS `v0.1.0` `.dmg`) | ~120–200 MB (estimated typical Electron bundles) |
 | **Works 100% offline forever** | **Yes** — zero network required to unlock, edit, or search | Often degraded or locked behind cloud auth |
@@ -243,7 +243,7 @@ localvault/
 
 ## 📄 License
 
-LocalVault is open-source software licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) for details.
+LocalVault is source-available software licensed under the **PolyForm Shield License 1.0.0**. You may download, audit, use (for personal or internal business purposes), and submit improvements for free, but you may not use the code to build, resell, or redistribute a competing product or service. See [LICENSE](LICENSE) for the full terms and [CLA.md](CLA.md) for contributor terms.
 
 ---
 

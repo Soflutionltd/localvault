@@ -9942,7 +9942,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     el("p", `LocalVault · version ${status.version || "0.1.0"}`, "detail-sub"),
     el(
       "p",
-      "Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence open source Apache-2.0.",
+      "Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence source-available PolyForm Shield 1.0.0.",
       "section-desc",
     ),
     updateRow,

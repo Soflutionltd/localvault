@@ -3,7 +3,7 @@ name = "vault-core"
 version = "0.1.0"
 description = "Cœur local du gestionnaire de mots de passe LocalVault"
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 

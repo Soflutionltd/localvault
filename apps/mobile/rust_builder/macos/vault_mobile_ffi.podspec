@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
 A new Flutter FFI plugin project.
                        DESC
   s.homepage         = 'https://github.com/Soflutionltd/localvault'
-  s.license          = { :type => 'Apache-2.0' }
+  s.license          = { :type => 'PolyForm-Shield-1.0.0' }
   s.author           = { 'Soflution' => 'contact@soflution.com' }
 
   # This will ensure the source files in Classes/ are included in the native

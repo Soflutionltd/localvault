@@ -3,7 +3,7 @@ name = "vault-native-host"
 version = "0.1.0"
 description = "Hôte Chrome Native Messaging de LocalVault"
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 

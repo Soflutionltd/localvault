@@ -3,7 +3,7 @@ name = "vault-sync"
 version = "0.1.0"
 description = "Synchro P2P locale et distante chiffrée de LocalVault"
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
