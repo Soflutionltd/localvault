@@ -278,8 +278,6 @@ let accountMenuOpen = false;
 let profileModalOpen = false;
 /** @type {boolean} */
 let ownerOnboardingOpen = false;
-/** @type {string} */
-let settingsAccountId = "";
 /** @type {{ step: 2 | 3, accountId: string, accountName: string, recoveryCode: string, kitDownloaded: boolean, kitPath: string, confirmed: boolean, backupFolder: string } | null} */
 let securityOnboardingState = null;
 /** @type {"create" | "join"} */
@@ -8845,7 +8843,6 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) {
       settingsOpen = false;
-      settingsAccountId = "";
       draw().catch(() => {});
     }
   });
@@ -8900,7 +8897,6 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   closeBtn.append(icon(ICONS.close, 16));
   closeBtn.addEventListener("click", () => {
     settingsOpen = false;
-    settingsAccountId = "";
     draw().catch(() => {});
   });
   header.append(closeBtn);
@@ -8968,12 +8964,9 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const stack = el("div", "", "account-settings-stack");
     const accountsList = Array.isArray(status.accounts) ? status.accounts : [];
     const unlockedAccounts = accountsList.filter((/** @type {any} */ a) => Boolean(a.unlocked));
-    const preferredId =
-      settingsAccountId ||
-      String(settings.active_account_id || "") ||
-      String(unlockedAccounts[0]?.id || accountsList[0]?.id || "primary");
+    const activeId = String(settings.active_account_id || "");
     const selectedAcc =
-      unlockedAccounts.find((/** @type {any} */ a) => a.id === preferredId) ||
+      (activeId ? unlockedAccounts.find((/** @type {any} */ a) => a.id === activeId) : null) ||
       unlockedAccounts[0] ||
       accountsList[0] || {
         id: "primary",
@@ -8984,22 +8977,15 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         has_recovery_code: Boolean(status.has_recovery_code),
         has_totp_guard: false,
       };
-    settingsAccountId = String(selectedAcc.id || "primary");
-    const isActiveSelected =
-      String(settings.active_account_id || "primary") === selectedAcc.id ||
-      (!settings.active_account_id && selectedAcc.id === "primary");
     const hasTotpGuard = Boolean(selectedAcc.has_totp_guard);
 
-    // 0. Bandeau / sélecteur du compte en cours d'édition
+    // 0. En-tête du compte actif uniquement (aucun mélange avec les autres comptes)
     const accountBanner = el("div", "", "account-context-banner");
     const bannerInfo = el("div", "", "account-context-info");
     bannerInfo.append(accountAvatarNode(selectedAcc, "md"));
     const bannerText = el("div", "", "account-context-text");
     const bannerTitleRow = el("div", "", "account-context-title-row");
     bannerTitleRow.append(el("strong", selectedAcc.name || "Compte personnel"));
-    if (isActiveSelected) {
-      bannerTitleRow.append(el("span", "Compte actif", "account-context-pill"));
-    }
     bannerText.append(
       bannerTitleRow,
       el(
@@ -9010,37 +8996,6 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     );
     bannerInfo.append(bannerText);
     accountBanner.append(bannerInfo);
-
-    if (accountsList.length > 1) {
-      const switcher = el("div", "", "account-context-switcher");
-      for (const acc of accountsList) {
-        const pill = el(
-          "button",
-          "",
-          `account-switch-chip${acc.id === selectedAcc.id ? " is-active" : ""}${!acc.unlocked ? " is-locked" : ""}`,
-        );
-        pill.type = "button";
-        pill.append(accountAvatarNode(acc, "sm"), el("span", acc.name || "Compte"));
-        if (!acc.unlocked) {
-          pill.title = "Déverrouillez ce compte pour modifier ses réglages";
-          pill.append(icon(ICONS.lock, 11));
-        }
-        pill.addEventListener("click", () => {
-          if (!acc.unlocked) {
-            settingsOpen = false;
-            void requestUnlockAccount(acc);
-            return;
-          }
-          if (acc.id === selectedAcc.id) return;
-          settingsAccountId = acc.id;
-          pane.replaceChildren();
-          renderSettingsPane(pane, status, currentSettings || status.settings || {}, vaults);
-          pane.scrollTop = 0;
-        });
-        switcher.append(pill);
-      }
-      accountBanner.append(switcher);
-    }
     stack.append(accountBanner);
 
     // 1. Profil & Adresse e-mail du compte sélectionné
