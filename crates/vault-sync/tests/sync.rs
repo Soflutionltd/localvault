@@ -732,3 +732,27 @@ async fn guardian_p2p_store_restore_and_revoke_end_to_end() {
     alice.shutdown().await;
     bob.shutdown().await;
 }
+
+#[test]
+fn start_auto_sync_works_from_non_tokio_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Store::create(
+        &dir.path().join("v.db"),
+        "correct-horse",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    let mut opts = NodeOptions::new("iPhone", dir.path().join("peers.db"));
+    opts.auto_sync = false;
+    let node = rt.block_on(Node::bind(store, opts)).unwrap();
+
+    // Must not panic even when called outside any Tokio runtime context (e.g. mobile FFI thread).
+    node.start_auto_sync();
+    node.notify_local_change();
+
+    rt.block_on(node.shutdown());
+}

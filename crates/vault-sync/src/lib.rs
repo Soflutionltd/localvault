@@ -166,6 +166,7 @@ struct PeerBackoff {
 }
 
 struct Inner {
+    runtime: tokio::runtime::Handle,
     endpoint: Endpoint,
     peers: Mutex<PeerDb>,
     store: Mutex<Store>,
@@ -232,6 +233,7 @@ impl Node {
                 .is_some_and(|dir| backup::list_folder_backups(dir).is_empty());
         let guardian_dir = opts.peer_db.with_file_name("guardian_blobs");
         let inner = Arc::new(Inner {
+            runtime: tokio::runtime::Handle::current(),
             endpoint,
             peers: Mutex::new(peers),
             store: Mutex::new(store),
@@ -717,7 +719,8 @@ fn spawn_accept(inner: Arc<Inner>) {
 }
 
 fn spawn_auto(inner: Arc<Inner>) {
-    tokio::spawn(async move {
+    let runtime = inner.runtime.clone();
+    runtime.spawn(async move {
         loop {
             if inner.endpoint.is_closed() {
                 return;
