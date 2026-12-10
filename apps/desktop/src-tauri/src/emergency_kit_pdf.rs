@@ -115,7 +115,7 @@ impl PdfCanvas {
         let x0 = x;
         let x1 = x + w;
         let r = r.min(w * 0.5).min(h * 0.5);
-        let k = r * 0.552_284_75;
+        let k = r * 0.552_284_8;
         let mut buf = String::new();
         let _ = writeln!(buf, "{:.2} {:.2} m", x0 + r, y0);
         let _ = writeln!(buf, "{:.2} {:.2} l", x1 - r, y0);
