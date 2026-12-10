@@ -431,12 +431,8 @@ class _GateScreenState extends State<GateScreen> {
     final payload = _pairingPayload;
     if (payload == null) return;
     final password = _passwordCtrl.text;
-    if (password.length < 10) {
-      setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe maître.');
-      return;
-    }
-    if (password != _confirmCtrl.text) {
-      setState(() => _error = 'Les deux mots de passe ne correspondent pas.');
+    if (password.length < 8) {
+      setState(() => _error = 'Utilisez au moins 8 caractères pour votre mot de passe maître.');
       return;
     }
     setState(() {
@@ -452,7 +448,6 @@ class _GateScreenState extends State<GateScreen> {
         qrPayload: payload,
       );
       _passwordCtrl.clear();
-      _confirmCtrl.clear();
       await _beginPostOnboarding(password);
     } catch (err) {
       if (!mounted) return;
@@ -1027,6 +1022,8 @@ class _GateScreenState extends State<GateScreen> {
               TextField(
                 controller: _passwordCtrl,
                 obscureText: _obscure,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _submitLinkDevice(),
                 decoration: InputDecoration(
                   labelText: 'Mot de passe maître',
                   suffixIcon: IconButton(
@@ -1034,13 +1031,6 @@ class _GateScreenState extends State<GateScreen> {
                     onPressed: () => setState(() => _obscure = !_obscure),
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _confirmCtrl,
-                obscureText: _obscure,
-                decoration: const InputDecoration(labelText: 'Confirmer le mot de passe maître'),
-                onSubmitted: (_) => _submitLinkDevice(),
               ),
               if (_busyMessage != null) ...[
                 const SizedBox(height: 12),
