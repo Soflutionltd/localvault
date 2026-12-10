@@ -682,8 +682,9 @@ async function loadState() {
   if (!generatedPassword) regenPassword();
 
   if (statusState.unlocked && !statusState.browserAutofillOnly && !listFilterManuallyChosen) {
-    const hasFavorites = allItems.some((item) => item.favorite);
-    if (siteMatches.length > 0) {
+    const hasScopedMatches = siteMatches.some(matchesVaultScope);
+    const hasFavorites = allItems.some((item) => item.favorite && matchesVaultScope(item));
+    if (hasScopedMatches) {
       listFilter = "suggestions";
     } else if (hasFavorites) {
       listFilter = "favorites";
@@ -824,7 +825,7 @@ function getVisibleList() {
     seen.add(m.id);
     out.push({
       id: m.id,
-      kind: "login",
+      kind: m.kind || "login",
       title: m.title,
       subtitle: m.username || pageInfo.domain,
       favorite: Boolean(m.favorite),
@@ -880,8 +881,11 @@ function renderTopbar() {
   const chev = el("span", "", "brand-chevrons");
   chev.append(svgIcon("chevrons-right", 14));
   brandBtn.append(chev);
-  if (siteMatches.length > 0 && !showAccountsDrawer) {
-    brandBtn.append(el("span", siteMatches.length > 9 ? "9+" : String(siteMatches.length), "brand-badge"));
+  const scopedSiteMatchesCount = siteMatches.filter(matchesVaultScope).length;
+  if (scopedSiteMatchesCount > 0 && !showAccountsDrawer) {
+    brandBtn.append(
+      el("span", scopedSiteMatchesCount > 9 ? "9+" : String(scopedSiteMatchesCount), "brand-badge"),
+    );
   }
   brandBtn.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -997,10 +1001,11 @@ function renderLeftPane(left) {
 
   const filterBar = el("div", "", "filter-bar");
   if (statusState.browserAutofillOnly) {
+    const scopedMatchesCount = siteMatches.filter(matchesVaultScope).length;
     filterBar.append(
       el(
         "div",
-        `Ce site · ${siteMatches.length} identifiant${siteMatches.length > 1 ? "s" : ""} (Remplissage seul)`,
+        `Ce site · ${scopedMatchesCount} identifiant${scopedMatchesCount > 1 ? "s" : ""} (Remplissage seul)`,
         "note",
       ),
     );

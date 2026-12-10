@@ -200,6 +200,16 @@ function ensureNativePort() {
   port.onMessage.addListener((response) => {
     if (nativePort !== port) return;
     const current = nativeInFlight;
+    if (
+      current &&
+      response &&
+      response.id !== undefined &&
+      response.id !== null &&
+      current.id !== undefined &&
+      Number(response.id) !== Number(current.id)
+    ) {
+      return;
+    }
     nativeInFlight = null;
     if (current) {
       clearTimeout(current.timer);
