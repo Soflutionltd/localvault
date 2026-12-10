@@ -198,6 +198,7 @@ function ensureNativePort() {
   }
   nativePort = port;
   port.onMessage.addListener((response) => {
+    if (nativePort !== port) return;
     const current = nativeInFlight;
     nativeInFlight = null;
     if (current) {
@@ -209,7 +210,8 @@ function ensureNativePort() {
   });
   port.onDisconnect.addListener(() => {
     const errMsg = chrome.runtime.lastError?.message || "";
-    if (nativePort === port) nativePort = null;
+    if (nativePort !== port) return;
+    nativePort = null;
     if (nativeIdleTimer) {
       clearTimeout(nativeIdleTimer);
       nativeIdleTimer = null;
