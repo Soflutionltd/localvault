@@ -79,7 +79,7 @@ jobs:
         run: |
           sh apps/desktop/scripts/prepare-sidecars.sh
           cd apps/desktop/src-tauri
-          cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --no-sign
+          cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - name: Collect installers
         shell: bash

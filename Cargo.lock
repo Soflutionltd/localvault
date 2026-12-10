@@ -8082,7 +8082,7 @@ dependencies = [
 
 [[package]]
 name = "vault-desktop"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "arboard",
  "objc2-app-kit",
