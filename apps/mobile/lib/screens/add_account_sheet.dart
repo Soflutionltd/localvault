@@ -184,24 +184,10 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     }
   }
 
-  Widget _critPill(String label, {required bool met, bool redWhenUnmet = false}) {
-    final scheme = Theme.of(context).colorScheme;
-    final Color fg;
-    final Color bg;
-    final Color border;
-    if (met) {
-      fg = const Color(0xFF16A34A);
-      bg = const Color(0xFF16A34A).withValues(alpha: 0.12);
-      border = const Color(0xFF16A34A).withValues(alpha: 0.4);
-    } else if (redWhenUnmet) {
-      fg = const Color(0xFFDC2626);
-      bg = const Color(0xFFDC2626).withValues(alpha: 0.10);
-      border = const Color(0xFFDC2626).withValues(alpha: 0.42);
-    } else {
-      fg = scheme.onSurfaceVariant;
-      bg = scheme.surfaceContainerHighest.withValues(alpha: 0.55);
-      border = scheme.outlineVariant;
-    }
+  Widget _critPill(String label, {required bool met}) {
+    final Color fg = met ? const Color(0xFF16A34A) : const Color(0xFFDC2626);
+    final Color bg = fg.withValues(alpha: met ? 0.12 : 0.10);
+    final Color border = fg.withValues(alpha: met ? 0.40 : 0.42);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -388,7 +374,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                   _critPill('Majuscule', met: _hasUpper),
                   _critPill('Chiffre', met: _hasDigit),
                   _critPill('Symbole', met: _hasSymbol),
-                  _critPill('Identique', met: _passwordsMatch, redWhenUnmet: true),
+                  _critPill('Identique', met: _passwordsMatch),
                 ],
               ),
               const SizedBox(height: 12),

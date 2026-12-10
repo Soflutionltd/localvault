@@ -1015,7 +1015,7 @@ function createMasterPasswordStrengthBlock(opts = {}) {
   /** @type {HTMLElement | null} */
   let critMatch = null;
   if (showMatch) {
-    critMatch = el("span", "Identique", "pwd-crit is-mismatch");
+    critMatch = el("span", "Identique", "pwd-crit");
     criteriaRow.append(critMatch);
   }
 
@@ -1036,7 +1036,6 @@ function createMasterPasswordStrengthBlock(opts = {}) {
     if (critMatch) {
       const matches = value.length > 0 && value === confirmValue;
       critMatch.classList.toggle("is-met", matches);
-      critMatch.classList.toggle("is-mismatch", !matches);
       critMatch.textContent = matches ? "Identique ✓" : "Identique";
     }
 
