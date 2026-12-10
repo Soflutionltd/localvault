@@ -9,7 +9,9 @@ mod kdf;
 mod model;
 mod passkey;
 mod password;
+pub mod security;
 mod store;
+pub mod tfa_directory;
 mod totp;
 
 pub use error::{Error, Result};
@@ -32,7 +34,17 @@ pub use passkey::{
     normalize_rp_id, rp_id_matches_origin, sign_assertion,
 };
 pub use password::{PasswordOptions, generate_password};
+pub use security::{
+    ActivityEvent, AlertSeverity, SecurityAlert, SecurityAlertCounts, SecurityAlertKind,
+    SecurityAuditReport, audit_items, compute_alert_counts, compute_security_score,
+    hibp_prefix_and_suffix, is_insecure_http_url, is_very_weak_password, is_weak_password,
+    parse_hibp_range_response, sha1_hex_upper,
+};
 pub use store::{BackupInfo, Store};
+pub use tfa_directory::{
+    TFA_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_TOTP_URL, TfaDirectoryMatch, bundled_domain_count,
+    lookup_tfa_support, parse_tfa_directory_v4_totp_json,
+};
 pub use totp::{TotpCode, build_totp_otpauth_uri, generate_totp_secret, totp_now};
 
 pub fn encode_public_key(bytes: &[u8]) -> String {

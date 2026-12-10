@@ -2084,6 +2084,152 @@ fn account_totp_guard_lifecycle_anti_replay_and_recovery_reset() {
     assert!(recovered.has_account_totp().unwrap().is_none());
 }
 
+#[test]
+fn tfa_directory_lookup_bundled_subdomains_aliases_and_overlay() {
+    assert!(crate::bundled_domain_count() > 1500);
+
+    let gh = crate::lookup_tfa_support("https://github.com/login", None).unwrap();
+    assert_eq!(gh.domain, "github.com");
+    assert!(gh.documentation_url.is_some());
+
+    let sub = crate::lookup_tfa_support("https://dashboard.stripe.com/settings", None).unwrap();
+    assert_eq!(sub.domain, "stripe.com");
+
+    let google = crate::lookup_tfa_support("https://accounts.google.com/signin", None).unwrap();
+    assert_eq!(google.domain, "gmail.com");
+
+    let ovh = crate::lookup_tfa_support("https://www.ovhcloud.com/fr/", None).unwrap();
+    assert_eq!(ovh.domain, "ovh.com");
+
+    assert!(crate::lookup_tfa_support("http://localhost:3000", None).is_none());
+    assert!(crate::lookup_tfa_support("https://nonexistent-example-12345.invalid", None).is_none());
+
+    let parsed = crate::parse_tfa_directory_v4_totp_json(
+        r#"{
+            "custom-app.example": {
+                "methods": ["totp"],
+                "documentation": "https://custom-app.example/help/2fa"
+            },
+            "sms-only.example": {
+                "methods": ["sms"]
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.len(), 1);
+    let hit = crate::lookup_tfa_support("https://app.custom-app.example", Some(&parsed)).unwrap();
+    assert_eq!(hit.domain, "custom-app.example");
+    assert_eq!(
+        hit.documentation_url.as_deref(),
+        Some("https://custom-app.example/help/2fa")
+    );
+}
+
+#[test]
+fn security_audit_hibp_and_encrypted_activity_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("vault.db");
+    let mut store =
+        Store::create(&db_path, "master-strong-pass-123!", &KdfParams::testing()).unwrap();
+    let vault = store.ensure_personal_vault().unwrap();
+
+    // 1. Weak + HTTP + 2FA-capable site
+    let d1 = login("GitHub", "http://github.com/login", "123456");
+    let item1 = store.put_item(vault, d1).unwrap();
+
+    // 2. Reused password on Stripe + 2FA-capable
+    let d2 = login("Stripe", "https://dashboard.stripe.com", "SharedPass!2026#Strong");
+    let item2 = store.put_item(vault, d2).unwrap();
+
+    // 3. Reused password on local dev server (HTTP localhost must NOT trigger insecure_http)
+    let d3 = login("Local Dev", "http://localhost:8080", "SharedPass!2026#Strong");
+    let _item3 = store.put_item(vault, d3).unwrap();
+
+    // 4. Strong + TOTP already enabled -> zero alerts
+    let mut d4 = login("Cloudflare", "https://dash.cloudflare.com", "X9!mK#2qL$8vR@5nZ&3p");
+    d4.totp_uri = Some(Zeroizing::new(
+        "otpauth://totp/Cloudflare:me?secret=JBSWY3DPEHPK3PXP".into(),
+    ));
+    let item4 = store.put_item(vault, d4).unwrap();
+
+    let items = store.list_all_items().unwrap();
+    let mut breached = std::collections::HashMap::new();
+    breached.insert(item1.id, 42_000u64);
+
+    let report = crate::audit_items(&items, &breached, None, &std::collections::HashSet::new());
+    assert_eq!(report.total_logins, 4);
+    assert_eq!(report.breached_ids, vec![item1.id.to_string()]);
+    assert_eq!(report.weak_ids, vec![item1.id.to_string()]);
+    assert_eq!(report.insecure_http_ids, vec![item1.id.to_string()]);
+    assert_eq!(report.reused_ids.len(), 2);
+    assert!(report.two_fa_available_ids.contains(&item1.id.to_string()));
+    assert!(report.two_fa_available_ids.contains(&item2.id.to_string()));
+    assert!(!report.two_fa_available_ids.contains(&item4.id.to_string()));
+    assert_eq!(
+        report.item_severities.get(&item1.id.to_string()),
+        Some(&crate::AlertSeverity::Critical)
+    );
+    assert_eq!(
+        report.item_severities.get(&item2.id.to_string()),
+        Some(&crate::AlertSeverity::Warning)
+    );
+    assert!(!report.item_severities.contains_key(&item4.id.to_string()));
+
+    // HIBP k-anonymity range check (SHA-1("password") = 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8)
+    let (prefix, suffix) = crate::hibp_prefix_and_suffix("password");
+    assert_eq!(prefix, "5BAA6");
+    assert_eq!(suffix, "1E4C9B93F3F0682250B6CF8331B7EE68FD8");
+    let body = "00000000000000000000000000000000000:0\r\n1E4C9B93F3F0682250B6CF8331B7EE68FD8:9876543\r\n";
+    assert_eq!(crate::parse_hibp_range_response(body, &suffix), Some(9_876_543));
+    assert_eq!(
+        crate::parse_hibp_range_response(body, "00000000000000000000000000000000000"),
+        None
+    );
+
+    // Dismiss alert persists and hides it from subsequent audits
+    let tfa_key = crate::SecurityAlertKind::TwoFaAvailable.alert_key(&item2.id.to_string());
+    store.dismiss_alert(&tfa_key).unwrap();
+    let dismissed: std::collections::HashSet<String> =
+        store.list_dismissed_alerts().unwrap().into_iter().collect();
+    assert!(dismissed.contains(&tfa_key));
+    let report_after = crate::audit_items(&items, &breached, None, &dismissed);
+    assert_eq!(report_after.dismissed_count, 1);
+    assert!(!report_after.alerts.iter().any(|a| a.key == tfa_key));
+
+    store.restore_alert(&tfa_key).unwrap();
+    assert!(store.list_dismissed_alerts().unwrap().is_empty());
+
+    // Encrypted local activity log
+    store
+        .record_activity("unlock", "Coffre déverrouillé", "Touch ID", None, Some(vault))
+        .unwrap();
+    store
+        .record_activity(
+            "breach_check",
+            "Vérification des fuites",
+            "1 mot de passe compromis",
+            Some(item1.id),
+            Some(vault),
+        )
+        .unwrap();
+    let events = store.list_activity(20).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "breach_check");
+    assert_eq!(events[1].kind, "unlock");
+
+    // Verify activity payload is encrypted at rest on disk (plaintext string not present)
+    let raw_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !raw_bytes
+            .windows("Vérification des fuites".len())
+            .any(|w| w == "Vérification des fuites".as_bytes())
+    );
+
+    store.clear_activity().unwrap();
+    assert!(store.list_activity(20).unwrap().is_empty());
+}
+
+
 
 
 
