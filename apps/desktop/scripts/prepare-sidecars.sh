@@ -8,6 +8,11 @@ BIN_DIR="$REPO_ROOT/apps/desktop/src-tauri/binaries"
 
 mkdir -p "$BIN_DIR"
 
+EXT=""
+case "$TARGET_TRIPLE" in
+  *windows*) EXT=".exe" ;;
+esac
+
 if [ "$TARGET_TRIPLE" = "universal-apple-darwin" ]; then
   (
     cd "$REPO_ROOT"
@@ -27,7 +32,9 @@ else
     cargo build --release --target "$TARGET_TRIPLE" -p vault-mcp -p vault-native-host -p vault-cli
   )
   for bin in vault-mcp vault-native-host vault-cli; do
-    cp "$REPO_ROOT/target/$TARGET_TRIPLE/release/$bin" "$BIN_DIR/$bin-$TARGET_TRIPLE"
-    chmod 755 "$BIN_DIR/$bin-$TARGET_TRIPLE"
+    cp "$REPO_ROOT/target/$TARGET_TRIPLE/release/$bin$EXT" "$BIN_DIR/$bin-$TARGET_TRIPLE$EXT"
+    if [ -z "$EXT" ]; then
+      chmod 755 "$BIN_DIR/$bin-$TARGET_TRIPLE"
+    fi
   done
 fi

@@ -3,6 +3,7 @@ mod proto;
 
 use std::collections::HashSet;
 use std::future::Future;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,10 +11,18 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(not(unix))]
+use tokio::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
+
+#[cfg(unix)]
+type IpcStream = UnixStream;
+#[cfg(not(unix))]
+type IpcStream = TcpStream;
 
 use crate::error::{Error, Result};
 use crate::proto::{
@@ -87,23 +96,41 @@ impl IpcServer {
         Fut: Future<Output = std::result::Result<Value, String>> + Send + 'static,
     {
         ensure_private_parent(path)?;
-        if path.exists() {
-            std::fs::remove_file(path)?;
+        #[cfg(unix)]
+        {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+            let listener = UnixListener::bind(path)?;
+            set_mode(path, 0o600)?;
+            let handler = Arc::new(handler);
+            loop {
+                let (stream, _) = listener.accept().await?;
+                let server = self.clone();
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let _ = server.handle_conn(stream, handler).await;
+                });
+            }
         }
-        let listener = UnixListener::bind(path)?;
-        set_mode(path, 0o600)?;
-        let handler = Arc::new(handler);
-        loop {
-            let (stream, _) = listener.accept().await?;
-            let server = self.clone();
-            let handler = handler.clone();
-            tokio::spawn(async move {
-                let _ = server.handle_conn(stream, handler).await;
-            });
+        #[cfg(not(unix))]
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            std::fs::write(path, addr.to_string())?;
+            let handler = Arc::new(handler);
+            loop {
+                let (stream, _) = listener.accept().await?;
+                let server = self.clone();
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let _ = server.handle_conn(stream, handler).await;
+                });
+            }
         }
     }
 
-    async fn handle_conn<F, Fut>(&self, mut stream: UnixStream, handler: Arc<F>) -> Result<()>
+    async fn handle_conn<F, Fut>(&self, mut stream: IpcStream, handler: Arc<F>) -> Result<()>
     where
         F: Fn(Value) -> Fut,
         Fut: Future<Output = std::result::Result<Value, String>>,
@@ -161,13 +188,19 @@ impl IpcServer {
 }
 
 pub struct IpcClient {
-    stream: UnixStream,
+    stream: IpcStream,
     session: Session,
 }
 
 impl IpcClient {
     pub async fn connect(path: &Path, static_secret: &StaticSecret) -> Result<Self> {
+        #[cfg(unix)]
         let mut stream = UnixStream::connect(path).await?;
+        #[cfg(not(unix))]
+        let mut stream = {
+            let addr = std::fs::read_to_string(path)?;
+            TcpStream::connect(addr.trim()).await?
+        };
         let (hello, host_secret, host_pub) = host_hello(static_secret)?;
         write_frame(&mut stream, &hello).await?;
         let first: Handshake = read_frame(&mut stream).await?;
@@ -199,6 +232,7 @@ impl IpcClient {
 
 pub fn localvault_dir() -> PathBuf {
     std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".localvault")
@@ -301,7 +335,7 @@ pub async fn write_native_message(value: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn read_frame<T: for<'de> serde::Deserialize<'de>>(stream: &mut UnixStream) -> Result<T> {
+async fn read_frame<T: for<'de> serde::Deserialize<'de>>(stream: &mut IpcStream) -> Result<T> {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf).await?;
     let len = usize::try_from(u32::from_be_bytes(len_buf)).map_err(|_| Error::FrameTooLarge)?;
@@ -313,7 +347,7 @@ async fn read_frame<T: for<'de> serde::Deserialize<'de>>(stream: &mut UnixStream
     serde_json::from_slice(&buf).map_err(|_| Error::Protocol)
 }
 
-async fn write_frame(stream: &mut UnixStream, value: &impl serde::Serialize) -> Result<()> {
+async fn write_frame(stream: &mut IpcStream, value: &impl serde::Serialize) -> Result<()> {
     let bytes = serde_json::to_vec(value).map_err(|_| Error::Protocol)?;
     let len = u32::try_from(bytes.len()).map_err(|_| Error::FrameTooLarge)?;
     stream.write_all(&len.to_be_bytes()).await?;
@@ -333,10 +367,16 @@ fn ensure_private_parent(path: &Path) -> Result<()> {
     set_mode(parent, 0o700)
 }
 
+#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> Result<()> {
     let mut perms = std::fs::metadata(path)?.permissions();
     perms.set_mode(mode);
     std::fs::set_permissions(path, perms)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 

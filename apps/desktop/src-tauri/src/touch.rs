@@ -1,57 +1,213 @@
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-
-use robius_authentication::{
-    AndroidText, BiometricStrength, Context, Error as AuthError, Policy, PolicyBuilder, Text,
-    WindowsText,
-};
-use security_framework::passwords::{
-    PasswordOptions, delete_generic_password, generic_password, set_generic_password,
-};
-use tokio::sync::oneshot;
-use vault_native_host::localvault_dir;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "com.localvault.desktop";
-const ACCOUNT: &str = "master-password";
-const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
-fn keychain_account(account_id: &str) -> String {
-    if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
-        ACCOUNT.to_string()
-    } else {
-        format!("{ACCOUNT}-{account_id}")
+    use robius_authentication::{
+        AndroidText, BiometricStrength, Context, Error as AuthError, Policy, PolicyBuilder, Text,
+        WindowsText,
+    };
+    use security_framework::passwords::{
+        PasswordOptions, delete_generic_password, generic_password, set_generic_password,
+    };
+    use tokio::sync::oneshot;
+    use vault_native_host::localvault_dir;
+    use zeroize::Zeroizing;
+
+    const SERVICE: &str = "com.localvault.desktop";
+    const ACCOUNT: &str = "master-password";
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+    fn keychain_account(account_id: &str) -> String {
+        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+            ACCOUNT.to_string()
+        } else {
+            format!("{ACCOUNT}-{account_id}")
+        }
+    }
+
+    fn marker_path_for(account_id: &str) -> PathBuf {
+        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+            localvault_dir().join("touchid.enabled")
+        } else {
+            localvault_dir().join(format!("touchid.{account_id}.enabled"))
+        }
+    }
+
+    pub fn is_enabled_for(account_id: &str) -> bool {
+        marker_path_for(account_id).exists()
+    }
+
+    pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String> {
+        let key = keychain_account(account_id);
+        let _ = delete_generic_password(SERVICE, &key);
+        set_generic_password(SERVICE, &key, password.as_bytes()).map_err(|err| err.to_string())?;
+        let marker = marker_path_for(account_id);
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(marker, b"1");
+        Ok(())
+    }
+
+    pub fn clear_password_for(account_id: &str) {
+        let key = keychain_account(account_id);
+        let _ = delete_generic_password(SERVICE, &key);
+        let _ = std::fs::remove_file(marker_path_for(account_id));
+    }
+
+    pub async fn load_password_for(
+        account_id: &str,
+        allow_biometrics: bool,
+        allow_device_password: bool,
+    ) -> Result<Zeroizing<String>, String> {
+        if !allow_biometrics && !allow_device_password {
+            return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
+        }
+        authenticate(allow_biometrics, allow_device_password).await?;
+        let key = keychain_account(account_id);
+        let options = PasswordOptions::new_generic_password(SERVICE, &key);
+        let mut bytes = match generic_password(options) {
+            Ok(bytes) => bytes,
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
+                let _ = std::fs::remove_file(marker_path_for(account_id));
+                return Err(
+                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe maître."
+                        .to_string(),
+                );
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Impossible de lire le Trousseau ({}) : {}. Saisissez votre mot de passe maître pour réenregistrer Touch ID.",
+                    err.code(),
+                    err
+                ));
+            }
+        };
+        let text = String::from_utf8(bytes.clone())
+            .map_err(|_| "Mot de passe Touch ID illisible.".to_string())?;
+        bytes.fill(0);
+        Ok(Zeroizing::new(text))
+    }
+
+    pub(super) fn build_policy(allow_biometrics: bool, allow_device_password: bool) -> Option<Policy> {
+        if !allow_biometrics && !allow_device_password {
+            return None;
+        }
+        let mut builder = PolicyBuilder::new().companion(false);
+        if allow_biometrics {
+            builder = builder
+                .biometrics(Some(BiometricStrength::Strong))
+                .password(allow_device_password);
+        } else {
+            // On Apple platforms, robius-authentication maps password-only to None;
+            // DeviceOwnerAuthentication (biometrics + password) is the only system policy
+            // that allows unlocking with the macOS session password.
+            builder = builder
+                .biometrics(Some(BiometricStrength::Strong))
+                .password(true);
+        }
+        builder.build()
+    }
+
+    pub(super) fn format_auth_error(err: AuthError) -> String {
+        match err {
+            AuthError::UserCanceled | AuthError::AppCanceled | AuthError::SystemCanceled => {
+                "Touch ID annulé. Saisissez votre mot de passe maître.".to_string()
+            }
+            AuthError::UserFallback => "Saisissez votre mot de passe maître.".to_string(),
+            AuthError::Authentication => {
+                "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe maître.".to_string()
+            }
+            AuthError::Exhausted => {
+                "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
+                    .to_string()
+            }
+            AuthError::NotEnrolled | AuthError::NotConfigured => {
+                "Aucune empreinte Touch ID enregistrée sur cet appareil.".to_string()
+            }
+            AuthError::Unavailable | AuthError::BiometryDisconnected | AuthError::NotPaired => {
+                "Touch ID n'est pas disponible sur cet appareil (vérifiez le capteur ou activez le mot de passe Mac dans Réglages > Sécurité)."
+                    .to_string()
+            }
+            AuthError::NotInteractive => {
+                "L'invite Touch ID ne peut pas s'afficher en arrière-plan. Cliquez sur la fenêtre LocalVault et réessayez."
+                    .to_string()
+            }
+            AuthError::PasscodeNotSet => {
+                "Aucun mot de passe système n'est configuré sur cet appareil.".to_string()
+            }
+            other => format!("Échec de l'authentification système : {other}."),
+        }
+    }
+
+    async fn authenticate(
+        allow_biometrics: bool,
+        allow_device_password: bool,
+    ) -> Result<(), String> {
+        let policy = build_policy(allow_biometrics, allow_device_password)
+            .ok_or_else(|| "Authentification système indisponible.".to_string())?;
+        let text = Text {
+            android: AndroidText {
+                title: "LocalVault",
+                subtitle: None,
+                description: None,
+            },
+            apple: "déverrouiller LocalVault",
+            windows: WindowsText::new_truncated("LocalVault", "Ouvrir le coffre"),
+        };
+        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        let sender = Arc::new(Mutex::new(Some(tx)));
+        Context::new(())
+            .authenticate(text, &policy, move |result| {
+                let outcome = result.map_err(format_auth_error);
+                if let Ok(mut slot) = sender.lock()
+                    && let Some(tx) = slot.take()
+                {
+                    let _ = tx.send(outcome);
+                }
+            })
+            .map_err(format_auth_error)?;
+        rx.await
+            .map_err(|_| "Authentification système interrompue.".to_string())?
     }
 }
 
-fn marker_path_for(account_id: &str) -> PathBuf {
-    if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
-        localvault_dir().join("touchid.enabled")
-    } else {
-        localvault_dir().join(format!("touchid.{account_id}.enabled"))
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    use zeroize::Zeroizing;
+
+    pub fn is_enabled_for(_account_id: &str) -> bool {
+        false
+    }
+
+    pub fn store_password_for(_account_id: &str, _password: &str) -> Result<(), String> {
+        Err("Le déverrouillage biométrique système est actuellement pris en charge sur macOS.".to_string())
+    }
+
+    pub fn clear_password_for(_account_id: &str) {}
+
+    pub async fn load_password_for(
+        _account_id: &str,
+        _allow_biometrics: bool,
+        _allow_device_password: bool,
+    ) -> Result<Zeroizing<String>, String> {
+        Err("Utilisez votre mot de passe maître pour déverrouiller LocalVault sur cet appareil.".to_string())
     }
 }
 
 pub fn is_enabled_for(account_id: &str) -> bool {
-    marker_path_for(account_id).exists()
+    imp::is_enabled_for(account_id)
 }
 
 pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String> {
-    let key = keychain_account(account_id);
-    let _ = delete_generic_password(SERVICE, &key);
-    set_generic_password(SERVICE, &key, password.as_bytes()).map_err(|err| err.to_string())?;
-    let marker = marker_path_for(account_id);
-    if let Some(parent) = marker.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(marker, b"1");
-    Ok(())
+    imp::store_password_for(account_id, password)
 }
 
 pub fn clear_password_for(account_id: &str) {
-    let key = keychain_account(account_id);
-    let _ = delete_generic_password(SERVICE, &key);
-    let _ = std::fs::remove_file(marker_path_for(account_id));
+    imp::clear_password_for(account_id);
 }
 
 pub async fn load_password_for(
@@ -59,119 +215,14 @@ pub async fn load_password_for(
     allow_biometrics: bool,
     allow_device_password: bool,
 ) -> Result<Zeroizing<String>, String> {
-    if !allow_biometrics && !allow_device_password {
-        return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
-    }
-    authenticate(allow_biometrics, allow_device_password).await?;
-    let key = keychain_account(account_id);
-    let options = PasswordOptions::new_generic_password(SERVICE, &key);
-    let mut bytes = match generic_password(options) {
-        Ok(bytes) => bytes,
-        Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
-            let _ = std::fs::remove_file(marker_path_for(account_id));
-            return Err(
-                "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe maître."
-                    .to_string(),
-            );
-        }
-        Err(err) => {
-            return Err(format!(
-                "Impossible de lire le Trousseau ({}) : {}. Saisissez votre mot de passe maître pour réenregistrer Touch ID.",
-                err.code(),
-                err
-            ));
-        }
-    };
-    let text = String::from_utf8(bytes.clone())
-        .map_err(|_| "Mot de passe Touch ID illisible.".to_string())?;
-    bytes.fill(0);
-    Ok(Zeroizing::new(text))
+    imp::load_password_for(account_id, allow_biometrics, allow_device_password).await
 }
 
-fn build_policy(allow_biometrics: bool, allow_device_password: bool) -> Option<Policy> {
-    if !allow_biometrics && !allow_device_password {
-        return None;
-    }
-    let mut builder = PolicyBuilder::new().companion(false);
-    if allow_biometrics {
-        builder = builder
-            .biometrics(Some(BiometricStrength::Strong))
-            .password(allow_device_password);
-    } else {
-        // On Apple platforms, robius-authentication maps password-only to None;
-        // DeviceOwnerAuthentication (biometrics + password) is the only system policy
-        // that allows unlocking with the macOS session password.
-        builder = builder
-            .biometrics(Some(BiometricStrength::Strong))
-            .password(true);
-    }
-    builder.build()
-}
-
-fn format_auth_error(err: AuthError) -> String {
-    match err {
-        AuthError::UserCanceled | AuthError::AppCanceled | AuthError::SystemCanceled => {
-            "Touch ID annulé. Saisissez votre mot de passe maître.".to_string()
-        }
-        AuthError::UserFallback => {
-            "Saisissez votre mot de passe maître.".to_string()
-        }
-        AuthError::Authentication => {
-            "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe maître.".to_string()
-        }
-        AuthError::Exhausted => {
-            "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
-                .to_string()
-        }
-        AuthError::NotEnrolled | AuthError::NotConfigured => {
-            "Aucune empreinte Touch ID enregistrée sur cet appareil.".to_string()
-        }
-        AuthError::Unavailable | AuthError::BiometryDisconnected | AuthError::NotPaired => {
-            "Touch ID n'est pas disponible sur cet appareil (vérifiez le capteur ou activez le mot de passe Mac dans Réglages > Sécurité)."
-                .to_string()
-        }
-        AuthError::NotInteractive => {
-            "L'invite Touch ID ne peut pas s'afficher en arrière-plan. Cliquez sur la fenêtre LocalVault et réessayez."
-                .to_string()
-        }
-        AuthError::PasscodeNotSet => {
-            "Aucun mot de passe système n'est configuré sur cet appareil.".to_string()
-        }
-        other => format!("Échec de l'authentification système : {other}."),
-    }
-}
-
-async fn authenticate(allow_biometrics: bool, allow_device_password: bool) -> Result<(), String> {
-    let policy = build_policy(allow_biometrics, allow_device_password)
-        .ok_or_else(|| "Authentification système indisponible.".to_string())?;
-    let text = Text {
-        android: AndroidText {
-            title: "LocalVault",
-            subtitle: None,
-            description: None,
-        },
-        apple: "déverrouiller LocalVault",
-        windows: WindowsText::new_truncated("LocalVault", "Ouvrir le coffre"),
-    };
-    let (tx, rx) = oneshot::channel::<Result<(), String>>();
-    let sender = Arc::new(Mutex::new(Some(tx)));
-    Context::new(())
-        .authenticate(text, &policy, move |result| {
-            let outcome = result.map_err(format_auth_error);
-            if let Ok(mut slot) = sender.lock()
-                && let Some(tx) = slot.take()
-            {
-                let _ = tx.send(outcome);
-            }
-        })
-        .map_err(format_auth_error)?;
-    rx.await
-        .map_err(|_| "Authentification système interrompue.".to_string())?
-}
-
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::*;
+    use robius_authentication::Error as AuthError;
+
+    use super::imp::{build_policy, format_auth_error};
 
     #[test]
     fn policy_builder_covers_all_combinations() {

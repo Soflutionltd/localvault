@@ -1,13 +1,30 @@
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use vault_native_host::localvault_dir;
 
+#[cfg(target_os = "macos")]
 const LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
+
+fn set_private_mode(path: &Path, mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path)
+            .map_err(|err| err.to_string())?
+            .permissions();
+        perms.set_mode(mode);
+        fs::set_permissions(path, perms).map_err(|err| err.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
 pub const PRIMARY_ACCOUNT_ID: &str = "primary";
 const MAX_PRE_UPDATE_SNAPSHOTS: usize = 5;
 
@@ -489,20 +506,12 @@ fn save_to_path(settings: &Settings, path: &Path) -> Result<(), String> {
         file.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
         file.sync_all().map_err(|err| err.to_string())?;
     }
-    let mut perms = fs::metadata(&tmp_path)
-        .map_err(|err| err.to_string())?
-        .permissions();
-    perms.set_mode(0o600);
-    fs::set_permissions(&tmp_path, perms).map_err(|err| err.to_string())?;
+    set_private_mode(&tmp_path, 0o600)?;
 
     if path.exists() {
         let backup_path = path.with_extension("json.bak");
-        if fs::copy(path, &backup_path).is_ok()
-            && let Ok(meta) = fs::metadata(&backup_path)
-        {
-            let mut bak_perms = meta.permissions();
-            bak_perms.set_mode(0o600);
-            let _ = fs::set_permissions(&backup_path, bak_perms);
+        if fs::copy(path, &backup_path).is_ok() {
+            let _ = set_private_mode(&backup_path, 0o600);
         }
     }
     fs::rename(&tmp_path, path).map_err(|err| err.to_string())?;
@@ -528,22 +537,14 @@ fn snapshot_vault_data_in(base_dir: &Path, version_tag: &str) -> Result<PathBuf,
         .unwrap_or(0);
     let snap_dir = backups_root.join(format!("pre-update-v{safe_tag}-{stamp}"));
     fs::create_dir_all(&snap_dir).map_err(|err| err.to_string())?;
-    if let Ok(meta) = fs::metadata(&snap_dir) {
-        let mut perms = meta.permissions();
-        perms.set_mode(0o700);
-        let _ = fs::set_permissions(&snap_dir, perms);
-    }
+    let _ = set_private_mode(&snap_dir, 0o700);
 
     for filename in ["vault.db", "settings.json"] {
         let src = base_dir.join(filename);
         if src.is_file() {
             let dst = snap_dir.join(filename);
             fs::copy(&src, &dst).map_err(|err| err.to_string())?;
-            if let Ok(meta) = fs::metadata(&dst) {
-                let mut perms = meta.permissions();
-                perms.set_mode(0o600);
-                let _ = fs::set_permissions(&dst, perms);
-            }
+            let _ = set_private_mode(&dst, 0o600);
         }
     }
 
@@ -557,11 +558,7 @@ fn snapshot_vault_data_in(base_dir: &Path, version_tag: &str) -> Result<PathBuf,
                 fs::create_dir_all(&dst_dir).map_err(|err| err.to_string())?;
                 let dst = dst_dir.join("vault.db");
                 fs::copy(&src, &dst).map_err(|err| err.to_string())?;
-                if let Ok(meta) = fs::metadata(&dst) {
-                    let mut perms = meta.permissions();
-                    perms.set_mode(0o600);
-                    let _ = fs::set_permissions(&dst, perms);
-                }
+                let _ = set_private_mode(&dst, 0o600);
             }
         }
     }
@@ -597,6 +594,7 @@ pub fn settings_path() -> PathBuf {
     localvault_dir().join("settings.json")
 }
 
+#[cfg(target_os = "macos")]
 pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -637,6 +635,35 @@ pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or("dossier personnel introuvable")?;
+    let autostart_dir = home.join(".config/autostart");
+    let desktop_path = autostart_dir.join("localvault.desktop");
+    if !enabled {
+        if desktop_path.exists() {
+            std::fs::remove_file(&desktop_path).map_err(|err| err.to_string())?;
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=LocalVault\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+        exe.display()
+    );
+    std::fs::create_dir_all(&autostart_dir).map_err(|err| err.to_string())?;
+    std::fs::write(&desktop_path, entry).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn apply_launch_at_login(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")

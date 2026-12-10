@@ -4563,40 +4563,107 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
     }
     let manifest = native_manifest(host_path, extension_id)
         .map_err(|_| "identifiant d'extension invalide".to_string())?;
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("dossier personnel introuvable")?;
-    let targets = [
-        "Google/Chrome",
-        "BraveSoftware/Brave-Browser",
-        "Chromium",
-        "Microsoft Edge",
-    ];
-    let mut wrote = false;
-    for browser in targets {
-        let dir = home
-            .join("Library/Application Support")
-            .join(browser)
-            .join("NativeMessagingHosts");
-        if browser != "Google/Chrome" && !dir.parent().is_some_and(|parent| parent.exists()) {
-            continue;
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("dossier personnel introuvable")?;
+        let targets = [
+            "Google/Chrome",
+            "BraveSoftware/Brave-Browser",
+            "Chromium",
+            "Microsoft Edge",
+        ];
+        let mut wrote = false;
+        for browser in targets {
+            let dir = home
+                .join("Library/Application Support")
+                .join(browser)
+                .join("NativeMessagingHosts");
+            if browser != "Google/Chrome" && !dir.parent().is_some_and(|parent| parent.exists()) {
+                continue;
+            }
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            std::fs::write(dir.join("com.localvault.host.json"), &manifest)
+                .map_err(|err| err.to_string())?;
+            wrote = true;
         }
-        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        std::fs::write(dir.join("com.localvault.host.json"), &manifest)
-            .map_err(|err| err.to_string())?;
-        wrote = true;
+        if !wrote {
+            return Err("aucun dossier de navigateur".into());
+        }
+        Ok(())
     }
-    if !wrote {
-        return Err("aucun dossier de navigateur".into());
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("dossier personnel introuvable")?;
+        let targets = [
+            ".config/google-chrome",
+            ".config/BraveSoftware/Brave-Browser",
+            ".config/chromium",
+            ".config/microsoft-edge",
+        ];
+        let mut wrote = false;
+        for browser in targets {
+            let dir = home.join(browser).join("NativeMessagingHosts");
+            if browser != ".config/google-chrome"
+                && !dir.parent().is_some_and(|parent| parent.exists())
+            {
+                continue;
+            }
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            std::fs::write(dir.join("com.localvault.host.json"), &manifest)
+                .map_err(|err| err.to_string())?;
+            wrote = true;
+        }
+        if !wrote {
+            return Err("aucun dossier de navigateur".into());
+        }
+        Ok(())
     }
-    Ok(())
+
+    #[cfg(target_os = "windows")]
+    {
+        let manifest_path = localvault_dir().join("com.localvault.host.json");
+        if let Some(parent) = manifest_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        std::fs::write(&manifest_path, &manifest).map_err(|err| err.to_string())?;
+        let manifest_str = manifest_path.display().to_string();
+        let keys = [
+            r"HKCU\Software\Google\Chrome\NativeMessagingHosts\com.localvault.host",
+            r"HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.localvault.host",
+            r"HKCU\Software\Chromium\NativeMessagingHosts\com.localvault.host",
+            r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.localvault.host",
+        ];
+        for key in keys {
+            let _ = std::process::Command::new("reg")
+                .args(["add", key, "/ve", "/t", "REG_SZ", "/d", &manifest_str, "/f"])
+                .output();
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = manifest;
+        Err("système non pris en charge".into())
+    }
 }
 
 fn suggested_binary_path(name: &str) -> String {
+    let bin_name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let candidate = dir.join(name);
+        let candidate = dir.join(&bin_name);
         if candidate.is_file() {
             return candidate.display().to_string();
         }
@@ -4682,14 +4749,36 @@ fn detect_cloud_sync_folders() -> Vec<Value> {
 }
 
 fn device_name() -> String {
-    let output = std::process::Command::new("scutil")
-        .args(["--get", "ComputerName"])
-        .output();
-    let Ok(output) = output else {
-        return "Mac".into();
-    };
-    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if name.is_empty() { "Mac".into() } else { name }
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output();
+        if let Ok(output) = output {
+            let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+        "Mac".into()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Windows".into())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Linux".into())
+    }
 }
 
 fn ui<T>(result: vault_core::Result<T>) -> Result<T, String> {
