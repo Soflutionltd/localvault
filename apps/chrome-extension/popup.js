@@ -1669,11 +1669,18 @@ function renderDetailPane(right) {
   }
 
   let recoveryEntries = [];
+  let isStrictHostMatch = false;
   if (Array.isArray(item.custom_fields)) {
     for (const field of item.custom_fields) {
       if (!field.value) continue;
       if (field.kind === "recovery_codes") {
         recoveryEntries = detect.parseRecoveryCodes(field.value);
+        continue;
+      }
+      if (field.kind === "strict_host_match") {
+        isStrictHostMatch = ["true", "1", "yes", "oui"].includes(
+          String(field.value).trim().toLowerCase(),
+        );
         continue;
       }
       const isSecret = field.kind === "password" || /cvv|cvc|pin|vérification|secret/i.test(field.name);
@@ -1683,6 +1690,11 @@ function renderDetailPane(right) {
         fieldKey: `${field.section}:${field.name}`,
       });
     }
+  }
+  if (isStrictHostMatch) {
+    appendFieldRow(card, "Correspondance URL", "Stricte sur ce sous-domaine uniquement", {
+      copyable: false,
+    });
   }
   if (card.childElementCount > 0) right.append(card);
 
@@ -2078,14 +2090,38 @@ function renderEditItemPane(right, item) {
   }
 
   addField("title", "Titre", item.title || "");
+  let strictHostCheckbox = null;
   if (!item.kind || item.kind === "login") {
     addField("url", "Site web", item.urls?.[0] || "", "url");
     addField("username", "Nom d'utilisateur", item.username || "");
     addField("password", "Mot de passe", item.password || "");
     addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "");
+    const strictWrap = el("label", "", "edit-field");
+    strictWrap.style.display = "flex";
+    strictWrap.style.flexDirection = "row";
+    strictWrap.style.alignItems = "center";
+    strictWrap.style.gap = "8px";
+    strictWrap.style.cursor = "pointer";
+    strictHostCheckbox = document.createElement("input");
+    strictHostCheckbox.type = "checkbox";
+    strictHostCheckbox.checked =
+      Array.isArray(item.custom_fields) &&
+      item.custom_fields.some(
+        (f) =>
+          f &&
+          f.kind === "strict_host_match" &&
+          ["true", "1", "yes", "oui"].includes(String(f.value || "").trim().toLowerCase()),
+      );
+    strictWrap.append(
+      strictHostCheckbox,
+      el("span", "Correspondance stricte sur ce sous-domaine uniquement", "note"),
+    );
+    form.append(strictWrap);
   }
   const editableCustomFields = Array.isArray(item.custom_fields)
-    ? item.custom_fields.filter((f) => f && f.kind !== "recovery_codes")
+    ? item.custom_fields.filter(
+        (f) => f && f.kind !== "recovery_codes" && f.kind !== "strict_host_match",
+      )
     : [];
   const preservedRecoveryFields = Array.isArray(item.custom_fields)
     ? item.custom_fields.filter((f) => f && f.kind === "recovery_codes")
@@ -2109,21 +2145,34 @@ function renderEditItemPane(right, item) {
       title: inputs.title.value.trim() || item.title,
       notes: inputs.notes.value,
     };
-    if (customFieldInputs.length > 0) {
-      payload.customFields = [
-        ...customFieldInputs.map(({ field, input }) => ({
-          name: field.name,
-          value: input.value,
-          kind: field.kind || "text",
-          section: field.section || "",
-        })),
-        ...preservedRecoveryFields.map((field) => ({
-          name: field.name,
-          value: field.value,
-          kind: field.kind || "recovery_codes",
-          section: field.section || "",
-        })),
-      ];
+    const nextCustomFields = [
+      ...customFieldInputs.map(({ field, input }) => ({
+        name: field.name,
+        value: input.value,
+        kind: field.kind || "text",
+        section: field.section || "",
+      })),
+      ...preservedRecoveryFields.map((field) => ({
+        name: field.name,
+        value: field.value,
+        kind: field.kind || "recovery_codes",
+        section: field.section || "",
+      })),
+    ];
+    if (strictHostCheckbox && strictHostCheckbox.checked) {
+      nextCustomFields.push({
+        name: "Correspondance stricte du sous-domaine",
+        value: "true",
+        kind: "strict_host_match",
+        section: "Sécurité",
+      });
+    }
+    if (
+      customFieldInputs.length > 0 ||
+      strictHostCheckbox !== null ||
+      preservedRecoveryFields.length > 0
+    ) {
+      payload.customFields = nextCustomFields;
     }
     if (!item.kind || item.kind === "login") {
       payload.url = inputs.url.value.trim();

@@ -1284,13 +1284,25 @@ function openItemEditor(kind, vaults, existing = null) {
     vaults[0]?.id ||
     "";
   const resolvedKind = existing?.kind || kind || "login";
-  const existingFields = Array.isArray(existing?.custom_fields)
-    ? existing.custom_fields.map((/** @type {any} */ f) => ({
-        name: f.name || "",
-        value: f.value || "",
-        kind: f.kind || "text",
-        section: f.section || "",
-      }))
+  const existingRawFields = Array.isArray(existing?.custom_fields)
+    ? existing.custom_fields
+    : null;
+  const hasStrictHostMatch = Boolean(
+    existingRawFields?.some(
+      (/** @type {any} */ f) =>
+        f.kind === "strict_host_match" &&
+        ["true", "1", "yes", "oui"].includes(String(f.value || "").trim().toLowerCase()),
+    ),
+  );
+  const existingFields = existingRawFields
+    ? existingRawFields
+        .filter((/** @type {any} */ f) => f.kind !== "strict_host_match")
+        .map((/** @type {any} */ f) => ({
+          name: f.name || "",
+          value: f.value || "",
+          kind: f.kind || "text",
+          section: f.section || "",
+        }))
     : defaultFieldsForKind(resolvedKind);
 
   const prefilledUsername =
@@ -1306,6 +1318,7 @@ function openItemEditor(kind, vaults, existing = null) {
     title: existing?.title || "",
     username: existing?.username || prefilledUsername,
     password: existing?.password || "",
+    strict_host_match: hasStrictHostMatch,
     urls: Array.isArray(existing?.urls) && existing.urls.length ? [...existing.urls] : [""],
     totp_uri: existing?.totp_uri || "",
     notes: existing?.notes || "",
@@ -5232,7 +5245,19 @@ async function drawItemView(inner, vaults, vaultMap) {
 
   const customFields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
   const recoveryFields = customFields.filter((/** @type {any} */ f) => f.kind === "recovery_codes");
-  const regularCustomFields = customFields.filter((/** @type {any} */ f) => f.kind !== "recovery_codes");
+  const isStrictHostMatch = customFields.some(
+    (/** @type {any} */ f) =>
+      f.kind === "strict_host_match" &&
+      ["true", "1", "yes", "oui"].includes(String(f.value || "").trim().toLowerCase()),
+  );
+  if (isStrictHostMatch) {
+    mainCard.append(
+      makeDetailRow("Correspondance URL", "Stricte sur ce sous-domaine uniquement"),
+    );
+  }
+  const regularCustomFields = customFields.filter(
+    (/** @type {any} */ f) => f.kind !== "recovery_codes" && f.kind !== "strict_host_match",
+  );
   /** @type {Map<string, any[]>} */
   const sectionGroups = new Map();
   for (const field of regularCustomFields) {
@@ -6094,6 +6119,18 @@ function drawItemModal(vaults) {
           renderEditorBody();
         });
         loginCard.append(addSiteRow);
+
+        const strictSwitch = createSwitchRow(
+          "Correspondance stricte sur ce sous-domaine uniquement",
+          "Ne suggérer cette fiche que sur le sous-domaine exact (utile pour plusieurs outils internes sur un même domaine).",
+          Boolean(draft.strict_host_match),
+          { plain: true },
+        );
+        strictSwitch.input.addEventListener("change", () => {
+          draft.strict_host_match = strictSwitch.input.checked;
+        });
+        strictSwitch.row.style.padding = "10px 14px";
+        loginCard.append(strictSwitch.row);
       }
 
       if (draft.kind === "login" || draft.showTotpRow || draft.totp_uri) {
@@ -6342,13 +6379,21 @@ function drawItemModal(vaults) {
     renderFooter();
 
     const cleanedFields = draft.custom_fields
-      .filter((/** @type {any} */ f) => (f.value || "").trim() !== "")
+      .filter((/** @type {any} */ f) => (f.value || "").trim() !== "" && f.kind !== "strict_host_match")
       .map((/** @type {any} */ f) => ({
         name: (f.name || "Champ").trim(),
         value: (f.value || "").trim(),
         kind: f.kind || "text",
         section: (f.section || "").trim(),
       }));
+    if (draft.kind === "login" && draft.strict_host_match) {
+      cleanedFields.push({
+        name: "Correspondance stricte du sous-domaine",
+        value: "true",
+        kind: "strict_host_match",
+        section: "Sécurité",
+      });
+    }
 
     try {
       const saved = await api({

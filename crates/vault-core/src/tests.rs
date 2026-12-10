@@ -1166,3 +1166,30 @@ fn hosts_match_handles_sibling_subdomains_equivalent_domains_and_multi_tenant_is
         "https://www.facebook.com"
     );
 }
+
+#[test]
+fn strict_host_match_limits_domain_lookup_to_exact_subdomain() {
+    let (_d, mut store) = fresh("strict-host.db");
+    let v = store.ensure_personal_vault().unwrap();
+
+    let mut strict_item = login("Outil Admin", "https://admin.interne.example", "pw-admin");
+    strict_item.custom_fields.push(crate::CustomField {
+        name: "Correspondance stricte du sous-domaine".into(),
+        value: Zeroizing::new("true".into()),
+        kind: crate::model::STRICT_HOST_MATCH_KIND.into(),
+        section: "Sécurité".into(),
+    });
+    store.put_item(v, strict_item).unwrap();
+    store
+        .put_item(v, login("Portail SSO", "https://sso.interne.example", "pw-sso"))
+        .unwrap();
+
+    // Visiting another sibling subdomain returns only the non-strict SSO entry
+    let other = store.search_by_domain("https://crm.interne.example").unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].title, "Portail SSO");
+
+    // Visiting the exact strict subdomain returns both
+    let exact = store.search_by_domain("https://admin.interne.example/login").unwrap();
+    assert_eq!(exact.len(), 2);
+}

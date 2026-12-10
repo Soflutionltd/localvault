@@ -1565,11 +1565,11 @@ function isForeignFrame() {
     }
   }
 
-  function hasVisibleLoginError() {
+  function hasVisibleLoginError(submittedUrl = "") {
     const errorPattern =
-      /(mot de passe.*(incorrect|erron[eé]|invalide|faux)|incorrect password|wrong password|invalid password|invalid credentials|identifiant.*incorrect|couldn['’]t sign you in|[eé]chec de connexion|password you['’]?ve entered is incorrect)/i;
+      /(mot de passe.*(incorrect|erron[eé]|invalide|faux)|incorrect password|wrong password|invalid password|invalid credentials|identifiant.*incorrect|couldn['’]t sign you in|[eé]chec de connexion|password you['’]?ve entered is incorrect|bad credentials|authentication failed)/i;
     const alerts = document.querySelectorAll(
-      '[role="alert"], [aria-live="assertive"], [aria-invalid="true"]',
+      '[role="alert"], [aria-live="assertive"], [aria-invalid="true"], [data-testid*="error" i], .error, [class*="error" i]',
     );
     for (const el of alerts) {
       if (!(el instanceof HTMLElement) || !isFieldVisible(el)) continue;
@@ -1577,14 +1577,25 @@ function isForeignFrame() {
         if (el.type === "password") return true;
       }
       const txt = (el.textContent || "").trim();
-      if (txt && txt.length <= 300 && errorPattern.test(txt)) return true;
+      if (txt && txt.length <= 320 && errorPattern.test(txt)) return true;
     }
     const pwInputs = [...document.querySelectorAll('input[type="password"]')].filter(isFieldVisible);
     for (const pw of pwInputs) {
       const box = pw.closest('form, [role="dialog"]') || pw.parentElement?.parentElement;
-      if (!(box instanceof HTMLElement)) continue;
-      const txt = (box.innerText || "").slice(0, 1200);
-      if (errorPattern.test(txt)) return true;
+      if (box instanceof HTMLElement) {
+        const txt = (box.innerText || "").slice(0, 1200);
+        if (errorPattern.test(txt)) return true;
+      }
+    }
+    // If we stayed on the exact same login URL and the site wiped the visible password field,
+    // treat it as a rejected login attempt rather than prompting to save.
+    if (
+      submittedUrl &&
+      location.href === submittedUrl &&
+      pwInputs.length === 1 &&
+      pwInputs[0].value.length === 0
+    ) {
+      return true;
     }
     return false;
   }
@@ -3627,9 +3638,10 @@ function isForeignFrame() {
         const finalCandidate = (res && res.candidate) || candidate;
         if (promptIfNoRedirect && prefs.showSaveBanner) {
           if (samePagePromptTimer) clearTimeout(samePagePromptTimer);
+          const submittedUrl = location.href;
           samePagePromptTimer = setTimeout(() => {
             samePagePromptTimer = null;
-            if (hasVisibleLoginError()) {
+            if (hasVisibleLoginError(submittedUrl)) {
               dismissSaveFloatingBanner(true);
               return;
             }

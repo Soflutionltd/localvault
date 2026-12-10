@@ -21,8 +21,8 @@ use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
     ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, MAX_ATTACHMENT_BYTES,
     MemberInfo, MemberLabel, MemberRecord, Role, SignedOp, SyncBundle, VaultInfo, VaultKind,
-    VaultRecord, Watermark, WrappedKeyRecord, hosts_match, label_message, member_message,
-    op_message, vault_message, wrap_message,
+    VaultRecord, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict, label_message,
+    member_message, op_message, vault_message, wrap_message,
 };
 
 const SCHEMA: &str = "
@@ -1316,7 +1316,14 @@ impl Store {
         let mut found = Vec::new();
         for vault in self.list_vaults()? {
             for item in self.list_items(vault.id)? {
-                if item.urls.iter().any(|url| hosts_match(url, query)) {
+                let strict = item.uses_strict_host_match();
+                if item.urls.iter().any(|url| {
+                    if strict {
+                        hosts_match_strict(url, query)
+                    } else {
+                        hosts_match(url, query)
+                    }
+                }) {
                     found.push(item);
                 }
             }

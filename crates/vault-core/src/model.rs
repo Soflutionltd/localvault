@@ -618,6 +618,30 @@ fn domains_equivalent(a: &str, b: &str) -> bool {
         .any(|group| group.contains(&a) && group.contains(&b))
 }
 
+pub const STRICT_HOST_MATCH_KIND: &str = "strict_host_match";
+
+impl Item {
+    pub fn uses_strict_host_match(&self) -> bool {
+        self.custom_fields.iter().any(|field| {
+            field.kind == STRICT_HOST_MATCH_KIND
+                && matches!(
+                    field.value.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes" | "oui"
+                )
+        })
+    }
+}
+
+pub fn hosts_match_strict(stored_url: &str, query: &str) -> bool {
+    let Some(stored) = normalize_host(stored_url) else {
+        return false;
+    };
+    let Some(page) = normalize_host(query) else {
+        return false;
+    };
+    stored == page
+}
+
 pub fn hosts_match(stored_url: &str, query: &str) -> bool {
     let Some(stored) = normalize_host(stored_url) else {
         return false;
