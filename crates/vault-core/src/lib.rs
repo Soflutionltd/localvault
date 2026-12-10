@@ -19,7 +19,7 @@ pub use kdf::KdfParams;
 pub use model::{
     ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, Role, SyncBundle, VaultInfo, VaultKind, Watermark,
-    guess_mime_from_name, member_email,
+    clean_login_url, guess_mime_from_name, member_email, normalize_host,
 };
 pub use password::{PasswordOptions, generate_password};
 pub use store::{BackupInfo, Store};

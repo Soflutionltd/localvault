@@ -1132,3 +1132,37 @@ fn revoke_device_all_vaults_rotates_every_owned_vault() {
     // Second call is a no-op (0 vaults rotated)
     assert_eq!(alice.revoke_device_all_vaults(&bob_id.ed25519).unwrap(), 0);
 }
+
+#[test]
+fn hosts_match_handles_sibling_subdomains_equivalent_domains_and_multi_tenant_isolation() {
+    use crate::model::{clean_login_url, hosts_match};
+
+    // Sibling subdomains on the same registrable domain
+    assert!(hosts_match(
+        "https://business.facebook.com",
+        "https://accountscenter.facebook.com/password"
+    ));
+    assert!(hosts_match(
+        "https://www.facebook.com",
+        "https://www.facebook.com/?crypted_string=abc123"
+    ));
+    // Equivalent SSO domain groups
+    assert!(hosts_match("https://facebook.com", "https://messenger.com"));
+    assert!(hosts_match("https://facebook.com", "https://meta.com/login"));
+    assert!(hosts_match("https://x.com", "https://twitter.com"));
+    assert!(hosts_match("https://apple.com", "https://icloud.com"));
+    assert!(hosts_match("https://amazon.fr", "https://www.amazon.com"));
+    // Multi-tenant hosting platforms MUST stay isolated
+    assert!(!hosts_match("https://alice.github.io", "https://bob.github.io"));
+    assert!(!hosts_match("https://app1.pages.dev", "https://app2.pages.dev"));
+    assert!(!hosts_match("https://a.vercel.app", "https://b.vercel.app"));
+    // Unrelated domains never match
+    assert!(!hosts_match("https://facebook.com", "https://instagram.com"));
+    assert!(!hosts_match("https://example.com", "https://example.org"));
+
+    // Clean login URL strips volatile query tokens and fragments
+    assert_eq!(
+        clean_login_url("https://www.facebook.com/?crypted_string=AYhNI7IY#hash"),
+        "https://www.facebook.com"
+    );
+}

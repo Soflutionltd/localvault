@@ -3280,12 +3280,19 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .and_then(Value::as_str)
                     .filter(|value| !value.trim().is_empty())
                 {
+                    let cleaned = vault_core::clean_login_url(url);
+                    let cleaned_host = vault_core::normalize_host(&cleaned);
                     let mut list = existing
                         .as_ref()
                         .map(|item| item.urls.clone())
                         .unwrap_or_default();
-                    if !list.iter().any(|u| u == url) {
-                        list.push(url.to_string());
+                    let already_covered = list.iter().any(|u| {
+                        u == &cleaned
+                            || (cleaned_host.is_some()
+                                && vault_core::normalize_host(u) == cleaned_host)
+                    });
+                    if !cleaned.is_empty() && !already_covered {
+                        list.push(cleaned);
                     }
                     list
                 } else {

@@ -495,6 +495,129 @@ pub fn normalize_host(input: &str) -> Option<String> {
     }
 }
 
+const MULTI_PART_SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "co.nz", "co.jp", "ne.jp",
+    "or.jp", "com.br", "com.mx", "com.cn", "com.tw", "com.hk", "com.sg", "co.kr", "co.in",
+    "co.za", "com.tr", "com.ar", "gouv.fr", "asso.fr",
+];
+
+const MULTI_TENANT_PLATFORMS: &[&str] = &[
+    "github.io",
+    "gitlab.io",
+    "pages.dev",
+    "workers.dev",
+    "vercel.app",
+    "netlify.app",
+    "herokuapp.com",
+    "appspot.com",
+    "firebaseapp.com",
+    "web.app",
+    "azurewebsites.net",
+    "cloudfront.net",
+    "amazonaws.com",
+    "blogspot.com",
+    "wordpress.com",
+    "tumblr.com",
+    "myshopify.com",
+    "wixsite.com",
+    "notion.site",
+    "fly.dev",
+    "onrender.com",
+    "railway.app",
+    "supabase.co",
+];
+
+const EQUIVALENT_DOMAIN_GROUPS: &[&[&str]] = &[
+    &["facebook.com", "fb.com", "messenger.com", "meta.com", "workplace.com"],
+    &[
+        "google.com",
+        "google.fr",
+        "google.co.uk",
+        "google.de",
+        "google.es",
+        "google.it",
+        "google.ca",
+        "google.be",
+        "google.ch",
+        "gmail.com",
+        "youtube.com",
+        "android.com",
+    ],
+    &["apple.com", "icloud.com", "me.com", "mac.com"],
+    &[
+        "microsoft.com",
+        "live.com",
+        "outlook.com",
+        "hotmail.com",
+        "hotmail.fr",
+        "msn.com",
+        "office.com",
+        "office365.com",
+        "microsoftonline.com",
+        "xbox.com",
+        "skype.com",
+    ],
+    &[
+        "amazon.com",
+        "amazon.fr",
+        "amazon.co.uk",
+        "amazon.de",
+        "amazon.es",
+        "amazon.it",
+        "amazon.ca",
+        "amazon.co.jp",
+        "audible.com",
+        "audible.fr",
+        "primevideo.com",
+    ],
+    &["x.com", "twitter.com"],
+    &["paypal.com", "paypal.fr", "paypal.me"],
+    &["yahoo.com", "yahoo.fr", "ymail.com"],
+    &["proton.me", "protonmail.com", "protonmail.ch"],
+    &["ebay.com", "ebay.fr", "ebay.co.uk", "ebay.de"],
+];
+
+fn registrable_domain(host: &str) -> Option<&str> {
+    if host == "localhost"
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host.contains('.')
+    {
+        return None;
+    }
+    if MULTI_TENANT_PLATFORMS
+        .iter()
+        .any(|p| host == *p || host.ends_with(&format!(".{p}")))
+    {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let keep = if MULTI_PART_SUFFIXES
+        .iter()
+        .any(|s| host.ends_with(&format!(".{s}")))
+    {
+        3
+    } else {
+        2
+    };
+    if labels.len() < keep {
+        return Some(host);
+    }
+    let start = labels[..labels.len() - keep]
+        .iter()
+        .map(|l| l.len() + 1)
+        .sum::<usize>();
+    Some(&host[start..])
+}
+
+fn domains_equivalent(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    EQUIVALENT_DOMAIN_GROUPS
+        .iter()
+        .any(|group| group.contains(&a) && group.contains(&b))
+}
+
 pub fn hosts_match(stored_url: &str, query: &str) -> bool {
     let Some(stored) = normalize_host(stored_url) else {
         return false;
@@ -502,7 +625,38 @@ pub fn hosts_match(stored_url: &str, query: &str) -> bool {
     let Some(page) = normalize_host(query) else {
         return false;
     };
-    stored == page || page.ends_with(&format!(".{stored}")) || stored.ends_with(&format!(".{page}"))
+    if stored == page
+        || page.ends_with(&format!(".{stored}"))
+        || stored.ends_with(&format!(".{page}"))
+    {
+        return true;
+    }
+    match (registrable_domain(&stored), registrable_domain(&page)) {
+        (Some(a), Some(b)) => domains_equivalent(a, b),
+        _ => false,
+    }
+}
+
+pub fn clean_login_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let Ok(url) = Url::parse(&with_scheme) else {
+        return trimmed.to_string();
+    };
+    let Some(host) = url.host_str() else {
+        return trimmed.to_string();
+    };
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
 }
 
 mod bytes64 {
