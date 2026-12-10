@@ -33,7 +33,7 @@ pub use passkey::{
 };
 pub use password::{PasswordOptions, generate_password};
 pub use store::{BackupInfo, Store};
-pub use totp::{TotpCode, totp_now};
+pub use totp::{TotpCode, build_totp_otpauth_uri, generate_totp_secret, totp_now};
 
 pub fn encode_public_key(bytes: &[u8]) -> String {
     codec::encode_hex(bytes)

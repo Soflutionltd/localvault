@@ -20,8 +20,8 @@ use uuid::Uuid;
 use vault_core::{
     Attachment, CustomField, Item, ItemDraft, ItemKind, KdfParams, MAX_ATTACHMENT_BYTES,
     OnePuxImportMode, PasskeyAssertRequest, PasskeyCreateRequest, PasswordOptions, Role, Store,
-    VaultKind, encode_public_key, generate_password, preview_1password_1pux_file,
-    preview_cxf_file, totp_now,
+    VaultKind, build_totp_otpauth_uri, encode_public_key, generate_password, generate_totp_secret,
+    preview_1password_1pux_file, preview_cxf_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
@@ -57,6 +57,7 @@ struct AppState {
     settings: Mutex<Settings>,
     master_unlocked_this_run: Mutex<HashSet<String>>,
     ipc_unlock_failures: Mutex<Vec<Instant>>,
+    totp_guard_failures: Mutex<HashMap<String, Vec<Instant>>>,
     touch_unlock_lock: tokio::sync::Mutex<()>,
     app_handle: Mutex<Option<AppHandle>>,
     persist_settings: bool,
@@ -86,6 +87,7 @@ pub fn run() {
         settings: Mutex::new(initial_settings),
         master_unlocked_this_run: Mutex::new(HashSet::new()),
         ipc_unlock_failures: Mutex::new(Vec::new()),
+        totp_guard_failures: Mutex::new(HashMap::new()),
         touch_unlock_lock: tokio::sync::Mutex::new(()),
         app_handle: Mutex::new(None),
         persist_settings: true,
@@ -793,6 +795,29 @@ enum Command {
     RemoveAccount {
         account_id: String,
     },
+    UpdateAccount {
+        account_id: String,
+        name: String,
+        email: String,
+        color: String,
+    },
+    SetupAccountTotp {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    EnableAccountTotp {
+        #[serde(default)]
+        account_id: Option<String>,
+        current_password: String,
+        secret: String,
+        code: String,
+    },
+    DisableAccountTotp {
+        #[serde(default)]
+        account_id: Option<String>,
+        current_password: String,
+        totp_code: String,
+    },
     EnableTouchId {
         #[serde(default)]
         account_id: Option<String>,
@@ -805,10 +830,16 @@ enum Command {
     CreateRecoveryCode {
         #[serde(default)]
         account_id: Option<String>,
+        current_password: String,
+        #[serde(default)]
+        totp_code: Option<String>,
     },
     RevokeRecoveryCode {
         #[serde(default)]
         account_id: Option<String>,
+        current_password: String,
+        #[serde(default)]
+        totp_code: Option<String>,
     },
     RecoverWithCode {
         #[serde(default)]
@@ -824,6 +855,8 @@ enum Command {
         account_id: Option<String>,
         current_password: String,
         new_password: String,
+        #[serde(default)]
+        totp_code: Option<String>,
     },
     Unlock {
         #[serde(default)]
@@ -1446,6 +1479,108 @@ async fn api(
             }
             Ok(status(&state))
         }
+        Command::UpdateAccount {
+            account_id,
+            name,
+            email,
+            color,
+        } => {
+            let trimmed_name = name.trim().to_string();
+            if trimmed_name.is_empty() {
+                return Err("le nom du compte est requis".into());
+            }
+            let trimmed_email = email.trim().to_string();
+            let valid_color = match color.trim() {
+                "blue" | "indigo" | "emerald" | "amber" | "rose" | "slate" => {
+                    color.trim().to_string()
+                }
+                _ => "blue".to_string(),
+            };
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                let Some(acc) = current.accounts.iter_mut().find(|a| a.id == account_id) else {
+                    return Err("compte introuvable".into());
+                };
+                acc.name = trimmed_name.clone();
+                acc.email = trimmed_email.clone();
+                acc.color = valid_color.clone();
+                if account_id == PRIMARY_ACCOUNT_ID {
+                    current.profile_name = trimmed_name;
+                    current.profile_email = trimmed_email;
+                    current.profile_color = valid_color;
+                }
+                let next = current.clone().normalized();
+                if state.persist_settings {
+                    next.save()?;
+                }
+                *current = next;
+            }
+            Ok(status(&state))
+        }
+        Command::SetupAccountTotp { account_id } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            with_account_store(&state, &acc_id, |_| Ok(()))?;
+            let (acc_name, acc_email, _) = {
+                let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                s.account_identity(&acc_id)
+            };
+            let label = if !acc_email.trim().is_empty() {
+                format!("{} ({})", acc_name.trim(), acc_email.trim())
+            } else {
+                acc_name.trim().to_string()
+            };
+            let secret = ui(generate_totp_secret())?;
+            let uri = build_totp_otpauth_uri("LocalVault", &label, &secret);
+            let svg = qr_svg(&uri)?;
+            Ok(json!({
+                "account_id": acc_id,
+                "secret": secret.as_str(),
+                "uri": uri,
+                "qr_svg": svg,
+            }))
+        }
+        Command::EnableAccountTotp {
+            account_id,
+            current_password,
+            secret,
+            code,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let current_password = Zeroizing::new(current_password);
+            let secret = Zeroizing::new(secret);
+            let created_at = with_account_store_mut(&state, &acc_id, |store| {
+                ui(store.enable_account_totp(&current_password, &secret, &code))
+            })?;
+            Ok(json!({
+                "ok": true,
+                "account_id": acc_id,
+                "created_at": created_at,
+            }))
+        }
+        Command::DisableAccountTotp {
+            account_id,
+            current_password,
+            totp_code,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            check_totp_guard_rate_limit(&state, &acc_id)?;
+            let current_password = Zeroizing::new(current_password);
+            let res = with_account_store_mut(&state, &acc_id, |store| {
+                ui(store.disable_account_totp(&current_password, &totp_code))
+            });
+            match res {
+                Ok(()) => {
+                    clear_totp_guard_failures(&state, &acc_id);
+                    Ok(json!({ "ok": true, "account_id": acc_id }))
+                }
+                Err(err) => {
+                    if err.to_lowercase().contains("2fa") || err.to_lowercase().contains("totp") {
+                        record_totp_guard_failure(&state, &acc_id);
+                    }
+                    Err(err)
+                }
+            }
+        }
         Command::EnableTouchId {
             account_id,
             password,
@@ -1477,8 +1612,14 @@ async fn api(
             }
             Ok(status(&state))
         }
-        Command::CreateRecoveryCode { account_id } => {
+        Command::CreateRecoveryCode {
+            account_id,
+            current_password,
+            totp_code,
+        } => {
             let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let current_password = Zeroizing::new(current_password);
+            verify_sensitive_action(&state, &acc_id, &current_password, totp_code.as_deref())?;
             with_account_store_mut(&state, &acc_id, |store| {
                 let code = ui(store.create_recovery_code())?;
                 let created_at = ui(store.has_recovery_code())?;
@@ -1488,8 +1629,14 @@ async fn api(
                 }))
             })
         }
-        Command::RevokeRecoveryCode { account_id } => {
+        Command::RevokeRecoveryCode {
+            account_id,
+            current_password,
+            totp_code,
+        } => {
             let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let current_password = Zeroizing::new(current_password);
+            verify_sensitive_action(&state, &acc_id, &current_password, totp_code.as_deref())?;
             with_account_store_mut(&state, &acc_id, |store| {
                 ui(store.revoke_recovery_code())?;
                 Ok(json!({ "ok": true }))
@@ -1528,10 +1675,12 @@ async fn api(
             account_id,
             current_password,
             new_password,
+            totp_code,
         } => {
             let acc_id = resolve_account_id(&state, account_id.as_deref());
             let current_password = Zeroizing::new(current_password);
             let new_password = Zeroizing::new(new_password);
+            verify_sensitive_action(&state, &acc_id, &current_password, totp_code.as_deref())?;
             with_account_store_mut(&state, &acc_id, |store| {
                 ui(store.change_master_password(&current_password, &new_password))?;
                 Ok(())
@@ -4904,6 +5053,79 @@ fn device_unlock_policy_for(state: &AppState, account_id: &str) -> DeviceUnlockP
     )
 }
 
+const TOTP_GUARD_MAX_ATTEMPTS: usize = 3;
+const TOTP_GUARD_WINDOW: Duration = Duration::from_secs(60);
+
+fn check_totp_guard_rate_limit(state: &AppState, account_id: &str) -> Result<(), String> {
+    let now = Instant::now();
+    let mut map = state
+        .totp_guard_failures
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let entry = map.entry(account_id.to_string()).or_default();
+    entry.retain(|t| now.saturating_duration_since(*t) < TOTP_GUARD_WINDOW);
+    if entry.len() >= TOTP_GUARD_MAX_ATTEMPTS {
+        return Err(
+            "Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn record_totp_guard_failure(state: &AppState, account_id: &str) {
+    let now = Instant::now();
+    let mut map = state
+        .totp_guard_failures
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let entry = map.entry(account_id.to_string()).or_default();
+    entry.retain(|t| now.saturating_duration_since(*t) < TOTP_GUARD_WINDOW);
+    entry.push(now);
+}
+
+fn clear_totp_guard_failures(state: &AppState, account_id: &str) {
+    let mut map = state
+        .totp_guard_failures
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    map.remove(account_id);
+}
+
+fn verify_sensitive_action(
+    state: &AppState,
+    account_id: &str,
+    current_password: &str,
+    totp_code: Option<&str>,
+) -> Result<(), String> {
+    if current_password.is_empty() {
+        return Err("Mot de passe maître actuel requis.".into());
+    }
+    let has_totp = with_account_store(state, account_id, |store| {
+        if !ui(store.verify_master_password(current_password))? {
+            return Err("Mot de passe maître actuel incorrect.".into());
+        }
+        Ok(ui(store.has_account_totp())?.is_some())
+    })?;
+    if !has_totp {
+        return Ok(());
+    }
+    check_totp_guard_rate_limit(state, account_id)?;
+    let code = totp_code.map(str::trim).unwrap_or("");
+    if code.is_empty() {
+        return Err("Code 2FA à 6 chiffres (Google Authenticator) requis.".into());
+    }
+    let ok = with_account_store_mut(state, account_id, |store| {
+        ui(store.verify_account_totp(code))
+    })?;
+    if ok {
+        clear_totp_guard_failures(state, account_id);
+        Ok(())
+    } else {
+        record_totp_guard_failure(state, account_id);
+        Err("Code 2FA incorrect ou déjà utilisé.".into())
+    }
+}
+
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4938,6 +5160,13 @@ fn status(state: &AppState) -> Value {
                 .ok()
                 .and_then(|store| store.has_recovery_code().ok().flatten())
         });
+        let totp_guard_created_at = session.and_then(|s| {
+            s.node
+                .store()
+                .lock()
+                .ok()
+                .and_then(|store| store.has_account_totp().ok().flatten())
+        });
         let has_recovery = if session.is_some() {
             recovery_created_at.is_some()
         } else {
@@ -4963,6 +5192,8 @@ fn status(state: &AppState) -> Value {
             "device_unlock_reason": policy.reason,
             "has_recovery_code": has_recovery,
             "recovery_code_created_at": recovery_created_at,
+            "has_totp_guard": totp_guard_created_at.is_some(),
+            "totp_guard_created_at": totp_guard_created_at,
             "sync_folder_path": current_settings.sync_folder_for_account(&acc.id),
         }));
     }
@@ -6349,6 +6580,7 @@ mod tests {
             settings: Mutex::new(settings.normalized()),
             master_unlocked_this_run: Mutex::new(HashSet::new()),
             ipc_unlock_failures: Mutex::new(Vec::new()),
+            totp_guard_failures: Mutex::new(HashMap::new()),
             touch_unlock_lock: tokio::sync::Mutex::new(()),
             app_handle: Mutex::new(None),
             persist_settings: false,

@@ -8,8 +8,8 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::codec::random_uuid;
 use crate::crypto::{
     WrappedDek, aead_decrypt, aead_encrypt, decode_recovery_code, derive_backup_v2_key,
-    derive_recovery_key, ed25519_public, encode_recovery_code, generate_identity, item_aad,
-    random_bytes, sign, unwrap_dek, verify, wrap_dek, x25519_public,
+    derive_recovery_key, derive_totp_guard_key, ed25519_public, encode_recovery_code,
+    generate_identity, item_aad, random_bytes, sign, unwrap_dek, verify, wrap_dek, x25519_public,
 };
 use crate::error::{Error, Result};
 use crate::hlc::Hlc;
@@ -386,6 +386,131 @@ impl Store {
         Ok(())
     }
 
+    pub fn has_account_totp(&self) -> Result<Option<u64>> {
+        ensure_totp_guard(&self.conn)?;
+        let created: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT created_at FROM totp_guard WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(created.map(|value| value.max(0) as u64))
+    }
+
+    pub fn enable_account_totp(
+        &mut self,
+        current_master_password: &str,
+        secret_base32: &str,
+        verification_code: &str,
+    ) -> Result<u64> {
+        if !self.verify_master_password(current_master_password)? {
+            return Err(Error::BadPassword);
+        }
+        let now = self.now();
+        let now_secs = now / 1000;
+        let matched_step =
+            crate::totp::verify_totp_code(secret_base32, verification_code, now_secs, None)?
+                .ok_or_else(|| Error::Totp("code 2FA à 6 chiffres invalide".into()))?;
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
+        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
+        let mut guard_key = derive_totp_guard_key(&identity)?;
+        identity.zeroize();
+        let nonce = random_bytes::<24>()?;
+        let clean_secret = Zeroizing::new(
+            secret_base32
+                .chars()
+                .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '=')
+                .map(|ch| ch.to_ascii_uppercase())
+                .collect::<String>(),
+        );
+        let secret_ct = aead_encrypt(
+            &guard_key,
+            &nonce,
+            b"localvault-totp-guard-v1",
+            clean_secret.as_bytes(),
+        );
+        zeroize_key(&mut guard_key);
+        let secret_ct = secret_ct?;
+        ensure_totp_guard(&self.conn)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO totp_guard (id, nonce, secret_ct, created_at, last_used_step)
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            params![
+                nonce.as_slice(),
+                secret_ct,
+                now as i64,
+                matched_step as i64,
+            ],
+        )?;
+        Ok(now)
+    }
+
+    pub fn verify_account_totp(&mut self, code: &str) -> Result<bool> {
+        ensure_totp_guard(&self.conn)?;
+        let row: Option<(Vec<u8>, Vec<u8>, i64)> = self
+            .conn
+            .query_row(
+                "SELECT nonce, secret_ct, last_used_step FROM totp_guard WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((nonce_vec, secret_ct, last_step_i64)) = row else {
+            return Ok(true);
+        };
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
+        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
+        let mut guard_key = derive_totp_guard_key(&identity)?;
+        identity.zeroize();
+        let nonce = as_array::<24>(nonce_vec)?;
+        let plain = aead_decrypt(&guard_key, &nonce, b"localvault-totp-guard-v1", &secret_ct);
+        zeroize_key(&mut guard_key);
+        let mut plain = plain?;
+        let secret_str = Zeroizing::new(
+            String::from_utf8(plain.clone()).map_err(|_| Error::Corrupt)?,
+        );
+        plain.zeroize();
+        let last_used = if last_step_i64 > 0 {
+            Some(last_step_i64 as u64)
+        } else {
+            None
+        };
+        let now_secs = self.now() / 1000;
+        if let Some(matched_step) =
+            crate::totp::verify_totp_code(&secret_str, code, now_secs, last_used)?
+        {
+            self.conn.execute(
+                "UPDATE totp_guard SET last_used_step = ?1 WHERE id = 1",
+                params![matched_step as i64],
+            )?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn disable_account_totp(
+        &mut self,
+        current_master_password: &str,
+        totp_code: &str,
+    ) -> Result<()> {
+        if !self.verify_master_password(current_master_password)? {
+            return Err(Error::BadPassword);
+        }
+        if !self.verify_account_totp(totp_code)? {
+            return Err(Error::Totp("code 2FA incorrect ou déjà utilisé".into()));
+        }
+        ensure_totp_guard(&self.conn)?;
+        self.conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
+        Ok(())
+    }
+
     pub fn has_recovery_code_on_disk(path: &Path) -> bool {
         if !path.is_file() {
             return false;
@@ -478,6 +603,9 @@ impl Store {
             params![salt.as_slice(), new_nonce.as_slice(), new_ct],
         )?;
         salt.zeroize();
+        // Reset account-level TOTP guard on Emergency Kit recovery (matches 1Password recovery behavior)
+        ensure_totp_guard(&conn)?;
+        conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
 
         let mut signing_seed = [0u8; 32];
         let mut exchange_seed = [0u8; 32];
@@ -3629,6 +3757,19 @@ fn ensure_recovery_slot(conn: &Connection) -> Result<()> {
             nonce BLOB NOT NULL,
             identity_ct BLOB NOT NULL,
             created_at INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+fn ensure_totp_guard(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS totp_guard (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            nonce BLOB NOT NULL,
+            secret_ct BLOB NOT NULL,
+            created_at INTEGER NOT NULL,
+            last_used_step INTEGER NOT NULL DEFAULT 0
         );",
     )?;
     Ok(())

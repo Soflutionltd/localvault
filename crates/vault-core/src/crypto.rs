@@ -166,6 +166,14 @@ pub fn derive_backup_v2_key(identity: &[u8; 64]) -> Result<[u8; 32]> {
     Ok(okm)
 }
 
+pub fn derive_totp_guard_key(identity: &[u8; 64]) -> Result<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(b"localvault-totp-guard-salt-v1"), identity);
+    let mut okm = [0u8; 32];
+    hk.expand(b"localvault-totp-guard-key-v1", &mut okm)
+        .map_err(|_| Error::Crypto("hkdf".into()))?;
+    Ok(okm)
+}
+
 pub fn encode_recovery_code(raw: &[u8; 20]) -> String {
     let mut chars = Vec::with_capacity(32);
     let mut buffer: u32 = 0;

@@ -278,6 +278,8 @@ let accountMenuOpen = false;
 let profileModalOpen = false;
 /** @type {boolean} */
 let ownerOnboardingOpen = false;
+/** @type {string} */
+let settingsAccountId = "";
 /** @type {{ step: 2 | 3, accountId: string, accountName: string, recoveryCode: string, kitDownloaded: boolean, kitPath: string, confirmed: boolean, backupFolder: string } | null} */
 let securityOnboardingState = null;
 /** @type {"create" | "join"} */
@@ -2158,10 +2160,11 @@ function drawGate(status) {
           `Compte rejoint (${res?.applied_ops || 0} opération(s) synchronisée(s)).`,
         );
       } else {
+        const enteredPassword = password.value;
         await api({
           cmd: "unlock",
           path: pathInput.value,
-          password: password.value,
+          password: enteredPassword,
           create: createdNewVault,
           remember_touch_id: canDeviceUnlock ? true : bioUi.supported && touchSwitch.input.checked,
         });
@@ -2178,7 +2181,10 @@ function drawGate(status) {
             }
           }
           try {
-            const rec = await api({ cmd: "create_recovery_code" });
+            const rec = await api({
+              cmd: "create_recovery_code",
+              current_password: enteredPassword,
+            });
             securityOnboardingState = {
               step: 2,
               accountId: "",
@@ -4348,12 +4354,13 @@ function drawAddAccountModal() {
     submitBtn.textContent = isCreate ? "Création du compte…" : "Connexion…";
     try {
       if (isCreate) {
+        const createdPassword = passCtrl.input.value;
         const res = await api({
           cmd: "add_account",
           name: trimmedName,
           email: trimmedEmail,
           color: chosenColor,
-          password: passCtrl.input.value,
+          password: createdPassword,
           remember_touch_id: bioUi.supported && touchCheck.checked,
         });
         const createdId = String(res?.created_account_id || "");
@@ -4366,7 +4373,11 @@ function drawAddAccountModal() {
         activeView = "item";
         if (createdId) {
           try {
-            const rec = await api({ cmd: "create_recovery_code", account_id: createdId });
+            const rec = await api({
+              cmd: "create_recovery_code",
+              account_id: createdId,
+              current_password: createdPassword,
+            });
             securityOnboardingState = {
               step: 2,
               accountId: createdId,
@@ -8824,6 +8835,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) {
       settingsOpen = false;
+      settingsAccountId = "";
       draw().catch(() => {});
     }
   });
@@ -8878,6 +8890,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   closeBtn.append(icon(ICONS.close, 16));
   closeBtn.addEventListener("click", () => {
     settingsOpen = false;
+    settingsAccountId = "";
     draw().catch(() => {});
   });
   header.append(closeBtn);
@@ -8943,22 +8956,98 @@ function makeSettingCheckBlock(labelText, descText, checked, onChange) {
 function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   if (settingsTab === "account") {
     const stack = el("div", "", "account-settings-stack");
+    const accountsList = Array.isArray(status.accounts) ? status.accounts : [];
+    const unlockedAccounts = accountsList.filter((/** @type {any} */ a) => Boolean(a.unlocked));
+    const preferredId =
+      settingsAccountId ||
+      String(settings.active_account_id || "") ||
+      String(unlockedAccounts[0]?.id || accountsList[0]?.id || "primary");
+    const selectedAcc =
+      unlockedAccounts.find((/** @type {any} */ a) => a.id === preferredId) ||
+      unlockedAccounts[0] ||
+      accountsList[0] || {
+        id: "primary",
+        name: settings.profile_name || "Compte personnel",
+        email: settings.profile_email || "",
+        color: settings.profile_color || "blue",
+        unlocked: true,
+        has_recovery_code: Boolean(status.has_recovery_code),
+        has_totp_guard: false,
+      };
+    settingsAccountId = String(selectedAcc.id || "primary");
+    const isActiveSelected =
+      String(settings.active_account_id || "primary") === selectedAcc.id ||
+      (!settings.active_account_id && selectedAcc.id === "primary");
+    const hasTotpGuard = Boolean(selectedAcc.has_totp_guard);
 
-    // 1. Profil & Adresse e-mail
+    // 0. Bandeau / sélecteur du compte en cours d'édition
+    const accountBanner = el("div", "", "account-context-banner");
+    const bannerInfo = el("div", "", "account-context-info");
+    bannerInfo.append(accountAvatarNode(selectedAcc, "md"));
+    const bannerText = el("div", "", "account-context-text");
+    const bannerTitleRow = el("div", "", "account-context-title-row");
+    bannerTitleRow.append(el("strong", selectedAcc.name || "Compte personnel"));
+    if (isActiveSelected) {
+      bannerTitleRow.append(el("span", "Compte actif", "account-context-pill"));
+    }
+    bannerText.append(
+      bannerTitleRow,
+      el(
+        "span",
+        selectedAcc.email || "Aucune adresse e-mail renseignée",
+        "account-context-sub",
+      ),
+    );
+    bannerInfo.append(bannerText);
+    accountBanner.append(bannerInfo);
+
+    if (accountsList.length > 1) {
+      const switcher = el("div", "", "account-context-switcher");
+      for (const acc of accountsList) {
+        const pill = el(
+          "button",
+          "",
+          `account-switch-chip${acc.id === selectedAcc.id ? " is-active" : ""}${!acc.unlocked ? " is-locked" : ""}`,
+        );
+        pill.type = "button";
+        pill.append(accountAvatarNode(acc, "sm"), el("span", acc.name || "Compte"));
+        if (!acc.unlocked) {
+          pill.title = "Déverrouillez ce compte pour modifier ses réglages";
+          pill.append(icon(ICONS.lock, 11));
+        }
+        pill.addEventListener("click", () => {
+          if (!acc.unlocked) {
+            settingsOpen = false;
+            void requestUnlockAccount(acc);
+            return;
+          }
+          if (acc.id === selectedAcc.id) return;
+          settingsAccountId = acc.id;
+          pane.replaceChildren();
+          renderSettingsPane(pane, status, currentSettings || status.settings || {}, vaults);
+          pane.scrollTop = 0;
+        });
+        switcher.append(pill);
+      }
+      accountBanner.append(switcher);
+    }
+    stack.append(accountBanner);
+
+    // 1. Profil & Adresse e-mail du compte sélectionné
     const profileCard = el("form", "", "setting-group account-section-card");
     const profileHead = el("div", "", "account-card-head");
     const avatarHolder = el("div", "");
-    let selectedColor = settings.profile_color || "blue";
+    let selectedColor = selectedAcc.color || "blue";
 
     const nameInput = document.createElement("input");
     nameInput.className = "input";
-    nameInput.value = settings.profile_name || "Compte personnel";
-    nameInput.placeholder = "Votre nom ou nom du profil";
+    nameInput.value = selectedAcc.name || "Compte personnel";
+    nameInput.placeholder = "Ex. Compte personnel, Mon entreprise…";
 
     const emailInput = document.createElement("input");
     emailInput.className = "input";
     emailInput.type = "email";
-    emailInput.value = settings.profile_email || "";
+    emailInput.value = selectedAcc.email || "";
     emailInput.placeholder = "prenom@exemple.fr";
 
     function refreshAvatar() {
@@ -8977,7 +9066,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       el("h3", "Profil & adresse e-mail"),
       el(
         "p",
-        "Informations stockées localement sur cet appareil, affichées sur votre Kit d'urgence PDF et utilisées pour préremplir vos identifiants.",
+        "Informations stockées localement pour ce compte, affichées dans le sélecteur et sur son Kit d'urgence PDF.",
         "sec-note",
       ),
     );
@@ -8985,7 +9074,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     const gridFields = el("div", "", "account-two-col");
     const nameField = el("label", "", "field-group");
-    nameField.append(el("span", "Nom affiché", "field-label"), nameInput);
+    nameField.append(el("span", "Nom du compte", "field-label"), nameInput);
     const emailField = el("label", "", "field-group");
     emailField.append(el("span", "Adresse e-mail", "field-label"), emailInput);
     gridFields.append(nameField, emailField);
@@ -9020,12 +9109,19 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     }
 
     const profileActions = el("div", "", "actions-row");
-    const saveProfileBtn = el("button", "Enregistrer le profil", "btn btn-primary btn-sm");
+    const saveProfileBtn = el("button", "Enregistrer le compte", "btn btn-primary btn-sm");
     saveProfileBtn.type = "submit";
     profileActions.append(saveProfileBtn);
 
     profileCard.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const cleanName = nameInput.value.trim();
+      if (!cleanName) {
+        emailStatusHint.textContent = "Le nom du compte ne peut pas être vide.";
+        emailStatusHint.className = "field-hint is-error";
+        nameInput.focus();
+        return;
+      }
       const cleanEmail = emailInput.value.trim();
       if (cleanEmail && !isValidLocalEmail(cleanEmail)) {
         emailStatusHint.textContent = "Format d'adresse e-mail invalide (ex. nom@domaine.fr).";
@@ -9035,14 +9131,16 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       }
       saveProfileBtn.disabled = true;
       try {
-        await updateSettings({
-          profile_name: nameInput.value.trim() || "Compte personnel",
-          profile_email: cleanEmail,
-          profile_color: selectedColor,
+        await api({
+          cmd: "update_account",
+          account_id: selectedAcc.id,
+          name: cleanName,
+          email: cleanEmail,
+          color: selectedColor,
         });
-        emailStatusHint.textContent = "Profil et adresse e-mail enregistrés localement.";
+        emailStatusHint.textContent = "Compte enregistré localement.";
         emailStatusHint.className = "field-hint is-ok";
-        showToast("Profil mis à jour.");
+        showToast(`Compte « ${cleanName} » mis à jour.`);
         await draw();
       } catch (err) {
         showToast(errorMessage(err));
@@ -9053,14 +9151,238 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     profileCard.append(profileHead, gridFields, emailStatusHint, swatches, profileActions);
 
-    // 2. Changer le mot de passe maître
+    // 2. Double authentification (2FA TOTP) pour actions critiques
+    const totpCard = el("div", "", "setting-group account-section-card");
+    const totpHeadRow = el("div", "", "account-card-head-between");
+    totpHeadRow.append(
+      el("h3", "Double authentification (2FA) pour actions critiques"),
+      el(
+        "span",
+        hasTotpGuard ? "Active ✓" : "Non activée",
+        `account-status-badge${hasTotpGuard ? " is-ok" : " is-off"}`,
+      ),
+    );
+    totpCard.append(
+      totpHeadRow,
+      el(
+        "p",
+        "Exige un code à 6 chiffres (Google Authenticator, Apple Mots de passe, Authy…) en plus du mot de passe maître avant toute modification du mot de passe maître, génération/révocation du Kit d'urgence ou désactivation de la 2FA.",
+        "sec-note",
+      ),
+    );
+
+    const totpBody = el("div", "", "totp-guard-body");
+    if (!hasTotpGuard) {
+      const startTotpBtn = el(
+        "button",
+        "Activer la 2FA (Google Authenticator)",
+        "btn btn-primary btn-sm",
+      );
+      startTotpBtn.type = "button";
+      const setupHost = el("div", "", "totp-setup-panel");
+      setupHost.hidden = true;
+
+      startTotpBtn.addEventListener("click", async () => {
+        startTotpBtn.disabled = true;
+        try {
+          const setup = await api({ cmd: "setup_account_totp", account_id: selectedAcc.id });
+          setupHost.replaceChildren();
+          setupHost.hidden = false;
+          startTotpBtn.hidden = true;
+
+          const setupForm = el("form", "", "totp-setup-form");
+          const qrRow = el("div", "", "totp-setup-qr-row");
+          const qrBox = el("div", "", "qr-box totp-qr-box");
+          qrBox.innerHTML = String(setup.qr_svg || "");
+
+          const instr = el("div", "", "totp-setup-steps");
+          instr.append(
+            el("p", "1. Scannez ce QR code dans Google Authenticator (ou une autre app 2FA).", "sec-note"),
+            el("p", "2. Conservez votre Kit d'urgence PDF : en cas de perte du téléphone, il permet de reprendre accès.", "sec-note"),
+          );
+          const secretRow = el("div", "", "totp-secret-row");
+          const secretText = el("code", String(setup.secret || ""), "totp-secret-code");
+          const copySecretBtn = el("button", "Copier la clé", "btn btn-ghost btn-sm");
+          copySecretBtn.type = "button";
+          copySecretBtn.addEventListener("click", async () => {
+            await api({ cmd: "copy", text: String(setup.secret || "") });
+            copiedToast("Clé 2FA");
+          });
+          secretRow.append(secretText, copySecretBtn);
+          instr.append(secretRow);
+          qrRow.append(qrBox, instr);
+
+          const confirmPassTotp = createPasswordInputWithEye({
+            placeholder: "Mot de passe maître actuel",
+            autocomplete: "current-password",
+            ariaLabel: "Mot de passe maître actuel",
+          });
+          const codeInput = document.createElement("input");
+          codeInput.className = "input input-mono totp-code-input";
+          codeInput.type = "text";
+          codeInput.inputMode = "numeric";
+          codeInput.autocomplete = "one-time-code";
+          codeInput.maxLength = 7;
+          codeInput.placeholder = "Code à 6 chiffres (ex. 123456)";
+
+          const setupErr = el("p", "", "gate-error");
+          setupErr.hidden = true;
+
+          const fieldsGrid = el("div", "", "account-two-col");
+          const pwWrap = el("div", "", "field-group");
+          pwWrap.append(el("span", "Mot de passe maître actuel", "field-label"), confirmPassTotp.box);
+          const codeWrap = el("div", "", "field-group");
+          codeWrap.append(el("span", "Code de vérification (6 chiffres)", "field-label"), codeInput);
+          fieldsGrid.append(pwWrap, codeWrap);
+
+          const setupActs = el("div", "", "actions-row");
+          const confirmBtn = el("button", "Confirmer et activer la 2FA", "btn btn-primary btn-sm");
+          confirmBtn.type = "submit";
+          const cancelSetupBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+          cancelSetupBtn.type = "button";
+          cancelSetupBtn.addEventListener("click", () => {
+            setupHost.hidden = true;
+            setupHost.replaceChildren();
+            startTotpBtn.hidden = false;
+            startTotpBtn.disabled = false;
+          });
+          setupActs.append(confirmBtn, cancelSetupBtn);
+
+          setupForm.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            setupErr.hidden = true;
+            const digits = codeInput.value.replace(/\D/g, "");
+            if (!confirmPassTotp.input.value) {
+              setupErr.textContent = "Saisissez votre mot de passe maître actuel.";
+              setupErr.hidden = false;
+              confirmPassTotp.input.focus();
+              return;
+            }
+            if (digits.length !== 6) {
+              setupErr.textContent = "Saisissez le code à 6 chiffres affiché dans votre application 2FA.";
+              setupErr.hidden = false;
+              codeInput.focus();
+              return;
+            }
+            confirmBtn.disabled = true;
+            try {
+              await api({
+                cmd: "enable_account_totp",
+                account_id: selectedAcc.id,
+                current_password: confirmPassTotp.input.value,
+                secret: String(setup.secret || ""),
+                code: digits,
+              });
+              showToast(`Double authentification activée pour « ${selectedAcc.name} ».`);
+              await draw();
+            } catch (err) {
+              setupErr.textContent = errorMessage(err);
+              setupErr.hidden = false;
+              confirmBtn.disabled = false;
+            }
+          });
+
+          setupForm.append(qrRow, fieldsGrid, setupErr, setupActs);
+          setupHost.append(setupForm);
+          confirmPassTotp.input.focus();
+        } catch (err) {
+          showToast(errorMessage(err));
+          startTotpBtn.disabled = false;
+        }
+      });
+
+      totpBody.append(el("div", "", "actions-row"));
+      totpBody.firstChild?.appendChild(startTotpBtn);
+      totpBody.append(setupHost);
+    } else {
+      const disableBtn = el("button", "Désactiver la 2FA", "btn btn-danger btn-sm");
+      disableBtn.type = "button";
+      const disableBox = el("form", "", "totp-setup-panel");
+      disableBox.hidden = true;
+
+      const disPass = createPasswordInputWithEye({
+        placeholder: "Mot de passe maître actuel",
+        autocomplete: "current-password",
+        ariaLabel: "Mot de passe maître actuel",
+      });
+      const disCode = document.createElement("input");
+      disCode.className = "input input-mono totp-code-input";
+      disCode.type = "text";
+      disCode.inputMode = "numeric";
+      disCode.autocomplete = "one-time-code";
+      disCode.maxLength = 7;
+      disCode.placeholder = "Code 2FA à 6 chiffres";
+      const disErr = el("p", "", "gate-error");
+      disErr.hidden = true;
+
+      const disGrid = el("div", "", "account-two-col");
+      const disPwWrap = el("div", "", "field-group");
+      disPwWrap.append(el("span", "Mot de passe maître actuel", "field-label"), disPass.box);
+      const disCodeWrap = el("div", "", "field-group");
+      disCodeWrap.append(el("span", "Code 2FA actuel", "field-label"), disCode);
+      disGrid.append(disPwWrap, disCodeWrap);
+
+      const disActs = el("div", "", "actions-row");
+      const confirmDisBtn = el("button", "Confirmer la désactivation", "btn btn-danger btn-sm");
+      confirmDisBtn.type = "submit";
+      const cancelDisBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+      cancelDisBtn.type = "button";
+      cancelDisBtn.addEventListener("click", () => {
+        disableBox.hidden = true;
+        disableBtn.hidden = false;
+        disPass.input.value = "";
+        disCode.value = "";
+        disErr.hidden = true;
+      });
+      disActs.append(confirmDisBtn, cancelDisBtn);
+      disableBox.append(disGrid, disErr, disActs);
+
+      disableBtn.addEventListener("click", () => {
+        disableBtn.hidden = true;
+        disableBox.hidden = false;
+        disPass.input.focus();
+      });
+
+      disableBox.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        disErr.hidden = true;
+        const digits = disCode.value.replace(/\D/g, "");
+        if (!disPass.input.value || digits.length !== 6) {
+          disErr.textContent = "Mot de passe maître actuel et code 2FA à 6 chiffres requis.";
+          disErr.hidden = false;
+          return;
+        }
+        confirmDisBtn.disabled = true;
+        try {
+          await api({
+            cmd: "disable_account_totp",
+            account_id: selectedAcc.id,
+            current_password: disPass.input.value,
+            totp_code: digits,
+          });
+          showToast(`Double authentification désactivée pour « ${selectedAcc.name} ».`);
+          await draw();
+        } catch (err) {
+          disErr.textContent = errorMessage(err);
+          disErr.hidden = false;
+          confirmDisBtn.disabled = false;
+        }
+      });
+
+      const disRow = el("div", "", "actions-row");
+      disRow.append(disableBtn);
+      totpBody.append(disRow, disableBox);
+    }
+    totpCard.append(totpBody);
+
+    // 3. Changer le mot de passe maître du compte sélectionné
     const bioUiAccount = getBiometricUi(status);
     const pwCard = el("form", "", "setting-group account-section-card");
     pwCard.append(
-      el("h3", "Mot de passe maître"),
+      el("h3", `Mot de passe maître · ${selectedAcc.name || "Compte"}`),
       el(
         "p",
-        `Modifie immédiatement la clé de déverrouillage de votre coffre (et met à jour ${bioUiAccount.shortLabel} si activé). Votre Kit d'urgence reste valide.`,
+        `Modifie immédiatement la clé de déverrouillage de ce compte (et met à jour ${bioUiAccount.shortLabel} si activé). Son Kit d'urgence reste valide.${hasTotpGuard ? " Un code 2FA (Google Authenticator) est requis." : ""}`,
         "sec-note",
       ),
     );
@@ -9080,6 +9402,14 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       autocomplete: "new-password",
       ariaLabel: "Confirmer le nouveau mot de passe maître",
     });
+    const pwTotpInput = document.createElement("input");
+    pwTotpInput.className = "input input-mono totp-code-input";
+    pwTotpInput.type = "text";
+    pwTotpInput.inputMode = "numeric";
+    pwTotpInput.autocomplete = "one-time-code";
+    pwTotpInput.maxLength = 7;
+    pwTotpInput.placeholder = "Code 2FA à 6 chiffres (Google Authenticator)";
+
     const pwMeter = createMasterPasswordStrengthBlock({ showMatch: true });
     const pwErrorBox = el("p", "", "gate-error");
     pwErrorBox.hidden = true;
@@ -9094,11 +9424,13 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       const curOk = curPass.input.value.length > 0;
       const newSolid = isSolidMasterPassword(newPass.input.value);
       const matches = newPass.input.value.length > 0 && newPass.input.value === confirmVal;
-      savePwBtn.disabled = !curOk || !newSolid || !matches;
+      const totpOk = !hasTotpGuard || pwTotpInput.value.replace(/\D/g, "").length === 6;
+      savePwBtn.disabled = !curOk || !newSolid || !matches || !totpOk;
     }
     curPass.input.addEventListener("input", updatePwFormState);
     newPass.input.addEventListener("input", updatePwFormState);
     confirmNewPass.input.addEventListener("input", updatePwFormState);
+    pwTotpInput.addEventListener("input", updatePwFormState);
 
     const curField = el("div", "", "field-group");
     curField.append(el("span", "Mot de passe actuel", "field-label"), curPass.box);
@@ -9106,6 +9438,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     newField.append(el("span", "Nouveau mot de passe maître", "field-label"), newPass.box, pwMeter.wrap);
     const confField = el("div", "", "field-group");
     confField.append(el("span", "Confirmer le nouveau mot de passe", "field-label"), confirmNewPass.box);
+    const pwTotpField = el("div", "", "field-group");
+    pwTotpField.append(el("span", "Code 2FA (Google Authenticator)", "field-label"), pwTotpInput);
 
     pwCard.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -9120,19 +9454,29 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         pwErrorBox.hidden = false;
         return;
       }
+      const totpDigits = pwTotpInput.value.replace(/\D/g, "");
+      if (hasTotpGuard && totpDigits.length !== 6) {
+        pwErrorBox.textContent = "Saisissez le code 2FA à 6 chiffres de votre application d'authentification.";
+        pwErrorBox.hidden = false;
+        pwTotpInput.focus();
+        return;
+      }
       savePwBtn.disabled = true;
       savePwBtn.textContent = "Mise à jour…";
       try {
         await api({
           cmd: "change_master_password",
+          account_id: selectedAcc.id,
           current_password: curPass.input.value,
           new_password: newPass.input.value,
+          totp_code: hasTotpGuard ? totpDigits : null,
         });
         curPass.input.value = "";
         newPass.input.value = "";
         confirmNewPass.input.value = "";
+        pwTotpInput.value = "";
         updatePwFormState();
-        showToast("Mot de passe maître mis à jour.");
+        showToast(`Mot de passe maître mis à jour pour « ${selectedAcc.name} ».`);
       } catch (err) {
         pwErrorBox.textContent = errorMessage(err);
         pwErrorBox.hidden = false;
@@ -9144,18 +9488,125 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     const pwActions = el("div", "", "actions-row");
     pwActions.append(savePwBtn);
-    pwCard.append(curField, newField, confField, pwErrorBox, pwActions);
+    pwCard.append(curField, newField, confField);
+    if (hasTotpGuard) {
+      pwCard.append(pwTotpField);
+    }
+    pwCard.append(pwErrorBox, pwActions);
 
-    // 3. Kit d'urgence PDF (clé de récupération 160 bits)
+    // 4. Kit d'urgence PDF (clé de récupération 160 bits) protégé par mot de passe (+ 2FA si active)
     const kitCard = el("div", "", "setting-group account-section-card");
-    const hasRec = Boolean(status.has_recovery_code);
+    const hasRec = Boolean(selectedAcc.has_recovery_code);
     const kitStatusText = hasRec
-      ? "Clé de récupération 160 bits active. Le document PDF contient votre code secret, un QR code et la procédure en cas de vol ou d'oubli."
-      : "Aucune clé de récupération active pour l'instant. Générez votre Kit d'urgence PDF dès maintenant pour protéger votre coffre contre la perte du mot de passe ou le vol de vos appareils.";
+      ? "Clé de récupération 160 bits active pour ce compte. Le document PDF contient son code secret, un QR code et la procédure en cas de vol ou d'oubli."
+      : "Aucune clé de récupération active pour ce compte. Générez son Kit d'urgence PDF pour le protéger contre la perte du mot de passe ou du téléphone 2FA.";
     kitCard.append(
-      el("h3", "Kit d'urgence PDF (clé de récupération)"),
+      el("h3", `Kit d'urgence PDF · ${selectedAcc.name || "Compte"}`),
       el("p", kitStatusText, "sec-note"),
     );
+
+    /** @type {"generate" | "revoke" | null} */
+    let pendingKitAction = null;
+    const kitConfirmForm = el("form", "", "totp-setup-panel");
+    kitConfirmForm.hidden = true;
+    const kitConfirmTitle = el("p", "", "sec-note");
+    const kitPass = createPasswordInputWithEye({
+      placeholder: "Mot de passe maître actuel",
+      autocomplete: "current-password",
+      ariaLabel: "Mot de passe maître actuel",
+    });
+    const kitTotp = document.createElement("input");
+    kitTotp.className = "input input-mono totp-code-input";
+    kitTotp.type = "text";
+    kitTotp.inputMode = "numeric";
+    kitTotp.autocomplete = "one-time-code";
+    kitTotp.maxLength = 7;
+    kitTotp.placeholder = "Code 2FA à 6 chiffres";
+    const kitErr = el("p", "", "gate-error");
+    kitErr.hidden = true;
+
+    const kitConfirmGrid = el("div", "", hasTotpGuard ? "account-two-col" : "field-group");
+    if (hasTotpGuard) {
+      const kPw = el("div", "", "field-group");
+      kPw.append(el("span", "Mot de passe maître actuel", "field-label"), kitPass.box);
+      const kCode = el("div", "", "field-group");
+      kCode.append(el("span", "Code 2FA (Google Authenticator)", "field-label"), kitTotp);
+      kitConfirmGrid.append(kPw, kCode);
+    } else {
+      kitConfirmGrid.append(el("span", "Mot de passe maître actuel", "field-label"), kitPass.box);
+    }
+
+    const kitConfirmActs = el("div", "", "actions-row");
+    const kitSubmitBtn = el("button", "Confirmer", "btn btn-primary btn-sm");
+    kitSubmitBtn.type = "submit";
+    const kitCancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+    kitCancelBtn.type = "button";
+    kitCancelBtn.addEventListener("click", () => {
+      pendingKitAction = null;
+      kitConfirmForm.hidden = true;
+      kitPass.input.value = "";
+      kitTotp.value = "";
+      kitErr.hidden = true;
+    });
+    kitConfirmActs.append(kitSubmitBtn, kitCancelBtn);
+    kitConfirmForm.append(kitConfirmTitle, kitConfirmGrid, kitErr, kitConfirmActs);
+
+    kitConfirmForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!pendingKitAction) return;
+      kitErr.hidden = true;
+      const totpDigits = kitTotp.value.replace(/\D/g, "");
+      if (!kitPass.input.value) {
+        kitErr.textContent = "Saisissez votre mot de passe maître actuel.";
+        kitErr.hidden = false;
+        kitPass.input.focus();
+        return;
+      }
+      if (hasTotpGuard && totpDigits.length !== 6) {
+        kitErr.textContent = "Saisissez le code 2FA à 6 chiffres.";
+        kitErr.hidden = false;
+        kitTotp.focus();
+        return;
+      }
+      kitSubmitBtn.disabled = true;
+      try {
+        if (pendingKitAction === "generate") {
+          const rec = await api({
+            cmd: "create_recovery_code",
+            account_id: selectedAcc.id,
+            current_password: kitPass.input.value,
+            totp_code: hasTotpGuard ? totpDigits : null,
+          });
+          const exported = await api({
+            cmd: "export_emergency_kit",
+            account_id: selectedAcc.id,
+            recovery_code: rec.code,
+          });
+          if (!exported?.cancelled && exported?.path) {
+            showToast(`Kit d'urgence PDF enregistré : ${exported.path}`);
+          }
+        } else {
+          await api({
+            cmd: "revoke_recovery_code",
+            account_id: selectedAcc.id,
+            current_password: kitPass.input.value,
+            totp_code: hasTotpGuard ? totpDigits : null,
+          });
+          showToast("Clé de récupération révoquée.");
+        }
+        pendingKitAction = null;
+        kitPass.input.value = "";
+        kitTotp.value = "";
+        await draw();
+      } catch (err) {
+        const msg = errorMessage(err);
+        if (!msg.includes("annul")) {
+          kitErr.textContent = msg;
+          kitErr.hidden = false;
+        }
+        kitSubmitBtn.disabled = false;
+      }
+    });
 
     const kitActions = el("div", "", "actions-row");
     const genKitBtn = el(
@@ -9164,44 +9615,36 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       "btn btn-primary btn-sm",
     );
     genKitBtn.type = "button";
-    genKitBtn.addEventListener("click", async () => {
-      genKitBtn.disabled = true;
-      try {
-        const rec = await api({ cmd: "create_recovery_code" });
-        const exported = await api({ cmd: "export_emergency_kit", recovery_code: rec.code });
-        if (!exported?.cancelled && exported?.path) {
-          showToast(`Kit d'urgence PDF enregistré : ${exported.path}`);
-        }
-        await draw();
-      } catch (err) {
-        const msg = errorMessage(err);
-        if (!msg.includes("annul")) showToast(msg);
-      } finally {
-        genKitBtn.disabled = false;
-      }
+    genKitBtn.addEventListener("click", () => {
+      pendingKitAction = "generate";
+      kitConfirmTitle.textContent =
+        "Confirmez votre identité pour générer le Kit d'urgence PDF de ce compte :";
+      kitSubmitBtn.textContent = "Générer et télécharger (.pdf)";
+      kitSubmitBtn.className = "btn btn-primary btn-sm";
+      kitErr.hidden = true;
+      kitConfirmForm.hidden = false;
+      kitPass.input.focus();
     });
     kitActions.append(genKitBtn);
 
     if (hasRec) {
       const revokeBtn = el("button", "Révoquer la clé actuelle", "btn btn-danger btn-sm");
       revokeBtn.type = "button";
-      revokeBtn.addEventListener("click", async () => {
-        revokeBtn.disabled = true;
-        try {
-          await api({ cmd: "revoke_recovery_code" });
-          showToast("Clé de récupération révoquée.");
-          await draw();
-        } catch (err) {
-          showToast(errorMessage(err));
-        } finally {
-          revokeBtn.disabled = false;
-        }
+      revokeBtn.addEventListener("click", () => {
+        pendingKitAction = "revoke";
+        kitConfirmTitle.textContent =
+          "Confirmez votre identité pour révoquer la clé de récupération de ce compte :";
+        kitSubmitBtn.textContent = "Révoquer la clé";
+        kitSubmitBtn.className = "btn btn-danger btn-sm";
+        kitErr.hidden = true;
+        kitConfirmForm.hidden = false;
+        kitPass.input.focus();
       });
       kitActions.append(revokeBtn);
     }
 
-    kitCard.append(kitActions);
-    stack.append(profileCard, pwCard, kitCard);
+    kitCard.append(kitActions, kitConfirmForm);
+    stack.append(profileCard, totpCard, pwCard, kitCard);
     pane.append(stack);
     return;
   }
@@ -11190,6 +11633,21 @@ function renderWelcomeTourOverlay() {
 
 /** @param {any} status */
 function drawRecoveryModal(status) {
+  const settings = status.settings || currentSettings || {};
+  const accountsList = Array.isArray(status.accounts) ? status.accounts : [];
+  const activeId = String(settings.active_account_id || "primary");
+  const targetAcc =
+    accountsList.find((/** @type {any} */ a) => a.id === activeId && a.unlocked) ||
+    accountsList.find((/** @type {any} */ a) => a.unlocked) ||
+    accountsList[0] || {
+      id: "primary",
+      name: settings.profile_name || "Compte personnel",
+      has_recovery_code: Boolean(status.has_recovery_code),
+      has_totp_guard: false,
+    };
+  const hasRec = Boolean(targetAcc.has_recovery_code);
+  const hasTotpGuard = Boolean(targetAcc.has_totp_guard);
+
   const backdrop = el("div", "", "modal-backdrop");
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) {
@@ -11203,7 +11661,7 @@ function drawRecoveryModal(status) {
   modal.addEventListener("click", (event) => event.stopPropagation());
 
   const head = el("div", "", "dev-card-head");
-  head.append(el("h3", "Code de récupération", "detail-title"));
+  head.append(el("h3", `Code de récupération · ${targetAcc.name || "Compte"}`, "detail-title"));
   const closeBtn = el("button", "", "btn-icon");
   closeBtn.type = "button";
   closeBtn.append(icon(ICONS.close, 16));
@@ -11238,6 +11696,7 @@ function drawRecoveryModal(status) {
       try {
         const res = await api({
           cmd: "export_emergency_kit",
+          account_id: targetAcc.id,
           recovery_code: freshRecoveryCode,
         });
         if (!res?.cancelled && res?.path) {
@@ -11260,34 +11719,110 @@ function drawRecoveryModal(status) {
     acts.append(copyBtn, printBtn, doneBtn);
     modal.append(acts);
   } else {
-    const desc = status.has_recovery_code
-      ? "Un code de récupération est déjà actif sur ce coffre. En générer un nouveau invalidera automatiquement le précédent."
+    const desc = hasRec
+      ? "Un code de récupération est déjà actif sur ce compte. En générer un nouveau invalidera automatiquement le précédent."
       : "Crée un code cryptographique aléatoire (160 bits) qui enveloppe votre identité locale. Si vous oubliez votre mot de passe maître, ce code vous permet d'en définir un nouveau sans rien perdre.";
     modal.append(el("p", desc, "sec-note"));
+
+    const authForm = el("div", "", "modal-form-stack");
+    const passCtrl = createPasswordInputWithEye({
+      placeholder: "Mot de passe maître actuel",
+      autocomplete: "current-password",
+      ariaLabel: "Mot de passe maître actuel",
+    });
+    const passField = el("div", "", "field-group");
+    passField.append(el("span", "Mot de passe maître actuel", "field-label"), passCtrl.box);
+    authForm.append(passField);
+
+    /** @type {HTMLInputElement | null} */
+    let totpInput = null;
+    if (hasTotpGuard) {
+      totpInput = document.createElement("input");
+      totpInput.className = "input input-mono totp-code-input";
+      totpInput.type = "text";
+      totpInput.inputMode = "numeric";
+      totpInput.autocomplete = "one-time-code";
+      totpInput.maxLength = 7;
+      totpInput.placeholder = "Code 2FA à 6 chiffres (Google Authenticator)";
+      const codeField = el("div", "", "field-group");
+      codeField.append(el("span", "Code 2FA (Google Authenticator)", "field-label"), totpInput);
+      authForm.append(codeField);
+    }
+
+    const errBox = el("p", "", "gate-error");
+    errBox.hidden = true;
+    authForm.append(errBox);
+    modal.append(authForm);
+
+    const readAuth = () => {
+      errBox.hidden = true;
+      if (!passCtrl.input.value) {
+        errBox.textContent = "Saisissez votre mot de passe maître actuel.";
+        errBox.hidden = false;
+        passCtrl.input.focus();
+        return null;
+      }
+      const digits = totpInput ? totpInput.value.replace(/\D/g, "") : "";
+      if (hasTotpGuard && digits.length !== 6) {
+        errBox.textContent = "Saisissez le code 2FA à 6 chiffres.";
+        errBox.hidden = false;
+        totpInput?.focus();
+        return null;
+      }
+      return { current_password: passCtrl.input.value, totp_code: hasTotpGuard ? digits : null };
+    };
 
     const acts = el("div", "", "actions-row");
     const genBtn = el(
       "button",
-      status.has_recovery_code ? "Générer un nouveau code" : "Générer le code de récupération",
+      hasRec ? "Générer un nouveau code" : "Générer le code de récupération",
       "btn btn-primary btn-sm",
     );
     genBtn.type = "button";
     genBtn.addEventListener("click", async () => {
-      const res = await api({ cmd: "create_recovery_code" });
-      freshRecoveryCode = res.code;
-      showToast("Code de récupération créé.");
-      await draw();
+      const auth = readAuth();
+      if (!auth) return;
+      genBtn.disabled = true;
+      try {
+        const res = await api({
+          cmd: "create_recovery_code",
+          account_id: targetAcc.id,
+          current_password: auth.current_password,
+          totp_code: auth.totp_code,
+        });
+        freshRecoveryCode = res.code;
+        showToast("Code de récupération créé.");
+        await draw();
+      } catch (err) {
+        errBox.textContent = errorMessage(err);
+        errBox.hidden = false;
+        genBtn.disabled = false;
+      }
     });
     acts.append(genBtn);
 
-    if (status.has_recovery_code) {
+    if (hasRec) {
       const revokeBtn = el("button", "Révoquer le code", "btn btn-danger btn-sm");
       revokeBtn.type = "button";
       revokeBtn.addEventListener("click", async () => {
-        await api({ cmd: "revoke_recovery_code" });
-        showToast("Code de récupération révoqué.");
-        recoveryModalOpen = false;
-        await draw();
+        const auth = readAuth();
+        if (!auth) return;
+        revokeBtn.disabled = true;
+        try {
+          await api({
+            cmd: "revoke_recovery_code",
+            account_id: targetAcc.id,
+            current_password: auth.current_password,
+            totp_code: auth.totp_code,
+          });
+          showToast("Code de récupération révoqué.");
+          recoveryModalOpen = false;
+          await draw();
+        } catch (err) {
+          errBox.textContent = errorMessage(err);
+          errBox.hidden = false;
+          revokeBtn.disabled = false;
+        }
       });
       acts.append(revokeBtn);
     }

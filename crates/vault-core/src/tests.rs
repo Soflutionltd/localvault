@@ -2001,6 +2001,89 @@ fn export_cxf_roundtrip_preserves_passkeys_passwords_totp_vaults_and_lvbk_backup
     assert!(matches!(err, Err(Error::AccessDenied)));
 }
 
+#[test]
+fn account_totp_guard_lifecycle_anti_replay_and_recovery_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("totp-guard.db");
+    let mut store = Store::create(&db_path, "correct-horse", &KdfParams::testing()).unwrap();
+    let t0 = 1_700_000_100u64;
+    store.set_time_ms(t0 * 1000);
+
+    assert!(store.has_account_totp().unwrap().is_none());
+    let recovery = store.create_recovery_code().unwrap();
+
+    let secret = crate::generate_totp_secret().unwrap();
+    assert_eq!(secret.len(), 32);
+    let uri = crate::build_totp_otpauth_uri("LocalVault", "MonApp", &secret);
+    assert!(uri.starts_with("otpauth://totp/LocalVault:MonApp?secret="));
+
+    // Generate valid code at deterministic t0
+    let valid_code_0 = crate::totp::totp_for_base32_at(&secret, t0).unwrap();
+
+    // Wrong master password rejected
+    assert!(matches!(
+        store.enable_account_totp("wrong-pass", &secret, &valid_code_0),
+        Err(Error::BadPassword)
+    ));
+    // Wrong TOTP code rejected
+    let wrong_code = if valid_code_0 == "000000" { "111111" } else { "000000" };
+    assert!(matches!(
+        store.enable_account_totp("correct-horse", &secret, wrong_code),
+        Err(Error::Totp(_))
+    ));
+
+    // Enable succeeds with valid master password + valid code
+    let created = store
+        .enable_account_totp("correct-horse", &secret, &valid_code_0)
+        .unwrap();
+    assert_eq!(created, t0 * 1000);
+    assert_eq!(store.has_account_totp().unwrap(), Some(t0 * 1000));
+
+    // Replaying the exact same step immediately is rejected (anti-replay)
+    assert!(!store.verify_account_totp(&valid_code_0).unwrap());
+
+    // Advance time by 30s (next step) -> fresh code succeeds
+    store.set_time_ms((t0 + 30) * 1000);
+    let next_code = crate::totp::totp_for_base32_at(&secret, t0 + 30).unwrap();
+    assert_eq!(next_code.len(), 6);
+    assert!(store.verify_account_totp(&next_code).unwrap());
+
+    // Changing master password keeps the encrypted totp_guard intact
+    store
+        .change_master_password("correct-horse", "new-strong-pass-123")
+        .unwrap();
+    assert!(store.has_account_totp().unwrap().is_some());
+
+    // Disabling with wrong password or replayed code fails
+    let disable_code = crate::totp::totp_for_base32_at(&secret, t0 + 60).unwrap();
+    store.set_time_ms((t0 + 60) * 1000);
+    assert!(matches!(
+        store.disable_account_totp("wrong-pass", &disable_code),
+        Err(Error::BadPassword)
+    ));
+    assert!(matches!(
+        store.disable_account_totp("new-strong-pass-123", &next_code),
+        Err(Error::Totp(_))
+    ));
+    // Valid disable succeeds
+    store
+        .disable_account_totp("new-strong-pass-123", &disable_code)
+        .unwrap();
+    assert!(store.has_account_totp().unwrap().is_none());
+
+    // Re-enable and verify recovering with Emergency Kit resets totp_guard cleanly
+    let reenable_code = crate::totp::totp_for_base32_at(&secret, t0 + 90).unwrap();
+    store.set_time_ms((t0 + 90) * 1000);
+    store
+        .enable_account_totp("new-strong-pass-123", &secret, &reenable_code)
+        .unwrap();
+    assert!(store.has_account_totp().unwrap().is_some());
+
+    drop(store);
+    let recovered = Store::recover_with_code(&db_path, &recovery, "recovered-pass-999").unwrap();
+    assert!(recovered.has_account_totp().unwrap().is_none());
+}
+
 
 
 

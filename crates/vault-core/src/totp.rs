@@ -1,8 +1,11 @@
 use totp_rs::{Algorithm, Secret, Totp};
 use url::Url;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::crypto::random_bytes;
 use crate::error::{Error, Result};
+
+const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TotpCode {
@@ -163,6 +166,127 @@ pub fn totp_now(uri: &str) -> Result<TotpCode> {
     })
 }
 
+/// Encodes raw bytes into uppercase RFC 4648 Base32 without padding.
+pub fn encode_base32(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
+    let mut buffer: u32 = 0;
+    let mut bits: u8 = 0;
+    for &byte in bytes {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let idx = ((buffer >> bits) & 0x1f) as usize;
+            out.push(BASE32_ALPHABET[idx] as char);
+        }
+    }
+    if bits > 0 {
+        let idx = ((buffer << (5 - bits)) & 0x1f) as usize;
+        out.push(BASE32_ALPHABET[idx] as char);
+    }
+    out
+}
+
+/// Generates a fresh 160-bit cryptographic Base32 TOTP secret (32 uppercase chars).
+pub fn generate_totp_secret() -> Result<Zeroizing<String>> {
+    let mut raw = random_bytes::<20>()?;
+    let encoded = Zeroizing::new(encode_base32(&raw));
+    raw.zeroize();
+    Ok(encoded)
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_unreserved = byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+/// Builds a standard `otpauth://totp/...` URI compatible with Google Authenticator, Apple Passwords, and Authy.
+pub fn build_totp_otpauth_uri(issuer: &str, account_label: &str, secret_base32: &str) -> String {
+    let clean_issuer = issuer.trim();
+    let issuer_val = if clean_issuer.is_empty() {
+        "LocalVault"
+    } else {
+        clean_issuer
+    };
+    let clean_label = account_label.trim();
+    let label_val = if clean_label.is_empty() {
+        "Compte"
+    } else {
+        clean_label
+    };
+    let enc_issuer = percent_encode_component(issuer_val);
+    let enc_label = percent_encode_component(label_val);
+    let clean_secret: String = secret_base32
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '=')
+        .map(|ch| ch.to_ascii_uppercase())
+        .collect();
+    format!(
+        "otpauth://totp/{enc_issuer}:{enc_label}?secret={clean_secret}&issuer={enc_issuer}&algorithm=SHA1&digits=6&period=30"
+    )
+}
+
+fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Verifies a 6-digit TOTP code against `secret_base32` at `now_unix` with a ±1 step (±30 s) window
+/// and strict anti-replay (`matched_step > last_used_step`).
+pub fn verify_totp_code(
+    secret_base32: &str,
+    code: &str,
+    now_unix: u64,
+    last_used_step: Option<u64>,
+) -> Result<Option<u64>> {
+    let normalized: String = code
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-')
+        .collect();
+    if normalized.len() != 6 || !normalized.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let secret_bytes = decode_base32_lenient(secret_base32)?;
+    let totp = totp_rs::Builder::new()
+        .with_secret(Secret::new(
+            secret_bytes.as_slice().to_vec().into_boxed_slice(),
+        ))
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_step_duration(30)
+        .build_noncompliant();
+
+    let current_step = now_unix / 30;
+    let min_step = current_step.saturating_sub(1);
+    let max_step = current_step.saturating_add(1);
+    for step in min_step..=max_step {
+        if let Some(last) = last_used_step
+            && step <= last
+        {
+            continue;
+        }
+        let expected = totp.generate(step.saturating_mul(30)).to_string();
+        if constant_time_eq_bytes(expected.as_bytes(), normalized.as_bytes()) {
+            return Ok(Some(step));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 pub fn totp_at(secret_ascii: &str, digits: u8, timestamp: u64) -> Result<String> {
     let totp = totp_rs::Builder::new()
@@ -171,5 +295,19 @@ pub fn totp_at(secret_ascii: &str, digits: u8, timestamp: u64) -> Result<String>
         .with_step_duration(30)
         .build()
         .map_err(|err| Error::Totp(err.to_string()))?;
+    Ok(totp.generate(timestamp).to_string())
+}
+
+#[cfg(test)]
+pub fn totp_for_base32_at(secret_base32: &str, timestamp: u64) -> Result<String> {
+    let secret_bytes = decode_base32_lenient(secret_base32)?;
+    let totp = totp_rs::Builder::new()
+        .with_secret(Secret::new(
+            secret_bytes.as_slice().to_vec().into_boxed_slice(),
+        ))
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_step_duration(30)
+        .build_noncompliant();
     Ok(totp.generate(timestamp).to_string())
 }
