@@ -74,6 +74,11 @@ struct AutofillProfile: Identifiable, Codable {
     }
 }
 
+struct AutofillUsageStat: Codable {
+    var lastUsedMs: Int64
+    var useCount: Int
+}
+
 enum AutofillSharedStore {
     static let appGroup = "group.com.soflution.localvault"
     static var keychainGroup: String {
@@ -84,11 +89,13 @@ enum AutofillSharedStore {
     static let passkeysFileName = "autofill_passkeys.idx"
     static let pendingPasskeysFileName = "pending_passkeys.idx"
     static let profilesFileName = "autofill_profiles.idx"
+    static let usageFileName = "autofill_usage.idx"
     private static let magic = Data("LVIX".utf8)
     private static let aad = Data("localvault-autofill-v1".utf8)
     private static let passkeysAad = Data("localvault-passkeys-v1".utf8)
     private static let pendingPasskeysAad = Data("localvault-pending-passkeys-v1".utf8)
     private static let profilesAad = Data("localvault-profiles-v1".utf8)
+    private static let usageAad = Data("localvault-usage-v1".utf8)
 
     static func save(_ entries: [AutofillEntry]) {
         guard writeEncrypted(entries, fileName: fileName, aad: aad) else { return }
@@ -192,6 +199,22 @@ enum AutofillSharedStore {
         readEncrypted(fileName: profilesFileName, aad: profilesAad) ?? []
     }
 
+    static func loadUsage() -> [String: AutofillUsageStat] {
+        readEncrypted(fileName: usageFileName, aad: usageAad) ?? [:]
+    }
+
+    static func recordUsage(entryId: String) {
+        guard !entryId.isEmpty else { return }
+        var stats = loadUsage()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let prev = stats[entryId]
+        stats[entryId] = AutofillUsageStat(
+            lastUsedMs: nowMs,
+            useCount: (prev?.useCount ?? 0) + 1
+        )
+        _ = writeEncrypted(stats, fileName: usageFileName, aad: usageAad)
+    }
+
     static func clear() {
         if let directory = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroup
@@ -200,6 +223,7 @@ enum AutofillSharedStore {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(passkeysFileName))
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(pendingPasskeysFileName))
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(profilesFileName))
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(usageFileName))
         }
         KeychainHelper.delete(account: "autofill-index-key", accessGroup: keychainGroup)
         ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
@@ -286,46 +310,33 @@ enum AutofillSharedStore {
         return cleaned
     }
 
-    private static func isBetterPrimaryCandidate(_ lhs: AutofillEntry, than rhs: AutofillEntry) -> Bool {
-        if lhs.isFavorite != rhs.isFavorite { return lhs.isFavorite }
-        let lhsHasUser = !lhs.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let rhsHasUser = !rhs.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if lhsHasUser != rhsHasUser { return lhsHasUser }
-        if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
-        let userCmp = lhs.username.localizedCaseInsensitiveCompare(rhs.username)
-        if userCmp != .orderedSame { return userCmp == .orderedAscending }
-        return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-    }
-
-    /// Picks at most 1 primary password entry (and 1 primary TOTP entry) per normalized domain for
-    /// Apple's QuickType bar so tapping the key icon skips the long native iOS multi-account sheet
-    /// and goes straight to LocalVault's custom picker when LocalVault is the sole enabled provider.
-    private static func primaryEntriesByDomain(
+    /// Registers QuickType identities ONLY for domains that have a single unambiguous account.
+    /// - Single-account sites: iOS immediately offers Face ID / QuickType 1-tap fill.
+    /// - Multi-account sites (e.g. multiple Instagram logins): omitted from QuickType so iOS skips
+    ///   its automatic single-account popup and lets the user tap the key icon to pick directly in
+    ///   LocalVault's branded picker ranked by recency and usage frequency.
+    private static func singleAccountEntriesByDomain(
         _ entries: [AutofillEntry],
         where predicate: (AutofillEntry) -> Bool
     ) -> [AutofillEntry] {
-        var bestByDomain: [String: AutofillEntry] = [:]
+        var grouped: [String: [AutofillEntry]] = [:]
         for entry in entries where predicate(entry) {
             let domain = normalizedIdentityDomain(entry.domain)
             guard !domain.isEmpty else { continue }
-            if let existing = bestByDomain[domain] {
-                if isBetterPrimaryCandidate(entry, than: existing) {
-                    bestByDomain[domain] = entry
-                }
-            } else {
-                bestByDomain[domain] = entry
-            }
+            grouped[domain, default: []].append(entry)
         }
-        return Array(bestByDomain.values)
+        return grouped.values.compactMap { group in
+            group.count == 1 ? group.first : nil
+        }
     }
 
     private static func registerIdentities(entries: [AutofillEntry], passkeys: [AutofillPasskey]) {
-        let primaryPasswords = primaryEntriesByDomain(entries) { !$0.password.isEmpty }
-        let primaryOtps = primaryEntriesByDomain(entries) { $0.totpSecret != nil }
+        let singlePasswords = singleAccountEntriesByDomain(entries) { !$0.password.isEmpty }
+        let singleOtps = singleAccountEntriesByDomain(entries) { $0.totpSecret != nil }
 
         if #available(iOS 17.0, macOS 14.0, *) {
             var identities: [any ASCredentialIdentity] = []
-            for entry in primaryPasswords {
+            for entry in singlePasswords {
                 let domain = normalizedIdentityDomain(entry.domain)
                 let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
                 let userLabel = entry.username.isEmpty ? entry.title : entry.username
@@ -338,7 +349,7 @@ enum AutofillSharedStore {
                 identities.append(identity)
             }
             if #available(iOS 18.0, macOS 15.0, *) {
-                for entry in primaryOtps {
+                for entry in singleOtps {
                     let domain = normalizedIdentityDomain(entry.domain)
                     let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
                     let userLabel = entry.username.isEmpty ? entry.title : entry.username
@@ -370,7 +381,7 @@ enum AutofillSharedStore {
             ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities) { _, _ in }
         } else {
             var identities: [ASPasswordCredentialIdentity] = []
-            for entry in primaryPasswords {
+            for entry in singlePasswords {
                 let domain = normalizedIdentityDomain(entry.domain)
                 let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
                 let userLabel = entry.username.isEmpty ? entry.title : entry.username

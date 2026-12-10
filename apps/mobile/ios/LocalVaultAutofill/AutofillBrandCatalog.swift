@@ -54,8 +54,21 @@ enum AutofillSearch {
         return normalize(a.title) < normalize(b.title)
     }
 
-    static func compareSuggestions(_ a: AutofillEntry, _ b: AutofillEntry) -> Bool {
+    static func compareSuggestions(
+        _ a: AutofillEntry,
+        _ b: AutofillEntry,
+        usage: [String: AutofillUsageStat]
+    ) -> Bool {
+        let statA = usage[a.id]
+        let statB = usage[b.id]
+        let usedA = statA?.lastUsedMs ?? 0
+        let usedB = statB?.lastUsedMs ?? 0
+        if usedA != usedB { return usedA > usedB }
+        let countA = statA?.useCount ?? 0
+        let countB = statB?.useCount ?? 0
+        if countA != countB { return countA > countB }
         if a.isFavorite != b.isFavorite { return a.isFavorite }
+        if a.updatedAtMs != b.updatedAtMs { return a.updatedAtMs > b.updatedAtMs }
         let ua = normalize(a.username)
         let ub = normalize(b.username)
         if ua != ub { return ua < ub }
@@ -115,7 +128,11 @@ enum AutofillSearch {
         return total
     }
 
-    static func rank(_ entries: [AutofillEntry], query: String) -> [AutofillEntry] {
+    static func rank(
+        _ entries: [AutofillEntry],
+        query: String,
+        usage: [String: AutofillUsageStat] = [:]
+    ) -> [AutofillEntry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return entries.sorted(by: compareAlphabetically)
@@ -127,6 +144,14 @@ enum AutofillSearch {
             }
             .sorted { lhs, rhs in
                 if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                let statL = usage[lhs.0.id]
+                let statR = usage[rhs.0.id]
+                let usedL = statL?.lastUsedMs ?? 0
+                let usedR = statR?.lastUsedMs ?? 0
+                if usedL != usedR { return usedL > usedR }
+                let countL = statL?.useCount ?? 0
+                let countR = statR?.useCount ?? 0
+                if countL != countR { return countL > countR }
                 return compareAlphabetically(lhs.0, rhs.0)
             }
             .map(\.0)

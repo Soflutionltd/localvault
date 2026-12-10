@@ -8,6 +8,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var allEntries: [AutofillEntry] = []
     private var suggestedEntries: [AutofillEntry] = []
     private var filteredEntries: [AutofillEntry] = []
+    private var usageStats: [String: AutofillUsageStat] = [:]
     private var allPasskeys: [AutofillPasskey] = []
     private var filteredPasskeys: [AutofillPasskey] = []
     private var activePasskeyParams: Any?
@@ -48,7 +49,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             object: nil
         )
         allEntries = AutofillSharedStore.load()
-        filteredEntries = allEntries
+        usageStats = AutofillSharedStore.loadUsage()
+        filteredEntries = AutofillSearch.rank(allEntries, query: "", usage: usageStats)
         tableView.reloadData()
         updateEmptyState()
         updateLockOverlay()
@@ -228,6 +230,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         isPasskeyPicker = false
         activePasskeyParams = nil
         allEntries = AutofillSharedStore.load()
+        usageStats = AutofillSharedStore.loadUsage()
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
         applySearchFilter()
         updateLockOverlay()
@@ -270,6 +273,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         isPasskeyPicker = false
         activePasskeyParams = nil
         allEntries = AutofillSharedStore.load().filter { $0.totpSecret != nil }
+        usageStats = AutofillSharedStore.loadUsage()
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
         applySearchFilter()
         updateLockOverlay()
@@ -641,6 +645,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func deliver(entry: AutofillEntry, kind: DeliveryKind) {
+        if isViewLoaded {
+            view.endEditing(true)
+        }
+        AutofillSharedStore.recordUsage(entryId: entry.id)
         switch kind {
         case .oneTimeCode:
             if #available(iOS 18.0, *),
@@ -673,7 +681,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     domainMatches(serviceIdentifier: ident, entryDomain: entry.domain)
                 }
             }
-            .sorted(by: AutofillSearch.compareSuggestions)
+            .sorted { AutofillSearch.compareSuggestions($0, $1, usage: usageStats) }
     }
 
     private func match(identity: any ASCredentialIdentity) -> AutofillEntry? {
@@ -740,7 +748,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             updateEmptyState()
             return
         }
-        filteredEntries = AutofillSearch.rank(allEntries, query: q)
+        filteredEntries = AutofillSearch.rank(allEntries, query: q, usage: usageStats)
         tableView.reloadData()
         updateEmptyState()
     }
