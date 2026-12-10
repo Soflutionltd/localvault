@@ -265,6 +265,14 @@ pub struct Settings {
     pub sync_folder_path: String,
     #[serde(default = "default_true")]
     pub auto_backup_enabled: bool,
+
+    /* Watchtower opt-in network checks (all disabled by default for 100% offline default) */
+    #[serde(default)]
+    pub hibp_breach_check_enabled: bool,
+    #[serde(default)]
+    pub tfa_directory_auto_refresh: bool,
+    #[serde(default)]
+    pub tfa_directory_last_refresh_epoch: u64,
 }
 
 impl Default for Settings {
@@ -329,6 +337,9 @@ impl Default for Settings {
             remote_relay_sync: true,
             sync_folder_path: String::new(),
             auto_backup_enabled: true,
+            hibp_breach_check_enabled: false,
+            tfa_directory_auto_refresh: false,
+            tfa_directory_last_refresh_epoch: 0,
         }
     }
 }

@@ -4,6 +4,7 @@ mod settings;
 mod touch;
 mod touch_embedded;
 mod updater;
+mod watchtower;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,10 +19,12 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use vault_core::{
-    Attachment, CustomField, Item, ItemDraft, ItemKind, KdfParams, MAX_ATTACHMENT_BYTES,
-    OnePuxImportMode, PasskeyAssertRequest, PasskeyCreateRequest, PasswordOptions, Role, Store,
-    VaultKind, build_totp_otpauth_uri, encode_public_key, generate_password, generate_totp_secret,
-    preview_1password_1pux_file, preview_cxf_file, totp_now,
+    AlertSeverity, Attachment, CustomField, Item, ItemDraft, ItemKind, KdfParams,
+    MAX_ATTACHMENT_BYTES, OnePuxImportMode, PasskeyAssertRequest, PasskeyCreateRequest,
+    PasswordOptions, Role, SecurityAlert, SecurityAlertKind, Store, TFA_DIRECTORY_ATTRIBUTION,
+    VaultKind, audit_items, build_totp_otpauth_uri, bundled_domain_count, compute_alert_counts,
+    encode_public_key, generate_password, generate_totp_secret, preview_1password_1pux_file,
+    preview_cxf_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
@@ -62,6 +65,10 @@ struct AppState {
     app_handle: Mutex<Option<AppHandle>>,
     persist_settings: bool,
     keep_awake: Mutex<macos::KeepAwake>,
+    breached_counts: Mutex<HashMap<Uuid, u64>>,
+    hibp_last_checked_epoch: Mutex<u64>,
+    tfa_overlay: Mutex<Option<HashMap<String, String>>>,
+    pending_failed_unlocks: Mutex<HashMap<String, Vec<(u64, String)>>>,
 }
 
 pub fn run() {
@@ -92,6 +99,10 @@ pub fn run() {
         app_handle: Mutex::new(None),
         persist_settings: true,
         keep_awake: Mutex::new(macos::KeepAwake::default()),
+        breached_counts: Mutex::new(HashMap::new()),
+        hibp_last_checked_epoch: Mutex::new(0),
+        tfa_overlay: Mutex::new(watchtower::load_tfa_overlay()),
+        pending_failed_unlocks: Mutex::new(HashMap::new()),
     });
     let ipc_state = state.clone();
     let lock_state = state.clone();
@@ -890,6 +901,39 @@ enum Command {
         height: f64,
     },
     CancelEmbeddedTouchId,
+    SecurityAudit {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    DismissSecurityAlert {
+        #[serde(default)]
+        account_id: Option<String>,
+        alert_key: String,
+    },
+    RestoreSecurityAlert {
+        #[serde(default)]
+        account_id: Option<String>,
+        alert_key: String,
+    },
+    RestoreAllSecurityAlerts {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    ListActivityLog {
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    ClearActivityLog {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    CheckBreachedPasswords {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    RefreshTfaDirectory,
     Lock {
         #[serde(default)]
         account_id: Option<String>,
@@ -1549,7 +1593,15 @@ async fn api(
             let current_password = Zeroizing::new(current_password);
             let secret = Zeroizing::new(secret);
             let created_at = with_account_store_mut(&state, &acc_id, |store| {
-                ui(store.enable_account_totp(&current_password, &secret, &code))
+                let ts = ui(store.enable_account_totp(&current_password, &secret, &code))?;
+                let _ = store.record_activity(
+                    "totp_enabled",
+                    "2FA du compte activée",
+                    "Protection par code à 6 chiffres activée pour les actions critiques",
+                    None,
+                    None,
+                );
+                Ok(ts)
             })?;
             Ok(json!({
                 "ok": true,
@@ -1566,7 +1618,15 @@ async fn api(
             check_totp_guard_rate_limit(&state, &acc_id)?;
             let current_password = Zeroizing::new(current_password);
             let res = with_account_store_mut(&state, &acc_id, |store| {
-                ui(store.disable_account_totp(&current_password, &totp_code))
+                ui(store.disable_account_totp(&current_password, &totp_code))?;
+                let _ = store.record_activity(
+                    "totp_disabled",
+                    "2FA du compte désactivée",
+                    "La protection TOTP des actions critiques a été retirée",
+                    None,
+                    None,
+                );
+                Ok(())
             });
             match res {
                 Ok(()) => {
@@ -1623,6 +1683,13 @@ async fn api(
             with_account_store_mut(&state, &acc_id, |store| {
                 let code = ui(store.create_recovery_code())?;
                 let created_at = ui(store.has_recovery_code())?;
+                let _ = store.record_activity(
+                    "recovery_code_created",
+                    "Kit d'urgence généré",
+                    "Nouveau code de récupération créé pour ce compte",
+                    None,
+                    None,
+                );
                 Ok(json!({
                     "code": code.as_str(),
                     "created_at": created_at,
@@ -1639,6 +1706,13 @@ async fn api(
             verify_sensitive_action(&state, &acc_id, &current_password, totp_code.as_deref())?;
             with_account_store_mut(&state, &acc_id, |store| {
                 ui(store.revoke_recovery_code())?;
+                let _ = store.record_activity(
+                    "recovery_code_revoked",
+                    "Kit d'urgence révoqué",
+                    "Code de récupération supprimé",
+                    None,
+                    None,
+                );
                 Ok(json!({ "ok": true }))
             })
         }
@@ -1683,6 +1757,13 @@ async fn api(
             verify_sensitive_action(&state, &acc_id, &current_password, totp_code.as_deref())?;
             with_account_store_mut(&state, &acc_id, |store| {
                 ui(store.change_master_password(&current_password, &new_password))?;
+                let _ = store.record_activity(
+                    "master_password_changed",
+                    "Mot de passe maître modifié",
+                    "Clé principale du compte renouvelée",
+                    None,
+                    None,
+                );
                 Ok(())
             })?;
             if touch::is_enabled_for(&acc_id) {
@@ -1820,6 +1901,298 @@ async fn api(
         Command::CancelEmbeddedTouchId => {
             touch_embedded::cancel(&app_handle);
             Ok(json!({ "ok": true }))
+        }
+        Command::SecurityAudit { account_id } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            if target_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+
+            let mut all_items: Vec<Item> = Vec::new();
+            let mut dismissed_keys: HashSet<String> = HashSet::new();
+            let mut account_checks: Vec<(String, String, bool, bool)> = Vec::new();
+
+            for acc_id in &target_ids {
+                let (acc_name, _) = account_meta(&state, acc_id);
+                let (items, dismissed, has_totp, has_recovery) =
+                    with_account_store(&state, acc_id, |store| {
+                        let items = ui(store.list_all_items())?;
+                        let dismissed = store.list_dismissed_alerts().unwrap_or_default();
+                        let has_totp = store.has_account_totp().ok().flatten().is_some();
+                        let has_recovery = store.has_recovery_code().ok().flatten().is_some();
+                        Ok((items, dismissed, has_totp, has_recovery))
+                    })?;
+                all_items.extend(items);
+                dismissed_keys.extend(dismissed);
+                account_checks.push((acc_id.clone(), acc_name, has_totp, has_recovery));
+            }
+
+            let breached = state
+                .breached_counts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let overlay = state
+                .tfa_overlay
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+
+            let mut report = audit_items(&all_items, &breached, overlay.as_ref(), &dismissed_keys);
+
+            // Account-level security notices (2FA guard + Emergency Kit)
+            for (acc_id, acc_name, has_totp, has_recovery) in account_checks {
+                if !has_totp {
+                    let key = SecurityAlertKind::AccountNoTotp.alert_key(&acc_id);
+                    if dismissed_keys.contains(&key) {
+                        report.dismissed_count += 1;
+                    } else {
+                        report.alerts.push(SecurityAlert {
+                            key,
+                            kind: SecurityAlertKind::AccountNoTotp,
+                            severity: AlertSeverity::Notice,
+                            item_id: None,
+                            vault_id: None,
+                            account_id: Some(acc_id.clone()),
+                            title: format!("Compte « {acc_name} »"),
+                            detail: "Activez la 2FA du compte dans Réglages > Mon compte pour protéger les actions critiques.".into(),
+                            action_url: None,
+                            count: None,
+                        });
+                    }
+                }
+                if !has_recovery {
+                    let key = SecurityAlertKind::AccountNoRecoveryKit.alert_key(&acc_id);
+                    if dismissed_keys.contains(&key) {
+                        report.dismissed_count += 1;
+                    } else {
+                        report.alerts.push(SecurityAlert {
+                            key,
+                            kind: SecurityAlertKind::AccountNoRecoveryKit,
+                            severity: AlertSeverity::Notice,
+                            item_id: None,
+                            vault_id: None,
+                            account_id: Some(acc_id),
+                            title: format!("Compte « {acc_name} »"),
+                            detail: "Générez votre Kit d'urgence PDF dans Réglages > Mon compte pour éviter toute perte d'accès.".into(),
+                            action_url: None,
+                            count: None,
+                        });
+                    }
+                }
+            }
+
+            report.alerts.sort_by(|a, b| {
+                b.severity
+                    .cmp(&a.severity)
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            report.counts = compute_alert_counts(&report.alerts);
+
+            let hibp_last_checked_epoch = *state
+                .hibp_last_checked_epoch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let (hibp_enabled, tfa_auto_refresh, tfa_last_refresh_epoch) = {
+                let s = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    s.hibp_breach_check_enabled,
+                    s.tfa_directory_auto_refresh,
+                    s.tfa_directory_last_refresh_epoch,
+                )
+            };
+            let tfa_domain_count = overlay
+                .as_ref()
+                .map(|m| m.len())
+                .unwrap_or_else(bundled_domain_count);
+
+            Ok(json!({
+                "report": report,
+                "hibp_enabled": hibp_enabled,
+                "hibp_last_checked_epoch": hibp_last_checked_epoch,
+                "tfa_auto_refresh": tfa_auto_refresh,
+                "tfa_last_refresh_epoch": tfa_last_refresh_epoch,
+                "tfa_domain_count": tfa_domain_count,
+                "tfa_attribution": TFA_DIRECTORY_ATTRIBUTION,
+            }))
+        }
+        Command::DismissSecurityAlert {
+            account_id,
+            alert_key,
+        } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            if target_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            for acc_id in &target_ids {
+                let _ = with_account_store(&state, acc_id, |store| {
+                    ui(store.dismiss_alert(&alert_key))?;
+                    Ok(())
+                });
+            }
+            Ok(json!({ "ok": true }))
+        }
+        Command::RestoreSecurityAlert {
+            account_id,
+            alert_key,
+        } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            for acc_id in &target_ids {
+                let _ = with_account_store(&state, acc_id, |store| {
+                    ui(store.restore_alert(&alert_key))?;
+                    Ok(())
+                });
+            }
+            Ok(json!({ "ok": true }))
+        }
+        Command::RestoreAllSecurityAlerts { account_id } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            for acc_id in &target_ids {
+                let _ = with_account_store(&state, acc_id, |store| {
+                    ui(store.restore_all_alerts())?;
+                    Ok(())
+                });
+            }
+            Ok(json!({ "ok": true }))
+        }
+        Command::ListActivityLog { account_id, limit } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            if target_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let cap = limit.unwrap_or(100).clamp(1, 500);
+            let mut combined: Vec<(u64, Value)> = Vec::new();
+            for acc_id in &target_ids {
+                let (acc_name, acc_color) = account_meta(&state, acc_id);
+                let events = with_account_store(&state, acc_id, |store| {
+                    Ok(store.list_activity(cap).unwrap_or_default())
+                })?;
+                for ev in events {
+                    combined.push((
+                        ev.created_at,
+                        json!({
+                            "id": ev.id,
+                            "created_at": ev.created_at,
+                            "kind": ev.kind,
+                            "title": ev.title,
+                            "detail": ev.detail,
+                            "item_id": ev.item_id,
+                            "vault_id": ev.vault_id,
+                            "account_id": acc_id,
+                            "account_name": acc_name,
+                            "account_color": acc_color,
+                        }),
+                    ));
+                }
+            }
+            combined.sort_by_key(|a| std::cmp::Reverse(a.0));
+            combined.truncate(cap);
+            let list: Vec<Value> = combined.into_iter().map(|(_, v)| v).collect();
+            Ok(json!({ "events": list }))
+        }
+        Command::ClearActivityLog { account_id } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            for acc_id in &target_ids {
+                let _ = with_account_store(&state, acc_id, |store| {
+                    ui(store.clear_activity())?;
+                    Ok(())
+                });
+            }
+            Ok(json!({ "ok": true }))
+        }
+        Command::CheckBreachedPasswords { account_id } => {
+            let target_ids = target_unlocked_account_ids(&state, account_id.as_deref());
+            if target_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let mut candidates: Vec<(Uuid, String)> = Vec::new();
+            let mut checked_item_ids: HashSet<Uuid> = HashSet::new();
+            for acc_id in &target_ids {
+                let items = with_account_store(&state, acc_id, |store| ui(store.list_all_items()))?;
+                for item in items {
+                    if item.archived || item.deleted || item.password.is_empty() {
+                        continue;
+                    }
+                    checked_item_ids.insert(item.id);
+                    candidates.push((item.id, item.password.to_string()));
+                }
+            }
+            let checked_total = candidates.len();
+            let hits = watchtower::check_passwords_hibp(candidates).await?;
+            let breached_total = hits.len();
+            {
+                let mut cache = state
+                    .breached_counts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                for id in &checked_item_ids {
+                    cache.remove(id);
+                }
+                for (id, count) in hits {
+                    cache.insert(id, count);
+                }
+            }
+            let now = now_epoch_secs();
+            *state
+                .hibp_last_checked_epoch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = now;
+            let summary = if breached_total == 0 {
+                format!("{checked_total} mot(s) de passe vérifiés : aucune fuite trouvée")
+            } else {
+                format!(
+                    "{breached_total} mot(s) de passe compromis détecté(s) sur {checked_total} vérifiés"
+                )
+            };
+            if let Some(first_acc) = target_ids.first() {
+                let _ = with_account_store(&state, first_acc, |store| {
+                    let _ = store.record_activity(
+                        "breach_check",
+                        "Vérification des fuites (HIBP)",
+                        &summary,
+                        None,
+                        None,
+                    );
+                    Ok(())
+                });
+            }
+            Ok(json!({
+                "ok": true,
+                "checked": checked_total,
+                "breached": breached_total,
+                "checked_at": now,
+            }))
+        }
+        Command::RefreshTfaDirectory => {
+            let map = watchtower::refresh_tfa_directory_overlay().await?;
+            let count = map.len();
+            let now = now_epoch_secs();
+            *state.tfa_overlay.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+                current.tfa_directory_last_refresh_epoch = now;
+                if state.persist_settings {
+                    let _ = current.save();
+                }
+            }
+            if let Some(first_acc) = ordered_unlocked_account_ids(&state).first() {
+                let detail = format!("{count} domaines TOTP chargés depuis 2FA Directory");
+                let _ = with_account_store(&state, first_acc, |store| {
+                    let _ = store.record_activity(
+                        "tfa_refresh",
+                        "Annuaire 2FA actualisé",
+                        &detail,
+                        None,
+                        None,
+                    );
+                    Ok(())
+                });
+            }
+            Ok(json!({
+                "ok": true,
+                "domain_count": count,
+                "refreshed_at": now,
+            }))
         }
         Command::Lock { account_id } => {
             touch_embedded::cancel(&app_handle);
@@ -2628,6 +3001,16 @@ async fn api(
                 dir.join(default_name)
             };
             write_private_file(&out, &bytes)?;
+            let _ = with_account_store(&state, &acc_id, |store| {
+                let _ = store.record_activity(
+                    "export",
+                    "Sauvegarde chiffrée exportée",
+                    "Export au format .lvbk",
+                    None,
+                    None,
+                );
+                Ok(())
+            });
             Ok(json!({ "path": out.display().to_string() }))
         }
         Command::ExportCsv {
@@ -2694,6 +3077,11 @@ async fn api(
                 return Ok(json!({ "cancelled": true }));
             };
             write_private_file(&out_path, &csv_bytes)?;
+            let detail = format!("Export CSV non chiffré ({count} éléments)");
+            let _ = with_account_store(&state, &acc_id, |store| {
+                let _ = store.record_activity("export", "Export CSV effectué", &detail, None, None);
+                Ok(())
+            });
             Ok(json!({ "path": out_path.display().to_string(), "count": count }))
         }
         Command::ExportCxf {
@@ -4442,12 +4830,32 @@ async fn open_account_vault(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    let store = if create {
+    let store = match if create {
         Store::create(path, password, &KdfParams::default())
     } else {
         Store::open(path, password)
-    }
-    .map_err(|err| err.to_string())?;
+    } {
+        Ok(store) => store,
+        Err(err) => {
+            if !create && matches!(err, vault_core::Error::BadPassword) {
+                let ts = now_epoch_secs();
+                let mut pending = state
+                    .pending_failed_unlocks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let list = pending.entry(account_id.to_string()).or_default();
+                list.push((
+                    ts,
+                    "Tentative de déverrouillage refusée (mot de passe incorrect)".into(),
+                ));
+                if list.len() > 32 {
+                    let excess = list.len() - 32;
+                    list.drain(0..excess);
+                }
+            }
+            return Err(err.to_string());
+        }
+    };
     bind_account_store(
         state,
         account_id,
@@ -4473,6 +4881,31 @@ async fn bind_account_store(
             .map_err(|err| err.to_string())?;
     }
     let _ = store.purge_expired_trash(30 * 86_400);
+    {
+        let pending_fails = state
+            .pending_failed_unlocks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(account_id);
+        if let Some(fails) = pending_fails {
+            for (ts, detail) in fails {
+                let _ = store.record_activity_at(
+                    ts,
+                    "unlock_failed",
+                    "Échec de déverrouillage",
+                    &detail,
+                    None,
+                    None,
+                );
+            }
+        }
+        let method = if via_master_password {
+            "Mot de passe maître"
+        } else {
+            "Touch ID"
+        };
+        let _ = store.record_activity("unlock", "Coffre déverrouillé", method, None, None);
+    }
     let (remote_relay_sync, lan_auto_sync, sync_folder_path, auto_backup_enabled) = {
         let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
         (
@@ -4677,6 +5110,11 @@ async fn lock_account(state: &AppState, account_id: Option<&str>) {
                 .is_empty()
             {
                 state
+                    .breached_counts
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clear();
+                state
                     .keep_awake
                     .lock()
                     .unwrap_or_else(|err| err.into_inner())
@@ -4684,6 +5122,11 @@ async fn lock_account(state: &AppState, account_id: Option<&str>) {
             }
         }
         None => {
+            state
+                .breached_counts
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clear();
             state
                 .keep_awake
                 .lock()
@@ -4766,6 +5209,17 @@ fn ordered_unlocked_account_ids(state: &AppState) -> Vec<String> {
         }
     }
     ids
+}
+
+fn target_unlocked_account_ids(state: &AppState, requested: Option<&str>) -> Vec<String> {
+    let unlocked = ordered_unlocked_account_ids(state);
+    if let Some(req) = requested.filter(|s| !s.is_empty()) {
+        if unlocked.iter().any(|id| id == req) {
+            return vec![req.to_string()];
+        }
+        return Vec::new();
+    }
+    unlocked
 }
 
 fn resolve_account_id(state: &AppState, requested: Option<&str>) -> String {
@@ -6585,6 +7039,10 @@ mod tests {
             app_handle: Mutex::new(None),
             persist_settings: false,
             keep_awake: Mutex::new(macos::KeepAwake::default()),
+            breached_counts: Mutex::new(HashMap::new()),
+            hibp_last_checked_epoch: Mutex::new(0),
+            tfa_overlay: Mutex::new(None),
+            pending_failed_unlocks: Mutex::new(HashMap::new()),
         }
     }
 

@@ -5,6 +5,12 @@ import { createSwitchRow } from "./components/atoms/controls.js";
 import { ICONS, el, icon } from "./components/atoms/dom.js";
 import { renderBackupSettingsPane } from "./components/organisms/backup-settings.js";
 import { openRestoreBackupModal } from "./components/organisms/restore-wizard.js";
+import {
+  buildItemSecurityBanner,
+  buildWatchtowerDrawer,
+  formatRelativeFrench,
+  makeItemSeverityBadge,
+} from "./components/organisms/watchtower-drawer.js";
 
 const BRAND_ELIGIBLE_KINDS = new Set([
   "login",
@@ -488,6 +494,22 @@ let pairDeviceLoading = false;
 let pairDeviceError = "";
 /** @type {boolean} */
 let settingsOpen = false;
+/** @type {boolean} */
+let watchtowerOpen = false;
+/** @type {"alerts" | "journal"} */
+let watchtowerTab = "alerts";
+/** @type {"all" | "breached" | "two_fa" | "passwords" | "account"} */
+let watchtowerFilter = "all";
+/** @type {boolean} */
+let watchtowerHibpBusy = false;
+/** @type {any} */
+let cachedSecurityPayload = null;
+/** @type {any[]} */
+let cachedActivityEvents = [];
+/** @type {boolean} */
+let activityLoading = false;
+/** @type {boolean} */
+let tfaAutoRefreshAttempted = false;
 /** @type {"account" | "general" | "pairing" | "backup" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
 let settingsTab = "account";
 /** @type {boolean} */
@@ -2460,16 +2482,6 @@ function drawGate(status) {
  * @param {number} [gen]
  */
 async function drawShell(status, gen = drawGeneration) {
-  const [vaults, allItems, archivedItems, deletedItems] = await Promise.all([
-    api({ cmd: "list_vaults" }),
-    api({ cmd: "list_all_items" }),
-    api({ cmd: "list_archived_items" }),
-    api({ cmd: "list_deleted_items" }),
-  ]);
-  if (gen !== drawGeneration) return;
-  cachedVaults = vaults;
-  cachedAllItems = allItems;
-
   const settings = status.settings || currentSettings || {};
   const accounts = Array.isArray(status.accounts) ? status.accounts : [];
   const unlockedAccounts = accounts.filter((/** @type {any} */ a) => a.unlocked);
@@ -2478,6 +2490,32 @@ async function drawShell(status, gen = drawGeneration) {
   const activeAccount = activeAccountId
     ? accounts.find((/** @type {any} */ a) => a.id === activeAccountId && a.unlocked) || null
     : null;
+
+  const [vaults, allItems, archivedItems, deletedItems, secPayload] = await Promise.all([
+    api({ cmd: "list_vaults" }),
+    api({ cmd: "list_all_items" }),
+    api({ cmd: "list_archived_items" }),
+    api({ cmd: "list_deleted_items" }),
+    settings.check_password_health !== false
+      ? api({ cmd: "security_audit", account_id: activeAccount?.id || "" }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  if (gen !== drawGeneration) return;
+  cachedVaults = vaults;
+  cachedAllItems = allItems;
+  cachedSecurityPayload = secPayload;
+
+  // Optional weekly 2FA Directory refresh (strictly opt-in via Privacy settings)
+  if (settings.tfa_directory_auto_refresh && !tfaAutoRefreshAttempted) {
+    const lastRefresh = Number(settings.tfa_directory_last_refresh_epoch || 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (nowSec - lastRefresh > 7 * 86400) {
+      tfaAutoRefreshAttempted = true;
+      api({ cmd: "refresh_tfa_directory" })
+        .then(() => draw().catch(() => {}))
+        .catch(() => {});
+    }
+  }
   const allowedVaultSet = currentCol
     ? new Set(currentCol.vault_ids || [])
     : activeAccount
@@ -3075,6 +3113,50 @@ async function drawShell(status, gen = drawGeneration) {
     }
   });
 
+  const topbarActions = el("div", "", "topbar-actions");
+
+  const secCounts = cachedSecurityPayload?.report?.counts || {};
+  const secTotal = Number(secCounts.total || 0);
+  const secBellTone =
+    Number(secCounts.critical || 0) > 0
+      ? "is-critical"
+      : Number(secCounts.warning || 0) > 0
+        ? "is-warning"
+        : secTotal > 0
+          ? "is-notice"
+          : "";
+  const bellBtn = el(
+    "button",
+    "",
+    `watchtower-bell-btn${watchtowerOpen ? " is-open" : ""}`,
+  );
+  bellBtn.type = "button";
+  bellBtn.title =
+    secTotal > 0
+      ? `Centre de sécurité · ${secTotal} alerte${secTotal > 1 ? "s" : ""}`
+      : "Centre de sécurité & Journal local";
+  bellBtn.setAttribute("aria-label", bellBtn.title);
+  bellBtn.append(icon(ICONS.bell, 16));
+  if (secTotal > 0) {
+    bellBtn.append(
+      el(
+        "span",
+        secTotal > 99 ? "99+" : String(secTotal),
+        `watchtower-bell-badge ${secBellTone}`,
+      ),
+    );
+  }
+  bellBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    watchtowerOpen = !watchtowerOpen;
+    accountMenuOpen = false;
+    presetMenuOpen = false;
+    if (watchtowerOpen && watchtowerTab === "journal") {
+      void loadActivityLogForScope(activeAccount?.id || "");
+    }
+    draw().catch(() => {});
+  });
+
   const newBtn = el("button", "", "btn btn-primary");
   newBtn.type = "button";
   newBtn.dataset.tour = "new-item";
@@ -3083,7 +3165,8 @@ async function drawShell(status, gen = drawGeneration) {
     openNewItemPicker();
   });
 
-  topbar.append(searchWrap, newBtn);
+  topbarActions.append(bellBtn, newBtn);
+  topbar.append(searchWrap, topbarActions);
   mainArea.append(topbar);
 
   const isSinglePane =
@@ -3143,6 +3226,112 @@ async function drawShell(status, gen = drawGeneration) {
 
   if (accountMenuOpen) {
     drawAccountMenu(status, vaults);
+  }
+  if (watchtowerOpen) {
+    const scopeAccId = activeAccount?.id || "";
+    const drawer = buildWatchtowerDrawer({
+      auditPayload: cachedSecurityPayload,
+      tab: watchtowerTab,
+      filter: watchtowerFilter,
+      hibpBusy: watchtowerHibpBusy,
+      activityEvents: cachedActivityEvents,
+      activityLoading,
+      showAccountBadges: !activeAccount && unlockedAccounts.length > 1,
+      onTabChange: (nextTab) => {
+        watchtowerTab = nextTab;
+        if (nextTab === "journal") {
+          void loadActivityLogForScope(scopeAccId);
+        }
+        draw().catch(() => {});
+      },
+      onFilterChange: (nextFilter) => {
+        watchtowerFilter = nextFilter;
+        draw().catch(() => {});
+      },
+      onRunHibp: async () => {
+        if (watchtowerHibpBusy) return;
+        watchtowerHibpBusy = true;
+        draw().catch(() => {});
+        try {
+          const res = await api({
+            cmd: "check_breached_passwords",
+            account_id: scopeAccId,
+          });
+          if (res?.breached > 0) {
+            showToast(
+              `${res.breached} mot${res.breached > 1 ? "s" : ""} de passe compromis détecté${res.breached > 1 ? "s" : ""}.`,
+            );
+          } else {
+            showToast(
+              `Aucune fuite trouvée (${res?.checked || 0} mot${(res?.checked || 0) > 1 ? "s" : ""} de passe vérifiés).`,
+            );
+          }
+        } catch (err) {
+          showToast(errorMessage(err));
+        } finally {
+          watchtowerHibpBusy = false;
+          await draw();
+        }
+      },
+      onOpenAlert: (alert) => {
+        watchtowerOpen = false;
+        if (alert.item_id) {
+          navSection = "all";
+          selectedItem = alert.item_id;
+          activeView = "item";
+        } else if (
+          alert.kind === "account_no_totp" ||
+          alert.kind === "account_no_recovery_kit"
+        ) {
+          settingsOpen = true;
+          settingsTab = "account";
+        }
+        draw().catch(() => {});
+      },
+      onOpenExternal: (url) => {
+        api({ cmd: "open_external_url", url }).catch((err) => showToast(errorMessage(err)));
+      },
+      onDismissAlert: async (alertKey) => {
+        try {
+          await api({
+            cmd: "dismiss_security_alert",
+            account_id: scopeAccId,
+            alert_key: alertKey,
+          });
+          showToast("Alerte ignorée.");
+          await draw();
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      },
+      onRestoreAll: async () => {
+        try {
+          await api({
+            cmd: "restore_all_security_alerts",
+            account_id: scopeAccId,
+          });
+          showToast("Alertes ignorées réaffichées.");
+          await draw();
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      },
+      onClearActivity: async () => {
+        try {
+          await api({ cmd: "clear_activity_log", account_id: scopeAccId });
+          cachedActivityEvents = [];
+          showToast("Journal local vidé.");
+          await draw();
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      },
+      onClose: () => {
+        watchtowerOpen = false;
+        draw().catch(() => {});
+      },
+    });
+    app?.append(drawer);
   }
   if (profileModalOpen) {
     drawProfileModal(status);
@@ -5436,6 +5625,11 @@ async function drawItemsColumn(
       );
       row.append(av, meta);
       const trailing = el("span", "", "row-trailing");
+      if (navSection !== "trash" && navSection !== "archived") {
+        const rowSeverity = cachedSecurityPayload?.report?.item_severities?.[item.id];
+        const sevBadge = makeItemSeverityBadge(rowSeverity);
+        if (sevBadge) trailing.append(sevBadge);
+      }
       if (item.favorite && navSection !== "trash") {
         const star = el("span", "", "star-dot");
         star.append(icon(ICONS.star, 13));
@@ -5845,6 +6039,41 @@ async function drawItemView(inner, vaults, vaultMap) {
     bActs.append(unarchiveBtn, trashBtn);
     banner.append(bActs);
     inner.append(banner);
+  }
+
+  if (!item.deleted && !item.archived) {
+    const itemAlerts = Array.isArray(cachedSecurityPayload?.report?.alerts)
+      ? cachedSecurityPayload.report.alerts.filter((/** @type {any} */ a) => a.item_id === item.id)
+      : [];
+    const secBanner = buildItemSecurityBanner({
+      item,
+      alerts: itemAlerts,
+      onOpenUrl: (url) => {
+        api({ cmd: "open_external_url", url }).catch((err) => showToast(errorMessage(err)));
+      },
+      onEditItem: () => {
+        openItemEditor(item.kind, vaults, item);
+      },
+      onDismiss: async (alertKey) => {
+        try {
+          await api({
+            cmd: "dismiss_security_alert",
+            account_id: currentSettings?.active_account_id || "",
+            alert_key: alertKey,
+          });
+          showToast("Rappel ignoré pour cet élément.");
+          await draw();
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      },
+      onOpenDrawer: () => {
+        watchtowerOpen = true;
+        watchtowerTab = "alerts";
+        draw().catch(() => {});
+      },
+    });
+    if (secBanner) inner.append(secBanner);
   }
 
   const passkeyRec = findPasskeyRecommendation(item);
@@ -10437,13 +10666,103 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     const zeroNet = el("div", "", "setting-group");
     zeroNet.append(
-      el("h3", "Zéro télémétrie"),
+      el("h3", "Alertes sécurité & annuaire 2FA (opt-in)"),
       el(
         "p",
-        "LocalVault ne collecte aucune donnée d'utilisation, ne contacte aucun serveur distant et stocke vos coffres uniquement dans la base chiffrée locale.",
+        "Par défaut, LocalVault fonctionne 100 % hors ligne grâce à l'annuaire 2FA Directory embarqué. Les options ci-dessous sont désactivées par défaut et respectent la vie privée.",
         "section-desc",
       ),
     );
+
+    const hibpChk = makeSettingCheckBlock(
+      "Autoriser la vérification des fuites de mots de passe (Have I Been Pwned)",
+      "Utilise le protocole anonyme k-anonymity : seuls les 5 premiers caractères d'une empreinte SHA-1 locale sont envoyés. Aucun mot de passe, site ni e-mail ne quitte cet appareil.",
+      Boolean(settings.hibp_breach_check_enabled),
+      async (next) => {
+        await updateSettings({ hibp_breach_check_enabled: next });
+        showToast(
+          next
+            ? "Vérification des fuites HIBP activée."
+            : "Vérification des fuites HIBP désactivée.",
+        );
+      },
+    );
+
+    const tfaRefreshChk = makeSettingCheckBlock(
+      "Actualiser automatiquement l'annuaire 2FA Directory chaque semaine",
+      "Télécharge uniquement la liste publique des sites compatibles 2FA (sans jamais envoyer vos sites) pour détecter dès qu'un service ajoute la double authentification.",
+      Boolean(settings.tfa_directory_auto_refresh),
+      async (next) => {
+        await updateSettings({ tfa_directory_auto_refresh: next });
+        showToast(
+          next
+            ? "Mise à jour hebdomadaire de l'annuaire 2FA activée."
+            : "Annuaire 2FA en mode strictement hors ligne.",
+        );
+      },
+    );
+
+    const optInActions = el("div", "", "actions-row");
+    const runHibpBtn = el(
+      "button",
+      watchtowerHibpBusy ? "Vérification…" : "Vérifier les fuites maintenant",
+      "btn btn-secondary btn-sm",
+    );
+    runHibpBtn.type = "button";
+    runHibpBtn.disabled = watchtowerHibpBusy;
+    runHibpBtn.addEventListener("click", async () => {
+      if (watchtowerHibpBusy) return;
+      watchtowerHibpBusy = true;
+      runHibpBtn.disabled = true;
+      runHibpBtn.textContent = "Vérification…";
+      try {
+        const res = await api({
+          cmd: "check_breached_passwords",
+          account_id: currentSettings?.active_account_id || "",
+        });
+        if (res?.breached > 0) {
+          showToast(
+            `${res.breached} mot${res.breached > 1 ? "s" : ""} de passe compromis détecté${res.breached > 1 ? "s" : ""}.`,
+          );
+        } else {
+          showToast(
+            `Aucune fuite détectée (${res?.checked || 0} mot${(res?.checked || 0) > 1 ? "s" : ""} de passe vérifiés).`,
+          );
+        }
+      } catch (err) {
+        showToast(errorMessage(err));
+      } finally {
+        watchtowerHibpBusy = false;
+        await draw();
+      }
+    });
+
+    const refreshTfaBtn = el("button", "Actualiser l'annuaire 2FA", "btn btn-secondary btn-sm");
+    refreshTfaBtn.type = "button";
+    refreshTfaBtn.addEventListener("click", async () => {
+      refreshTfaBtn.disabled = true;
+      refreshTfaBtn.textContent = "Actualisation…";
+      try {
+        const res = await api({ cmd: "refresh_tfa_directory" });
+        showToast(
+          `Annuaire 2FA actualisé (${Number(res?.domain_count || 0).toLocaleString("fr-FR")} sites).`,
+        );
+        await draw();
+      } catch (err) {
+        showToast(errorMessage(err));
+        refreshTfaBtn.disabled = false;
+        refreshTfaBtn.textContent = "Actualiser l'annuaire 2FA";
+      }
+    });
+    optInActions.append(runHibpBtn, refreshTfaBtn);
+
+    const tfaMeta = el(
+      "p",
+      `Annuaire intégré : ${Number(cachedSecurityPayload?.tfa_domain_count || 1654).toLocaleString("fr-FR")} sites TOTP · Dernière actualisation : ${formatRelativeFrench(Number(settings.tfa_directory_last_refresh_epoch || 0))} · Données 2FA Directory (2factorauth, licence MIT).`,
+      "sec-note",
+    );
+    zeroNet.append(hibpChk.wrap, tfaRefreshChk.wrap, optInActions, tfaMeta);
+
     pane.append(grp, el("div", "", "sec-divider"), zeroNet);
     return;
   }
@@ -11849,10 +12168,37 @@ document.addEventListener(
   { passive: false },
 );
 
+/**
+ * Load the encrypted local activity log for the active account scope.
+ * @param {string} accountId
+ */
+async function loadActivityLogForScope(accountId) {
+  activityLoading = true;
+  try {
+    const res = await api({
+      cmd: "list_activity_log",
+      account_id: accountId,
+      limit: 120,
+    });
+    cachedActivityEvents = Array.isArray(res?.events) ? res.events : [];
+  } catch {
+    cachedActivityEvents = [];
+  } finally {
+    activityLoading = false;
+    if (watchtowerOpen && watchtowerTab === "journal") {
+      draw().catch(() => {});
+    }
+  }
+}
+
 document.addEventListener("click", () => {
   let dirty = false;
   if (accountMenuOpen) {
     accountMenuOpen = false;
+    dirty = true;
+  }
+  if (watchtowerOpen) {
+    watchtowerOpen = false;
     dirty = true;
   }
   if (presetMenuOpen) {
@@ -11926,6 +12272,9 @@ document.addEventListener("keydown", (event) => {
       settingsOpen = false;
       presetMenuOpen = false;
       touchConfirmOpen = false;
+      draw().catch(() => {});
+    } else if (watchtowerOpen) {
+      watchtowerOpen = false;
       draw().catch(() => {});
     } else if (accountMenuOpen) {
       accountMenuOpen = false;
@@ -12014,6 +12363,9 @@ if (tauriEvent?.listen) {
     freshRecoveryCode = "";
     presetMenuOpen = false;
     touchConfirmOpen = false;
+    watchtowerOpen = false;
+    cachedSecurityPayload = null;
+    cachedActivityEvents = [];
     closeTopModals();
     pairDeviceQrData = null;
     gateRecoveryMode = false;
