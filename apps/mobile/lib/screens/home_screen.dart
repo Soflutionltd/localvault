@@ -1321,13 +1321,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       }
                     },
                     icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                    label: const Text('Sauvegarder .lvbk (iCloud / Drive / Fichiers)'),
+                    label: const Text(
+                      'Exporter une sauvegarde .lvbk',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
                         child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                          ),
                           onPressed: () async {
                             try {
                               final card = await getIdentityCard();
@@ -1338,15 +1345,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             }
                           },
                           icon: const Icon(Icons.badge_outlined, size: 18),
-                          label: const Text('Ma carte'),
+                          label: const Text(
+                            'Ma carte',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                          ),
                           onPressed: _showAddGuardianDialog,
                           icon: const Icon(Icons.shield_outlined, size: 18),
-                          label: const Text('Ajouter gardien'),
+                          label: const Text(
+                            'Gardien',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                     ],

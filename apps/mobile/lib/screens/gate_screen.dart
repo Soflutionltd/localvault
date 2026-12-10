@@ -311,7 +311,7 @@ class _GateScreenState extends State<GateScreen> {
                   const SizedBox(height: 12),
                   SegmentedButton<String>(
                     segments: const [
-                      ButtonSegment(value: 'password', label: Text('Mot de passe maître')),
+                      ButtonSegment(value: 'password', label: Text('Mot de passe')),
                       ButtonSegment(value: 'recovery', label: Text('Code récupération')),
                     ],
                     selected: {authMode},
@@ -675,7 +675,9 @@ class _GateScreenState extends State<GateScreen> {
       ),
     ];
 
-    return Scaffold(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
       backgroundColor: bottomBg,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -818,7 +820,10 @@ class _GateScreenState extends State<GateScreen> {
                   const SizedBox(height: 6),
                   TextButton(
                     onPressed: _busy ? null : _openRestoreSheet,
-                    child: const Text('Restaurer une sauvegarde (.lvbk ou proche gardien)'),
+                    child: const Text(
+                      'Restaurer une sauvegarde (.lvbk ou proche gardien)',
+                      textAlign: TextAlign.center,
+                    ),
                   ),
                 ],
               ),
@@ -826,6 +831,7 @@ class _GateScreenState extends State<GateScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
