@@ -817,7 +817,6 @@ function getVisibleList() {
   if (listFilter === "all") {
     return allItems
       .filter(matchesVaultScope)
-      .slice(0, 250)
       .map((item) => ({
         id: item.id,
         kind: item.kind || "login",
@@ -830,7 +829,6 @@ function getVisibleList() {
     return allItems
       .filter((item) => (item.kind || "login") === listFilter && matchesVaultScope(item))
       .sort(compareFavThenAlpha)
-      .slice(0, 250)
       .map((item) => ({
         id: item.id,
         kind: item.kind || "login",
@@ -1185,6 +1183,7 @@ function renderLeftPane(left) {
         : "Aucun élément correspondant.";
     scroll.append(el("p", emptyMsg, "note"));
   } else {
+    const frag = document.createDocumentFragment();
     for (const item of items) {
       const isSelected = rightMode === "detail" && selectedId === item.id;
       const row = el("button", "", `list-row${isSelected ? " selected" : ""}`);
@@ -1201,8 +1200,9 @@ function renderLeftPane(left) {
         userManuallySelected = true;
         selectItem(item.id);
       });
-      scroll.append(row);
+      frag.append(row);
     }
+    scroll.append(frag);
   }
 
   left.append(scroll);

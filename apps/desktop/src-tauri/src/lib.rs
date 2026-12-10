@@ -3331,12 +3331,23 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         .unwrap_or_default()
                 };
 
-                let username = request
-                    .get("username")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| existing.as_ref().map(|item| item.username.clone()))
+                let existing_username = existing
+                    .as_ref()
+                    .map(|item| item.username.clone())
                     .unwrap_or_default();
+                let username = match request.get("username").and_then(Value::as_str) {
+                    Some(candidate) => {
+                        let trimmed = candidate.trim();
+                        if !existing_username.trim().is_empty()
+                            && (trimmed.is_empty() || is_suspicious_session_username(trimmed))
+                        {
+                            existing_username
+                        } else {
+                            trimmed.to_string()
+                        }
+                    }
+                    None => existing_username,
+                };
 
                 let password = request
                     .get("password")
@@ -4776,6 +4787,25 @@ fn search_items_with_policy(
         policy.force_autofill_only,
         policy.autofill_vaults,
     ))
+}
+
+fn is_suspicious_session_username(raw: &str) -> bool {
+    let val = raw.trim();
+    if val.is_empty() || val.contains('@') {
+        return false;
+    }
+    let lower = val.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "true" | "false" | "on" | "off" | "yes" | "no" | "null" | "undefined" | "active" | "session" | "default"
+    ) {
+        return true;
+    }
+    let parts: Vec<&str> = lower.split('_').collect();
+    parts.len() >= 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 fn parse_vault_ids(request: &Value) -> Option<HashSet<Uuid>> {
@@ -6427,6 +6457,7 @@ mod tests {
                 "id": 1,
                 "cmd": "save",
                 "item_id": orig.id.to_string(),
+                "username": "example_active_session",
                 "password": "new-secret-password",
                 "url": "https://www.monapp.example/?crypted_string=volatile_token#frag"
             }),
