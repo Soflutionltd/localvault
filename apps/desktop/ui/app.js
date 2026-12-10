@@ -278,7 +278,7 @@ let accountMenuOpen = false;
 let profileModalOpen = false;
 /** @type {boolean} */
 let ownerOnboardingOpen = false;
-/** @type {{ step: 2 | 3, recoveryCode: string, kitDownloaded: boolean, kitPath: string, confirmed: boolean, backupFolder: string } | null} */
+/** @type {{ step: 2 | 3, accountId: string, accountName: string, recoveryCode: string, kitDownloaded: boolean, kitPath: string, confirmed: boolean, backupFolder: string } | null} */
 let securityOnboardingState = null;
 /** @type {boolean} */
 let accountsModalOpen = false;
@@ -1886,6 +1886,8 @@ function drawGate(status) {
           const rec = await api({ cmd: "create_recovery_code" });
           securityOnboardingState = {
             step: 2,
+            accountId: "",
+            accountName: "",
             recoveryCode: String(rec?.code || ""),
             kitDownloaded: false,
             kitPath: "",
@@ -3689,7 +3691,8 @@ function drawAddAccountModal() {
     }
   });
 
-  const modal = el("form", "", "compact-modal");
+  const isCreate = addAccountTab === "create";
+  const modal = el("form", "", `compact-modal${isCreate ? " add-account-onboarding-modal" : ""}`);
   modal.addEventListener("click", (event) => event.stopPropagation());
 
   const head = el("div", "", "compact-modal-head");
@@ -3707,10 +3710,10 @@ function drawAddAccountModal() {
   const modeSeg = el("div", "", "segmented");
   const createTabBtn = el("button", "Créer un compte local");
   createTabBtn.type = "button";
-  if (addAccountTab === "create") createTabBtn.classList.add("active");
+  if (isCreate) createTabBtn.classList.add("active");
   const joinTabBtn = el("button", "Rejoindre un compte partagé");
   joinTabBtn.type = "button";
-  if (addAccountTab === "join") joinTabBtn.classList.add("active");
+  if (!isCreate) joinTabBtn.classList.add("active");
   createTabBtn.addEventListener("click", () => {
     addAccountTab = "create";
     draw().catch(() => {});
@@ -3723,8 +3726,8 @@ function drawAddAccountModal() {
 
   const hint = el(
     "p",
-    addAccountTab === "create"
-      ? "Crée un compte entièrement isolé avec sa propre base chiffrée et son propre mot de passe maître."
+    isCreate
+      ? "Crée un compte isolé avec sa propre base chiffrée, sa clé de secours PDF et son propre dossier Drive de synchro (partageable à distance)."
       : "Rejoignez un compte existant (par exemple celui d'une entreprise ou d'un partenaire) en collant le code d'appairage affiché dans « Configurer un autre appareil » sur l'autre appareil.",
     "section-desc",
   );
@@ -3732,15 +3735,21 @@ function drawAddAccountModal() {
   const nameInput = document.createElement("input");
   nameInput.className = "input";
   nameInput.required = true;
-  nameInput.placeholder = addAccountTab === "create" ? "Ex. Entreprise, Perso 2…" : "Ex. Compte Équipe…";
+  nameInput.placeholder = isCreate ? "Ex. Entreprise, Équipe, Perso 2…" : "Ex. Compte Équipe…";
 
   const emailInput = document.createElement("input");
   emailInput.type = "email";
   emailInput.className = "input";
-  emailInput.placeholder = "contact@exemple.fr (optionnel)";
+  emailInput.required = isCreate;
+  emailInput.placeholder = isCreate ? "equipe@exemple.fr" : "contact@exemple.fr (optionnel)";
+  const emailHint = el(
+    "p",
+    "Utilisée localement et inscrite sur le Kit d'urgence PDF du compte. Aucun e-mail envoyé.",
+    "field-hint",
+  );
 
   const colors = ["indigo", "emerald", "amber", "rose", "blue", "slate"];
-  let chosenColor = addAccountTab === "create" ? "indigo" : "emerald";
+  let chosenColor = isCreate ? "indigo" : "emerald";
   const swatches = el("div", "", "color-swatches");
   for (const col of colors) {
     const sw = el("button", "", `color-swatch pav-${col}${col === chosenColor ? " active" : ""}`);
@@ -3756,8 +3765,9 @@ function drawAddAccountModal() {
     swatches.append(sw);
   }
 
+  /** @type {HTMLTextAreaElement | null} */
   let payloadArea = null;
-  if (addAccountTab === "join") {
+  if (!isCreate) {
     payloadArea = document.createElement("textarea");
     payloadArea.className = "input input-mono";
     payloadArea.rows = 3;
@@ -3765,12 +3775,24 @@ function drawAddAccountModal() {
     payloadArea.placeholder = "Coller le code d'appairage du compte à rejoindre…";
   }
 
-  const passInput = document.createElement("input");
-  passInput.type = "password";
-  passInput.className = "input";
-  passInput.required = true;
-  passInput.minLength = 8;
-  passInput.placeholder = "Mot de passe maître local (8 caractères min.)";
+  const passCtrl = createPasswordInputWithEye({
+    placeholder: isCreate
+      ? "Choisir un mot de passe maître solide (12+ caractères)"
+      : "Mot de passe maître local (8 caractères min.)",
+    autocomplete: "new-password",
+    ariaLabel: "Mot de passe maître",
+  });
+  passCtrl.input.required = true;
+  passCtrl.input.minLength = isCreate ? 12 : 8;
+
+  const confirmCtrl = createPasswordInputWithEye({
+    placeholder: "Répéter le mot de passe maître",
+    autocomplete: "new-password",
+    ariaLabel: "Confirmer le mot de passe maître",
+  });
+  const strengthBlock = createMasterPasswordStrengthBlock();
+  const matchHint = el("p", "", "pwd-match-hint");
+  matchHint.hidden = true;
 
   const touchLabel = el("label", "", "check-inline");
   const touchCheck = document.createElement("input");
@@ -3790,70 +3812,190 @@ function drawAddAccountModal() {
   });
   const submitBtn = el(
     "button",
-    addAccountTab === "create" ? "Créer le compte" : "Rejoindre et synchroniser",
+    isCreate ? "Créer et sécuriser le compte →" : "Rejoindre et synchroniser",
     "btn btn-primary",
   );
   submitBtn.type = "submit";
   foot.append(cancelBtn, submitBtn);
 
+  function updateCreateValidation() {
+    if (!isCreate) return;
+    const nameOk = nameInput.value.trim().length > 0;
+    const emailVal = emailInput.value.trim();
+    const emailOk = isValidLocalEmail(emailVal);
+    if (emailVal.length > 0 && !emailOk) {
+      emailHint.textContent = "Format d'adresse e-mail invalide (ex. nom@domaine.fr).";
+      emailHint.className = "field-hint is-error";
+    } else if (emailOk) {
+      emailHint.textContent = "Adresse valide (stockée localement et sur le Kit d'urgence PDF).";
+      emailHint.className = "field-hint is-ok";
+    } else {
+      emailHint.textContent =
+        "Utilisée localement et inscrite sur le Kit d'urgence PDF du compte. Aucun e-mail envoyé.";
+      emailHint.className = "field-hint";
+    }
+
+    strengthBlock.update(passCtrl.input.value);
+    const pwSolid = isSolidMasterPassword(passCtrl.input.value);
+    const confirmVal = confirmCtrl.input.value;
+    const matches = passCtrl.input.value.length > 0 && passCtrl.input.value === confirmVal;
+    if (confirmVal.length === 0) {
+      matchHint.hidden = true;
+    } else if (matches) {
+      matchHint.hidden = false;
+      matchHint.className = "pwd-match-hint is-match";
+      matchHint.textContent = "Les deux mots de passe sont identiques ✓";
+    } else {
+      matchHint.hidden = false;
+      matchHint.className = "pwd-match-hint is-mismatch";
+      matchHint.textContent = "Les deux mots de passe ne correspondent pas.";
+    }
+    submitBtn.disabled = !nameOk || !emailOk || !pwSolid || !matches;
+  }
+
+  if (isCreate) {
+    nameInput.addEventListener("input", updateCreateValidation);
+    emailInput.addEventListener("input", updateCreateValidation);
+    passCtrl.input.addEventListener("input", updateCreateValidation);
+    confirmCtrl.input.addEventListener("input", updateCreateValidation);
+    updateCreateValidation();
+  }
+
   modal.addEventListener("submit", async (event) => {
     event.preventDefault();
     errNode.hidden = true;
+    const trimmedName = nameInput.value.trim();
+    const trimmedEmail = emailInput.value.trim();
+
+    if (isCreate) {
+      if (!trimmedName) {
+        errNode.textContent = "Le nom du compte est requis.";
+        errNode.hidden = false;
+        nameInput.focus();
+        return;
+      }
+      if (!isValidLocalEmail(trimmedEmail)) {
+        errNode.textContent = "Saisissez une adresse e-mail valide.";
+        errNode.hidden = false;
+        emailInput.focus();
+        return;
+      }
+      if (!isSolidMasterPassword(passCtrl.input.value)) {
+        errNode.textContent =
+          "Choisissez un mot de passe maître solide (12+ caractères, niveau Bon ou Fort).";
+        errNode.hidden = false;
+        passCtrl.input.focus();
+        return;
+      }
+      if (passCtrl.input.value !== confirmCtrl.input.value) {
+        errNode.textContent = "Les deux mots de passe maîtres doivent être identiques.";
+        errNode.hidden = false;
+        confirmCtrl.input.focus();
+        return;
+      }
+    }
+
     submitBtn.disabled = true;
+    submitBtn.textContent = isCreate ? "Création du compte…" : "Connexion…";
     try {
-      if (addAccountTab === "create") {
-        await api({
+      if (isCreate) {
+        const res = await api({
           cmd: "add_account",
-          name: nameInput.value.trim(),
-          email: emailInput.value.trim(),
+          name: trimmedName,
+          email: trimmedEmail,
           color: chosenColor,
-          password: passInput.value,
+          password: passCtrl.input.value,
           remember_touch_id: touchCheck.checked,
         });
-        showToast(`Compte « ${nameInput.value.trim()} » créé et déverrouillé.`);
+        const createdId = String(res?.created_account_id || "");
+        passCtrl.input.value = "";
+        confirmCtrl.input.value = "";
+        addAccountModalOpen = false;
+        if (createdId) {
+          try {
+            const rec = await api({ cmd: "create_recovery_code", account_id: createdId });
+            securityOnboardingState = {
+              step: 2,
+              accountId: createdId,
+              accountName: trimmedName,
+              recoveryCode: String(rec?.code || ""),
+              kitDownloaded: false,
+              kitPath: "",
+              confirmed: false,
+              backupFolder: "",
+            };
+          } catch (_) {
+            showToast(`Compte « ${trimmedName} » créé et déverrouillé.`);
+          }
+        } else {
+          showToast(`Compte « ${trimmedName} » créé et déverrouillé.`);
+        }
       } else {
         const res = await api({
           cmd: "join_account",
-          name: nameInput.value.trim(),
-          email: emailInput.value.trim(),
+          name: trimmedName,
+          email: trimmedEmail,
           color: chosenColor,
-          password: passInput.value,
+          password: passCtrl.input.value,
           payload: payloadArea?.value.trim() || "",
           remember_touch_id: touchCheck.checked,
         });
+        addAccountModalOpen = false;
         showToast(
-          `Compte « ${nameInput.value.trim()} » rejoint (${res.applied_ops || 0} opération(s) synchronisée(s)).`,
+          `Compte « ${trimmedName} » rejoint (${res.applied_ops || 0} opération(s) synchronisée(s)).`,
         );
       }
-      addAccountModalOpen = false;
       await draw();
     } catch (error) {
       errNode.textContent = errorMessage(error);
       errNode.hidden = false;
-      submitBtn.disabled = false;
+      submitBtn.textContent = isCreate ? "Créer et sécuriser le compte →" : "Rejoindre et synchroniser";
+      if (isCreate) {
+        updateCreateValidation();
+      } else {
+        submitBtn.disabled = false;
+      }
     }
   });
 
   const body = el("div", "", "modal-form-stack");
+  body.append(modeSeg);
+  if (isCreate) {
+    const stepsBar = el("div", "", "onboarding-steps");
+    stepsBar.append(
+      el("span", "1. Compte", "onboarding-step is-active"),
+      el("span", "2. Kit d'urgence", "onboarding-step"),
+      el("span", "3. Dossier Drive", "onboarding-step"),
+    );
+    body.append(stepsBar);
+  }
   body.append(
-    modeSeg,
     hint,
     el("label", "Nom du compte", "field-label"),
     nameInput,
-    el("label", "Email (optionnel)", "field-label"),
+    el("label", isCreate ? "Adresse e-mail" : "Email (optionnel)", "field-label"),
     emailInput,
-    el("label", "Couleur", "field-label"),
-    swatches,
   );
+  if (isCreate) {
+    body.append(emailHint);
+  }
+  body.append(el("label", "Couleur", "field-label"), swatches);
   if (payloadArea) {
     body.append(el("label", "Code d'appairage", "field-label"), payloadArea);
   }
   body.append(
-    el("label", "Mot de passe maître local", "field-label"),
-    passInput,
-    touchLabel,
-    errNode,
+    el("label", isCreate ? "Mot de passe maître" : "Mot de passe maître local", "field-label"),
+    passCtrl.box,
   );
+  if (isCreate) {
+    body.append(
+      strengthBlock.wrap,
+      el("label", "Confirmer le mot de passe maître", "field-label"),
+      confirmCtrl.box,
+      matchHint,
+    );
+  }
+  body.append(touchLabel, errNode);
 
   modal.append(head, body, foot);
   backdrop.append(modal);
@@ -8791,6 +8933,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   if (settingsTab === "backup") {
     renderBackupSettingsPane({
       pane,
+      status,
       settings,
       api,
       updateSettings,
@@ -9956,6 +10099,9 @@ function drawSecurityOnboardingModal(status) {
   const st = securityOnboardingState;
   if (!st) return;
 
+  const targetAccountId = st.accountId || undefined;
+  const accountLabel = st.accountName ? ` (${st.accountName})` : "";
+
   const backdrop = el("div", "", "modal-backdrop");
   const modal = el("div", "", "recovery-modal security-onboarding-modal");
   modal.addEventListener("click", (event) => event.stopPropagation());
@@ -9964,16 +10110,16 @@ function drawSecurityOnboardingModal(status) {
   stepsBar.append(
     el("span", "1. Compte ✓", "onboarding-step is-done"),
     el("span", "2. Kit d'urgence", `onboarding-step${st.step === 2 ? " is-active" : " is-done"}`),
-    el("span", "3. Sauvegarde", `onboarding-step${st.step === 3 ? " is-active" : ""}`),
+    el("span", "3. Dossier Drive", `onboarding-step${st.step === 3 ? " is-active" : ""}`),
   );
   modal.append(stepsBar);
 
   if (st.step === 2) {
     modal.append(
-      el("h2", "Téléchargez votre Kit d'urgence PDF", "detail-title"),
+      el("h2", `Téléchargez votre Kit d'urgence PDF${accountLabel}`, "detail-title"),
       el(
         "p",
-        "Votre coffre est créé et chiffré. Voici votre clé de récupération 160 bits unique : imprimez le PDF ou rangez-le hors de cet ordinateur. Il permet de débloquer votre coffre si vous oubliez votre mot de passe maître, ou de restaurer vos données après le vol de votre Mac et de votre iPhone.",
+        "Votre coffre est créé et chiffré. Voici sa clé de récupération 160 bits unique : imprimez le PDF ou rangez-le hors de cet ordinateur. Il permet de débloquer ce compte si vous oubliez son mot de passe maître, ou de restaurer ses données après un vol.",
         "sec-note",
       ),
       el("div", st.recoveryCode, "recovery-code-box"),
@@ -9991,6 +10137,7 @@ function drawSecurityOnboardingModal(status) {
       try {
         const res = await api({
           cmd: "export_emergency_kit",
+          account_id: targetAccountId,
           recovery_code: st.recoveryCode,
         });
         if (!res?.cancelled && res?.path) {
@@ -10036,7 +10183,7 @@ function drawSecurityOnboardingModal(status) {
     const confirmInput = document.createElement("input");
     confirmInput.type = "checkbox";
     confirmInput.checked = st.confirmed;
-    const nextBtn = el("button", "Continuer vers la sauvegarde →", "btn btn-primary");
+    const nextBtn = el("button", "Continuer vers le dossier Drive →", "btn btn-primary");
     nextBtn.type = "button";
     nextBtn.disabled = !st.confirmed;
 
@@ -10065,13 +10212,23 @@ function drawSecurityOnboardingModal(status) {
     modal.append(foot);
   } else {
     modal.append(
-      el("h2", "Protégez-vous en cas de vol total", "detail-title"),
+      el("h2", `Choisissez le dossier Drive de ce compte${accountLabel}`, "detail-title"),
       el(
         "p",
-        "Votre Kit d'urgence contient la clé de secours. Pour tout récupérer même si l'on vous vole votre Mac et votre iPhone le même jour, activez une sauvegarde automatique chiffrée (.lvbk) vers un dossier synchronisé (iCloud Drive, Google Drive, Dropbox) ou une clé USB.",
+        "Sélectionnez un dossier synchronisé (Google Drive, iCloud Drive, Dropbox, OneDrive) ou une clé USB dédié à ce compte. LocalVault y dépose ses sauvegardes chiffrées (.lvbk) et ses deltas chiffrés (.lvdelta) sans toucher à vos autres comptes.",
         "sec-note",
       ),
     );
+
+    if (st.accountId) {
+      modal.append(
+        el(
+          "p",
+          "Partage à distance : vos collaborateurs peuvent rejoindre ce compte sur leur propre connexion internet via « Configurer un autre appareil / Rejoindre un compte partagé » (relais P2P chiffré actif par défaut) et partager le même dossier Drive pour la synchro hors ligne.",
+          "field-hint",
+        ),
+      );
+    }
 
     const folderList = el("div", "", "onboarding-folder-list");
     const folderNote = el("p", "Recherche de vos dossiers synchronisés…", "field-hint");
@@ -10081,7 +10238,7 @@ function drawSecurityOnboardingModal(status) {
     const statusLine = el("p", "", "pwd-match-hint is-match");
     statusLine.hidden = !st.backupFolder;
     if (st.backupFolder) {
-      statusLine.textContent = `Sauvegarde chiffrée activée dans : ${st.backupFolder}`;
+      statusLine.textContent = `Dossier actif pour ce compte : ${st.backupFolder}`;
     }
     modal.append(statusLine);
 
@@ -10089,10 +10246,17 @@ function drawSecurityOnboardingModal(status) {
     async function activateBackupFolder(folderPath) {
       const clean = String(folderPath || "").trim();
       if (!clean) return;
-      await api({ cmd: "set_sync_folder", path: clean });
-      await api({ cmd: "run_auto_backup" }).catch(() => {});
+      await api({
+        cmd: "set_sync_folder",
+        path: clean,
+        account_id: targetAccountId,
+      });
+      await api({
+        cmd: "run_auto_backup",
+        account_id: targetAccountId,
+      }).catch(() => {});
       st.backupFolder = clean;
-      showToast("Sauvegarde chiffrée (.lvbk) activée !");
+      showToast("Dossier de sauvegarde et synchro activé pour ce compte !");
       await draw();
     }
 
@@ -10102,21 +10266,34 @@ function drawSecurityOnboardingModal(status) {
         folderList.replaceChildren();
         for (const prov of providers) {
           const rootDir = String(prov?.root || prov?.path || "").trim();
-          const defaultPath = String(prov?.path || rootDir).trim();
-          if (!defaultPath || !prov?.label) continue;
+          if (!rootDir || !prov?.label) continue;
           const label = String(prov.label);
+          const isChosen =
+            Boolean(st.backupFolder) &&
+            (st.backupFolder === rootDir || st.backupFolder.startsWith(`${rootDir}/`));
           const btn = el(
             "button",
-            `Activer dans ${label}`,
-            `btn ${st.backupFolder === defaultPath ? "btn-primary" : "btn-secondary"} btn-sm`,
+            isChosen ? `✓ ${label}…` : `${label}…`,
+            `btn ${isChosen ? "btn-primary" : "btn-secondary"} btn-sm`,
           );
           btn.type = "button";
-          btn.addEventListener("click", () => {
+          btn.addEventListener("click", async () => {
             btn.disabled = true;
-            activateBackupFolder(defaultPath).catch((err) => {
-              showToast(errorMessage(err));
+            try {
+              const picked = await api({
+                cmd: "pick_sync_folder",
+                initial_dir: rootDir,
+                title: `Choisir un dossier sur ${label}${accountLabel}`,
+              });
+              if (picked?.path) {
+                await activateBackupFolder(String(picked.path));
+              }
+            } catch (err) {
+              const msg = errorMessage(err);
+              if (!msg.includes("annul")) showToast(msg);
+            } finally {
               btn.disabled = false;
-            });
+            }
           });
           folderList.append(btn);
         }
@@ -10124,7 +10301,10 @@ function drawSecurityOnboardingModal(status) {
         customBtn.type = "button";
         customBtn.addEventListener("click", async () => {
           try {
-            const picked = await api({ cmd: "pick_sync_folder" });
+            const picked = await api({
+              cmd: "pick_sync_folder",
+              title: `Choisir un dossier pour ce compte${accountLabel}`,
+            });
             if (picked?.path) {
               await activateBackupFolder(String(picked.path));
             }
@@ -10137,7 +10317,7 @@ function drawSecurityOnboardingModal(status) {
       })
       .catch(() => {
         folderList.replaceChildren(
-          el("p", "Vous pourrez activer la sauvegarde à tout moment dans Réglages > Sauvegarde.", "field-hint"),
+          el("p", "Vous pourrez choisir un dossier à tout moment dans Réglages > Sauvegarde.", "field-hint"),
         );
       });
 
@@ -10148,14 +10328,21 @@ function drawSecurityOnboardingModal(status) {
       st.step = 2;
       draw().catch(() => {});
     });
-    const finishBtn = el("button", "Ouvrir mon coffre", "btn btn-primary");
+    const finishBtn = el(
+      "button",
+      st.accountId ? "Terminer et ouvrir le compte" : "Ouvrir mon coffre",
+      "btn btn-primary",
+    );
     finishBtn.type = "button";
     finishBtn.addEventListener("click", () => {
+      const createdSecondary = Boolean(st.accountId);
       // Wipe recovery code from UI memory
       securityOnboardingState = null;
-      const emailPresent = Boolean((status.settings || currentSettings || {}).profile_email);
-      if (!emailPresent) {
-        ownerOnboardingOpen = true;
+      if (!createdSecondary) {
+        const emailPresent = Boolean((status.settings || currentSettings || {}).profile_email);
+        if (!emailPresent) {
+          ownerOnboardingOpen = true;
+        }
       }
       draw().catch(() => {});
     });

@@ -5379,6 +5379,20 @@ textarea.input {
   max-width: 560px;
 }
 
+.add-account-onboarding-modal {
+  max-width: 500px;
+  max-height: min(88vh, 760px);
+  overflow-y: auto;
+}
+
+.backup-account-row {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+}
+
 .onboarding-confirm-check {
   margin-top: 12px;
   padding: 10px 12px;

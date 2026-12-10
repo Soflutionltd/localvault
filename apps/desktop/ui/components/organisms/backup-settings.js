@@ -54,9 +54,13 @@ export function openGuardianRestoreQrModal({
   document.body.append(backdrop);
 }
 
+/** @type {string} */
+let selectedBackupAccountId = "";
+
 /**
  * @param {{
  *   pane: HTMLElement,
+ *   status?: Record<string, any>,
  *   settings: Record<string, any>,
  *   api: (req: Record<string, unknown>) => Promise<any>,
  *   updateSettings: (patch: Record<string, unknown>) => Promise<any>,
@@ -73,6 +77,7 @@ export function openGuardianRestoreQrModal({
  */
 export function renderBackupSettingsPane({
   pane,
+  status = {},
   settings,
   api,
   updateSettings,
@@ -81,6 +86,40 @@ export function renderBackupSettingsPane({
   draw,
   makeSettingCheckBlock,
 }) {
+  const unlockedAccounts = (Array.isArray(status?.accounts) ? status.accounts : []).filter(
+    (/** @type {any} */ a) => a && a.unlocked,
+  );
+  const preferredId =
+    selectedBackupAccountId && unlockedAccounts.some((/** @type {any} */ a) => a.id === selectedBackupAccountId)
+      ? selectedBackupAccountId
+      : settings.active_account_id &&
+          unlockedAccounts.some((/** @type {any} */ a) => a.id === settings.active_account_id)
+        ? String(settings.active_account_id)
+        : String(unlockedAccounts[0]?.id || "primary");
+  selectedBackupAccountId = preferredId;
+  const activeAccount = unlockedAccounts.find((/** @type {any} */ a) => a.id === selectedBackupAccountId);
+  const targetAccountId = selectedBackupAccountId || undefined;
+
+  if (unlockedAccounts.length > 1) {
+    const accRow = el("div", "", "setting-row backup-account-row");
+    accRow.append(el("span", "Compte ciblé (dossier Drive, gardiens et Kit PDF) :"));
+    const accSel = document.createElement("select");
+    accSel.className = "input input-compact";
+    for (const acc of unlockedAccounts) {
+      const opt = document.createElement("option");
+      opt.value = String(acc.id);
+      opt.textContent = `${acc.name || "Compte"}${acc.email ? ` (${acc.email})` : ""}`;
+      opt.selected = acc.id === selectedBackupAccountId;
+      accSel.append(opt);
+    }
+    accSel.addEventListener("change", () => {
+      selectedBackupAccountId = accSel.value;
+      draw().catch(() => {});
+    });
+    accRow.append(accSel);
+    pane.append(accRow);
+  }
+
   const statusBanner = el("div", "", "backup-status-banner");
   statusBanner.append(el("span", "Vérification de votre protection anti-vol…", "sec-note"));
   pane.append(statusBanner);
@@ -89,14 +128,20 @@ export function renderBackupSettingsPane({
   const storageGrp = createSettingGroup({
     title: "Stockage personnel chiffré (iCloud, Google Drive, Dropbox, NAS, clé USB)",
     description:
-      "Aucun cloud LocalVault : choisissez votre propre dossier synchronisé ou une clé USB. LocalVault y dépose automatiquement 5 snapshots tournants .lvbk chiffrés (Argon2id + XChaCha20-Poly1305, déverrouillables par votre mot de passe maître ou votre Kit d'urgence) et vos deltas .lvdelta.",
+      "Aucun cloud LocalVault : choisissez un dossier synchronisé ou une clé USB dédié à ce compte. LocalVault y dépose automatiquement 5 snapshots tournants .lvbk chiffrés (Argon2id + XChaCha20-Poly1305) et vos deltas .lvdelta.",
   });
-  const currentFolder = String(settings.sync_folder_path || "").trim();
+  const currentFolder = String(
+    activeAccount && typeof activeAccount.sync_folder_path === "string"
+      ? activeAccount.sync_folder_path
+      : selectedBackupAccountId === "primary"
+        ? settings.sync_folder_path || ""
+        : "",
+  ).trim();
   const folderStatus = el(
     "div",
     currentFolder
       ? `Dossier actif : ${currentFolder}`
-      : "Aucun dossier configuré (aucune copie hors appareil).",
+      : "Aucun dossier configuré pour ce compte (aucune copie hors appareil).",
     `byo-sync-status${currentFolder ? " is-active" : ""}`,
   );
   const providerRow = el("div", "", "byo-sync-providers");
@@ -104,12 +149,12 @@ export function renderBackupSettingsPane({
   /** @param {string} nextPath @param {string} [label] */
   async function applyBackupFolder(nextPath, label) {
     try {
-      await api({ cmd: "set_sync_folder", path: nextPath });
+      await api({ cmd: "set_sync_folder", path: nextPath, account_id: targetAccountId });
       if (nextPath) {
-        await api({ cmd: "run_auto_backup" }).catch(() => {});
+        await api({ cmd: "run_auto_backup", account_id: targetAccountId }).catch(() => {});
         showToast(`Sauvegarde automatique ${label || "dossier"} activée.`);
       } else {
-        showToast("Dossier de sauvegarde désactivé.");
+        showToast("Dossier de sauvegarde désactivé pour ce compte.");
       }
       await draw();
     } catch (err) {
@@ -137,7 +182,7 @@ export function renderBackupSettingsPane({
       backupNowBtn.disabled = true;
       backupNowBtn.textContent = "Sauvegarde…";
       try {
-        const res = await api({ cmd: "run_auto_backup" });
+        const res = await api({ cmd: "run_auto_backup", account_id: targetAccountId });
         showToast(`Snapshot écrit : ${res?.entry?.filename || ".lvbk"}`);
         await loadBackupStatus();
       } catch (err) {
@@ -160,7 +205,7 @@ export function renderBackupSettingsPane({
     async (checked) => {
       await updateSettings({ auto_backup_enabled: checked });
       if (checked && currentFolder) {
-        await api({ cmd: "run_auto_backup" }).catch(() => {});
+        await api({ cmd: "run_auto_backup", account_id: targetAccountId }).catch(() => {});
       }
       await loadBackupStatus();
     },
@@ -179,7 +224,7 @@ export function renderBackupSettingsPane({
   const myCardRow = el("div", "", "actions-row");
   const copyMyCardBtn = createButton("Copier ma carte d'identité", "btn btn-secondary btn-sm", async () => {
     try {
-      const res = await api({ cmd: "identity_card" });
+      const res = await api({ cmd: "identity_card", account_id: targetAccountId });
       await api({ cmd: "copy", text: String(res?.card || "") });
       showToast(
         "Carte d'identité copiée : envoyez-la au proche qui souhaite vous choisir comme gardien.",
@@ -194,7 +239,7 @@ export function renderBackupSettingsPane({
     async () => {
       pushGuardiansBtn.disabled = true;
       try {
-        const res = await api({ cmd: "push_guardians" });
+        const res = await api({ cmd: "push_guardians", account_id: targetAccountId });
         const list = Array.isArray(res?.results) ? res.results : [];
         const okCount = list.filter((/** @type {any} */ r) => r.ok).length;
         showToast(`${okCount}/${list.length} proche(s) gardien(s) mis à jour.`);
@@ -227,6 +272,7 @@ export function renderBackupSettingsPane({
     try {
       const res = await api({
         cmd: "enroll_guardian",
+        account_id: targetAccountId,
         card,
         label: guardianNameInput.value.trim(),
       });
@@ -281,12 +327,16 @@ export function renderBackupSettingsPane({
     try {
       let code = kitCodeInput.value.trim();
       if (!code) {
-        const gen = await api({ cmd: "create_recovery_code" });
+        const gen = await api({ cmd: "create_recovery_code", account_id: targetAccountId });
         code = String(gen?.code || "");
         kitCodeInput.value = code;
-        await api({ cmd: "run_auto_backup" }).catch(() => {});
+        await api({ cmd: "run_auto_backup", account_id: targetAccountId }).catch(() => {});
       }
-      const exported = await api({ cmd: "export_emergency_kit", recovery_code: code });
+      const exported = await api({
+        cmd: "export_emergency_kit",
+        account_id: targetAccountId,
+        recovery_code: code,
+      });
       if (!exported?.cancelled && exported?.path) {
         showToast(`Kit d'urgence enregistré : ${exported.path}`);
       }
@@ -346,7 +396,7 @@ export function renderBackupSettingsPane({
 
   const loadBackupStatus = async () => {
     try {
-      const info = await api({ cmd: "backup_status" });
+      const info = await api({ cmd: "backup_status", account_id: targetAccountId });
       const snapshots = Array.isArray(info?.snapshots) ? info.snapshots : [];
       const guardians = Array.isArray(info?.guardians) ? info.guardians : [];
       const guarded = Array.isArray(info?.guarded_vaults) ? info.guarded_vaults : [];
@@ -404,7 +454,11 @@ export function renderBackupSettingsPane({
                 if (!ok) return;
                 revokeBtn.disabled = true;
                 try {
-                  await api({ cmd: "revoke_guardian", endpoint_id: String(g.endpoint_id) });
+                  await api({
+                    cmd: "revoke_guardian",
+                    account_id: targetAccountId,
+                    endpoint_id: String(g.endpoint_id),
+                  });
                   showToast("Proche gardien révoqué.");
                   await loadBackupStatus();
                 } catch (err) {
@@ -433,6 +487,7 @@ export function renderBackupSettingsPane({
                   try {
                     const qr = await api({
                       cmd: "create_guardian_restore_qr",
+                      account_id: targetAccountId,
                       owner_ed25519_hex: String(item.owner_ed25519_hex),
                     });
                     openGuardianRestoreQrModal({
@@ -458,6 +513,7 @@ export function renderBackupSettingsPane({
                 try {
                   await api({
                     cmd: "delete_guarded_vault",
+                    account_id: targetAccountId,
                     owner_ed25519_hex: String(item.owner_ed25519_hex),
                   });
                   showToast("Sauvegarde hébergée supprimée.");

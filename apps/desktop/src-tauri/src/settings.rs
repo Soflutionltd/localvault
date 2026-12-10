@@ -147,6 +147,8 @@ pub struct AccountRecord {
     pub email: String,
     pub color: String,
     pub db_path: String,
+    #[serde(default)]
+    pub sync_folder_path: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +279,7 @@ impl Default for Settings {
                 email: String::new(),
                 color: default_profile_color(),
                 db_path: primary_db_path().display().to_string(),
+                sync_folder_path: String::new(),
             }],
             active_account_id: String::new(),
             collections: Vec::new(),
@@ -405,6 +408,7 @@ impl Settings {
                     email: self.profile_email.clone(),
                     color: self.profile_color.clone(),
                     db_path: primary_db_path().display().to_string(),
+                    sync_folder_path: self.sync_folder_path.clone(),
                 },
             );
         }
@@ -474,7 +478,46 @@ impl Settings {
         self.browser_allowed_vault_ids.sort();
         self.browser_allowed_vault_ids.dedup();
         self.sync_folder_path = self.sync_folder_path.trim().to_string();
+        for acc in &mut self.accounts {
+            acc.sync_folder_path = acc.sync_folder_path.trim().to_string();
+            if acc.id == "primary" {
+                acc.sync_folder_path = self.sync_folder_path.clone();
+            }
+        }
         self
+    }
+
+    pub fn sync_folder_for_account(&self, account_id: &str) -> String {
+        if account_id.is_empty() || account_id == "primary" {
+            return self.sync_folder_path.clone();
+        }
+        self.accounts
+            .iter()
+            .find(|acc| acc.id == account_id)
+            .map(|acc| acc.sync_folder_path.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn account_identity(&self, account_id: &str) -> (String, String, String) {
+        if account_id.is_empty() || account_id == "primary" {
+            return (
+                self.profile_name.clone(),
+                self.profile_email.clone(),
+                self.sync_folder_path.clone(),
+            );
+        }
+        if let Some(acc) = self.accounts.iter().find(|acc| acc.id == account_id) {
+            return (
+                acc.name.clone(),
+                acc.email.clone(),
+                acc.sync_folder_path.clone(),
+            );
+        }
+        (
+            self.profile_name.clone(),
+            self.profile_email.clone(),
+            String::new(),
+        )
     }
 
     pub fn load() -> Self {
@@ -803,5 +846,39 @@ mod tests {
         assert!(created[6].exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secondary_account_sync_folder_and_identity_stay_isolated() {
+        let mut settings = Settings::default();
+        settings.profile_name = "Perso".into();
+        settings.profile_email = "perso@exemple.fr".into();
+        settings.sync_folder_path = "/tmp/icloud-perso".into();
+        settings.accounts.push(AccountRecord {
+            id: "acc-team".into(),
+            name: "Équipe".into(),
+            email: "equipe@exemple.fr".into(),
+            color: "indigo".into(),
+            db_path: "/tmp/team/vault.db".into(),
+            sync_folder_path: "  /tmp/gdrive-equipe  ".into(),
+        });
+        settings.accounts.push(AccountRecord {
+            id: "acc-no-folder".into(),
+            name: "Secondaire".into(),
+            email: "sec@exemple.fr".into(),
+            color: "emerald".into(),
+            db_path: "/tmp/sec/vault.db".into(),
+            sync_folder_path: String::new(),
+        });
+        let normalized = settings.normalized();
+
+        assert_eq!(normalized.sync_folder_for_account("primary"), "/tmp/icloud-perso");
+        assert_eq!(normalized.sync_folder_for_account("acc-team"), "/tmp/gdrive-equipe");
+        assert_eq!(normalized.sync_folder_for_account("acc-no-folder"), "");
+
+        let (name, email, folder) = normalized.account_identity("acc-team");
+        assert_eq!(name, "Équipe");
+        assert_eq!(email, "equipe@exemple.fr");
+        assert_eq!(folder, "/tmp/gdrive-equipe");
     }
 }

@@ -1023,6 +1023,8 @@ enum Command {
     },
     SetSyncFolder {
         path: String,
+        #[serde(default)]
+        account_id: Option<String>,
     },
     BackupStatus {
         #[serde(default)]
@@ -1208,6 +1210,7 @@ async fn api(
                     color.trim().to_string()
                 },
                 db_path: db_path.display().to_string(),
+                sync_folder_path: String::new(),
             };
             open_account_vault(&state, &account_id, &db_path, &password, true, true, true).await?;
             {
@@ -1219,7 +1222,11 @@ async fn api(
             if remember_touch_id {
                 let _ = touch::store_password_for(&account_id, &password);
             }
-            Ok(status(&state))
+            let mut reply = status(&state);
+            if let Some(obj) = reply.as_object_mut() {
+                obj.insert("created_account_id".into(), json!(account_id));
+            }
+            Ok(reply)
         }
         Command::JoinAccount {
             name,
@@ -1268,6 +1275,7 @@ async fn api(
                     color.trim().to_string()
                 },
                 db_path: db_path.display().to_string(),
+                sync_folder_path: String::new(),
             };
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -2519,7 +2527,8 @@ async fn api(
             let selected = rx.await.ok().flatten();
             Ok(json!({ "path": selected }))
         }
-        Command::SetSyncFolder { path } => {
+        Command::SetSyncFolder { path, account_id } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
             let trimmed = path.trim().to_string();
             let folder_opt = if trimmed.is_empty() {
                 None
@@ -2530,7 +2539,13 @@ async fn api(
             };
             let auto_backup_on = {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-                current.sync_folder_path = trimmed.clone();
+                if acc_id == PRIMARY_ACCOUNT_ID {
+                    current.sync_folder_path = trimmed.clone();
+                } else if let Some(acc) = current.accounts.iter_mut().find(|a| a.id == acc_id) {
+                    acc.sync_folder_path = trimmed.clone();
+                } else {
+                    return Err("compte introuvable".into());
+                }
                 let next = current.clone().normalized();
                 if state.persist_settings {
                     next.save()?;
@@ -2539,9 +2554,8 @@ async fn api(
                 *current = next;
                 enabled
             };
-            let nodes = all_unlocked_nodes(&state);
             let mut applied_ops = 0u64;
-            for node in nodes {
+            if let Ok(node) = node_for_account(&state, Some(&acc_id)) {
                 node.set_auto_backup_enabled(auto_backup_on);
                 node.set_sync_folder(folder_opt.clone());
                 if folder_opt.is_some()
@@ -2553,15 +2567,17 @@ async fn api(
                 }
             }
             Ok(json!({
+                "account_id": acc_id,
                 "path": trimmed,
                 "applied_ops": applied_ops,
             }))
         }
         Command::BackupStatus { account_id } => {
-            let node = node_for_account(&state, account_id.as_deref())?;
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let node = node_for_account(&state, Some(&acc_id))?;
             let (sync_folder_path, auto_backup_enabled) = {
                 let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-                (s.sync_folder_path.clone(), s.auto_backup_enabled)
+                (s.sync_folder_for_account(&acc_id), s.auto_backup_enabled)
             };
             let snapshots = node.list_folder_backups();
             let guardians = node.list_guardians().map_err(|err| err.to_string())?;
@@ -2724,11 +2740,7 @@ async fn api(
             let node = node_for_account(&state, account_id.as_deref())?;
             let (profile_name, profile_email, sync_folder_path) = {
                 let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-                (
-                    s.profile_name.clone(),
-                    s.profile_email.clone(),
-                    s.sync_folder_path.clone(),
-                )
+                s.account_identity(&acc_id)
             };
             let guardians: Vec<(String, String)> = node
                 .list_guardians()
@@ -2749,7 +2761,23 @@ async fn api(
                     guardians: &guardians,
                 },
             )?;
-            let default_name = format!("LocalVault-Kit-Urgence-{year:04}-{month:02}-{day:02}.pdf");
+            let slug: String = profile_name
+                .chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() {
+                        ch
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>()
+                .trim_matches('-')
+                .to_string();
+            let default_name = if acc_id == PRIMARY_ACCOUNT_ID || slug.is_empty() {
+                format!("LocalVault-Kit-Urgence-{year:04}-{month:02}-{day:02}.pdf")
+            } else {
+                format!("LocalVault-Kit-Urgence-{slug}-{year:04}-{month:02}-{day:02}.pdf")
+            };
             let (tx, rx) = tokio::sync::oneshot::channel();
             app_handle
                 .dialog()
@@ -3764,7 +3792,7 @@ async fn bind_account_store(
         (
             s.remote_relay_sync,
             s.labs_lan_auto_sync,
-            s.sync_folder_path.clone(),
+            s.sync_folder_for_account(account_id),
             s.auto_backup_enabled,
         )
     };
@@ -4287,6 +4315,7 @@ fn status(state: &AppState) -> Value {
             "device_unlock_reason": policy.reason,
             "has_recovery_code": has_recovery,
             "recovery_code_created_at": recovery_created_at,
+            "sync_folder_path": current_settings.sync_folder_for_account(&acc.id),
         }));
     }
 
@@ -6040,6 +6069,7 @@ mod tests {
                     email: "principal@example.com".into(),
                     color: "blue".into(),
                     db_path: db1.display().to_string(),
+                    sync_folder_path: String::new(),
                 },
                 AccountRecord {
                     id: "acc-partner".into(),
@@ -6047,6 +6077,7 @@ mod tests {
                     email: "partner@example.com".into(),
                     color: "emerald".into(),
                     db_path: db2.display().to_string(),
+                    sync_folder_path: String::new(),
                 },
             ],
             ..Settings::default()
@@ -6310,6 +6341,7 @@ mod tests {
             email: String::new(),
             color: "#1A6DFF".to_string(),
             db_path: db_path.display().to_string(),
+            sync_folder_path: String::new(),
         }];
         let state = Arc::new(test_state(settings));
 
