@@ -27,6 +27,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "Soflution",
     "createUpdaterArtifacts": true,
     "targets": ["app", "dmg"],
     "externalBin": [
