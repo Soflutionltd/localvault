@@ -1,0 +1,252 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-label="LocalVault Desktop and Browser Extension Interface Showcase">
+  <defs>
+    <linearGradient id="stageBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111C35"/>
+    </linearGradient>
+    <radialGradient id="stageGlow" cx="50%" cy="20%" r="70%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="winShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#000000" flood-opacity="0.52"/>
+    </filter>
+    <filter id="popShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <clipPath id="stageClip">
+      <rect x="0" y="0" width="1280" height="720" rx="20"/>
+    </clipPath>
+    <clipPath id="appClip">
+      <rect x="52" y="42" width="1068" height="624" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#stageClip)">
+    <rect width="1280" height="720" fill="url(#stageBg)"/>
+    <rect width="1280" height="720" fill="url(#stageGlow)"/>
+
+    <!-- Main Desktop App Window -->
+    <g filter="url(#winShadow)">
+      <rect x="52" y="42" width="1068" height="624" rx="16" fill="#FFFFFF"/>
+    </g>
+
+    <g clip-path="url(#appClip)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">
+      <!-- Top overlay titlebar -->
+      <rect x="52" y="42" width="1068" height="52" fill="#F8FAFC"/>
+      <line x1="52" y1="94" x2="1120" y2="94" stroke="#E2E8F0" stroke-width="1"/>
+      <circle cx="76" cy="68" r="6" fill="#FF5F56"/>
+      <circle cx="96" cy="68" r="6" fill="#FFBD2E"/>
+      <circle cx="116" cy="68" r="6" fill="#27C93F"/>
+
+      <!-- App title icon -->
+      <rect x="136" y="57" width="22" height="22" rx="6" fill="#2563EB"/>
+      <circle cx="147" cy="68" r="4.5" fill="none" stroke="#FFFFFF" stroke-width="1.6"/>
+      <text x="166" y="73" fill="#0F172A" font-size="13.5" font-weight="700">LocalVault</text>
+
+      <!-- Centered search bar -->
+      <rect x="336" y="54" width="440" height="28" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+      <circle cx="354" cy="68" r="4.5" fill="none" stroke="#94A3B8" stroke-width="1.5"/>
+      <line x1="357.5" y1="71.5" x2="361" y2="75" stroke="#94A3B8" stroke-width="1.5" stroke-linecap="round"/>
+      <text x="370" y="72" fill="#94A3B8" font-size="12.5">Search across all vaults…</text>
+      <rect x="742" y="60" width="24" height="16" rx="4" fill="#F1F5F9"/>
+      <text x="754" y="72" text-anchor="middle" fill="#64748B" font-size="10" font-weight="600">⌘K</text>
+
+      <!-- New Item CTA -->
+      <rect x="988" y="54" width="112" height="28" rx="8" fill="#2563EB"/>
+      <text x="1044" y="72" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="600">+ New Item</text>
+
+      <!-- Left Sidebar -->
+      <rect x="52" y="94" width="224" height="572" fill="#F8FAFC"/>
+      <line x1="276" y1="94" x2="276" y2="666" stroke="#E2E8F0" stroke-width="1"/>
+
+      <g transform="translate(66, 110)">
+        <!-- Account switcher -->
+        <rect x="0" y="0" width="196" height="40" rx="10" fill="#E2E8F0" fill-opacity="0.6"/>
+        <rect x="8" y="8" width="24" height="24" rx="6" fill="#2563EB"/>
+        <text x="20" y="24" text-anchor="middle" fill="#FFFFFF" font-size="10.5" font-weight="700">AM</text>
+        <text x="40" y="25" fill="#0F172A" font-size="13" font-weight="600">Alex Mercer</text>
+
+        <!-- Primary views -->
+        <rect x="0" y="52" width="196" height="32" rx="8" fill="#DBEAFE"/>
+        <text x="14" y="72" fill="#1D4ED8" font-size="13" font-weight="600">All Items</text>
+        <text x="182" y="72" text-anchor="end" fill="#2563EB" font-size="11.5" font-weight="700">148</text>
+
+        <text x="14" y="104" fill="#334155" font-size="13" font-weight="500">Favorites</text>
+        <text x="182" y="104" text-anchor="end" fill="#94A3B8" font-size="11.5">14</text>
+
+        <text x="14" y="132" fill="#334155" font-size="13" font-weight="500">Watchtower</text>
+        <rect x="156" y="119" width="28" height="17" rx="8.5" fill="#DCFCE7"/>
+        <text x="170" y="131" text-anchor="middle" fill="#15803D" font-size="10" font-weight="700">OK</text>
+
+        <!-- Vaults section -->
+        <text x="8" y="172" fill="#64748B" font-size="10.5" font-weight="700" letter-spacing="0.7">VAULTS</text>
+
+        <circle cx="16" cy="196" r="8" fill="#E2E8F0"/>
+        <text x="32" y="200" fill="#0F172A" font-size="13" font-weight="500">Personal</text>
+        <text x="182" y="200" text-anchor="end" fill="#94A3B8" font-size="11.5">86</text>
+
+        <circle cx="16" cy="226" r="8" fill="#0D9488"/>
+        <text x="32" y="230" fill="#0F172A" font-size="13" font-weight="500">Engineering</text>
+        <text x="182" y="230" text-anchor="end" fill="#94A3B8" font-size="11.5">34</text>
+
+        <circle cx="16" cy="256" r="8" fill="#D97706"/>
+        <text x="32" y="260" fill="#0F172A" font-size="13" font-weight="500">Infrastructure</text>
+        <text x="182" y="260" text-anchor="end" fill="#94A3B8" font-size="11.5">19</text>
+
+        <circle cx="16" cy="286" r="8" fill="#6366F1"/>
+        <text x="32" y="290" fill="#0F172A" font-size="13" font-weight="500">Design Team</text>
+        <text x="182" y="290" text-anchor="end" fill="#94A3B8" font-size="11.5">9</text>
+
+        <!-- Categories section -->
+        <text x="8" y="330" fill="#64748B" font-size="10.5" font-weight="700" letter-spacing="0.7">CATEGORIES</text>
+        <text x="14" y="356" fill="#334155" font-size="12.5">Logins</text>
+        <text x="182" y="356" text-anchor="end" fill="#94A3B8" font-size="11.5">102</text>
+        <text x="14" y="382" fill="#334155" font-size="12.5">Credit Cards</text>
+        <text x="182" y="382" text-anchor="end" fill="#94A3B8" font-size="11.5">6</text>
+        <text x="14" y="408" fill="#334155" font-size="12.5">SSH &amp; API Keys</text>
+        <text x="182" y="408" text-anchor="end" fill="#94A3B8" font-size="11.5">24</text>
+        <text x="14" y="434" fill="#334155" font-size="12.5">Secure Notes</text>
+        <text x="182" y="434" text-anchor="end" fill="#94A3B8" font-size="11.5">16</text>
+
+        <!-- Local sync footer -->
+        <rect x="0" y="492" width="196" height="48" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+        <circle cx="16" cy="516" r="4.5" fill="#10B981"/>
+        <text x="28" y="512" fill="#0F172A" font-size="11.5" font-weight="600">Local Wi-Fi Sync Active</text>
+        <text x="28" y="528" fill="#64748B" font-size="10.5">0 cloud relays · End-to-end</text>
+      </g>
+
+      <!-- Middle List Column -->
+      <rect x="276" y="94" width="280" height="572" fill="#FFFFFF"/>
+      <line x1="556" y1="94" x2="556" y2="666" stroke="#E2E8F0" stroke-width="1"/>
+
+      <g transform="translate(288, 110)">
+        <text x="8" y="14" fill="#64748B" font-size="11" font-weight="700" letter-spacing="0.5">ALL ITEMS · SORTED A–Z</text>
+
+        <!-- Item 1 -->
+        <rect x="0" y="28" width="256" height="58" rx="10" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+        <rect x="10" y="41" width="32" height="32" rx="8" fill="#0F172A"/>
+        <text x="26" y="62" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">GH</text>
+        <text x="52" y="54" fill="#0F172A" font-size="13.5" font-weight="700">GitHub Enterprise</text>
+        <text x="52" y="72" fill="#64748B" font-size="11.5">alex.mercer@example.dev</text>
+
+        <!-- Item 2 -->
+        <rect x="10" y="103" width="32" height="32" rx="8" fill="#F97316"/>
+        <text x="26" y="124" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">CF</text>
+        <text x="52" y="116" fill="#0F172A" font-size="13.5" font-weight="600">Cloudflare Zero Trust</text>
+        <text x="52" y="134" fill="#64748B" font-size="11.5">infra@example.dev</text>
+
+        <!-- Item 3 -->
+        <rect x="10" y="165" width="32" height="32" rx="8" fill="#2563EB"/>
+        <text x="26" y="186" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">AW</text>
+        <text x="52" y="178" fill="#0F172A" font-size="13.5" font-weight="600">AWS Production Root</text>
+        <text x="52" y="196" fill="#64748B" font-size="11.5">ops@example.dev</text>
+
+        <!-- Item 4 -->
+        <rect x="10" y="227" width="32" height="32" rx="8" fill="#6366F1"/>
+        <text x="26" y="248" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">LN</text>
+        <text x="52" y="240" fill="#0F172A" font-size="13.5" font-weight="600">Linear Workspace</text>
+        <text x="52" y="258" fill="#64748B" font-size="11.5">alex@example.dev</text>
+
+        <!-- Item 5 -->
+        <rect x="10" y="289" width="32" height="32" rx="8" fill="#0D9488"/>
+        <text x="26" y="310" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">PG</text>
+        <text x="52" y="302" fill="#0F172A" font-size="13.5" font-weight="600">PostgreSQL Staging</text>
+        <text x="52" y="320" fill="#64748B" font-size="11.5">db_admin · Port 5432</text>
+
+        <!-- Item 6 -->
+        <rect x="10" y="351" width="32" height="32" rx="8" fill="#1E293B"/>
+        <text x="26" y="372" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">SH</text>
+        <text x="52" y="364" fill="#0F172A" font-size="13.5" font-weight="600">Ed25519 Deploy Key</text>
+        <text x="52" y="382" fill="#64748B" font-size="11.5">SSH Key · Infrastructure</text>
+
+        <!-- Item 7 -->
+        <rect x="10" y="413" width="32" height="32" rx="8" fill="#0EA5E9"/>
+        <text x="26" y="434" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">VC</text>
+        <text x="52" y="426" fill="#0F172A" font-size="13.5" font-weight="600">Virtual Visa Corporate</text>
+        <text x="52" y="444" fill="#64748B" font-size="11.5">•••• 4242 · Exp 09/29</text>
+      </g>
+
+      <!-- Right Detail Pane -->
+      <g transform="translate(586, 118)">
+        <rect x="0" y="0" width="52" height="52" rx="14" fill="#0F172A"/>
+        <text x="26" y="33" text-anchor="middle" fill="#FFFFFF" font-size="20" font-weight="700">GH</text>
+        <text x="68" y="23" fill="#0F172A" font-size="22" font-weight="800">GitHub Enterprise</text>
+        <text x="68" y="44" fill="#64748B" font-size="13">Personal Vault · Favorite ★</text>
+
+        <!-- Action buttons -->
+        <rect x="380" y="10" width="56" height="30" rx="8" fill="#F1F5F9"/>
+        <text x="408" y="29" text-anchor="middle" fill="#0F172A" font-size="12" font-weight="600">Edit</text>
+        <rect x="444" y="10" width="56" height="30" rx="8" fill="#EFF6FF"/>
+        <text x="472" y="29" text-anchor="middle" fill="#2563EB" font-size="12" font-weight="600">Share</text>
+
+        <!-- Fields Card -->
+        <rect x="0" y="74" width="500" height="278" rx="14" fill="#F8FAFC" stroke="#E2E8F0"/>
+
+        <text x="20" y="102" fill="#64748B" font-size="11" font-weight="700">USERNAME</text>
+        <text x="20" y="124" fill="#0F172A" font-size="14.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">alex.mercer@example.dev</text>
+        <line x1="20" y1="142" x2="480" y2="142" stroke="#E2E8F0"/>
+
+        <text x="20" y="168" fill="#64748B" font-size="11" font-weight="700">PASSWORD</text>
+        <text x="20" y="191" fill="#0F172A" font-size="15.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">••••••••••••••••••••••••</text>
+        <rect x="386" y="176" width="94" height="22" rx="11" fill="#DCFCE7"/>
+        <text x="433" y="191" text-anchor="middle" fill="#15803D" font-size="11" font-weight="700">Excellent</text>
+        <line x1="20" y1="210" x2="480" y2="210" stroke="#E2E8F0"/>
+
+        <text x="20" y="236" fill="#2563EB" font-size="11" font-weight="700">ONE-TIME PASSWORD (TOTP)</text>
+        <text x="20" y="264" fill="#0F172A" font-size="24" font-weight="800" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" letter-spacing="3">482 917</text>
+        <circle cx="464" cy="252" r="14" fill="none" stroke="#E2E8F0" stroke-width="3.5"/>
+        <circle cx="464" cy="252" r="14" fill="none" stroke="#2563EB" stroke-width="3.5" stroke-dasharray="64 90" stroke-linecap="round" transform="rotate(-90 464 252)"/>
+        <text x="464" y="256" text-anchor="middle" fill="#2563EB" font-size="10" font-weight="700">21</text>
+        <line x1="20" y1="282" x2="480" y2="282" stroke="#E2E8F0"/>
+
+        <text x="20" y="308" fill="#64748B" font-size="11" font-weight="700">WEBSITE</text>
+        <text x="20" y="330" fill="#2563EB" font-size="14">https://github.com/login</text>
+
+        <!-- Encryption card -->
+        <rect x="0" y="372" width="310" height="92" rx="14" fill="#F0FDF4" stroke="#BBF7D0"/>
+        <text x="18" y="398" fill="#166534" font-size="11.5" font-weight="700">ENCRYPTED AT REST · ZERO CLOUD</text>
+        <text x="18" y="421" fill="#15803D" font-size="12">XChaCha20-Poly1305 &amp; Argon2id (64 MiB).</text>
+        <text x="18" y="443" fill="#15803D" font-size="12">Auto-clear clipboard · Concealed pasteboard.</text>
+      </g>
+    </g>
+
+    <!-- Floating Browser Extension Popup -->
+    <g transform="translate(912, 390)" filter="url(#popShadow)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">
+      <rect x="0" y="0" width="340" height="308" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+      <!-- Extension Header -->
+      <rect x="14" y="14" width="24" height="24" rx="7" fill="#2563EB"/>
+      <circle cx="26" cy="26" r="5" fill="none" stroke="#FFFFFF" stroke-width="1.7"/>
+      <text x="48" y="31" fill="#F8FAFC" font-size="13" font-weight="700">Browser Extension</text>
+      <rect x="230" y="16" width="96" height="22" rx="11" fill="#1E293B"/>
+      <text x="278" y="31" text-anchor="middle" fill="#67E8F9" font-size="10.5" font-weight="600">X25519 IPC</text>
+
+      <!-- Suggested match -->
+      <text x="16" y="64" fill="#94A3B8" font-size="10.5" font-weight="700" letter-spacing="0.6">SUGGESTED FOR GITHUB.COM</text>
+      <rect x="14" y="76" width="312" height="66" rx="11" fill="#1E293B" stroke="#3B82F6" stroke-opacity="0.6"/>
+      <rect x="26" y="91" width="34" height="34" rx="8" fill="#2563EB"/>
+      <text x="43" y="113" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">GH</text>
+      <text x="72" y="105" fill="#F8FAFC" font-size="13" font-weight="700">GitHub Enterprise</text>
+      <text x="72" y="123" fill="#94A3B8" font-size="11">alex.mercer@example.dev</text>
+      <rect x="246" y="95" width="68" height="28" rx="7" fill="#2563EB"/>
+      <text x="280" y="113" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="600">Autofill</text>
+
+      <!-- Quick TOTP + Generator -->
+      <rect x="14" y="154" width="150" height="66" rx="11" fill="#131C31" stroke="#1E293B"/>
+      <text x="26" y="176" fill="#60A5FA" font-size="10" font-weight="700">AUTO-COPY TOTP</text>
+      <text x="26" y="202" fill="#F8FAFC" font-size="18" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">482 917</text>
+
+      <rect x="176" y="154" width="150" height="66" rx="11" fill="#131C31" stroke="#1E293B"/>
+      <text x="188" y="176" fill="#6EE7B7" font-size="10" font-weight="700">INSTANT OPEN</text>
+      <text x="188" y="199" fill="#F8FAFC" font-size="12.5" font-weight="600">Persistent Port</text>
+      <text x="188" y="213" fill="#94A3B8" font-size="10">&lt; 16ms popup paint</text>
+
+      <!-- Supported browsers footer -->
+      <rect x="14" y="234" width="312" height="58" rx="11" fill="#0B1221" stroke="#1E293B"/>
+      <text x="28" y="256" fill="#CBD5E1" font-size="11.5" font-weight="600">Chrome · Brave · Edge · Chromium</text>
+      <text x="28" y="276" fill="#64748B" font-size="11">Autofill logins, 2FA OTP, credit cards &amp; identities</text>
+    </g>
+
+    <rect x="0.75" y="0.75" width="1278.5" height="718.5" rx="19.5" fill="none" stroke="#334155" stroke-opacity="0.5" stroke-width="1.5"/>
+  </g>
+</svg>

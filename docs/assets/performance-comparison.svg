@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="LocalVault Performance and Footprint Highlights">
+  <defs>
+    <linearGradient id="perfBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#080D19"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="barBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <clipPath id="perfClip">
+      <rect x="0" y="0" width="1200" height="340" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#perfClip)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">
+    <rect width="1200" height="340" fill="url(#perfBg)"/>
+
+    <text x="44" y="46" fill="#F8FAFC" font-size="21" font-weight="800">Engineered for Speed, Minimal Footprint &amp; Verifiable Safety</text>
+    <text x="44" y="69" fill="#94A3B8" font-size="13">Native compiled Rust binary + system WebView — no bundled Chromium runtime, no cloud round-trips.</text>
+
+    <!-- 4 Metric Cards -->
+    <!-- Card 1 -->
+    <g transform="translate(44, 96)">
+      <rect x="0" y="0" width="264" height="206" rx="14" fill="#111C33" stroke="#1E3A8A" stroke-width="1.2"/>
+      <text x="20" y="30" fill="#60A5FA" font-size="11" font-weight="700" letter-spacing="0.6">INSTALLER FOOTPRINT</text>
+      <text x="20" y="76" fill="#F8FAFC" font-size="38" font-weight="800">10.97 MB</text>
+      <text x="20" y="99" fill="#94A3B8" font-size="12">Measured on macOS DMG (v0.1.0)</text>
+
+      <!-- Visual bar comparison -->
+      <text x="20" y="132" fill="#E2E8F0" font-size="11" font-weight="600">LocalVault (Rust + Tauri)</text>
+      <rect x="20" y="140" width="224" height="8" rx="4" fill="#1E293B"/>
+      <rect x="20" y="140" width="22" height="8" rx="4" fill="url(#barBlue)"/>
+
+      <text x="20" y="170" fill="#94A3B8" font-size="11">Typical Electron apps (est. ~150 MB)</text>
+      <rect x="20" y="178" width="224" height="8" rx="4" fill="#1E293B"/>
+      <rect x="20" y="178" width="212" height="8" rx="4" fill="#475569"/>
+    </g>
+
+    <!-- Card 2 -->
+    <g transform="translate(328, 96)">
+      <rect x="0" y="0" width="264" height="206" rx="14" fill="#111C33" stroke="#0E7490" stroke-width="1.2"/>
+      <text x="20" y="30" fill="#22D3EE" font-size="11" font-weight="700" letter-spacing="0.6">MEMORY SAFETY</text>
+      <text x="20" y="76" fill="#F8FAFC" font-size="38" font-weight="800">0 unsafe</text>
+      <text x="20" y="99" fill="#94A3B8" font-size="12">Enforced across all workspace crates</text>
+
+      <rect x="20" y="122" width="224" height="64" rx="10" fill="#0B1221" stroke="#1E293B"/>
+      <text x="32" y="146" fill="#67E8F9" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">[workspace.lints.rust]</text>
+      <text x="32" y="168" fill="#E2E8F0" font-size="11.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">unsafe_code = "forbid"</text>
+    </g>
+
+    <!-- Card 3 -->
+    <g transform="translate(612, 96)">
+      <rect x="0" y="0" width="264" height="206" rx="14" fill="#111C33" stroke="#047857" stroke-width="1.2"/>
+      <text x="20" y="30" fill="#34D399" font-size="11" font-weight="700" letter-spacing="0.6">CLOUD EXPOSURE</text>
+      <text x="20" y="76" fill="#F8FAFC" font-size="38" font-weight="800">0 Servers</text>
+      <text x="20" y="99" fill="#94A3B8" font-size="12">Nothing hosted, nothing leaked</text>
+
+      <text x="20" y="136" fill="#CBD5E1" font-size="12">✓ No vendor account required</text>
+      <text x="20" y="160" fill="#CBD5E1" font-size="12">✓ Works 100% offline forever</text>
+      <text x="20" y="184" fill="#CBD5E1" font-size="12">✓ Zero telemetry or analytics</text>
+    </g>
+
+    <!-- Card 4 -->
+    <g transform="translate(896, 96)">
+      <rect x="0" y="0" width="260" height="206" rx="14" fill="#111C33" stroke="#4F46E5" stroke-width="1.2"/>
+      <text x="20" y="30" fill="#A5B4FC" font-size="11" font-weight="700" letter-spacing="0.6">CRYPTO PRIMITIVES</text>
+      <text x="20" y="76" fill="#F8FAFC" font-size="36" font-weight="800">Modern</text>
+      <text x="20" y="99" fill="#94A3B8" font-size="12">Audited RustCrypto ecosystem</text>
+
+      <text x="20" y="136" fill="#CBD5E1" font-size="12">• Argon2id (64 MiB · t=3 · p=4)</text>
+      <text x="20" y="160" fill="#CBD5E1" font-size="12">• XChaCha20-Poly1305 AEAD</text>
+      <text x="20" y="184" fill="#CBD5E1" font-size="12">• X25519 + Ed25519 + Zeroize</text>
+    </g>
+
+    <rect x="0.75" y="0.75" width="1198.5" height="338.5" rx="17.5" fill="none" stroke="#334155" stroke-opacity="0.55" stroke-width="1.5"/>
+  </g>
+</svg>
