@@ -1,0 +1,20 @@
+[package]
+name = "macos-embedded-touch"
+version = "0.1.0"
+description = "Safe macOS LocalAuthenticationEmbeddedUI (LAAuthenticationView) bridge"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSCell", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSError", "NSGeometry", "NSString"] }
+objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }
+objc2-local-authentication-embedded-ui = { version = "0.3", features = ["LAAuthenticationView", "objc2-app-kit"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

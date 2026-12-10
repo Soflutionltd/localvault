@@ -58,15 +58,7 @@ mod imp {
         let _ = std::fs::remove_file(marker_path_for(account_id));
     }
 
-    pub async fn load_password_for(
-        account_id: &str,
-        allow_biometrics: bool,
-        allow_device_password: bool,
-    ) -> Result<Zeroizing<String>, String> {
-        if !allow_biometrics && !allow_device_password {
-            return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
-        }
-        authenticate(allow_biometrics, allow_device_password).await?;
+    pub fn read_keychain_password_for(account_id: &str) -> Result<Zeroizing<String>, String> {
         let key = keychain_account(account_id);
         let options = PasswordOptions::new_generic_password(SERVICE, &key);
         let mut bytes = match generic_password(options) {
@@ -90,6 +82,18 @@ mod imp {
             .map_err(|_| "Mot de passe Touch ID illisible.".to_string())?;
         bytes.fill(0);
         Ok(Zeroizing::new(text))
+    }
+
+    pub async fn load_password_for(
+        account_id: &str,
+        allow_biometrics: bool,
+        allow_device_password: bool,
+    ) -> Result<Zeroizing<String>, String> {
+        if !allow_biometrics && !allow_device_password {
+            return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
+        }
+        authenticate(allow_biometrics, allow_device_password).await?;
+        read_keychain_password_for(account_id)
     }
 
     pub(super) fn build_policy(allow_biometrics: bool, allow_device_password: bool) -> Option<Policy> {
@@ -387,6 +391,11 @@ pub async fn load_password_for(
     allow_device_password: bool,
 ) -> Result<Zeroizing<String>, String> {
     imp::load_password_for(account_id, allow_biometrics, allow_device_password).await
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_keychain_password_for(account_id: &str) -> Result<Zeroizing<String>, String> {
+    imp::read_keychain_password_for(account_id)
 }
 
 #[cfg(all(test, target_os = "macos"))]

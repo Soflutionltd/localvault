@@ -297,6 +297,169 @@ let addAccountTab = "create";
 /** @type {string} */
 let unlockAccountId = "";
 let unlockAccountTouchBusy = false;
+/**
+ * @typedef {{
+ *   token: number,
+ *   slotEl: HTMLElement,
+ *   accountId: string,
+ *   path: string,
+ *   active: boolean,
+ *   pausedForFocus: boolean,
+ *   resizeObserver: ResizeObserver | null,
+ *   onResize: (() => void) | null,
+ *   onSuccess: () => Promise<void> | void,
+ *   onError: (payload: any) => void,
+ *   onUnavailable: () => void,
+ *   remount: () => void,
+ * }} EmbeddedTouchSession
+ */
+/** @type {EmbeddedTouchSession | null} */
+let embeddedTouchSession = null;
+let embeddedTouchToken = 0;
+
+/**
+ * Unmount any active macOS embedded Touch ID view (LAAuthenticationView) and clear observers.
+ * @param {boolean} [cancelNative]
+ */
+function teardownEmbeddedTouchId(cancelNative = true) {
+  embeddedTouchToken += 1;
+  const session = embeddedTouchSession;
+  embeddedTouchSession = null;
+  if (session) {
+    if (session.resizeObserver) {
+      session.resizeObserver.disconnect();
+    }
+    if (session.onResize) {
+      window.removeEventListener("resize", session.onResize);
+      window.removeEventListener("scroll", session.onResize, true);
+    }
+    session.slotEl.classList.remove("is-mounted");
+  }
+  if (cancelNative) {
+    api({ cmd: "cancel_embedded_touch_id" }).catch(() => {});
+  }
+}
+
+/**
+ * Mount a native macOS LAAuthenticationView aligned directly over `slotEl`.
+ * @param {{
+ *   slotEl: HTMLElement,
+ *   accountId?: string,
+ *   path?: string,
+ *   onSuccess: () => Promise<void> | void,
+ *   onError: (payload: any) => void,
+ *   onUnavailable: () => void,
+ * }} opts
+ */
+function mountEmbeddedTouchId({
+  slotEl,
+  accountId = "",
+  path = "",
+  onSuccess,
+  onError,
+  onUnavailable,
+}) {
+  teardownEmbeddedTouchId(true);
+  const token = ++embeddedTouchToken;
+
+  /** @type {EmbeddedTouchSession} */
+  const session = {
+    token,
+    slotEl,
+    accountId,
+    path,
+    active: false,
+    pausedForFocus: false,
+    resizeObserver: null,
+    onResize: null,
+    onSuccess,
+    onError,
+    onUnavailable,
+    remount: () => {
+      mountEmbeddedTouchId({ slotEl, accountId, path, onSuccess, onError, onUnavailable });
+    },
+  };
+  embeddedTouchSession = session;
+
+  const syncRect = () => {
+    if (
+      !embeddedTouchSession ||
+      embeddedTouchSession.token !== token ||
+      !embeddedTouchSession.active
+    ) {
+      return;
+    }
+    if (!slotEl.isConnected) {
+      teardownEmbeddedTouchId(true);
+      return;
+    }
+    const rect = slotEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    api({
+      cmd: "update_embedded_touch_id_rect",
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    }).catch(() => {});
+  };
+
+  window.requestAnimationFrame(async () => {
+    if (!embeddedTouchSession || embeddedTouchSession.token !== token) return;
+    if (!slotEl.isConnected) {
+      teardownEmbeddedTouchId(true);
+      return;
+    }
+    const rect = slotEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      teardownEmbeddedTouchId(false);
+      onUnavailable();
+      return;
+    }
+    try {
+      const res = await api({
+        cmd: "start_embedded_touch_id",
+        account_id: accountId,
+        path,
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      });
+      if (!embeddedTouchSession || embeddedTouchSession.token !== token) {
+        api({ cmd: "cancel_embedded_touch_id" }).catch(() => {});
+        return;
+      }
+      if (!res?.started) {
+        teardownEmbeddedTouchId(false);
+        onUnavailable();
+        return;
+      }
+      session.active = true;
+      session.pausedForFocus = false;
+      slotEl.classList.add("is-mounted");
+      slotEl.classList.remove("is-retry");
+      const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncRect) : null;
+      if (resizeObserver) {
+        resizeObserver.observe(document.body);
+        resizeObserver.observe(slotEl);
+        const containerEl = slotEl.closest("form");
+        if (containerEl) {
+          resizeObserver.observe(containerEl);
+        }
+      }
+      session.resizeObserver = resizeObserver;
+      session.onResize = syncRect;
+      window.addEventListener("resize", syncRect);
+      window.addEventListener("scroll", syncRect, true);
+    } catch {
+      if (embeddedTouchSession && embeddedTouchSession.token === token) {
+        teardownEmbeddedTouchId(false);
+        onUnavailable();
+      }
+    }
+  });
+}
 /** @type {{ item: any, selectedVaultIds: Set<string> } | null} */
 let copyItemState = null;
 /** @type {string} */
@@ -1539,6 +1702,7 @@ function syncPendingHostBanner(pendingKey) {
 async function draw() {
   if (!app) return;
   const gen = ++drawGeneration;
+  teardownEmbeddedTouchId(true);
   closeSearchPopover();
   const status = await api({ cmd: "status" });
   if (gen !== drawGeneration) return;
@@ -1945,6 +2109,12 @@ function drawGate(status) {
         return;
       }
     } else if (!password.value) {
+      if (canUseEmbeddedTouch && embeddedPanel && !embeddedPanel.hidden && embeddedSlot) {
+        if (!embeddedSlot.classList.contains("is-mounted")) {
+          embeddedSlot.click();
+        }
+        return;
+      }
       if (canDeviceUnlock) {
         await triggerTouchUnlock();
         return;
@@ -1956,6 +2126,7 @@ function drawGate(status) {
     }
 
     busy = true;
+    teardownEmbeddedTouchId(true);
     submit.disabled = true;
     if (touchUnlockBtn) touchUnlockBtn.disabled = true;
     if (status.exists) {
@@ -2042,15 +2213,50 @@ function drawGate(status) {
     }
   });
 
+  const canUseEmbeddedTouch = Boolean(
+    status.exists &&
+      canDeviceUnlock &&
+      status.embedded_touch_id_available &&
+      status.settings?.unlock_with_touch_id !== false,
+  );
+  /** @type {HTMLElement | null} */
+  let embeddedPanel = null;
+  /** @type {HTMLButtonElement | null} */
+  let embeddedSlot = null;
+  /** @type {HTMLElement | null} */
+  let embeddedCaption = null;
+
   if (status.exists) {
+    if (canUseEmbeddedTouch) {
+      embeddedPanel = el("div", "", "embedded-touch-panel");
+      embeddedSlot = /** @type {HTMLButtonElement} */ (el("button", "", "embedded-touch-slot"));
+      embeddedSlot.type = "button";
+      embeddedSlot.setAttribute("aria-label", "Déverrouiller avec Touch ID");
+      embeddedSlot.title = "Touch ID";
+      embeddedSlot.append(icon(ICONS.touch, 26));
+      embeddedCaption = el(
+        "p",
+        "Touchez Touch ID ou saisissez votre mot de passe maître",
+        "embedded-touch-caption",
+      );
+      embeddedPanel.append(embeddedSlot, embeddedCaption);
+    }
+
     const unlockRow = el("div", "", "gate-unlock-row");
     const passBox = el("div", "", "password-box gate-password-box");
     passBox.append(password, eyeBtn, submit);
     unlockRow.append(passBox);
     if (touchUnlockBtn) {
+      if (canUseEmbeddedTouch) {
+        touchUnlockBtn.hidden = true;
+      }
       unlockRow.append(touchUnlockBtn);
     }
-    card.append(head, unlockRow);
+    if (embeddedPanel) {
+      card.append(head, embeddedPanel, unlockRow);
+    } else {
+      card.append(head, unlockRow);
+    }
     if (bioUi.supported && !canDeviceUnlock && !status.touch_id) {
       card.append(touchSwitch.row);
     }
@@ -2159,6 +2365,7 @@ function drawGate(status) {
   );
   restoreLink.type = "button";
   restoreLink.addEventListener("click", () => {
+    teardownEmbeddedTouchId(true);
     openRestoreBackupModal({
       defaultTargetPath: pathInput.value,
       api,
@@ -2179,7 +2386,49 @@ function drawGate(status) {
     emailInput.focus();
   }
 
-  if (canDeviceUnlock && !autoTouchAttempted) {
+  if (canUseEmbeddedTouch && embeddedSlot && embeddedPanel && embeddedCaption) {
+    const slotEl = embeddedSlot;
+    const panelEl = embeddedPanel;
+    const captionEl = embeddedCaption;
+    const armGateEmbeddedTouch = () => {
+      if (busy) return;
+      errorBox.hidden = true;
+      captionEl.textContent = "Touchez Touch ID ou saisissez votre mot de passe maître";
+      mountEmbeddedTouchId({
+        slotEl,
+        accountId: "",
+        path: pathInput.value,
+        onSuccess: async () => {
+          autoTouchAttempted = false;
+          await draw();
+        },
+        onError: (payload) => {
+          const canceled = Boolean(payload?.canceled);
+          const msg = String(payload?.error || "");
+          slotEl.classList.add("is-retry");
+          captionEl.textContent = "Cliquez sur l'icône pour réessayer Touch ID";
+          if (!canceled && msg) {
+            errorBox.textContent = msg;
+            errorBox.hidden = false;
+          }
+          password.focus();
+        },
+        onUnavailable: () => {
+          panelEl.hidden = true;
+          if (touchUnlockBtn && status.settings?.unlock_with_mac_password) {
+            touchUnlockBtn.hidden = false;
+          }
+          password.focus();
+        },
+      });
+    };
+    slotEl.addEventListener("click", () => {
+      if (!slotEl.classList.contains("is-mounted")) {
+        armGateEmbeddedTouch();
+      }
+    });
+    armGateEmbeddedTouch();
+  } else if (canDeviceUnlock && !autoTouchAttempted) {
     if (document.hasFocus()) {
       window.setTimeout(() => {
         if (!autoTouchAttempted && !busy && !password.value && document.hasFocus()) {
@@ -4214,14 +4463,24 @@ function drawAddAccountModal() {
 }
 
 /**
- * Immediately trigger Touch ID / device unlock for a locked secondary account
- * when biometric unlock is already enrolled, falling back to the password modal
- * only if Touch ID is unavailable, fails, or the user requests password entry.
+ * Open the secondary account unlock modal with embedded macOS Touch ID when available,
+ * or trigger the system biometric flow directly on platforms without embedded Touch ID.
  * @param {any} acc
  */
 async function requestUnlockAccount(acc) {
   if (!acc) return;
   const bioUi = getBiometricUi();
+  const useEmbedded = Boolean(
+    currentStatus?.embedded_touch_id_available &&
+      acc.touch_id &&
+      acc.can_device_unlock &&
+      currentStatus?.settings?.unlock_with_touch_id !== false,
+  );
+  if (useEmbedded) {
+    unlockAccountId = acc.id;
+    await draw();
+    return;
+  }
   if (bioUi.supported && acc.touch_id && acc.can_device_unlock) {
     if (unlockAccountTouchBusy) return;
     unlockAccountTouchBusy = true;
@@ -4247,11 +4506,16 @@ async function requestUnlockAccount(acc) {
  * @param {any} acc
  */
 function drawUnlockAccountModal(acc) {
+  const closeModal = () => {
+    teardownEmbeddedTouchId(true);
+    unlockAccountId = "";
+    draw().catch(() => {});
+  };
+
   const backdrop = el("div", "", "modal-backdrop");
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) {
-      unlockAccountId = "";
-      draw().catch(() => {});
+      closeModal();
     }
   });
 
@@ -4265,10 +4529,7 @@ function drawUnlockAccountModal(acc) {
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", "Fermer");
   closeBtn.append(icon(ICONS.close, 16));
-  closeBtn.addEventListener("click", () => {
-    unlockAccountId = "";
-    draw().catch(() => {});
-  });
+  closeBtn.addEventListener("click", closeModal);
   head.append(titleWrap, closeBtn);
 
   const body = el("div", "", "modal-form-stack");
@@ -4276,12 +4537,32 @@ function drawUnlockAccountModal(acc) {
   errNode.hidden = true;
 
   const bioUi = getBiometricUi();
+  const useEmbedded = Boolean(
+    currentStatus?.embedded_touch_id_available &&
+      acc.touch_id &&
+      acc.can_device_unlock &&
+      currentStatus?.settings?.unlock_with_touch_id !== false,
+  );
+
+  /** @type {HTMLElement | null} */
+  let embeddedPanel = null;
+  /** @type {HTMLButtonElement | null} */
+  let embeddedSlot = null;
+  /** @type {HTMLElement | null} */
+  let embeddedCaption = null;
+  /** @type {HTMLElement | null} */
+  let embeddedDivider = null;
+  /** @type {HTMLButtonElement | null} */
+  let fallbackTouchBtn = null;
+
   if (bioUi.supported && acc.touch_id && acc.can_device_unlock) {
-    const touchBtn = el("button", `Déverrouiller avec ${bioUi.shortLabel}`, "btn btn-primary");
-    touchBtn.type = "button";
-    touchBtn.addEventListener("click", async () => {
+    fallbackTouchBtn = /** @type {HTMLButtonElement} */ (
+      el("button", `Déverrouiller avec ${bioUi.shortLabel}`, "btn btn-primary")
+    );
+    fallbackTouchBtn.type = "button";
+    fallbackTouchBtn.addEventListener("click", async () => {
       errNode.hidden = true;
-      touchBtn.disabled = true;
+      if (fallbackTouchBtn) fallbackTouchBtn.disabled = true;
       try {
         await api({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
         unlockAccountId = "";
@@ -4291,10 +4572,29 @@ function drawUnlockAccountModal(acc) {
       } catch (error) {
         errNode.textContent = errorMessage(error);
         errNode.hidden = false;
-        touchBtn.disabled = false;
+        if (fallbackTouchBtn) fallbackTouchBtn.disabled = false;
       }
     });
-    body.append(touchBtn);
+  }
+
+  if (useEmbedded) {
+    embeddedPanel = el("div", "", "embedded-touch-panel is-modal");
+    embeddedSlot = /** @type {HTMLButtonElement} */ (el("button", "", "embedded-touch-slot"));
+    embeddedSlot.type = "button";
+    embeddedSlot.setAttribute("aria-label", "Déverrouiller avec Touch ID");
+    embeddedSlot.title = "Touch ID";
+    embeddedSlot.append(icon(ICONS.touch, 26));
+    embeddedCaption = el("p", "Touchez Touch ID pour déverrouiller", "embedded-touch-caption");
+    embeddedPanel.append(embeddedSlot, embeddedCaption);
+    embeddedDivider = el("div", "", "embedded-touch-divider");
+    embeddedDivider.append(el("span", "ou mot de passe maître"));
+    body.append(embeddedPanel, embeddedDivider);
+    if (fallbackTouchBtn) {
+      fallbackTouchBtn.hidden = true;
+      body.append(fallbackTouchBtn);
+    }
+  } else if (fallbackTouchBtn) {
+    body.append(fallbackTouchBtn);
   }
 
   const passInput = document.createElement("input");
@@ -4317,10 +4617,7 @@ function drawUnlockAccountModal(acc) {
   const foot = el("div", "", "modal-foot");
   const cancelBtn = el("button", "Annuler", "btn btn-secondary");
   cancelBtn.type = "button";
-  cancelBtn.addEventListener("click", () => {
-    unlockAccountId = "";
-    draw().catch(() => {});
-  });
+  cancelBtn.addEventListener("click", closeModal);
   const submitBtn = el("button", "Déverrouiller", "btn btn-primary");
   submitBtn.type = "submit";
   foot.append(cancelBtn, submitBtn);
@@ -4329,6 +4626,7 @@ function drawUnlockAccountModal(acc) {
     event.preventDefault();
     errNode.hidden = true;
     submitBtn.disabled = true;
+    teardownEmbeddedTouchId(true);
     try {
       await api({
         cmd: "unlock",
@@ -4353,6 +4651,53 @@ function drawUnlockAccountModal(acc) {
   backdrop.append(modal);
   app?.append(backdrop);
   window.setTimeout(() => passInput.focus(), 0);
+
+  if (useEmbedded && embeddedSlot && embeddedPanel && embeddedCaption) {
+    const slotEl = embeddedSlot;
+    const panelEl = embeddedPanel;
+    const captionEl = embeddedCaption;
+    const dividerEl = embeddedDivider;
+    const armModalEmbeddedTouch = () => {
+      errNode.hidden = true;
+      captionEl.textContent = "Touchez Touch ID pour déverrouiller";
+      mountEmbeddedTouchId({
+        slotEl,
+        accountId: acc.id,
+        path: acc.path || "",
+        onSuccess: async () => {
+          unlockAccountId = "";
+          await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+          showToast(`Compte « ${acc.name} » déverrouillé.`);
+          await draw();
+        },
+        onError: (payload) => {
+          const canceled = Boolean(payload?.canceled);
+          const msg = String(payload?.error || "");
+          slotEl.classList.add("is-retry");
+          captionEl.textContent = "Cliquez sur l'icône pour réessayer Touch ID";
+          if (!canceled && msg) {
+            errNode.textContent = msg;
+            errNode.hidden = false;
+          }
+          passInput.focus();
+        },
+        onUnavailable: () => {
+          panelEl.hidden = true;
+          if (dividerEl) dividerEl.hidden = true;
+          if (fallbackTouchBtn && currentStatus?.settings?.unlock_with_mac_password) {
+            fallbackTouchBtn.hidden = false;
+          }
+          passInput.focus();
+        },
+      });
+    };
+    slotEl.addEventListener("click", () => {
+      if (!slotEl.classList.contains("is-mounted")) {
+        armModalEmbeddedTouch();
+      }
+    });
+    armModalEmbeddedTouch();
+  }
 }
 
 /**
@@ -11093,6 +11438,11 @@ document.addEventListener("keyup", (event) => {
 });
 
 window.addEventListener("focus", () => {
+  if (embeddedTouchSession?.pausedForFocus && embeddedTouchSession.slotEl.isConnected) {
+    embeddedTouchSession.pausedForFocus = false;
+    embeddedTouchSession.remount();
+    return;
+  }
   if (pendingAutoTouch && !autoTouchAttempted) {
     const fn = pendingAutoTouch;
     pendingAutoTouch = null;
@@ -11110,6 +11460,35 @@ window.addEventListener("blur", () => {
 /* Sync UI if locked from macOS menu bar or idle timer */
 const tauriEvent = /** @type {any} */ (window).__TAURI__?.event;
 if (tauriEvent?.listen) {
+  tauriEvent.listen("embedded-touch-result", (/** @type {any} */ event) => {
+    const payload = event?.payload || {};
+    const session = embeddedTouchSession;
+    if (!session) return;
+    if (payload.ok) {
+      const onSuccess = session.onSuccess;
+      teardownEmbeddedTouchId(false);
+      Promise.resolve(onSuccess()).catch(() => {});
+      return;
+    }
+    if (payload.unavailable) {
+      const onUnavailable = session.onUnavailable;
+      teardownEmbeddedTouchId(false);
+      onUnavailable();
+      return;
+    }
+    if (payload.canceled && !document.hasFocus()) {
+      // macOS paused Touch ID while window lost focus; auto-rearm when window regains focus
+      session.active = false;
+      session.pausedForFocus = true;
+      session.slotEl.classList.remove("is-mounted");
+      session.slotEl.classList.add("is-retry");
+      return;
+    }
+    const onError = session.onError;
+    teardownEmbeddedTouchId(false);
+    onError(payload);
+  });
+
   tauriEvent.listen("vault-locked", () => {
     closeLargeType().catch(() => {});
     selectedItem = "";

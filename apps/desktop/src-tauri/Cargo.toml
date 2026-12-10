@@ -37,6 +37,7 @@ zeroize = { version = "1", features = ["derive"] }
 robius-authentication = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+macos-embedded-touch = { path = "../../../crates/macos-embedded-touch" }
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSPasteboardItem"] }
 objc2-core-graphics = { version = "0.3", features = ["CGEventSource", "CGEventTypes", "CGSession"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString"] }

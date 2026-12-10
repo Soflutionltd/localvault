@@ -2,6 +2,7 @@ mod emergency_kit_pdf;
 mod macos;
 mod settings;
 mod touch;
+mod touch_embedded;
 mod updater;
 
 use std::collections::{HashMap, HashSet};
@@ -206,16 +207,23 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let keep = close_state
-                    .settings
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .keep_in_menu_bar;
-                if keep {
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    touch_embedded::cancel(window.app_handle());
+                    let keep = close_state
+                        .settings
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .keep_in_menu_bar;
+                    if keep {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
+                WindowEvent::Destroyed => {
+                    touch_embedded::cancel(window.app_handle());
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -832,6 +840,23 @@ enum Command {
         #[serde(default)]
         path: Option<String>,
     },
+    StartEmbeddedTouchId {
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    UpdateEmbeddedTouchIdRect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    CancelEmbeddedTouchId,
     Lock {
         #[serde(default)]
         account_id: Option<String>,
@@ -1551,9 +1576,11 @@ async fn api(
             } else {
                 touch::clear_password_for(&acc_id);
             }
+            touch_embedded::cancel(&app_handle);
             Ok(value)
         }
         Command::UnlockTouchId { account_id, path } => {
+            touch_embedded::cancel(&app_handle);
             let acc_id = account_id
                 .as_deref()
                 .filter(|s| !s.is_empty())
@@ -1583,7 +1610,70 @@ async fn api(
             )
             .await
         }
+        Command::StartEmbeddedTouchId {
+            account_id,
+            path,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let acc_id = account_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(PRIMARY_ACCOUNT_ID)
+                .to_string();
+            let resolved_path = resolve_account_path(&state, &acc_id, path.as_deref());
+            let policy = device_unlock_policy_for(&state, &acc_id);
+            if !policy.allowed || !policy.allow_biometrics {
+                touch_embedded::cancel(&app_handle);
+                return Ok(json!({ "started": false }));
+            }
+            let reason = if acc_id == PRIMARY_ACCOUNT_ID {
+                "déverrouiller votre coffre".to_string()
+            } else {
+                let (acc_name, _) = account_meta(&state, &acc_id);
+                format!("déverrouiller le compte {acc_name}")
+            };
+            let rect = touch_embedded::EmbeddedTouchRect {
+                x,
+                y,
+                width,
+                height,
+            };
+            let started = touch_embedded::start(
+                app_handle,
+                Arc::clone(&state),
+                acc_id,
+                resolved_path,
+                reason,
+                rect,
+            )?;
+            Ok(json!({ "started": started }))
+        }
+        Command::UpdateEmbeddedTouchIdRect {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            touch_embedded::update_rect(
+                &app_handle,
+                touch_embedded::EmbeddedTouchRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+            );
+            Ok(json!({ "ok": true }))
+        }
+        Command::CancelEmbeddedTouchId => {
+            touch_embedded::cancel(&app_handle);
+            Ok(json!({ "ok": true }))
+        }
         Command::Lock { account_id } => {
+            touch_embedded::cancel(&app_handle);
             lock_account(&state, account_id.as_deref()).await;
             Ok(status(&state))
         }
@@ -4909,6 +4999,7 @@ fn status(state: &AppState) -> Value {
         "cli_path": suggested_binary_path("vault-cli"),
         "macos_autofill_available": macos::macos_autofill_available(),
         "biometric_supported": touch::is_supported(),
+        "embedded_touch_id_available": touch_embedded::is_available(),
         "biometric_label": touch::platform_label(),
         "biometric_short_label": touch::short_label(),
         "platform": touch::os_name(),

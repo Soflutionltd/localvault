@@ -4501,6 +4501,73 @@ textarea.input {
   opacity: 0.65;
 }
 
+.embedded-touch-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0 4px;
+}
+
+.embedded-touch-panel.is-modal {
+  padding: 4px 0 2px;
+}
+
+.embedded-touch-slot {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-muted);
+  cursor: default;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.embedded-touch-slot.is-mounted svg {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.embedded-touch-slot.is-retry {
+  background: var(--bg-surface-subtle);
+  border-color: var(--border);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.embedded-touch-slot.is-retry:hover {
+  background: var(--bg-active);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.embedded-touch-caption {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+.embedded-touch-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.embedded-touch-divider::before,
+.embedded-touch-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
 .vault-create-row {
   display: flex;
   gap: 6px;
