@@ -1331,6 +1331,11 @@ function isForeignFrame() {
       if (totpStep) {
         filledTotp = fillTotpIntoStructured(structured, item.totp || "");
       } else {
+        lastFilledLogin = {
+          itemId,
+          host: location.hostname.toLowerCase().replace(/^www\./, ""),
+          at: Date.now(),
+        };
         if (structured.login.username && item.username) {
           setControlValue(structured.login.username.element, item.username);
           highlightFilledControl(structured.login.username.element);
@@ -1533,6 +1538,85 @@ function isForeignFrame() {
   }
 
   let activeSaveBannerKey = "";
+  /** @type {{ itemId: string, host: string, at: number } | null} */
+  let lastFilledLogin = null;
+
+  function cleanLoginUrl(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl || location.href);
+      return parsed.origin;
+    } catch {
+      return String(rawUrl || location.href || "");
+    }
+  }
+
+  function hasVisibleLoginError() {
+    const errorPattern =
+      /(mot de passe.*(incorrect|erron[eé]|invalide|faux)|incorrect password|wrong password|invalid password|invalid credentials|identifiant.*incorrect|couldn['’]t sign you in|[eé]chec de connexion|password you['’]?ve entered is incorrect)/i;
+    const alerts = document.querySelectorAll(
+      '[role="alert"], [aria-live="assertive"], [aria-invalid="true"]',
+    );
+    for (const el of alerts) {
+      if (!(el instanceof HTMLElement) || !isFieldVisible(el)) continue;
+      if (el.getAttribute("aria-invalid") === "true" && el instanceof HTMLInputElement) {
+        if (el.type === "password") return true;
+      }
+      const txt = (el.textContent || "").trim();
+      if (txt && txt.length <= 300 && errorPattern.test(txt)) return true;
+    }
+    const pwInputs = [...document.querySelectorAll('input[type="password"]')].filter(isFieldVisible);
+    for (const pw of pwInputs) {
+      const box = pw.closest('form, [role="dialog"]') || pw.parentElement?.parentElement;
+      if (!(box instanceof HTMLElement)) continue;
+      const txt = (box.innerText || "").slice(0, 1200);
+      if (errorPattern.test(txt)) return true;
+    }
+    return false;
+  }
+
+  function matchProfileHeadingToEntry(matches) {
+    if (!Array.isArray(matches) || !matches.length) return null;
+    const pwEl = [...document.querySelectorAll('input[type="password"]')].find(isFieldVisible);
+    const scope = (pwEl && (pwEl.closest('[role="dialog"], form') || pwEl.parentElement)) || document;
+    const headings = [...scope.querySelectorAll('h1, h2, h3, [role="heading"]')].filter(isFieldVisible);
+    const tokens = [];
+    for (const h of headings) {
+      const raw = (h.textContent || "").trim().toLowerCase();
+      if (!raw || raw.length > 80) continue;
+      for (const word of raw.split(/[\s._-]+/)) {
+        const clean = word.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        if (clean.length >= 3) tokens.push(clean);
+      }
+    }
+    if (!tokens.length) return null;
+    let best = null;
+    let bestScore = 0;
+    let tied = false;
+    for (const m of matches) {
+      const hay = `${m.username || ""} ${m.title || ""}`
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      let score = 0;
+      for (const t of tokens) {
+        if (hay.includes(t)) score += 1;
+      }
+      if (score > bestScore) {
+        best = m;
+        bestScore = score;
+        tied = false;
+      } else if (score > 0 && score === bestScore) {
+        tied = true;
+      }
+    }
+    return bestScore > 0 && !tied ? best : null;
+  }
+
+  function revealItemAsync(itemId) {
+    return new Promise((resolve) => {
+      ext.runtime.sendMessage({ cmd: "reveal", itemId }, (res) => resolve(res || null));
+    });
+  }
 
   function dismissSaveFloatingBanner(clearPending = true) {
     activeSaveBannerKey = "";
@@ -1599,25 +1683,46 @@ function isForeignFrame() {
             (!hasVaultMetadata || !m.vault_id || writableVaultIds.has(m.vault_id)),
         );
 
-        const existing = writableMatches.find(
+        const exactMatch = writableMatches.find(
           (m) =>
             m.username &&
             candidate.username &&
             m.username.toLowerCase() === candidate.username.toLowerCase(),
         );
 
-        if (existing) {
-          ext.runtime.sendMessage({ cmd: "reveal", itemId: existing.id }, (revealed) => {
-            if (revealed && revealed.ok !== false && revealed.password === candidate.password) {
-              // Exact password already saved: stay silent and clear pending save
-              dismissSaveFloatingBanner(true);
-              return;
-            }
-            showSaveFloatingBanner(candidate, existing, vaults, writableMatches);
-          });
-          return;
+        const currentHost = location.hostname.toLowerCase().replace(/^www\./, "");
+        const recentFilled =
+          !exactMatch &&
+          lastFilledLogin &&
+          Date.now() - lastFilledLogin.at < 10 * 60_000 &&
+          (!lastFilledLogin.host || lastFilledLogin.host === currentHost)
+            ? writableMatches.find((m) => m.id === lastFilledLogin.itemId) || null
+            : null;
+
+        const inferredMatch =
+          exactMatch ||
+          recentFilled ||
+          (!candidate.username ? matchProfileHeadingToEntry(writableMatches) : null) ||
+          (!candidate.username && writableMatches.length === 1 ? writableMatches[0] : null);
+
+        const toCheck = [];
+        if (inferredMatch) toCheck.push(inferredMatch);
+        for (const m of writableMatches) {
+          if (toCheck.length >= 12) break;
+          if (!toCheck.some((x) => x.id === m.id)) toCheck.push(m);
         }
-        showSaveFloatingBanner(candidate, null, vaults, writableMatches);
+
+        Promise.all(toCheck.map((m) => revealItemAsync(m.id))).then((revealedList) => {
+          const alreadySaved = revealedList.some(
+            (r) => r && r.ok !== false && r.password === candidate.password,
+          );
+          if (alreadySaved) {
+            // Exact password already saved for this site / equivalent domain: stay silent
+            dismissSaveFloatingBanner(true);
+            return;
+          }
+          showSaveFloatingBanner(candidate, inferredMatch, vaults, writableMatches);
+        });
       });
     });
   }
@@ -1652,7 +1757,9 @@ function isForeignFrame() {
       : [];
     const canUpdateExisting = updatableMatches.length > 0;
 
-    let activeTab = existingItem && canUpdateExisting ? "update" : "new";
+    const preferUpdateTab =
+      canUpdateExisting && (Boolean(existingItem) || !String(candidate.username || "").trim());
+    let activeTab = preferUpdateTab ? "update" : "new";
     let editing = false;
     let selectedUpdateId = existingItem?.id || "";
     let selectedVaultId =
@@ -1769,7 +1876,7 @@ function isForeignFrame() {
         vaultId: targetVaultId || undefined,
         kind: "login",
         password: draftPassword,
-        url: candidate.url || location.href,
+        url: cleanLoginUrl(candidate.url || location.href),
       };
       if (isDirectUpdate) {
         // Never overwrite an existing item's title or username during a quick password update.
@@ -3494,8 +3601,12 @@ function isForeignFrame() {
           if (samePagePromptTimer) clearTimeout(samePagePromptTimer);
           samePagePromptTimer = setTimeout(() => {
             samePagePromptTimer = null;
+            if (hasVisibleLoginError()) {
+              dismissSaveFloatingBanner(true);
+              return;
+            }
             maybePromptSaveOrUpdate(finalCandidate);
-          }, 700);
+          }, 1100);
         }
       });
     }
