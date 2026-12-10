@@ -2611,34 +2611,55 @@ function renderOffline(container) {
       el(
         "p",
         statusState.pendingApproval
-          ? "Si LocalVault demande une autorisation en haut de la fenêtre sur votre Mac, cliquez sur « Autoriser ». La connexion se fera automatiquement."
-          : "Liaison avec LocalVault sur votre Mac…",
+          ? "Si LocalVault demande une autorisation en haut de la fenêtre sur votre ordinateur, cliquez sur « Autoriser ». La connexion se fera automatiquement."
+          : "Liaison avec LocalVault sur votre ordinateur…",
         "note",
       ),
     );
   } else if (statusState.hostMissing) {
+    const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(
-      el("h2", "Hôte natif non configuré"),
+      el("h2", "LocalVault Desktop requis"),
       el(
         "p",
-        "Dans LocalVault sur votre Mac : Réglages > Navigateur > collez cet identifiant puis cliquez sur Installer l'hôte Chrome.",
+        "Cette extension fonctionne avec l'application LocalVault sur votre ordinateur (macOS, Windows ou Linux), où vos coffres restent chiffrés en local.",
+        "note",
+      ),
+    );
+    const downloadBtn = el("button", "Télécharger LocalVault Desktop", "btn");
+    downloadBtn.type = "button";
+    downloadBtn.addEventListener("click", () => {
+      ext.tabs.create({ url: desktopReleasesUrl });
+    });
+    card.append(
+      downloadBtn,
+      el(
+        "p",
+        "Déjà installé ? Dans LocalVault : Réglages > Navigateur > collez cet identifiant puis cliquez sur Installer l'hôte Chrome.",
         "note",
       ),
       el("div", ext.runtime.id, "gen-box"),
     );
-    const copyId = el("button", "Copier l'identifiant d'extension", "btn");
+    const copyId = el("button", "Copier l'identifiant d'extension", "btn btn-secondary");
     copyId.type = "button";
     copyId.addEventListener("click", () => copyText(ext.runtime.id, "Identifiant"));
     card.append(copyId);
   } else if (statusState.offline) {
+    const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(
       el("h2", "LocalVault n'est pas ouvert"),
       el(
         "p",
-        "Ouvrez LocalVault sur votre Mac : l'extension se connectera automatiquement dès le lancement.",
+        "Ouvrez LocalVault sur votre ordinateur (macOS, Windows ou Linux) : l'extension se connectera automatiquement dès le lancement.",
         "note",
       ),
     );
+    const downloadBtn = el("button", "Télécharger LocalVault Desktop", "btn btn-secondary");
+    downloadBtn.type = "button";
+    downloadBtn.addEventListener("click", () => {
+      ext.tabs.create({ url: desktopReleasesUrl });
+    });
+    card.append(downloadBtn);
   } else {
     card.append(
       el("h2", "Déverrouiller LocalVault"),
@@ -2646,11 +2667,11 @@ function renderOffline(container) {
         "p",
         statusState.exists
           ? unlockBusy && unlockBusyLabel === "touch"
-            ? "Utilisez Touch ID ou le mot de passe de votre Mac…"
+            ? "Utilisez Touch ID ou le mot de passe de votre ordinateur…"
             : statusState.touchIdAvailable
-              ? "Utilisez Touch ID, le mot de passe Mac ou votre mot de passe maître."
+              ? "Utilisez Touch ID, le mot de passe de votre ordinateur ou votre mot de passe maître."
               : statusState.touchIdReason || "Saisissez votre mot de passe maître."
-          : "Aucun coffre configuré sur ce Mac. Ouvrez LocalVault pour créer votre coffre.",
+          : "Aucun coffre configuré sur cet ordinateur. Ouvrez LocalVault pour créer votre coffre.",
         "note",
       ),
     );
@@ -3028,7 +3049,7 @@ function renderAccountsDrawer() {
   addAccBtn.addEventListener("click", async () => {
     const res = await send({ cmd: "focus_desktop" });
     if (res && res.ok === false) {
-      showToast("Ouvrez LocalVault sur votre Mac pour ajouter un compte");
+      showToast("Ouvrez LocalVault sur votre ordinateur pour ajouter un compte");
     } else {
       showAccountsDrawer = false;
       draw();

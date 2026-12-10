@@ -259,7 +259,7 @@ function nativeErrorFromMessage(msg) {
   return {
     ok: false,
     offline: true,
-    error: "LocalVault n'est pas ouvert sur votre Mac.",
+    error: "LocalVault n'est pas ouvert sur votre ordinateur.",
   };
 }
 

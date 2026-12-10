@@ -127,7 +127,7 @@ function renderGeneral(main) {
     : status.hostMissing
       ? "État de l'intégration : Hôte natif non installé"
       : status.offline
-        ? "État de l'intégration : LocalVault non ouvert sur ce Mac"
+        ? "État de l'intégration : LocalVault non ouvert sur cet ordinateur"
         : "État de l'intégration : Coffre verrouillé";
   statusLine.append(el("span", label), el("span", "", `dot${status.unlocked ? "" : " warn"}`));
   main.append(statusLine);
@@ -151,7 +151,7 @@ function renderGeneral(main) {
         "span",
         status.unlocked
           ? "Aucun coffre trouvé."
-          : "Déverrouillez LocalVault sur votre Mac pour sélectionner vos coffres.",
+          : "Déverrouillez LocalVault sur votre ordinateur pour sélectionner vos coffres.",
         "vault-kind",
       ),
     );
@@ -319,7 +319,7 @@ function renderSecurity(main) {
   const text = el("div", "");
   text.append(
     el("div", "Verrouiller immédiatement LocalVault", "row-title"),
-    el("p", "Verrouille le coffre sur votre Mac et efface immédiatement l'état actif dans tous les onglets.", "row-desc"),
+    el("p", "Verrouille le coffre sur votre ordinateur et efface immédiatement l'état actif dans tous les onglets.", "row-desc"),
   );
   const lockBtn = el("button", "Verrouiller", "btn btn-secondary");
   lockBtn.type = "button";
@@ -335,7 +335,7 @@ function renderSecurity(main) {
     el("h3", "Architecture zéro-serveur"),
     el(
       "p",
-      "L'extension communique uniquement avec l'application LocalVault via un socket Unix local authentifié (Native Messaging). Aucun port HTTP n'est ouvert et aucune donnée ne quitte votre machine.",
+      "L'extension communique uniquement avec l'application LocalVault via un canal IPC local authentifié (Native Messaging). Aucun port HTTP n'est ouvert et aucune donnée ne quitte votre machine.",
       "row-desc",
     ),
   );
