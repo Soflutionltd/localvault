@@ -8352,9 +8352,9 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
           ),
         );
 
-        snapshotsList.replaceChildren();
+        const snapFrag = document.createDocumentFragment();
         if (snapshots.length === 0) {
-          snapshotsList.append(
+          snapFrag.append(
             el(
               "p",
               currentFolder
@@ -8376,13 +8376,14 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
               ),
             );
             row.append(meta);
-            snapshotsList.append(row);
+            snapFrag.append(row);
           }
         }
+        snapshotsList.replaceChildren(snapFrag);
 
-        myGuardiansList.replaceChildren();
+        const guardiansFrag = document.createDocumentFragment();
         if (guardians.length === 0) {
-          myGuardiansList.append(el("p", "Aucun proche gardien ajouté.", "sec-note"));
+          guardiansFrag.append(el("p", "Aucun proche gardien ajouté.", "sec-note"));
         } else {
           for (const g of guardians) {
             const row = el("div", "", "recovery-row");
@@ -8414,13 +8415,14 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
               }
             });
             row.append(meta, revokeBtn);
-            myGuardiansList.append(row);
+            guardiansFrag.append(row);
           }
         }
+        myGuardiansList.replaceChildren(guardiansFrag);
 
-        guardedVaultsList.replaceChildren();
+        const guardedFrag = document.createDocumentFragment();
         if (guarded.length === 0) {
-          guardedVaultsList.append(
+          guardedFrag.append(
             el("p", "Vous n'hébergez actuellement aucune sauvegarde de proche.", "sec-note"),
           );
         } else {
@@ -8476,9 +8478,10 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
             });
             acts.append(helpBtn, delBtn);
             row.append(meta, acts);
-            guardedVaultsList.append(row);
+            guardedFrag.append(row);
           }
         }
+        guardedVaultsList.replaceChildren(guardedFrag);
       } catch (err) {
         statusBanner.replaceChildren(el("span", errorMessage(err), "gate-error"));
       }

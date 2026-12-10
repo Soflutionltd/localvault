@@ -6321,4 +6321,96 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn ipc_save_cleans_url_dedups_host_and_preserves_existing_fields_and_attachments() {
+        let dir = std::env::temp_dir().join(format!("lv-save-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("save-test.db");
+        let mut store = Store::create(&db, "master-password-42", &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let orig = store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "MonApp Perso".into(),
+                    urls: vec!["https://www.monapp.example".into()],
+                    username: "user@monapp.example".into(),
+                    password: Zeroizing::new("old-secret".into()),
+                    totp_uri: Some(Zeroizing::new(
+                        "otpauth://totp/MonApp:user@monapp.example?secret=JBSWY3DPEHPK3PXP".into(),
+                    )),
+                    notes: Zeroizing::new("Note importante".into()),
+                    custom_fields: Vec::new(),
+                    tags: vec!["Perso".into()],
+                    favorite: true,
+                    attachments: vec![Attachment {
+                        id: Uuid::new_v4(),
+                        name: "recovery.pdf".into(),
+                        mime: "application/pdf".into(),
+                        size: 8,
+                        data_b64: Zeroizing::new("JVBERi0xLjQ=".into()),
+                    }],
+                },
+            )
+            .unwrap();
+
+        let mut opts = NodeOptions::new("Mac Test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let state = test_state(Settings::default());
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.into(),
+            Session {
+                node,
+                path: db.clone(),
+            },
+        );
+
+        let reply = handle_ipc(
+            &state,
+            json!({
+                "id": 1,
+                "cmd": "save",
+                "item_id": orig.id.to_string(),
+                "password": "new-secret-password",
+                "url": "https://www.monapp.example/?crypted_string=volatile_token#frag"
+            }),
+        )
+        .unwrap();
+        assert_eq!(reply["updated"], true);
+
+        let updated = with_item_store(&state, orig.id, |_, s| ui(s.get_item(orig.id))).unwrap();
+        assert_eq!(updated.title, "MonApp Perso");
+        assert_eq!(updated.username, "user@monapp.example");
+        assert_eq!(updated.password.as_str(), "new-secret-password");
+        assert_eq!(updated.urls, vec!["https://www.monapp.example".to_string()]);
+        assert_eq!(updated.attachments.len(), 1);
+        assert_eq!(updated.attachments[0].name, "recovery.pdf");
+        assert!(updated.favorite);
+        assert!(updated.totp_uri.is_some());
+
+        let _ = handle_ipc(
+            &state,
+            json!({
+                "id": 2,
+                "cmd": "save",
+                "item_id": orig.id.to_string(),
+                "password": "new-secret-password-2",
+                "url": "https://auth.monapp.example/oauth?state=xyz"
+            }),
+        )
+        .unwrap();
+        let updated2 = with_item_store(&state, orig.id, |_, s| ui(s.get_item(orig.id))).unwrap();
+        assert_eq!(
+            updated2.urls,
+            vec![
+                "https://www.monapp.example".to_string(),
+                "https://auth.monapp.example".to_string(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

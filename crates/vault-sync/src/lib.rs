@@ -682,10 +682,12 @@ async fn attach_mdns(endpoint: &Endpoint) {
 }
 
 fn spawn_accept(inner: Arc<Inner>) {
-    tokio::spawn(async move {
+    let runtime = inner.runtime.clone();
+    runtime.spawn(async move {
         while let Some(incoming) = inner.endpoint.accept().await {
             let inner = inner.clone();
-            tokio::spawn(async move {
+            let conn_runtime = inner.runtime.clone();
+            conn_runtime.spawn(async move {
                 let Ok(conn) = incoming.await else {
                     return;
                 };
