@@ -1061,3 +1061,74 @@ fn totp_now_handles_issuer_mismatch_lowercase_spaces_and_raw_secrets() {
     assert_eq!(sha256.code.len(), 8);
     assert_eq!(sha256.period, 60);
 }
+
+#[test]
+fn lvbk_v2_auto_backup_restores_with_master_password_and_recovery_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("orig.db");
+    let mut store = Store::create(&db, "master-secret-99", &KdfParams::testing()).unwrap();
+    let vault = store.ensure_personal_vault().unwrap();
+    store
+        .put_item(
+            vault,
+            login("MonApp", "https://app.example.com", "super-secret-value"),
+        )
+        .unwrap();
+    let recovery_code = store.create_recovery_code().unwrap();
+
+    let backup = store.export_auto_backup().unwrap();
+    // Padded payload (256 KiB bucket) + header + AEAD tag
+    assert!(backup.len() >= 256 * 1024);
+    let info = Store::inspect_backup(&backup).unwrap();
+    assert_eq!(info.version, 2);
+    assert!(info.has_recovery_slot);
+
+    // Wrong password must fail
+    let bad_path = dir.path().join("bad.db");
+    assert!(Store::restore_backup(&bad_path, "wrong-password-123", &backup).is_err());
+    assert!(!bad_path.exists());
+
+    // Restore with master password
+    let restored_pw = dir.path().join("restored_pw.db");
+    Store::restore_backup(&restored_pw, "master-secret-99", &backup).unwrap();
+    let opened_pw = Store::open(&restored_pw, "master-secret-99").unwrap();
+    let items_pw = opened_pw.list_all_items().unwrap();
+    assert_eq!(items_pw.len(), 1);
+    assert_eq!(items_pw[0].password.as_str(), "super-secret-value");
+    assert!(opened_pw.has_recovery_code().unwrap().is_some());
+
+    // Restore with Emergency Kit recovery code + new master password
+    let restored_rec = dir.path().join("restored_rec.db");
+    Store::restore_backup_with_recovery_code(
+        &restored_rec,
+        &recovery_code,
+        "brand-new-master-42",
+        &backup,
+    )
+    .unwrap();
+    assert!(Store::open(&restored_rec, "master-secret-99").is_err());
+    let opened_rec = Store::open(&restored_rec, "brand-new-master-42").unwrap();
+    let items_rec = opened_rec.list_all_items().unwrap();
+    assert_eq!(items_rec.len(), 1);
+    assert_eq!(items_rec[0].password.as_str(), "super-secret-value");
+}
+
+#[test]
+fn revoke_device_all_vaults_rotates_every_owned_vault() {
+    let (_d1, mut alice) = fresh("alice.db");
+    let (_d2, bob) = fresh("bob.db");
+    let v1 = alice.ensure_personal_vault().unwrap();
+    let v2 = alice.create_vault("Équipe", VaultKind::Shared).unwrap();
+    alice.put_item(v1, login("A", "https://a.example", "p1")).unwrap();
+    alice.put_item(v2, login("B", "https://b.example", "p2")).unwrap();
+
+    let bob_id = bob.identity().unwrap();
+    assert_eq!(alice.enroll_own_device(&bob_id).unwrap(), 2);
+    // Cannot revoke self
+    let alice_id = alice.identity().unwrap();
+    assert!(alice.revoke_device_all_vaults(&alice_id.ed25519).is_err());
+    // Revoke Bob across all owned vaults
+    assert_eq!(alice.revoke_device_all_vaults(&bob_id.ed25519).unwrap(), 2);
+    // Second call is a no-op (0 vaults rotated)
+    assert_eq!(alice.revoke_device_all_vaults(&bob_id.ed25519).unwrap(), 0);
+}

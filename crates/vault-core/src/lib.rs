@@ -22,7 +22,7 @@ pub use model::{
     guess_mime_from_name, member_email,
 };
 pub use password::{PasswordOptions, generate_password};
-pub use store::Store;
+pub use store::{BackupInfo, Store};
 pub use totp::{TotpCode, totp_now};
 
 pub fn encode_public_key(bytes: &[u8]) -> String {
@@ -35,6 +35,17 @@ pub fn encode_signature(bytes: &[u8; 64]) -> String {
 
 pub fn decode_signature(text: &str) -> Result<[u8; 64]> {
     codec::decode_fixed(text)
+}
+
+pub fn verify_signature(ed25519: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<()> {
+    crypto::verify(ed25519, message, signature)
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(bytes);
+    hasher.finalize().into()
 }
 
 pub fn verify_endpoint(

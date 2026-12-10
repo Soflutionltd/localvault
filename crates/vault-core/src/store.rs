@@ -7,9 +7,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::codec::random_uuid;
 use crate::crypto::{
-    WrappedDek, aead_decrypt, aead_encrypt, decode_recovery_code, derive_recovery_key,
-    ed25519_public, encode_recovery_code, generate_identity, item_aad, random_bytes, sign,
-    unwrap_dek, verify, wrap_dek, x25519_public,
+    WrappedDek, aead_decrypt, aead_encrypt, decode_recovery_code, derive_backup_v2_key,
+    derive_recovery_key, ed25519_public, encode_recovery_code, generate_identity, item_aad,
+    random_bytes, sign, unwrap_dek, verify, wrap_dek, x25519_public,
 };
 use crate::error::{Error, Result};
 use crate::hlc::Hlc;
@@ -799,6 +799,37 @@ impl Store {
         self.hlc_counter = counter;
         self.cache_dek(vault_id, new_version, new_dek);
         Ok(())
+    }
+
+    /// Revokes a paired device across every vault where this device is an owner,
+    /// rotating each vault's DEK so the lost or stolen device cannot read future updates.
+    pub fn revoke_device_all_vaults(&mut self, member_ed25519: &[u8; 32]) -> Result<usize> {
+        let actor = self.actor()?;
+        if *member_ed25519 == actor {
+            return Err(Error::LastOwner);
+        }
+        let vaults = self.list_vaults()?;
+        let mut revoked = 0usize;
+        for vault in vaults {
+            if vault.role != Role::Owner {
+                continue;
+            }
+            let Some(member) = self.member_record(vault.id, member_ed25519)? else {
+                continue;
+            };
+            if member.removed {
+                continue;
+            }
+            self.revoke(vault.id, member_ed25519)?;
+            revoked += 1;
+        }
+        Ok(revoked)
+    }
+
+    pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 64]> {
+        let unlocked = self.unlocked()?;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&unlocked.signing_seed);
+        Ok(sign(&signing, message))
     }
 
     pub fn list_members(&self, vault_id: uuid::Uuid) -> Result<Vec<MemberInfo>> {
@@ -1737,71 +1768,158 @@ impl Store {
         Ok(out)
     }
 
+    /// Exports an LVBK v2 backup padded to 256 KiB multiples so it can be written
+    /// automatically in the background (without prompting for the master password)
+    /// and later restored with either the master password or the printed recovery code.
+    pub fn export_auto_backup(&self) -> Result<Vec<u8>> {
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
+        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
+        let mut backup_key = derive_backup_v2_key(&identity)?;
+        identity.zeroize();
+
+        let snapshot = self.snapshot()?;
+        let mut json =
+            serde_json::to_vec(&snapshot).map_err(|err| Error::Message(err.to_string()))?;
+        let plain_len = u32::try_from(json.len())
+            .map_err(|_| Error::Message("sauvegarde trop volumineuse".into()))?;
+        let padded_len = padded_backup_len(json.len());
+        json.resize(padded_len, 0u8);
+
+        let payload_nonce = random_bytes::<24>()?;
+        let header = BackupV2Header {
+            salt: snapshot.salt.clone(),
+            memory_kib: snapshot.memory_kib,
+            iterations: snapshot.iterations,
+            parallelism: snapshot.parallelism,
+            master_identity_nonce: snapshot.identity_nonce.clone(),
+            master_identity_ct: snapshot.identity_ct.clone(),
+            recovery_slot: snapshot.recovery_slot.clone(),
+            payload_nonce: payload_nonce.to_vec(),
+            plain_len,
+        };
+        let header_bytes =
+            serde_json::to_vec(&header).map_err(|err| Error::Message(err.to_string()))?;
+        let header_len = u32::try_from(header_bytes.len())
+            .map_err(|_| Error::Message("en-tête de sauvegarde invalide".into()))?;
+        let mut aad = Vec::with_capacity(20 + header_bytes.len());
+        aad.extend_from_slice(b"localvault-backup-v2");
+        aad.extend_from_slice(&header_bytes);
+        let cipher = aead_encrypt(&backup_key, &payload_nonce, &aad, &json);
+        json.zeroize();
+        zeroize_key(&mut backup_key);
+        let cipher = cipher?;
+
+        let mut out = Vec::with_capacity(4 + 1 + 4 + header_bytes.len() + cipher.len());
+        out.extend_from_slice(b"LVBK");
+        out.push(2);
+        out.extend_from_slice(&header_len.to_le_bytes());
+        out.extend_from_slice(&header_bytes);
+        out.extend_from_slice(&cipher);
+        Ok(out)
+    }
+
+    pub fn inspect_backup(bytes: &[u8]) -> Result<BackupInfo> {
+        if bytes.len() < 5 || &bytes[..4] != b"LVBK" {
+            return Err(Error::BadBackup);
+        }
+        match bytes[4] {
+            1 => {
+                if bytes.len() < 4 + 1 + 12 + 16 + 24 {
+                    return Err(Error::BadBackup);
+                }
+                Ok(BackupInfo {
+                    version: 1,
+                    has_recovery_slot: false,
+                    size_bytes: bytes.len(),
+                })
+            }
+            2 => {
+                let (header, _, _) = parse_backup_v2(bytes)?;
+                Ok(BackupInfo {
+                    version: 2,
+                    has_recovery_slot: header.recovery_slot.is_some(),
+                    size_bytes: bytes.len(),
+                })
+            }
+            _ => Err(Error::BadBackup),
+        }
+    }
+
     pub fn restore_backup(path: &Path, passphrase: &str, bytes: &[u8]) -> Result<()> {
         if path.exists() {
             return Err(Error::AlreadyExists);
         }
-        if bytes.len() < 4 + 1 + 12 + 16 + 24 || &bytes[..4] != b"LVBK" || bytes[4] != 1 {
+        if bytes.len() < 5 || &bytes[..4] != b"LVBK" {
             return Err(Error::BadBackup);
         }
-        let memory_kib = u32::from_le_bytes(bytes[5..9].try_into().map_err(|_| Error::BadBackup)?);
-        let iterations = u32::from_le_bytes(bytes[9..13].try_into().map_err(|_| Error::BadBackup)?);
-        let parallelism =
-            u32::from_le_bytes(bytes[13..17].try_into().map_err(|_| Error::BadBackup)?);
-        let kdf = KdfParams {
-            memory_kib,
-            iterations,
-            parallelism,
+        let snapshot = match bytes[4] {
+            1 => decrypt_backup_v1(passphrase, bytes)?,
+            2 => decrypt_backup_v2_with_password(passphrase, bytes)?,
+            _ => return Err(Error::BadBackup),
         };
-        let salt = &bytes[17..33];
-        let nonce = as_array::<24>(bytes[33..57].to_vec())?;
-        let mut kek = kdf.derive(passphrase, salt).map_err(|_| Error::BadBackup)?;
-        let plain = aead_decrypt(&kek, &nonce, b"localvault-backup-v1", &bytes[57..]);
-        zeroize_key(&mut kek);
-        let plain = plain.map_err(|_| Error::BadBackup)?;
-        let snapshot: Snapshot = serde_json::from_slice(&plain).map_err(|_| Error::BadBackup)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| Error::Db(err.to_string()))?;
+        write_restored_snapshot(path, &snapshot)
+    }
+
+    pub fn restore_backup_with_recovery_code(
+        path: &Path,
+        recovery_code: &str,
+        new_master_password: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        if path.exists() {
+            return Err(Error::AlreadyExists);
         }
-        let mut conn = open_conn(path, true)?;
-        conn.execute_batch(SCHEMA)?;
-        let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO meta (id, salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, ed25519_pub, x25519_pub, hlc_ts, hlc_counter)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                snapshot.salt.as_slice(),
-                snapshot.memory_kib,
-                snapshot.iterations,
-                snapshot.parallelism,
-                snapshot.identity_nonce.as_slice(),
-                snapshot.identity_ct,
-                snapshot.ed25519_pub.as_slice(),
-                snapshot.x25519_pub.as_slice(),
-                sql_i64(snapshot.hlc_ts),
-                snapshot.hlc_counter,
-            ],
-        )?;
-        for vault in &snapshot.vaults {
-            insert_vault(&tx, vault)?;
+        if new_master_password.chars().count() < 8 {
+            return Err(Error::Message(
+                "le nouveau mot de passe maître doit contenir au moins 8 caractères".into(),
+            ));
         }
-        for member in &snapshot.members {
-            insert_member(&tx, member)?;
+        let (header, header_bytes, cipher) = parse_backup_v2(bytes)?;
+        let slot = header
+            .recovery_slot
+            .as_ref()
+            .ok_or_else(|| {
+                Error::Message("cette sauvegarde ne contient pas de code de récupération".into())
+            })?;
+        let mut raw = decode_recovery_code(recovery_code).map_err(|_| Error::BadBackup)?;
+        let mut rec_key = derive_recovery_key(&raw)?;
+        raw.zeroize();
+        let rec_nonce = as_array::<24>(slot.nonce.clone()).map_err(|_| Error::BadBackup)?;
+        let mut identity_vec = aead_decrypt(
+            &rec_key,
+            &rec_nonce,
+            b"localvault-recovery-identity-v1",
+            &slot.identity_ct,
+        )
+        .map_err(|_| Error::BadBackup)?;
+        zeroize_key(&mut rec_key);
+        if identity_vec.len() != 64 {
+            identity_vec.zeroize();
+            return Err(Error::BadBackup);
         }
-        for wrapped in &snapshot.wrapped_keys {
-            insert_wrap(&tx, wrapped)?;
-        }
-        for op in &snapshot.ops {
-            insert_op(&tx, op)?;
-        }
-        for item in &snapshot.items {
-            force_item(&tx, item)?;
-        }
-        for label in &snapshot.labels {
-            insert_label(&tx, label)?;
-        }
-        tx.commit()?;
-        Ok(())
+        let mut identity = [0u8; 64];
+        identity.copy_from_slice(&identity_vec);
+        identity_vec.zeroize();
+
+        let mut snapshot = decrypt_backup_v2_payload(&identity, &header, header_bytes, cipher)?;
+        let kdf = KdfParams {
+            memory_kib: snapshot.memory_kib,
+            iterations: snapshot.iterations,
+            parallelism: snapshot.parallelism,
+        };
+        let new_salt = random_bytes::<16>()?;
+        let mut new_kek = kdf.derive(new_master_password, &new_salt)?;
+        let new_nonce = random_bytes::<24>()?;
+        let new_ct = aead_encrypt(&new_kek, &new_nonce, b"localvault-identity-v1", &identity)?;
+        identity.zeroize();
+        zeroize_key(&mut new_kek);
+
+        snapshot.salt = new_salt.to_vec();
+        snapshot.identity_nonce = new_nonce.to_vec();
+        snapshot.identity_ct = new_ct;
+        write_restored_snapshot(path, &snapshot)
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -1858,6 +1976,7 @@ impl Store {
                     ops: Vec::new(),
                     items: Vec::new(),
                     labels: Vec::new(),
+                    recovery_slot: None,
                 })
             },
         )?;
@@ -1868,6 +1987,21 @@ impl Store {
         snapshot.ops = self.every_op()?;
         snapshot.items = self.every_item_op()?;
         snapshot.labels = self.every_label()?;
+        ensure_recovery_slot(&self.conn)?;
+        snapshot.recovery_slot = self
+            .conn
+            .query_row(
+                "SELECT nonce, identity_ct, created_at FROM recovery_slot WHERE id = 1",
+                [],
+                |row| {
+                    Ok(RecoverySlotRecord {
+                        nonce: row.get(0)?,
+                        identity_ct: row.get(1)?,
+                        created_at: get_u64(row, 2)?,
+                    })
+                },
+            )
+            .optional()?;
         Ok(snapshot)
     }
 
@@ -2326,6 +2460,193 @@ fn stored_as_op(stored: StoredItem) -> SignedOp {
     }
 }
 
+const BACKUP_PAD_BUCKET: usize = 256 * 1024;
+const MAX_BACKUP_V2_HEADER: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BackupInfo {
+    pub version: u8,
+    pub has_recovery_slot: bool,
+    pub size_bytes: usize,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct RecoverySlotRecord {
+    nonce: Vec<u8>,
+    identity_ct: Vec<u8>,
+    created_at: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BackupV2Header {
+    salt: Vec<u8>,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    master_identity_nonce: Vec<u8>,
+    master_identity_ct: Vec<u8>,
+    #[serde(default)]
+    recovery_slot: Option<RecoverySlotRecord>,
+    payload_nonce: Vec<u8>,
+    plain_len: u32,
+}
+
+fn padded_backup_len(raw_len: usize) -> usize {
+    if raw_len == 0 {
+        return BACKUP_PAD_BUCKET;
+    }
+    let rem = raw_len % BACKUP_PAD_BUCKET;
+    if rem == 0 {
+        raw_len
+    } else {
+        raw_len + (BACKUP_PAD_BUCKET - rem)
+    }
+}
+
+fn parse_backup_v2(bytes: &[u8]) -> Result<(BackupV2Header, &[u8], &[u8])> {
+    if bytes.len() < 9 || &bytes[..4] != b"LVBK" || bytes[4] != 2 {
+        return Err(Error::BadBackup);
+    }
+    let header_len = u32::from_le_bytes(bytes[5..9].try_into().map_err(|_| Error::BadBackup)?) as usize;
+    if header_len == 0 || header_len > MAX_BACKUP_V2_HEADER || bytes.len() < 9 + header_len + 16 {
+        return Err(Error::BadBackup);
+    }
+    let header_bytes = &bytes[9..9 + header_len];
+    let cipher = &bytes[9 + header_len..];
+    let header: BackupV2Header = serde_json::from_slice(header_bytes).map_err(|_| Error::BadBackup)?;
+    Ok((header, header_bytes, cipher))
+}
+
+fn decrypt_backup_v1(passphrase: &str, bytes: &[u8]) -> Result<Snapshot> {
+    if bytes.len() < 4 + 1 + 12 + 16 + 24 {
+        return Err(Error::BadBackup);
+    }
+    let memory_kib = u32::from_le_bytes(bytes[5..9].try_into().map_err(|_| Error::BadBackup)?);
+    let iterations = u32::from_le_bytes(bytes[9..13].try_into().map_err(|_| Error::BadBackup)?);
+    let parallelism = u32::from_le_bytes(bytes[13..17].try_into().map_err(|_| Error::BadBackup)?);
+    let kdf = KdfParams {
+        memory_kib,
+        iterations,
+        parallelism,
+    };
+    let salt = &bytes[17..33];
+    let nonce = as_array::<24>(bytes[33..57].to_vec())?;
+    let mut kek = kdf.derive(passphrase, salt).map_err(|_| Error::BadBackup)?;
+    let plain = aead_decrypt(&kek, &nonce, b"localvault-backup-v1", &bytes[57..]);
+    zeroize_key(&mut kek);
+    let plain = plain.map_err(|_| Error::BadBackup)?;
+    serde_json::from_slice(&plain).map_err(|_| Error::BadBackup)
+}
+
+fn decrypt_backup_v2_with_password(passphrase: &str, bytes: &[u8]) -> Result<Snapshot> {
+    let (header, header_bytes, cipher) = parse_backup_v2(bytes)?;
+    let kdf = KdfParams {
+        memory_kib: header.memory_kib,
+        iterations: header.iterations,
+        parallelism: header.parallelism,
+    };
+    let mut kek = kdf
+        .derive(passphrase, &header.salt)
+        .map_err(|_| Error::BadBackup)?;
+    let id_nonce =
+        as_array::<24>(header.master_identity_nonce.clone()).map_err(|_| Error::BadBackup)?;
+    let mut identity_vec = aead_decrypt(
+        &kek,
+        &id_nonce,
+        b"localvault-identity-v1",
+        &header.master_identity_ct,
+    )
+    .map_err(|_| Error::BadBackup)?;
+    zeroize_key(&mut kek);
+    if identity_vec.len() != 64 {
+        identity_vec.zeroize();
+        return Err(Error::BadBackup);
+    }
+    let mut identity = [0u8; 64];
+    identity.copy_from_slice(&identity_vec);
+    identity_vec.zeroize();
+    let res = decrypt_backup_v2_payload(&identity, &header, header_bytes, cipher);
+    identity.zeroize();
+    res
+}
+
+fn decrypt_backup_v2_payload(
+    identity: &[u8; 64],
+    header: &BackupV2Header,
+    header_bytes: &[u8],
+    cipher: &[u8],
+) -> Result<Snapshot> {
+    let mut backup_key = derive_backup_v2_key(identity)?;
+    let payload_nonce = as_array::<24>(header.payload_nonce.clone()).map_err(|_| Error::BadBackup)?;
+    let mut aad = Vec::with_capacity(20 + header_bytes.len());
+    aad.extend_from_slice(b"localvault-backup-v2");
+    aad.extend_from_slice(header_bytes);
+    let mut plain = aead_decrypt(&backup_key, &payload_nonce, &aad, cipher).map_err(|_| Error::BadBackup)?;
+    zeroize_key(&mut backup_key);
+    let plain_len = header.plain_len as usize;
+    if plain_len > plain.len() {
+        plain.zeroize();
+        return Err(Error::BadBackup);
+    }
+    let snapshot: Snapshot =
+        serde_json::from_slice(&plain[..plain_len]).map_err(|_| Error::BadBackup)?;
+    plain.zeroize();
+    Ok(snapshot)
+}
+
+fn write_restored_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| Error::Db(err.to_string()))?;
+    }
+    let mut conn = open_conn(path, true)?;
+    conn.execute_batch(SCHEMA)?;
+    ensure_recovery_slot(&conn)?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO meta (id, salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, ed25519_pub, x25519_pub, hlc_ts, hlc_counter)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            snapshot.salt.as_slice(),
+            snapshot.memory_kib,
+            snapshot.iterations,
+            snapshot.parallelism,
+            snapshot.identity_nonce.as_slice(),
+            snapshot.identity_ct,
+            snapshot.ed25519_pub.as_slice(),
+            snapshot.x25519_pub.as_slice(),
+            sql_i64(snapshot.hlc_ts),
+            snapshot.hlc_counter,
+        ],
+    )?;
+    if let Some(slot) = &snapshot.recovery_slot {
+        tx.execute(
+            "INSERT OR REPLACE INTO recovery_slot (id, nonce, identity_ct, created_at)
+             VALUES (1, ?1, ?2, ?3)",
+            params![slot.nonce.as_slice(), slot.identity_ct.as_slice(), sql_i64(slot.created_at)],
+        )?;
+    }
+    for vault in &snapshot.vaults {
+        insert_vault(&tx, vault)?;
+    }
+    for member in &snapshot.members {
+        insert_member(&tx, member)?;
+    }
+    for wrapped in &snapshot.wrapped_keys {
+        insert_wrap(&tx, wrapped)?;
+    }
+    for op in &snapshot.ops {
+        insert_op(&tx, op)?;
+    }
+    for op in &snapshot.items {
+        force_item(&tx, op)?;
+    }
+    for label in &snapshot.labels {
+        insert_label(&tx, label)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Snapshot {
     salt: Vec<u8>,
@@ -2345,6 +2666,8 @@ struct Snapshot {
     items: Vec<SignedOp>,
     #[serde(default)]
     labels: Vec<MemberLabel>,
+    #[serde(default)]
+    recovery_slot: Option<RecoverySlotRecord>,
 }
 
 trait SignerOk {

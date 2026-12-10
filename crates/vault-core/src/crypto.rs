@@ -158,6 +158,14 @@ pub fn derive_recovery_key(raw: &[u8; 20]) -> Result<[u8; 32]> {
     Ok(okm)
 }
 
+pub fn derive_backup_v2_key(identity: &[u8; 64]) -> Result<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(b"localvault-backup-salt-v2"), identity);
+    let mut okm = [0u8; 32];
+    hk.expand(b"localvault-backup-key-v2", &mut okm)
+        .map_err(|_| Error::Crypto("hkdf".into()))?;
+    Ok(okm)
+}
+
 pub fn encode_recovery_code(raw: &[u8; 20]) -> String {
     let mut chars = Vec::with_capacity(32);
     let mut buffer: u32 = 0;
