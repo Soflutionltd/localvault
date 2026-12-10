@@ -11,6 +11,44 @@ enum LockPolicy {
   strict, // Auto-lock immediately when leaving the app
 }
 
+enum BiometricAuthOutcome {
+  success,
+  canceled,
+  transient,
+  noSavedSecret,
+  unavailable,
+  failed,
+}
+
+class BiometricAuthResult {
+  final BiometricAuthOutcome outcome;
+  final String? secret;
+  final String? message;
+
+  const BiometricAuthResult._({
+    required this.outcome,
+    this.secret,
+    this.message,
+  });
+
+  const BiometricAuthResult.success(String secret)
+      : this._(outcome: BiometricAuthOutcome.success, secret: secret);
+
+  const BiometricAuthResult.canceled() : this._(outcome: BiometricAuthOutcome.canceled);
+
+  const BiometricAuthResult.transient([String? message])
+      : this._(outcome: BiometricAuthOutcome.transient, message: message);
+
+  const BiometricAuthResult.noSavedSecret()
+      : this._(outcome: BiometricAuthOutcome.noSavedSecret);
+
+  const BiometricAuthResult.unavailable(String message)
+      : this._(outcome: BiometricAuthOutcome.unavailable, message: message);
+
+  const BiometricAuthResult.failed(String message)
+      : this._(outcome: BiometricAuthOutcome.failed, message: message);
+}
+
 class BiometricStore {
   static const _masterKey = 'localvault_master_secret_v1';
   static const _biometricEnabledKey = 'localvault_biometric_enabled_v1';
@@ -21,6 +59,18 @@ class BiometricStore {
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   );
   static final _auth = LocalAuthentication();
+
+  static Future<void> _writeSafely(String key, String value) async {
+    try {
+      await _storage.write(key: key, value: value);
+    } on PlatformException {
+      // Clear any stale Keychain item from a previous accessibility attribute before retrying.
+      try {
+        await _storage.delete(key: key);
+      } catch (_) {}
+      await _storage.write(key: key, value: value);
+    }
+  }
 
   static Future<String> defaultVaultPath() async {
     final dir = await getApplicationDocumentsDirectory();
@@ -64,7 +114,7 @@ class BiometricStore {
   }
 
   static Future<void> saveBiometricPreference(bool enabled) async {
-    await _storage.write(key: _biometricEnabledKey, value: enabled ? '1' : '0');
+    await _writeSafely(_biometricEnabledKey, enabled ? '1' : '0');
   }
 
   static Future<bool> hasSavedSecret() async {
@@ -77,30 +127,66 @@ class BiometricStore {
   }
 
   static Future<void> saveSecret(String password) async {
-    await _storage.write(key: _masterKey, value: password);
-    await _storage.write(key: _biometricEnabledKey, value: '1');
+    await _writeSafely(_masterKey, password);
+    await _writeSafely(_biometricEnabledKey, '1');
   }
 
   static Future<void> clearSecret({bool disablePreference = false}) async {
     await _storage.delete(key: _masterKey);
     if (disablePreference) {
-      await _storage.write(key: _biometricEnabledKey, value: '0');
+      await _writeSafely(_biometricEnabledKey, '0');
     }
   }
 
-  static Future<String?> authenticateAndReadSecret() async {
+  static Future<BiometricAuthResult> authenticateAndReadSecret() async {
     try {
       final authenticated = await _auth.authenticate(
         localizedReason: 'Déverrouillez votre coffre LocalVault',
         biometricOnly: false,
-        persistAcrossBackgrounding: true,
+        persistAcrossBackgrounding: false,
       );
-      if (!authenticated) return null;
-      return await _storage.read(key: _masterKey);
-    } on LocalAuthException {
-      return null;
-    } on PlatformException {
-      return null;
+      if (!authenticated) {
+        return const BiometricAuthResult.canceled();
+      }
+      final secret = await _storage.read(key: _masterKey);
+      if (secret == null || secret.isEmpty) {
+        return const BiometricAuthResult.noSavedSecret();
+      }
+      return BiometricAuthResult.success(secret);
+    } on LocalAuthException catch (err) {
+      switch (err.code) {
+        case LocalAuthExceptionCode.userCanceled:
+        case LocalAuthExceptionCode.userRequestedFallback:
+          return const BiometricAuthResult.canceled();
+        case LocalAuthExceptionCode.systemCanceled:
+        case LocalAuthExceptionCode.uiUnavailable:
+        case LocalAuthExceptionCode.authInProgress:
+        case LocalAuthExceptionCode.timeout:
+          return BiometricAuthResult.transient(
+            err.description ?? 'Authentification interrompue. Réessayez.',
+          );
+        case LocalAuthExceptionCode.biometricLockout:
+        case LocalAuthExceptionCode.temporaryLockout:
+          return const BiometricAuthResult.unavailable(
+            'Face ID est temporairement verrouillé. Utilisez votre code iPhone ou votre mot de passe maître.',
+          );
+        case LocalAuthExceptionCode.noBiometricHardware:
+        case LocalAuthExceptionCode.noBiometricsEnrolled:
+        case LocalAuthExceptionCode.noCredentialsSet:
+        case LocalAuthExceptionCode.biometricHardwareTemporarilyUnavailable:
+          return const BiometricAuthResult.unavailable(
+            'Face ID n\'est pas autorisé ou configuré pour LocalVault. Vérifiez Réglages iOS > LocalVault.',
+          );
+        case LocalAuthExceptionCode.deviceError:
+        case LocalAuthExceptionCode.unknownError:
+          return BiometricAuthResult.failed(
+            'Échec Face ID : ${err.description ?? err.code.name}',
+          );
+      }
+    } on PlatformException catch (err) {
+      return BiometricAuthResult.failed(
+        'Erreur trousseau iOS (${err.code}) : ${err.message ?? 'lecture impossible'}',
+      );
     }
   }
 
@@ -114,9 +200,9 @@ class BiometricStore {
   }
 
   static Future<void> saveLockPolicy(LockPolicy policy) async {
-    await _storage.write(
-      key: _lockPolicyKey,
-      value: policy == LockPolicy.strict ? 'strict' : 'balanced',
+    await _writeSafely(
+      _lockPolicyKey,
+      policy == LockPolicy.strict ? 'strict' : 'balanced',
     );
   }
 
@@ -129,7 +215,7 @@ class BiometricStore {
   }
 
   static Future<void> markPostSetupDone() async {
-    await _storage.write(key: _setupDoneKey, value: '1');
+    await _writeSafely(_setupDoneKey, '1');
   }
 
   /// Returns `null` if the user has not explicitly chosen yet (default = auto-enable when iCloud is ready).
@@ -145,7 +231,7 @@ class BiometricStore {
   }
 
   static Future<void> saveIcloudAutoBackup(bool enabled) async {
-    await _storage.write(key: _icloudAutoBackupKey, value: enabled ? '1' : '0');
+    await _writeSafely(_icloudAutoBackupKey, enabled ? '1' : '0');
   }
 }
 

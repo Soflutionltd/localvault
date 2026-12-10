@@ -158,7 +158,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
       if (_lockPolicy == LockPolicy.strict) {
-        _lockNow(clearAutofill: true);
+        // Lock the app immediately while preserving the AutoFill index (which enforces Face ID itself).
+        _lockNow();
       } else {
         _pausedAt = DateTime.now();
       }
@@ -421,12 +422,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           deviceName: BiometricStore.deviceDisplayName(),
                           create: false,
                         );
-                        await BiometricStore.saveSecret(pw);
-                        if (ctx.mounted) Navigator.of(ctx).pop(true);
                       } catch (_) {
                         setDialogState(() {
                           verifying = false;
                           dialogError = 'Mot de passe maître incorrect.';
+                        });
+                        return;
+                      }
+                      try {
+                        await BiometricStore.saveSecret(pw);
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (err) {
+                        setDialogState(() {
+                          verifying = false;
+                          dialogError = 'Erreur trousseau iOS : $err';
                         });
                       }
                     },

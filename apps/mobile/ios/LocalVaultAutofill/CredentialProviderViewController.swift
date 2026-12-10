@@ -11,14 +11,21 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var allPasskeys: [AutofillPasskey] = []
     private var filteredPasskeys: [AutofillPasskey] = []
     private var activePasskeyParams: Any?
+    private var pendingCredentialRequest: (any ASCredentialRequest)?
+    private var pendingPasskeyRegistration: (any ASCredentialRequest)?
     private var isOneTimeCodeOnly = false
     private var isPasskeyPicker = false
     private var searchQuery = ""
     private var isAuthenticated = false
+    private var isAuthInProgress = false
+    private var didTriggerInitialAuth = false
 
     private let searchBar = UISearchBar()
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let emptyLabel = UILabel()
+    private let lockOverlayView = UIView()
+    private let lockStatusLabel = UILabel()
+    private let lockUnlockButton = UIButton(type: .system)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -28,6 +35,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         filteredEntries = allEntries
         tableView.reloadData()
         updateEmptyState()
+        updateLockOverlay()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !isAuthenticated && !didTriggerInitialAuth {
+            didTriggerInitialAuth = true
+            triggerBiometricUnlock()
+        }
     }
 
     private func setupUI() {
@@ -59,10 +75,50 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         emptyLabel.textColor = .secondaryLabel
         emptyLabel.font = .preferredFont(forTextStyle: .callout)
 
+        lockOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        lockOverlayView.backgroundColor = .systemGroupedBackground
+
+        let lockIcon = UIImageView(image: UIImage(systemName: "faceid"))
+        lockIcon.translatesAutoresizingMaskIntoConstraints = false
+        lockIcon.tintColor = .systemBlue
+        lockIcon.contentMode = .scaleAspectFit
+
+        let lockTitle = UILabel()
+        lockTitle.translatesAutoresizingMaskIntoConstraints = false
+        lockTitle.text = "LocalVault est verrouillé"
+        lockTitle.font = .systemFont(ofSize: 20, weight: .bold)
+        lockTitle.textAlignment = .center
+
+        lockStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        lockStatusLabel.text = "Déverrouillez avec Face ID pour remplir vos identifiants."
+        lockStatusLabel.font = .preferredFont(forTextStyle: .callout)
+        lockStatusLabel.textColor = .secondaryLabel
+        lockStatusLabel.textAlignment = .center
+        lockStatusLabel.numberOfLines = 0
+
+        var btnConfig = UIButton.Configuration.filled()
+        btnConfig.title = "Déverrouiller avec Face ID"
+        btnConfig.image = UIImage(systemName: "faceid")
+        btnConfig.imagePadding = 8
+        btnConfig.cornerStyle = .large
+        btnConfig.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 22, bottom: 14, trailing: 22)
+        lockUnlockButton.configuration = btnConfig
+        lockUnlockButton.translatesAutoresizingMaskIntoConstraints = false
+        lockUnlockButton.addTarget(self, action: #selector(unlockButtonTapped), for: .touchUpInside)
+
+        let lockStack = UIStackView(arrangedSubviews: [lockIcon, lockTitle, lockStatusLabel, lockUnlockButton])
+        lockStack.translatesAutoresizingMaskIntoConstraints = false
+        lockStack.axis = .vertical
+        lockStack.alignment = .center
+        lockStack.spacing = 14
+        lockStack.setCustomSpacing(22, after: lockStatusLabel)
+        lockOverlayView.addSubview(lockStack)
+
         view.addSubview(navBar)
         view.addSubview(searchBar)
         view.addSubview(tableView)
         view.addSubview(emptyLabel)
+        view.addSubview(lockOverlayView)
 
         NSLayoutConstraint.activate([
             navBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -81,7 +137,30 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             emptyLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
             emptyLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
             emptyLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
+
+            lockOverlayView.topAnchor.constraint(equalTo: navBar.bottomAnchor),
+            lockOverlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            lockOverlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            lockOverlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            lockIcon.widthAnchor.constraint(equalToConstant: 52),
+            lockIcon.heightAnchor.constraint(equalToConstant: 52),
+
+            lockStack.centerYAnchor.constraint(equalTo: lockOverlayView.centerYAnchor, constant: -16),
+            lockStack.leadingAnchor.constraint(equalTo: lockOverlayView.leadingAnchor, constant: 28),
+            lockStack.trailingAnchor.constraint(equalTo: lockOverlayView.trailingAnchor, constant: -28),
         ])
+    }
+
+    private func updateLockOverlay() {
+        lockOverlayView.isHidden = isAuthenticated
+        searchBar.isHidden = !isAuthenticated
+        tableView.isHidden = !isAuthenticated
+        emptyLabel.isHidden = !isAuthenticated || (isPasskeyPicker ? !filteredPasskeys.isEmpty : !allEntries.isEmpty)
+    }
+
+    @objc private func unlockButtonTapped() {
+        triggerBiometricUnlock()
     }
 
     @objc private func cancelTapped() {
@@ -93,13 +172,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         case oneTimeCode
     }
 
+    private func resetSessionAuth() {
+        isAuthenticated = false
+        didTriggerInitialAuth = false
+        lockStatusLabel.text = "Déverrouillez avec Face ID pour remplir vos identifiants."
+    }
+
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        resetSessionAuth()
+        pendingCredentialRequest = nil
+        pendingPasskeyRegistration = nil
         isOneTimeCodeOnly = false
         isPasskeyPicker = false
         activePasskeyParams = nil
         allEntries = AutofillSharedStore.load()
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
         applySearchFilter()
+        updateLockOverlay()
     }
 
     @available(iOS 17.0, *)
@@ -107,6 +196,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         for serviceIdentifiers: [ASCredentialServiceIdentifier],
         requestParameters: ASPasskeyCredentialRequestParameters
     ) {
+        resetSessionAuth()
+        pendingCredentialRequest = nil
+        pendingPasskeyRegistration = nil
         isOneTimeCodeOnly = false
         isPasskeyPicker = true
         activePasskeyParams = requestParameters
@@ -122,16 +214,21 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         filteredPasskeys = allPasskeys
         applySearchFilter()
+        updateLockOverlay()
     }
 
     @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        resetSessionAuth()
+        pendingCredentialRequest = nil
+        pendingPasskeyRegistration = nil
         isOneTimeCodeOnly = true
         isPasskeyPicker = false
         activePasskeyParams = nil
         allEntries = AutofillSharedStore.load().filter { $0.totpSecret != nil }
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
         applySearchFilter()
+        updateLockOverlay()
     }
 
     override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
@@ -140,15 +237,105 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+        resetSessionAuth()
+        pendingCredentialRequest = credentialRequest
+        pendingPasskeyRegistration = nil
+        updateLockOverlay()
+        if isViewLoaded && view.window != nil && !didTriggerInitialAuth {
+            didTriggerInitialAuth = true
+            triggerBiometricUnlock()
+        }
+    }
+
+    @available(iOS 17.0, *)
+    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+        resetSessionAuth()
+        pendingPasskeyRegistration = registrationRequest
+        pendingCredentialRequest = nil
+        updateLockOverlay()
+        if isViewLoaded && view.window != nil && !didTriggerInitialAuth {
+            didTriggerInitialAuth = true
+            triggerBiometricUnlock()
+        }
+    }
+
+    private func triggerBiometricUnlock() {
+        guard !isAuthInProgress else { return }
+        if isAuthenticated {
+            handlePostUnlock()
+            return
+        }
+        isAuthInProgress = true
+        let reason = biometricReasonForCurrentRequest()
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            isAuthInProgress = false
+            lockStatusLabel.text = "Activez Face ID ou un code sur cet iPhone pour déverrouiller LocalVault."
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isAuthInProgress = false
+                if success {
+                    self.isAuthenticated = true
+                    self.handlePostUnlock()
+                } else {
+                    if let laError = error as? LAError, laError.code == .biometryNotAvailable {
+                        self.lockStatusLabel.text = "Face ID n'est pas autorisé pour LocalVault. Vérifiez Réglages iOS > LocalVault."
+                    } else {
+                        self.lockStatusLabel.text = "Authentification annulée. Appuyez sur le bouton pour réessayer."
+                    }
+                    self.updateLockOverlay()
+                }
+            }
+        }
+    }
+
+    private func biometricReasonForCurrentRequest() -> String {
+        if #available(iOS 17.0, *),
+           let reg = pendingPasskeyRegistration as? ASPasskeyCredentialRequest,
+           let identity = reg.credentialIdentity as? ASPasskeyCredentialIdentity
+        {
+            return "Enregistrer une clé d'accès pour \(identity.relyingPartyIdentifier) dans LocalVault"
+        }
+        if #available(iOS 17.0, *),
+           let pkReq = pendingCredentialRequest as? ASPasskeyCredentialRequest
+        {
+            let passkeys = AutofillSharedStore.loadPasskeys()
+            if let matched = matchPasskey(identity: pkReq.credentialIdentity, in: passkeys) {
+                return "Déverrouillez LocalVault pour utiliser votre clé d'accès \(matched.rpId)"
+            }
+        }
+        if let req = pendingCredentialRequest {
+            allEntries = AutofillSharedStore.load()
+            if let entry = match(identity: req.credentialIdentity) {
+                return "Déverrouillez LocalVault pour remplir \(entry.title)"
+            }
+        }
+        return "Déverrouillez LocalVault pour accéder à vos identifiants"
+    }
+
+    private func handlePostUnlock() {
+        updateLockOverlay()
+        if pendingCredentialRequest != nil {
+            completePendingCredentialRequest()
+        } else if #available(iOS 17.0, *), pendingPasskeyRegistration != nil {
+            completePendingPasskeyRegistration()
+        }
+    }
+
+    private func completePendingCredentialRequest() {
+        guard let credentialRequest = pendingCredentialRequest else { return }
+        pendingCredentialRequest = nil
         if #available(iOS 17.0, *), let pkRequest = credentialRequest as? ASPasskeyCredentialRequest {
             let passkeys = AutofillSharedStore.loadPasskeys()
             guard let matched = matchPasskey(identity: pkRequest.credentialIdentity, in: passkeys) else {
                 cancelRequest(.credentialIdentityNotFound)
                 return
             }
-            authenticateWithBiometrics(reason: "Déverrouillez LocalVault pour utiliser votre clé d'accès \(matched.rpId)") { [weak self] in
-                self?.deliverPasskeyAssertion(passkey: matched, clientDataHash: pkRequest.clientDataHash)
-            }
+            deliverPasskeyAssertion(passkey: matched, clientDataHash: pkRequest.clientDataHash)
             return
         }
 
@@ -163,41 +350,41 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         } else {
             kind = .password
         }
-        authenticateAndDeliver(entry: entry, kind: kind)
+        deliver(entry: entry, kind: kind)
     }
 
     @available(iOS 17.0, *)
-    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
-        guard let pkRequest = registrationRequest as? ASPasskeyCredentialRequest,
+    private func completePendingPasskeyRegistration() {
+        guard let registrationRequest = pendingPasskeyRegistration,
+              let pkRequest = registrationRequest as? ASPasskeyCredentialRequest,
               let identity = pkRequest.credentialIdentity as? ASPasskeyCredentialIdentity
         else {
+            pendingPasskeyRegistration = nil
             cancelRequest(.failed)
             return
         }
+        pendingPasskeyRegistration = nil
         let rpId = identity.relyingPartyIdentifier
         let userName = identity.userName
         let userHandle = identity.userHandle
-        authenticateWithBiometrics(reason: "Enregistrer une clé d'accès pour \(rpId) dans LocalVault") { [weak self] in
-            guard let self else { return }
-            guard let created = PasskeyCrypto.createPasskey(
-                rpId: rpId,
-                rpName: rpId,
-                userName: userName,
-                userDisplayName: userName,
-                userHandle: userHandle
-            ) else {
-                self.cancelRequest(.failed)
-                return
-            }
-            AutofillSharedStore.appendPendingPasskey(created.passkey)
-            let credential = ASPasskeyRegistrationCredential(
-                relyingParty: rpId,
-                clientDataHash: pkRequest.clientDataHash,
-                credentialID: created.credentialID,
-                attestationObject: created.attestationObject
-            )
-            self.extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+        guard let created = PasskeyCrypto.createPasskey(
+            rpId: rpId,
+            rpName: rpId,
+            userName: userName,
+            userDisplayName: userName,
+            userHandle: userHandle
+        ) else {
+            cancelRequest(.failed)
+            return
         }
+        AutofillSharedStore.appendPendingPasskey(created.passkey)
+        let credential = ASPasskeyRegistrationCredential(
+            relyingParty: rpId,
+            clientDataHash: pkRequest.clientDataHash,
+            credentialID: created.credentialID,
+            attestationObject: created.attestationObject
+        )
+        extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
     }
 
     private func authenticateWithBiometrics(reason: String, onSuccess: @escaping () -> Void) {
@@ -401,10 +588,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func updateEmptyState() {
         if isPasskeyPicker {
             emptyLabel.text = "Aucune clé d'accès LocalVault pour ce site."
-            emptyLabel.isHidden = !filteredPasskeys.isEmpty
+            emptyLabel.isHidden = !isAuthenticated || !filteredPasskeys.isEmpty
         } else {
             emptyLabel.text = "Ouvrez LocalVault une fois pour préparer le remplissage automatique."
-            emptyLabel.isHidden = !allEntries.isEmpty
+            emptyLabel.isHidden = !isAuthenticated || !allEntries.isEmpty
         }
     }
 

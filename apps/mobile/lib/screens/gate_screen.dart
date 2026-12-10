@@ -36,6 +36,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   bool _hasRecovery = false;
   bool _biometricAvailable = false;
   bool _biometricSaved = false;
+  bool _biometricDisabledByUser = false;
   String _biometricLabel = 'Face ID';
   bool _obscure = true;
   int _slideIndex = 0;
@@ -48,6 +49,8 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   String _freshMasterPassword = '';
   LockPolicy _lockPolicy = LockPolicy.balanced;
   bool _autoPromptedBio = false;
+  bool _authInFlight = false;
+  int _autoPromptRetries = 0;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
 
   @override
@@ -71,23 +74,30 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appLifecycleState = state;
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       // Allow Face ID to trigger automatically again the next time the user returns to the app.
       _autoPromptedBio = false;
+      _autoPromptRetries = 0;
     } else if (state == AppLifecycleState.resumed) {
       _maybeAutoPromptBiometric();
     }
   }
 
   void _maybeAutoPromptBiometric() {
-    if (_loading || _busy || _flow != _GateFlow.unlock) return;
+    if (_loading || _busy || _authInFlight || _flow != _GateFlow.unlock) return;
     if (!_biometricSaved || _autoPromptedBio) return;
     if (_appLifecycleState != AppLifecycleState.resumed) return;
     _autoPromptedBio = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_busy && _appLifecycleState == AppLifecycleState.resumed) {
-        _unlockBiometric();
-      }
+      Future<void>.delayed(const Duration(milliseconds: 120), () {
+        if (mounted &&
+            !_busy &&
+            !_authInFlight &&
+            _flow == _GateFlow.unlock &&
+            _appLifecycleState == AppLifecycleState.resumed) {
+          _unlockBiometric(fromAutoPrompt: true);
+        }
+      });
     });
   }
 
@@ -110,6 +120,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _biometricAvailable = bioAvail;
       _biometricLabel = bioLabel;
       _biometricSaved = bioSaved;
+      _biometricDisabledByUser = bioPref == false;
       _lockPolicy = policy;
       _flow = exists ? _GateFlow.unlock : _GateFlow.welcome;
       _loading = false;
@@ -545,7 +556,11 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       );
       final bioPref = await BiometricStore.readBiometricPreference();
       if (_biometricAvailable && bioPref != false) {
-        await BiometricStore.saveSecret(password);
+        try {
+          await BiometricStore.saveSecret(password);
+        } catch (_) {
+          // Do not block vault unlock if Keychain storage is momentarily unavailable.
+        }
       }
       await AutofillBridge.syncFromVault();
       _passwordCtrl.clear();
@@ -558,29 +573,60 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _unlockBiometric() async {
+  Future<void> _unlockBiometric({bool fromAutoPrompt = false}) async {
+    if (_authInFlight || _busy) return;
+    _authInFlight = true;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final secret = await BiometricStore.authenticateAndReadSecret();
-      if (secret == null || secret.isEmpty) {
-        if (mounted) setState(() => _busy = false);
-        return;
+      final result = await BiometricStore.authenticateAndReadSecret();
+      if (!mounted) return;
+      switch (result.outcome) {
+        case BiometricAuthOutcome.success:
+          final secret = result.secret!;
+          await unlockOrCreate(
+            path: widget.vaultPath,
+            password: secret,
+            deviceName: BiometricStore.deviceDisplayName(),
+            create: false,
+          );
+          await AutofillBridge.syncFromVault();
+          if (mounted) widget.onUnlocked();
+          return;
+        case BiometricAuthOutcome.canceled:
+          return;
+        case BiometricAuthOutcome.transient:
+          if (fromAutoPrompt && _autoPromptRetries < 1) {
+            _autoPromptRetries++;
+            _autoPromptedBio = false;
+            Future<void>.delayed(const Duration(milliseconds: 350), () {
+              if (mounted) _maybeAutoPromptBiometric();
+            });
+          } else if (!fromAutoPrompt && result.message != null) {
+            setState(() => _error = result.message);
+          }
+          return;
+        case BiometricAuthOutcome.noSavedSecret:
+          setState(() {
+            _biometricSaved = false;
+            _error =
+                'Saisissez votre mot de passe maître une fois pour réactiver $_biometricLabel.';
+          });
+          return;
+        case BiometricAuthOutcome.unavailable:
+        case BiometricAuthOutcome.failed:
+          setState(
+            () => _error = result.message ?? 'Impossible de lancer $_biometricLabel.',
+          );
+          return;
       }
-      await unlockOrCreate(
-        path: widget.vaultPath,
-        password: secret,
-        deviceName: BiometricStore.deviceDisplayName(),
-        create: false,
-      );
-      await AutofillBridge.syncFromVault();
-      if (mounted) widget.onUnlocked();
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = _cleanError(err));
     } finally {
+      _authInFlight = false;
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -984,7 +1030,9 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                     )
                   else
                     Text(
-                      'LocalVault est verrouillé.',
+                      _biometricAvailable && !_biometricSaved && !_biometricDisabledByUser
+                          ? 'Déverrouillez une fois avec votre mot de passe maître pour activer $_biometricLabel automatiquement.'
+                          : 'LocalVault est verrouillé.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14),
                     ),
