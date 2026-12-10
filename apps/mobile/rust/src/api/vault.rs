@@ -811,6 +811,253 @@ pub fn get_sync_folder() -> String {
         .unwrap_or_default()
 }
 
+pub struct MobileBackupInfo {
+    pub version: u8,
+    pub has_recovery_slot: bool,
+    pub size_bytes: u64,
+}
+
+pub struct MobileGuardianSummary {
+    pub endpoint_id: String,
+    pub label: String,
+    pub device_name: String,
+    pub last_pushed_unix: Option<u64>,
+    pub last_blob_bytes: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+pub struct MobileGuardedVaultSummary {
+    pub owner_ed25519_hex: String,
+    pub owner_label: String,
+    pub size_bytes: u64,
+    pub updated_unix: u64,
+}
+
+pub fn revoke_peer(endpoint_id: String) -> Result<u32, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let rotated = active
+        .node
+        .revoke_peer(endpoint_id.trim())
+        .map_err(|e| e.to_string())?;
+    Ok(rotated as u32)
+}
+
+pub fn get_identity_card() -> Result<String, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    active.node.identity_card().map_err(|e| e.to_string())
+}
+
+pub fn export_auto_backup_bytes() -> Result<Vec<u8>, String> {
+    with_store(|store, _| store.export_auto_backup().map_err(|e| e.to_string()))
+}
+
+pub fn inspect_backup_bytes(bytes: Vec<u8>) -> Result<MobileBackupInfo, String> {
+    let info = Store::inspect_backup(&bytes).map_err(|e| e.to_string())?;
+    Ok(MobileBackupInfo {
+        version: info.version,
+        has_recovery_slot: info.has_recovery_slot,
+        size_bytes: info.size_bytes as u64,
+    })
+}
+
+pub fn restore_vault_from_backup_bytes(
+    path: String,
+    bytes: Vec<u8>,
+    passphrase: String,
+    recovery_code: String,
+    new_master_password: String,
+    device_name: String,
+) -> Result<MobileStatus, String> {
+    restore_mobile_backup_bytes(
+        &path,
+        &bytes,
+        &passphrase,
+        &recovery_code,
+        &new_master_password,
+        device_name,
+    )
+}
+
+pub fn restore_vault_from_guardian_qr(
+    path: String,
+    restore_qr: String,
+    passphrase: String,
+    recovery_code: String,
+    new_master_password: String,
+    device_name: String,
+) -> Result<MobileStatus, String> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let bytes = rt
+        .block_on(vault_sync::fetch_backup_from_guardian(
+            &restore_qr,
+            SyncMode::Relay,
+        ))
+        .map_err(|e| e.to_string())?;
+    restore_mobile_backup_bytes(
+        &path,
+        &bytes,
+        &passphrase,
+        &recovery_code,
+        &new_master_password,
+        device_name,
+    )
+}
+
+fn restore_mobile_backup_bytes(
+    path: &str,
+    bytes: &[u8],
+    passphrase: &str,
+    recovery_code: &str,
+    new_master_password: &str,
+    device_name: String,
+) -> Result<MobileStatus, String> {
+    let _ = lock_vault();
+    let db_path = PathBuf::from(path);
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let staging = db_path.with_extension(format!("restore-{stamp}.db"));
+    let unlock_pw: String;
+    if !recovery_code.trim().is_empty() {
+        if let Err(err) = Store::restore_backup_with_recovery_code(
+            &staging,
+            recovery_code.trim(),
+            new_master_password,
+            bytes,
+        ) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(err.to_string());
+        }
+        unlock_pw = new_master_password.to_string();
+    } else {
+        if passphrase.is_empty() {
+            return Err("mot de passe maître ou code de récupération requis".into());
+        }
+        if let Err(err) = Store::restore_backup(&staging, passphrase, bytes) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(err.to_string());
+        }
+        unlock_pw = passphrase.to_string();
+    }
+    if db_path.exists() {
+        let bak = db_path.with_extension(format!("pre-restore-{stamp}.db"));
+        let _ = std::fs::rename(&db_path, &bak);
+    }
+    std::fs::rename(&staging, &db_path).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        e.to_string()
+    })?;
+    let store = Store::open(&db_path, &unlock_pw).map_err(|e| e.to_string())?;
+    activate_session(store, db_path, device_name)
+}
+
+pub fn enroll_guardian(card_json: String, label: String) -> Result<MobileGuardianSummary, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let summary = active
+        .node
+        .enroll_guardian(&card_json, &label)
+        .map_err(|e| e.to_string())?;
+    let _ = active.runtime.block_on(active.node.push_to_guardians());
+    let updated = active
+        .node
+        .list_guardians()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|g| g.endpoint_id == summary.endpoint_id)
+        .unwrap_or(summary);
+    Ok(MobileGuardianSummary {
+        endpoint_id: updated.endpoint_id,
+        label: updated.label,
+        device_name: updated.device_name,
+        last_pushed_unix: updated.last_pushed_unix,
+        last_blob_bytes: updated.last_blob_bytes,
+        last_error: updated.last_error,
+    })
+}
+
+pub fn list_guardians() -> Result<Vec<MobileGuardianSummary>, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    Ok(active
+        .node
+        .list_guardians()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|g| MobileGuardianSummary {
+            endpoint_id: g.endpoint_id,
+            label: g.label,
+            device_name: g.device_name,
+            last_pushed_unix: g.last_pushed_unix,
+            last_blob_bytes: g.last_blob_bytes,
+            last_error: g.last_error,
+        })
+        .collect())
+}
+
+pub fn push_to_guardians() -> Result<u32, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let results = active
+        .runtime
+        .block_on(active.node.push_to_guardians())
+        .map_err(|e| e.to_string())?;
+    Ok(results.into_iter().filter(|r| r.ok).count() as u32)
+}
+
+pub fn revoke_guardian(endpoint_id: String) -> Result<(), String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    active
+        .runtime
+        .block_on(active.node.revoke_guardian(endpoint_id.trim()))
+        .map_err(|e| e.to_string())
+}
+
+pub fn list_guarded_vaults() -> Result<Vec<MobileGuardedVaultSummary>, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    Ok(active
+        .node
+        .list_guarded_vaults()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|v| MobileGuardedVaultSummary {
+            owner_ed25519_hex: v.owner_ed25519_hex,
+            owner_label: v.owner_label,
+            size_bytes: v.size_bytes,
+            updated_unix: v.updated_unix,
+        })
+        .collect())
+}
+
+pub fn create_guardian_restore_qr(owner_ed25519_hex: String) -> Result<String, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    active
+        .node
+        .create_guardian_restore_qr(owner_ed25519_hex.trim())
+        .map_err(|e| e.to_string())
+}
+
+pub fn delete_guarded_vault(owner_ed25519_hex: String) -> Result<(), String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    active
+        .node
+        .delete_guarded_vault(owner_ed25519_hex.trim())
+        .map_err(|e| e.to_string())
+}
+
 pub fn security_audit() -> Result<MobileSecurityAudit, String> {
     with_store(|store, _| {
         let items = store.list_all_items().map_err(|e| e.to_string())?;

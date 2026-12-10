@@ -31,6 +31,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileItemDraft dco_decode_box_autoadd_mobile_item_draft(dynamic raw);
 
   @protected
+  BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -50,6 +53,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobileCustomField> dco_decode_list_mobile_custom_field(dynamic raw);
 
   @protected
+  List<MobileGuardedVaultSummary> dco_decode_list_mobile_guarded_vault_summary(
+    dynamic raw,
+  );
+
+  @protected
+  List<MobileGuardianSummary> dco_decode_list_mobile_guardian_summary(
+    dynamic raw,
+  );
+
+  @protected
   List<MobileItemSummary> dco_decode_list_mobile_item_summary(dynamic raw);
 
   @protected
@@ -57,6 +70,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileVault> dco_decode_list_mobile_vault(dynamic raw);
+
+  @protected
+  List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -77,7 +93,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileAutofillProfile dco_decode_mobile_autofill_profile(dynamic raw);
 
   @protected
+  MobileBackupInfo dco_decode_mobile_backup_info(dynamic raw);
+
+  @protected
   MobileCustomField dco_decode_mobile_custom_field(dynamic raw);
+
+  @protected
+  MobileGuardedVaultSummary dco_decode_mobile_guarded_vault_summary(
+    dynamic raw,
+  );
+
+  @protected
+  MobileGuardianSummary dco_decode_mobile_guardian_summary(dynamic raw);
 
   @protected
   MobileItemDetail dco_decode_mobile_item_detail(dynamic raw);
@@ -110,6 +137,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -136,6 +166,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -159,6 +192,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileGuardedVaultSummary> sse_decode_list_mobile_guarded_vault_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileGuardianSummary> sse_decode_list_mobile_guardian_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobileItemSummary> sse_decode_list_mobile_item_summary(
     SseDeserializer deserializer,
   );
@@ -168,6 +211,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileVault> sse_decode_list_mobile_vault(SseDeserializer deserializer);
+
+  @protected
+  List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -196,7 +242,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobileBackupInfo sse_decode_mobile_backup_info(SseDeserializer deserializer);
+
+  @protected
   MobileCustomField sse_decode_mobile_custom_field(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileGuardedVaultSummary sse_decode_mobile_guarded_vault_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileGuardianSummary sse_decode_mobile_guardian_summary(
     SseDeserializer deserializer,
   );
 
@@ -237,6 +296,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -267,6 +329,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -294,6 +359,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_guarded_vault_summary(
+    List<MobileGuardedVaultSummary> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_guardian_summary(
+    List<MobileGuardianSummary> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_item_summary(
     List<MobileItemSummary> self,
     SseSerializer serializer,
@@ -310,6 +387,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     List<MobileVault> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_strict(
@@ -348,8 +428,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mobile_backup_info(
+    MobileBackupInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_custom_field(
     MobileCustomField self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_guarded_vault_summary(
+    MobileGuardedVaultSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_guardian_summary(
+    MobileGuardianSummary self,
     SseSerializer serializer,
   );
 
@@ -397,6 +495,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

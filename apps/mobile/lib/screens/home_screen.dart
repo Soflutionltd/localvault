@@ -28,6 +28,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<MobileItemSummary> _allItems = [];
   List<MobileItemSummary> _filteredItems = [];
   List<MobilePeer> _peers = [];
+  List<MobileGuardianSummary> _guardians = [];
+  List<MobileGuardedVaultSummary> _guardedVaults = [];
   MobileSecurityAudit? _audit;
   String? _selectedVaultId;
   String _section = 'all';
@@ -139,6 +141,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? allItems
           : await listItems(vaultId: _selectedVaultId, section: _section);
       final peers = await listPeers();
+      final guardians = await listGuardians();
+      final guardedVaults = await listGuardedVaults();
       final audit = await securityAudit();
       final policy = await BiometricStore.readLockPolicy();
       final supported = await AutofillBridge.isSupported();
@@ -154,6 +158,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _allItems = allItems;
         _filteredItems = sectionItems;
         _peers = peers;
+        _guardians = guardians;
+        _guardedVaults = guardedVaults;
         _audit = audit;
         _hasRecovery = status.hasRecoveryCode;
         _lockPolicy = policy;
@@ -207,6 +213,100 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
     );
+  }
+
+  Future<void> _showAddGuardianDialog() async {
+    final labelCtrl = TextEditingController();
+    final cardCtrl = TextEditingController();
+    final submitted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Ajouter un proche gardien'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: labelCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Nom du proche',
+                  hintText: 'Ex. Conjoint, Associé, Ami…',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: cardCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Carte d\'identité LocalVault',
+                  hintText: 'Collez ici la carte copiée par votre proche',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annuler')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Enregistrer')),
+        ],
+      ),
+    );
+    final label = labelCtrl.text.trim();
+    final card = cardCtrl.text.trim();
+    labelCtrl.dispose();
+    cardCtrl.dispose();
+    if (submitted != true || card.isEmpty) return;
+    try {
+      final res = await enrollGuardian(cardJson: card, label: label);
+      _snack(
+        res.lastPushedUnix != null
+            ? 'Proche gardien ajouté et copie chiffrée déposée.'
+            : 'Proche gardien ajouté (le dépôt partira dès qu\'il sera en ligne).',
+      );
+      await _refreshAll();
+    } catch (err) {
+      _snack(err.toString());
+    }
+  }
+
+  Future<void> _showGuardianRestoreQr(MobileGuardedVaultSummary gv) async {
+    try {
+      final payload = await createGuardianRestoreQr(ownerEd25519Hex: gv.ownerEd25519Hex);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Aider ${gv.ownerLabel} à restaurer'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Faites scanner ce QR à usage unique (valable 10 min) depuis le nouvel appareil LocalVault de votre proche.',
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
+                child: QrImageView(data: payload, version: QrVersions.auto, size: 190),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: payload));
+                _snack('Code de restauration copié.');
+              },
+              child: const Text('Copier le code'),
+            ),
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fermer')),
+          ],
+        ),
+      );
+    } catch (err) {
+      _snack(err.toString());
+    }
   }
 
   String get _currentScopeLabel {
@@ -987,8 +1087,219 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                     for (final p in _peers)
                       Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text('• ${p.deviceName}', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '• ${p.deviceName}',
+                                style: TextStyle(fontSize: 13.5, color: scheme.onSurface),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                final ok = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Révoquer cet appareil ?'),
+                                    content: Text(
+                                      '« ${p.deviceName} » sera retiré de la synchro et toutes les clés de vos coffres seront renouvelées immédiatement.',
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx, false),
+                                        child: const Text('Annuler'),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () => Navigator.pop(ctx, true),
+                                        child: const Text('Révoquer'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                if (ok != true) return;
+                                try {
+                                  final rotated = await revokePeer(endpointId: p.endpointId);
+                                  _snack('Appareil révoqué ($rotated coffre(s) renouvelé(s)).');
+                                  await _refreshAll();
+                                } catch (err) {
+                                  _snack(err.toString());
+                                }
+                              },
+                              child: Text('Révoquer', style: TextStyle(color: scheme.error)),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Encrypted off-device backup & P2P Guardians card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Sauvegarde & Proches gardiens',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Protégez votre coffre en cas de vol total : enregistrez un fichier chiffré .lvbk sur votre iCloud Drive / Google Drive / Fichiers, ou confiez une copie illisible à un proche gardien P2P.',
+                    style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      try {
+                        final bytes = await exportAutoBackupBytes();
+                        final stamp = DateTime.now().millisecondsSinceEpoch;
+                        final saved = await FilePicker.saveFile(
+                          dialogTitle: 'Enregistrer la sauvegarde chiffrée (.lvbk)',
+                          fileName: 'localvault-$stamp.lvbk',
+                          bytes: bytes,
+                        );
+                        if (saved != null) {
+                          _snack('Sauvegarde chiffrée .lvbk enregistrée.');
+                        }
+                      } catch (err) {
+                        _snack(err.toString());
+                      }
+                    },
+                    icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                    label: const Text('Sauvegarder .lvbk (iCloud / Drive / Fichiers)'),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            try {
+                              final card = await getIdentityCard();
+                              await Clipboard.setData(ClipboardData(text: card));
+                              _snack('Carte d\'identité copiée.');
+                            } catch (err) {
+                              _snack(err.toString());
+                            }
+                          },
+                          icon: const Icon(Icons.badge_outlined, size: 18),
+                          label: const Text('Ma carte'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _showAddGuardianDialog,
+                          icon: const Icon(Icons.shield_outlined, size: 18),
+                          label: const Text('Ajouter gardien'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_guardians.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Mes proches gardiens (${_guardians.length})',
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () async {
+                            try {
+                              final okCount = await pushToGuardians();
+                              _snack('$okCount/${_guardians.length} gardien(s) mis à jour.');
+                              await _refreshAll();
+                            } catch (err) {
+                              _snack(err.toString());
+                            }
+                          },
+                          child: const Text('Mettre à jour'),
+                        ),
+                      ],
+                    ),
+                    for (final g in _guardians)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${g.label} (${g.deviceName})',
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                                  ),
+                                  Text(
+                                    g.lastPushedUnix != null
+                                        ? 'Copie chiffrée déposée (${((g.lastBlobBytes ?? BigInt.zero).toInt() / 1024).round()} Ko)'
+                                        : (g.lastError ?? 'En attente du premier dépôt'),
+                                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                try {
+                                  await revokeGuardian(endpointId: g.endpointId);
+                                  _snack('Proche gardien révoqué.');
+                                  await _refreshAll();
+                                } catch (err) {
+                                  _snack(err.toString());
+                                }
+                              },
+                              child: Text('Révoquer', style: TextStyle(color: scheme.error)),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  if (_guardedVaults.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Coffres que j\'héberge (${_guardedVaults.length})',
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    for (final gv in _guardedVaults)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${gv.ownerLabel} (${(gv.sizeBytes.toInt() / 1024).round()} Ko)',
+                                style: const TextStyle(fontSize: 13.5),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => _showGuardianRestoreQr(gv),
+                              child: const Text('Aider (QR)'),
+                            ),
+                            IconButton(
+                              icon: Icon(Icons.delete_outline_rounded, size: 18, color: scheme.error),
+                              onPressed: () async {
+                                try {
+                                  await deleteGuardedVault(ownerEd25519Hex: gv.ownerEd25519Hex);
+                                  _snack('Sauvegarde hébergée supprimée.');
+                                  await _refreshAll();
+                                } catch (err) {
+                                  _snack(err.toString());
+                                }
+                              },
+                            ),
+                          ],
+                        ),
                       ),
                   ],
                 ],

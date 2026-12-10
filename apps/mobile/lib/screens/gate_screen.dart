@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
@@ -192,6 +195,229 @@ class _GateScreenState extends State<GateScreen> {
       setState(() => _flow = _GateFlow.postBiometric);
     } else {
       setState(() => _flow = _GateFlow.postLockPolicy);
+    }
+  }
+
+  Future<void> _openRestoreSheet() async {
+    var sourceMode = 'file'; // 'file' | 'guardian'
+    var authMode = 'password'; // 'password' | 'recovery'
+    Uint8List? pickedBytes;
+    String? pickedName;
+    final guardianQrCtrl = TextEditingController();
+    final passCtrl = TextEditingController();
+    final recCodeCtrl = TextEditingController();
+    final newPwCtrl = TextEditingController();
+    String? localError;
+    var working = false;
+
+    final restoredPassword = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomInset),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Restaurer une sauvegarde',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'file', label: Text('Fichier .lvbk')),
+                      ButtonSegment(value: 'guardian', label: Text('Proche gardien')),
+                    ],
+                    selected: {sourceMode},
+                    onSelectionChanged: working
+                        ? null
+                        : (sel) => setSheetState(() {
+                              sourceMode = sel.first;
+                              localError = null;
+                            }),
+                  ),
+                  const SizedBox(height: 12),
+                  if (sourceMode == 'file') ...[
+                    OutlinedButton.icon(
+                      onPressed: working
+                          ? null
+                          : () async {
+                              final picked = await FilePicker.pickFiles(
+                                type: FileType.any,
+                              );
+                              final file = picked.firstOrNull;
+                              final filePath = file?.path;
+                              if (file == null || filePath == null) return;
+                              final bytes = await File(filePath).readAsBytes();
+                              try {
+                                final info = await inspectBackupBytes(bytes: bytes);
+                                setSheetState(() {
+                                  pickedBytes = bytes;
+                                  pickedName =
+                                      '${file.name} (LVBK v${info.version}${info.hasRecoverySlot ? ' · code secours inclus' : ''})';
+                                  localError = null;
+                                });
+                              } catch (err) {
+                                setSheetState(() => localError = _cleanError(err));
+                              }
+                            },
+                      icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      label: Text(pickedName ?? 'Choisir un fichier .lvbk (iCloud / Drive / Fichiers)'),
+                    ),
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: working
+                                ? null
+                                : () async {
+                                    final scanned = await Navigator.of(ctx).push<String>(
+                                      MaterialPageRoute(
+                                        fullscreenDialog: true,
+                                        builder: (_) => const QrScannerScreen(
+                                          title: 'Scanner le QR du proche gardien',
+                                        ),
+                                      ),
+                                    );
+                                    if (scanned != null && scanned.trim().isNotEmpty) {
+                                      setSheetState(() {
+                                        guardianQrCtrl.text = scanned.trim();
+                                        localError = null;
+                                      });
+                                    }
+                                  },
+                            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                            label: const Text('Scanner le QR du gardien'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: guardianQrCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        labelText: 'Ou coller le code du proche gardien',
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'password', label: Text('Mot de passe maître')),
+                      ButtonSegment(value: 'recovery', label: Text('Code récupération')),
+                    ],
+                    selected: {authMode},
+                    onSelectionChanged: working
+                        ? null
+                        : (sel) => setSheetState(() {
+                              authMode = sel.first;
+                              localError = null;
+                            }),
+                  ),
+                  const SizedBox(height: 10),
+                  if (authMode == 'password')
+                    TextField(
+                      controller: passCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(labelText: 'Mot de passe maître'),
+                    )
+                  else ...[
+                    TextField(
+                      controller: recCodeCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Code de récupération (Kit d\'urgence)',
+                        hintText: 'LV-XXXX-XXXX-…',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: newPwCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Nouveau mot de passe maître (8 caractères min.)',
+                      ),
+                    ),
+                  ],
+                  if (localError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(localError!, style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 13)),
+                  ],
+                  const SizedBox(height: 14),
+                  FilledButton(
+                    onPressed: working
+                        ? null
+                        : () async {
+                            if (sourceMode == 'file' && pickedBytes == null) {
+                              setSheetState(() => localError = 'Sélectionnez d\'abord un fichier .lvbk.');
+                              return;
+                            }
+                            if (sourceMode == 'guardian' && guardianQrCtrl.text.trim().isEmpty) {
+                              setSheetState(() => localError = 'Scannez ou collez le code de votre proche gardien.');
+                              return;
+                            }
+                            setSheetState(() {
+                              working = true;
+                              localError = null;
+                            });
+                            try {
+                              final device = Platform.isIOS ? 'iPhone LocalVault' : 'Mobile LocalVault';
+                              final pass = authMode == 'password' ? passCtrl.text : '';
+                              final rec = authMode == 'recovery' ? recCodeCtrl.text.trim() : '';
+                              final newPw = authMode == 'recovery' ? newPwCtrl.text : '';
+                              if (sourceMode == 'file') {
+                                await restoreVaultFromBackupBytes(
+                                  path: widget.vaultPath,
+                                  bytes: pickedBytes!,
+                                  passphrase: pass,
+                                  recoveryCode: rec,
+                                  newMasterPassword: newPw,
+                                  deviceName: device,
+                                );
+                              } else {
+                                await restoreVaultFromGuardianQr(
+                                  path: widget.vaultPath,
+                                  restoreQr: guardianQrCtrl.text.trim(),
+                                  passphrase: pass,
+                                  recoveryCode: rec,
+                                  newMasterPassword: newPw,
+                                  deviceName: device,
+                                );
+                              }
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx, authMode == 'password' ? pass : newPw);
+                              }
+                            } catch (err) {
+                              setSheetState(() {
+                                working = false;
+                                localError = _cleanError(err);
+                              });
+                            }
+                          },
+                    child: Text(working ? 'Restauration en cours…' : 'Restaurer et ouvrir'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+
+    guardianQrCtrl.dispose();
+    passCtrl.dispose();
+    recCodeCtrl.dispose();
+    newPwCtrl.dispose();
+
+    if (restoredPassword != null && mounted) {
+      await _beginPostOnboarding(restoredPassword);
     }
   }
 
@@ -594,6 +820,11 @@ class _GateScreenState extends State<GateScreen> {
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                     ),
                   ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: _busy ? null : _openRestoreSheet,
+                    child: const Text('Restaurer une sauvegarde (.lvbk ou proche gardien)'),
+                  ),
                 ],
               ),
             ),
@@ -719,6 +950,10 @@ class _GateScreenState extends State<GateScreen> {
                       child: const Text('Mot de passe oublié ? Code de récupération'),
                     ),
                   ],
+                  TextButton(
+                    onPressed: _busy ? null : _openRestoreSheet,
+                    child: const Text('Restaurer une sauvegarde (.lvbk ou proche gardien)'),
+                  ),
                 ],
               ),
             ),

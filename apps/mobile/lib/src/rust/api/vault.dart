@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `restore_mobile_backup_bytes`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveSession`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -163,6 +163,80 @@ Future<int> setSyncFolder({required String path}) =>
 
 Future<String> getSyncFolder() =>
     RustLib.instance.api.crateApiVaultGetSyncFolder();
+
+Future<int> revokePeer({required String endpointId}) =>
+    RustLib.instance.api.crateApiVaultRevokePeer(endpointId: endpointId);
+
+Future<String> getIdentityCard() =>
+    RustLib.instance.api.crateApiVaultGetIdentityCard();
+
+Future<Uint8List> exportAutoBackupBytes() =>
+    RustLib.instance.api.crateApiVaultExportAutoBackupBytes();
+
+Future<MobileBackupInfo> inspectBackupBytes({required List<int> bytes}) =>
+    RustLib.instance.api.crateApiVaultInspectBackupBytes(bytes: bytes);
+
+Future<MobileStatus> restoreVaultFromBackupBytes({
+  required String path,
+  required List<int> bytes,
+  required String passphrase,
+  required String recoveryCode,
+  required String newMasterPassword,
+  required String deviceName,
+}) => RustLib.instance.api.crateApiVaultRestoreVaultFromBackupBytes(
+  path: path,
+  bytes: bytes,
+  passphrase: passphrase,
+  recoveryCode: recoveryCode,
+  newMasterPassword: newMasterPassword,
+  deviceName: deviceName,
+);
+
+Future<MobileStatus> restoreVaultFromGuardianQr({
+  required String path,
+  required String restoreQr,
+  required String passphrase,
+  required String recoveryCode,
+  required String newMasterPassword,
+  required String deviceName,
+}) => RustLib.instance.api.crateApiVaultRestoreVaultFromGuardianQr(
+  path: path,
+  restoreQr: restoreQr,
+  passphrase: passphrase,
+  recoveryCode: recoveryCode,
+  newMasterPassword: newMasterPassword,
+  deviceName: deviceName,
+);
+
+Future<MobileGuardianSummary> enrollGuardian({
+  required String cardJson,
+  required String label,
+}) => RustLib.instance.api.crateApiVaultEnrollGuardian(
+  cardJson: cardJson,
+  label: label,
+);
+
+Future<List<MobileGuardianSummary>> listGuardians() =>
+    RustLib.instance.api.crateApiVaultListGuardians();
+
+Future<int> pushToGuardians() =>
+    RustLib.instance.api.crateApiVaultPushToGuardians();
+
+Future<void> revokeGuardian({required String endpointId}) =>
+    RustLib.instance.api.crateApiVaultRevokeGuardian(endpointId: endpointId);
+
+Future<List<MobileGuardedVaultSummary>> listGuardedVaults() =>
+    RustLib.instance.api.crateApiVaultListGuardedVaults();
+
+Future<String> createGuardianRestoreQr({required String ownerEd25519Hex}) =>
+    RustLib.instance.api.crateApiVaultCreateGuardianRestoreQr(
+      ownerEd25519Hex: ownerEd25519Hex,
+    );
+
+Future<void> deleteGuardedVault({required String ownerEd25519Hex}) => RustLib
+    .instance
+    .api
+    .crateApiVaultDeleteGuardedVault(ownerEd25519Hex: ownerEd25519Hex);
 
 Future<MobileSecurityAudit> securityAudit() =>
     RustLib.instance.api.crateApiVaultSecurityAudit();
@@ -360,6 +434,31 @@ class MobileAutofillProfile {
           customFields == other.customFields;
 }
 
+class MobileBackupInfo {
+  final int version;
+  final bool hasRecoverySlot;
+  final BigInt sizeBytes;
+
+  const MobileBackupInfo({
+    required this.version,
+    required this.hasRecoverySlot,
+    required this.sizeBytes,
+  });
+
+  @override
+  int get hashCode =>
+      version.hashCode ^ hasRecoverySlot.hashCode ^ sizeBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileBackupInfo &&
+          runtimeType == other.runtimeType &&
+          version == other.version &&
+          hasRecoverySlot == other.hasRecoverySlot &&
+          sizeBytes == other.sizeBytes;
+}
+
 class MobileCustomField {
   final String name;
   final String value;
@@ -386,6 +485,76 @@ class MobileCustomField {
           value == other.value &&
           kind == other.kind &&
           section == other.section;
+}
+
+class MobileGuardedVaultSummary {
+  final String ownerEd25519Hex;
+  final String ownerLabel;
+  final BigInt sizeBytes;
+  final BigInt updatedUnix;
+
+  const MobileGuardedVaultSummary({
+    required this.ownerEd25519Hex,
+    required this.ownerLabel,
+    required this.sizeBytes,
+    required this.updatedUnix,
+  });
+
+  @override
+  int get hashCode =>
+      ownerEd25519Hex.hashCode ^
+      ownerLabel.hashCode ^
+      sizeBytes.hashCode ^
+      updatedUnix.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGuardedVaultSummary &&
+          runtimeType == other.runtimeType &&
+          ownerEd25519Hex == other.ownerEd25519Hex &&
+          ownerLabel == other.ownerLabel &&
+          sizeBytes == other.sizeBytes &&
+          updatedUnix == other.updatedUnix;
+}
+
+class MobileGuardianSummary {
+  final String endpointId;
+  final String label;
+  final String deviceName;
+  final BigInt? lastPushedUnix;
+  final BigInt? lastBlobBytes;
+  final String? lastError;
+
+  const MobileGuardianSummary({
+    required this.endpointId,
+    required this.label,
+    required this.deviceName,
+    this.lastPushedUnix,
+    this.lastBlobBytes,
+    this.lastError,
+  });
+
+  @override
+  int get hashCode =>
+      endpointId.hashCode ^
+      label.hashCode ^
+      deviceName.hashCode ^
+      lastPushedUnix.hashCode ^
+      lastBlobBytes.hashCode ^
+      lastError.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGuardianSummary &&
+          runtimeType == other.runtimeType &&
+          endpointId == other.endpointId &&
+          label == other.label &&
+          deviceName == other.deviceName &&
+          lastPushedUnix == other.lastPushedUnix &&
+          lastBlobBytes == other.lastBlobBytes &&
+          lastError == other.lastError;
 }
 
 class MobileItemDetail {
