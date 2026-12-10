@@ -984,11 +984,16 @@ function isForeignFrame(rulesText = "") {
       }
       const recentLinked =
         lastLinkedItemId && Date.now() - lastLinkedAt < 5 * 60 * 1000 ? lastLinkedItemId : null;
-      const pending = recentLinked || detect.readRemembered(remembered, Date.now());
+      const onSetupPage = hasOtpSetupOnPage();
+      // On a 2FA setup page (QR / manual key visible), never auto-fill an older remembered
+      // account's TOTP code — only allow a secret just linked on this page.
+      const pending = onSetupPage
+        ? recentLinked
+        : recentLinked || detect.readRemembered(remembered, Date.now());
       if (pending) {
         const wasEmpty = target instanceof HTMLInputElement && !target.value;
         revealAndFillLogin(pending, target, true, {
-          respectAutosubmitOnTotp: wasEmpty,
+          respectAutosubmitOnTotp: wasEmpty && !onSetupPage,
         });
         return;
       }
@@ -3223,10 +3228,20 @@ function isForeignFrame(rulesText = "") {
       const cloned = svgEl.cloneNode(true);
       if (!(cloned instanceof SVGElement)) return null;
       if (!cloned.getAttribute("xmlns")) cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-      const width = Math.max(160, Math.round(rect.width || 240));
-      const height = Math.max(160, Math.round(rect.height || 240));
+      const width = Math.max(220, Math.round(rect.width || 240));
+      const height = Math.max(220, Math.round(rect.height || 240));
       cloned.setAttribute("width", String(width));
       cloned.setAttribute("height", String(height));
+      const computedColor = window.getComputedStyle(svgEl).color || "#000000";
+      cloned.style.color = computedColor === "rgba(0, 0, 0, 0)" ? "#000000" : computedColor;
+      cloned.style.background = "#ffffff";
+      const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      bgRect.setAttribute("x", "0");
+      bgRect.setAttribute("y", "0");
+      bgRect.setAttribute("width", "100%");
+      bgRect.setAttribute("height", "100%");
+      bgRect.setAttribute("fill", "#ffffff");
+      cloned.insertBefore(bgRect, cloned.firstChild);
       const xml = new XMLSerializer().serializeToString(cloned);
       const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
       const loaded = await loadImageUrl(dataUrl);
@@ -3305,13 +3320,59 @@ function isForeignFrame(rulesText = "") {
     return `svg:${Math.round(rect.width)}x${Math.round(rect.height)}:${el.childElementCount}`;
   }
 
+  function hasOtpSetupOnPage() {
+    const pageText = (document.body?.innerText || "").slice(0, 6000);
+    let hasQrCandidate = false;
+    for (const el of document.querySelectorAll("img, canvas, svg")) {
+      const rect = el.getBoundingClientRect();
+      if (detect.isQrCandidateRect(rect.width, rect.height) && rect.bottom > 0 && rect.top < window.innerHeight * 2) {
+        hasQrCandidate = true;
+        break;
+      }
+    }
+    return detect.isOtpSetupContext(pageText, hasQrCandidate);
+  }
+
+  function scanManualTotpFromPage() {
+    const pageText = (document.body?.innerText || "").slice(0, 8000);
+    if (!detect.isOtpSetupContext(pageText, true)) return null;
+    const candidates = [];
+    for (const link of document.querySelectorAll('a[href^="otpauth://"]')) {
+      const href = link.getAttribute("href");
+      if (href) candidates.push(href);
+    }
+    for (const node of document.querySelectorAll("code, pre, samp, kbd, input[readonly], textarea[readonly], [data-secret], [class*='mono' i], [class*='secret' i], [class*='key' i]")) {
+      const raw =
+        node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
+          ? node.value
+          : node.textContent || "";
+      const cleaned = raw.trim();
+      if (cleaned.length >= 16 && cleaned.length <= 260) {
+        candidates.push(cleaned);
+      }
+    }
+    // Also inspect short visible text blocks immediately following a "Clé manuelle" / "Setup key" hint
+    const lines = pageText.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (/(cl[ée] manuelle|manual key|setup key|secret key|cl[ée] secr[èe]te)/i.test(lines[i])) {
+        if (lines[i + 1]) candidates.push(lines[i + 1]);
+        if (lines[i + 1] && lines[i + 2]) candidates.push(`${lines[i + 1]}${lines[i + 2]}`);
+      }
+    }
+    return detect.extractManualTotpFromCandidates(candidates, {
+      pageText,
+      issuer: location.hostname.replace(/^www\./, ""),
+      account: "",
+    });
+  }
+
   async function scanPageForOtpQr({ force = false, allowCapture = false } = {}) {
     if (foreign || pageExcluded || !prefs.desktopIntegration) return null;
     if (qrScanBusy && !force) return null;
     qrScanBusy = true;
     try {
       const nodes = document.querySelectorAll("img, canvas, svg");
-      const crossOriginRects = [];
+      const captureRects = [];
       let checked = 0;
 
       for (const el of nodes) {
@@ -3328,20 +3389,18 @@ function isForeignFrame(rulesText = "") {
         const otp = await decodeQrFromElement(el, rect);
         if (otp) return otp;
 
-        if (el instanceof HTMLImageElement && el.currentSrc && !el.currentSrc.startsWith("data:")) {
-          try {
-            if (new URL(el.currentSrc, location.href).origin !== location.origin) {
-              crossOriginRects.push(rect);
-            }
-          } catch {
-            /* Ignore malformed image URL */
-          }
-        }
+        captureRects.push(rect);
       }
 
-      if (allowCapture && (crossOriginRects.length > 0 || force)) {
-        return await decodeQrFromTabCapture(crossOriginRects);
+      if (allowCapture && (captureRects.length > 0 || force)) {
+        const capturedOtp = await decodeQrFromTabCapture(captureRects);
+        if (capturedOtp) return capturedOtp;
       }
+
+      // Fallback: read visible manual Base32 setup key when on a 2FA setup page
+      const manualOtp = scanManualTotpFromPage();
+      if (manualOtp) return manualOtp;
+
       return null;
     } finally {
       qrScanBusy = false;
@@ -3560,24 +3619,42 @@ function isForeignFrame(rulesText = "") {
     }
 
     function syncCreateVisibility() {
-      const isNew = !replaceMode && select.value === "__new__";
+      const val = select.value;
+      if (val === "__search__") {
+        searchOpen = true;
+        searchInput.style.display = "block";
+        searchToggleBtn.textContent = "Fermer la recherche";
+        select.value = "";
+        newFieldsWrap.style.display = "none";
+        confirmBtn.disabled = true;
+        confirmBtn.style.opacity = "0.5";
+        confirmBtn.textContent = "Choisissez un compte ci-dessus";
+        requestAnimationFrame(() => searchInput.focus());
+        return;
+      }
+      const isNew = !replaceMode && val === "__new__";
+      const hasChoice = Boolean(val);
       newFieldsWrap.style.display = isNew ? "flex" : "none";
       if (replaceMode) {
         confirmBtn.textContent = "Remplacer la 2FA et remplir";
         confirmBtn.style.background = "#d97706";
-        confirmBtn.disabled = !select.value;
+        confirmBtn.disabled = !hasChoice;
         confirmBtn.style.opacity = confirmBtn.disabled ? "0.5" : "1";
       } else {
-        confirmBtn.textContent = isNew ? "Enregistrer et remplir le code" : "Lier et remplir le code 2FA";
+        confirmBtn.textContent = isNew
+          ? "Enregistrer et remplir le code"
+          : hasChoice
+            ? "Lier et remplir le code 2FA"
+            : "Choisissez un compte";
         confirmBtn.style.background = ACCENT;
-        confirmBtn.disabled = false;
-        confirmBtn.style.opacity = "1";
+        confirmBtn.disabled = !hasChoice;
+        confirmBtn.style.opacity = confirmBtn.disabled ? "0.5" : "1";
       }
     }
 
     function rebuildSelector(preferredId = null) {
       partitioned = detect.partitionOtpAccounts(allAccounts, otp);
-      const { withoutTotp, withTotp, bestWithoutTotp, exactWithTotp } = partitioned;
+      const { withoutTotp, withTotp, confidentWithoutTotp, exactWithTotp } = partitioned;
       select.textContent = "";
 
       if (replaceMode) {
@@ -3592,6 +3669,14 @@ function isForeignFrame(rulesText = "") {
           emptyOpt.selected = true;
           select.append(emptyOpt);
         } else {
+          const hasConfidentReplace = Boolean(preferredId || exactWithTotp);
+          if (!hasConfidentReplace) {
+            const pickOpt = document.createElement("option");
+            pickOpt.value = "";
+            pickOpt.textContent = "— Choisir le compte à remplacer… —";
+            pickOpt.selected = true;
+            select.append(pickOpt);
+          }
           for (const acc of withTotp) {
             const opt = document.createElement("option");
             opt.value = acc.id;
@@ -3605,23 +3690,37 @@ function isForeignFrame(rulesText = "") {
             select.append(opt);
           }
         }
+        const searchOpt = document.createElement("option");
+        searchOpt.value = "__search__";
+        searchOpt.textContent = "Rechercher un autre compte dans LocalVault…";
+        select.append(searchOpt);
         replaceToggleBtn.style.display = "block";
         replaceToggleBtn.textContent = "← Revenir aux comptes sans 2FA";
       } else {
-        selectTitle.textContent = "Lier à un compte sans 2FA";
+        selectTitle.textContent = "Lier à un compte LocalVault";
         warnBanner.style.display = "none";
+        const autoSelectedId = preferredId || confidentWithoutTotp?.id || "";
+        if (withoutTotp.length > 0 && !autoSelectedId) {
+          const pickOpt = document.createElement("option");
+          pickOpt.value = "";
+          pickOpt.textContent = "— Choisir un compte (plusieurs comptes possibles)… —";
+          pickOpt.selected = true;
+          select.append(pickOpt);
+        }
         for (const acc of withoutTotp) {
           const opt = document.createElement("option");
           opt.value = acc.id;
           opt.textContent = formatAccOption(acc, false);
-          if (
-            (preferredId && preferredId === acc.id) ||
-            (!preferredId && bestWithoutTotp && bestWithoutTotp.id === acc.id)
-          ) {
+          if (autoSelectedId && autoSelectedId === acc.id) {
             opt.selected = true;
           }
           select.append(opt);
         }
+        const searchOpt = document.createElement("option");
+        searchOpt.value = "__search__";
+        searchOpt.textContent = "Rechercher un autre compte dans LocalVault…";
+        select.append(searchOpt);
+
         const createOpt = document.createElement("option");
         createOpt.value = "__new__";
         createOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
@@ -3631,8 +3730,12 @@ function isForeignFrame(rulesText = "") {
         if (!withoutTotp.length && withTotp.length > 0) {
           emptyHint.style.display = "block";
           emptyHint.textContent = exactWithTotp
-            ? `${exactWithTotp.username || exactWithTotp.title} a déjà une 2FA active. Créez une nouvelle fiche ou remplacez-la ci-dessous.`
-            : "Tous les comptes trouvés pour ce site ont déjà une 2FA active.";
+            ? `${exactWithTotp.username || exactWithTotp.title} a déjà une 2FA active. Choisissez un autre compte, créez une fiche ou remplacez-la ci-dessous.`
+            : "Tous les comptes trouvés pour ce site ont déjà une 2FA active. Choisissez un autre compte ou créez une fiche.";
+        } else if (withoutTotp.length > 0 && !autoSelectedId) {
+          emptyHint.style.display = "block";
+          emptyHint.textContent =
+            "Aucune correspondance certaine : sélectionnez le compte exact ou recherchez un autre compte dans LocalVault.";
         } else {
           emptyHint.style.display = "none";
         }
@@ -3674,7 +3777,8 @@ function isForeignFrame(rulesText = "") {
             : [];
           allAccounts = hits;
           const nextPart = detect.partitionOtpAccounts(allAccounts, otp);
-          rebuildSelector(replaceMode ? nextPart.withTotp[0]?.id : nextPart.withoutTotp[0]?.id);
+          const list = replaceMode ? nextPart.withTotp : nextPart.withoutTotp;
+          rebuildSelector(list.length === 1 ? list[0].id : null);
         });
       }, 180);
     });
@@ -3693,6 +3797,7 @@ function isForeignFrame(rulesText = "") {
     });
 
     confirmBtn.addEventListener("click", () => {
+      if (!select.value || select.value === "__search__") return;
       confirmBtn.disabled = true;
       const isNew = !replaceMode && select.value === "__new__";
       const payload = isNew
@@ -4105,6 +4210,10 @@ function isForeignFrame(rulesText = "") {
     const root = resolveTotpConfirmRoot(totpEl);
     const html = root instanceof HTMLElement ? root.innerHTML : "";
     if (detect.hasCaptcha(html)) return;
+    const emptyRequired = [...root.querySelectorAll("input[required]")].some(
+      (input) => input instanceof HTMLInputElement && isFieldVisible(input) && !input.value.trim(),
+    );
+    if (emptyRequired) return;
 
     let attempts = 0;
     const maxAttempts = 22;
@@ -4825,7 +4934,7 @@ function isForeignFrame(rulesText = "") {
           }
         }
         if (totpEl && !totpEl.value) {
-          if (pendingOtpConfirmation) return;
+          if (pendingOtpConfirmation || hasOtpSetupOnPage()) return;
           const stepKey = `${flow.itemId}:totp:${location.pathname}`;
           if (!completedFlowSteps.has(stepKey)) {
             completedFlowSteps.add(stepKey);

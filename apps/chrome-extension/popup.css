@@ -1057,6 +1057,17 @@ body {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  padding-bottom: 18px;
+}
+
+.form-error {
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .form-field {

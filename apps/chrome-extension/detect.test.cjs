@@ -783,6 +783,67 @@ test("signup form maps username + identity fields together and parseIdentityReco
   );
 });
 
+test("partitionOtpAccounts refuses ambiguous guesses and manual TOTP setup extraction requires 2FA context", () => {
+  // Multiple accounts on the same site (e.g. Facebook) without exact username match -> NO confident guess
+  const fbAccounts = [
+    { id: "fb1", title: "Facebook", username: "alice@example.com", has_totp: false, _fromDomainMatch: true },
+    { id: "fb2", title: "Facebook", username: "pro@example.com", has_totp: false, _fromDomainMatch: true },
+  ];
+  const ambiguous = detect.partitionOtpAccounts(fbAccounts, { issuer: "Facebook", account: "" });
+  assert.equal(ambiguous.confidentWithoutTotp, null);
+
+  // Exact username match picks the right account with certainty
+  const exact = detect.partitionOtpAccounts(fbAccounts, { issuer: "Facebook", account: "pro@example.com" });
+  assert.equal(exact.confidentWithoutTotp?.id, "fb2");
+
+  // Single domain match with non-contradicting account is confident
+  const single = detect.partitionOtpAccounts(
+    [{ id: "s1", title: "MonApp", username: "camille@example.com", has_totp: false, _fromDomainMatch: true }],
+    { issuer: "MonApp", account: "" },
+  );
+  assert.equal(single.confidentWithoutTotp?.id, "s1");
+
+  // Non-domain issuer-only match without exact username is NEVER confident
+  const issuerOnly = detect.partitionOtpAccounts(
+    [{ id: "s2", title: "MonApp", username: "other@example.com", has_totp: false, _fromDomainMatch: false }],
+    { issuer: "MonApp", account: "" },
+  );
+  assert.equal(issuerOnly.confidentWithoutTotp, null);
+
+  // 2FA setup detection vs normal 2FA login prompt
+  assert.equal(
+    detect.isOtpSetupContext("Sécurisez votre compte Scannez ce QR code Clé manuelle", true),
+    true,
+  );
+  assert.equal(
+    detect.isOtpSetupContext("Connexion · Entrez le code à 6 chiffres de votre application", false),
+    false,
+  );
+
+  // Manual Base32 secret extraction works on 2FA setup pages (even wrapped across lines)
+  const extracted = detect.extractManualTotpFromCandidates(
+    ["JBSWY3DPEHPK3PXP\nJBSWY3DPEHPK3PXP"],
+    {
+      pageText: "Sécurisez votre compte · Clé manuelle (à copier dans votre application)",
+      issuer: "MonApp",
+      account: "",
+    },
+  );
+  assert.equal(extracted?.secret, "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP");
+
+  // Refuses extraction when not on a 2FA setup page
+  const ignored = detect.extractManualTotpFromCandidates(
+    ["JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"],
+    {
+      pageText: "Tableau de bord · Paramètres API",
+      issuer: "MonApp",
+      account: "",
+    },
+  );
+  assert.equal(ignored, null);
+});
+
+
 
 
 

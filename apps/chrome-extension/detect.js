@@ -1349,6 +1349,7 @@
         withoutTotp: [],
         withTotp: [],
         bestWithoutTotp: null,
+        confidentWithoutTotp: null,
         exactWithTotp: null,
       };
     }
@@ -1366,12 +1367,72 @@
     const exactWithTotp = targetAccount
       ? withTotp.find((m) => norm(m.username || "") === targetAccount) || null
       : null;
+
+    let confidentWithoutTotp = null;
+    if (targetAccount) {
+      const exactMatches = withoutTotp.filter((m) => norm(m.username || "") === targetAccount);
+      if (exactMatches.length === 1) {
+        confidentWithoutTotp = exactMatches[0];
+      }
+    }
+    if (
+      !confidentWithoutTotp &&
+      deduped.length === 1 &&
+      withoutTotp.length === 1 &&
+      withoutTotp[0]._fromDomainMatch === true
+    ) {
+      const onlyUser = norm(withoutTotp[0].username || "");
+      if (!targetAccount || !onlyUser || onlyUser === targetAccount) {
+        confidentWithoutTotp = withoutTotp[0];
+      }
+    }
+
     return {
       withoutTotp,
       withTotp,
       bestWithoutTotp: withoutTotp[0] || null,
+      confidentWithoutTotp,
       exactWithTotp,
     };
+  }
+
+  function isOtpSetupContext(pageText, hasQrCandidate = false) {
+    const t = norm(pageText || "");
+    if (!t) return false;
+    const strongSetup =
+      /(cle manuelle|impossible de scanner|manual entry|manual key|setup key|can.?t scan|unable to scan|scannez ce qr|scan this qr|scan the qr|code qr)/.test(
+        t,
+      );
+    if (strongSetup) return true;
+    if (!hasQrCandidate) return false;
+    return /(authenticator|application d.?authentification|double authentification|authentification a deux facteurs|two.?factor|2fa|securisez votre compte|mot de passe a usage unique|code a 6 chiffres|6.?digit)/.test(
+      t,
+    );
+  }
+
+  function extractManualTotpFromCandidates(candidates, { pageText = "", issuer = "", account = "" } = {}) {
+    if (!isOtpSetupContext(pageText, true)) return null;
+    if (!Array.isArray(candidates)) return null;
+    for (const raw of candidates) {
+      const text = String(raw || "").trim();
+      if (!text || text.length < 16 || text.length > 260) continue;
+      if (/^otpauth:\/\//i.test(text)) {
+        const parsed = parseOtpAuthUri(text);
+        if (parsed) return parsed;
+      }
+      // Collapse whitespace/newlines/hyphens inside a manual Base32 block (e.g. wrapped across 2 lines)
+      const compact = text.replace(/[\s-]+/g, "").toUpperCase();
+      if (compact.length >= 16 && compact.length <= 128 && /^[A-Z2-7]+=*$/.test(compact)) {
+        // Require a mix of letters and Base32 digits or >= 24 chars to avoid matching normal prose words
+        const hasDigit = /[2-7]/.test(compact);
+        const hasLetter = /[A-Z]/.test(compact);
+        if (!hasLetter || (!hasDigit && compact.length < 24)) continue;
+        const uri = normalizeTotpInput(compact, { issuer, account });
+        const parsed = uri ? parseOtpAuthUri(uri) : null;
+        if (parsed) return parsed;
+      }
+    }
+    return null;
   }
 
   function matchAccountForOtp(matches, otp) {
@@ -1839,6 +1900,8 @@
     parseOtpAuthUri,
     normalizeTotpInput,
     isQrCandidateRect,
+    isOtpSetupContext,
+    extractManualTotpFromCandidates,
     matchAccountForOtp,
     partitionOtpAccounts,
     parseRecoveryCodes,

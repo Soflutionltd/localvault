@@ -87,6 +87,55 @@ let currentAutosubmit = false;
 let editMode = false;
 let totpInterval = null;
 let createKind = "login";
+const POPUP_CREATE_DRAFT_KEY = "lvCreateDraft";
+let createDraft = null;
+let createDraftSaveTimer = null;
+
+function persistCreateDraftSoon() {
+  if (!ext.storage?.session) return;
+  if (createDraftSaveTimer) clearTimeout(createDraftSaveTimer);
+  createDraftSaveTimer = setTimeout(() => {
+    createDraftSaveTimer = null;
+    if (createDraft && rightMode === "create") {
+      ext.storage.session.set({ [POPUP_CREATE_DRAFT_KEY]: createDraft }).catch(() => {});
+    }
+  }, 120);
+}
+
+function clearCreateDraft() {
+  createDraft = null;
+  if (createDraftSaveTimer) {
+    clearTimeout(createDraftSaveTimer);
+    createDraftSaveTimer = null;
+  }
+  if (ext.storage?.session) {
+    ext.storage.session.remove(POPUP_CREATE_DRAFT_KEY).catch(() => {});
+  }
+}
+
+function enterCreateMode(kind = createKind) {
+  selectSeq += 1;
+  if (totpInterval) {
+    clearInterval(totpInterval);
+    totpInterval = null;
+  }
+  createKind = kind;
+  rightMode = "create";
+  selectedId = null;
+  editMode = false;
+  showMenu = false;
+  showFilterMenu = false;
+  draw();
+}
+
+function isUserEditingRightPane() {
+  return rightMode === "create" || editMode;
+}
+
+function refreshLeftPaneOnly() {
+  const left = document.getElementById("left-pane");
+  if (left) renderLeftPane(left);
+}
 
 let genMode = "random"; // random | memorable | pin
 let genLength = 20;
@@ -689,12 +738,16 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
     }
   }
 
-  if (rightMode === "detail" && !selectedId) {
+  if (rightMode === "detail" && !selectedId && !editMode) {
     const visible = getVisibleList();
     if (visible[0]) {
-      await selectItem(visible[0].id, true);
+      await selectItem(visible[0].id, true, { allowInterruptEdit: false });
       return;
     }
+  }
+  if (isUserEditingRightPane()) {
+    refreshLeftPaneOnly();
+    return;
   }
   draw();
 }
@@ -840,7 +893,7 @@ async function loadState(preloadedSession = null) {
   }
 
   let revealedOnFastPath = false;
-  if (rightMode === "detail") {
+  if (rightMode === "detail" && !editMode) {
     const visible = getVisibleList();
     const topIsRecent =
       listFilter === "suggestions" &&
@@ -852,8 +905,8 @@ async function loadState(preloadedSession = null) {
     const first = keepSelected ? { id: selectedId } : visible[0];
     if (first) {
       selectedId = first.id;
-      draw();
-      await selectItem(first.id, true);
+      if (!isUserEditingRightPane()) draw();
+      await selectItem(first.id, true, { allowInterruptEdit: false });
       revealedOnFastPath = true;
     } else {
       selectedId = null;
@@ -887,7 +940,9 @@ async function loadState(preloadedSession = null) {
   }
 }
 
-async function selectItem(itemId, redraw = true) {
+async function selectItem(itemId, redraw = true, options = {}) {
+  const allowInterruptEdit = options.allowInterruptEdit !== false;
+  if (!allowInterruptEdit && isUserEditingRightPane()) return;
   const reqSeq = ++selectSeq;
   selectedId = itemId;
   rightMode = "detail";
@@ -908,6 +963,7 @@ async function selectItem(itemId, redraw = true) {
     pageInfo.domain ? send({ cmd: "autosubmit", domain: pageInfo.domain }) : Promise.resolve(false),
   ]);
   if (reqSeq !== selectSeq) return;
+  if (!allowInterruptEdit && isUserEditingRightPane()) return;
   selectedDetail =
     detail && detail.ok !== false
       ? {
@@ -1173,9 +1229,7 @@ function renderTopbar() {
   addBtn.disabled = !statusState.unlocked;
   addBtn.append(svgIcon("plus", 18));
   addBtn.addEventListener("click", () => {
-    rightMode = "create";
-    selectedId = null;
-    draw();
+    enterCreateMode(createKind);
   });
 
   bar.append(brandBtn, searchBox, genBtn, settingsBtn, addBtn);
@@ -1588,18 +1642,12 @@ function renderDetailPane(right) {
     const newIdentityBtn = el("button", "+ Fiche d'identité", "btn btn-sm");
     newIdentityBtn.type = "button";
     newIdentityBtn.addEventListener("click", () => {
-      createKind = "identity";
-      rightMode = "create";
-      selectedId = null;
-      renderPanesOnly();
+      enterCreateMode("identity");
     });
     const newLoginBtn = el("button", "+ Nouvel identifiant", "btn btn-secondary btn-sm");
     newLoginBtn.type = "button";
     newLoginBtn.addEventListener("click", () => {
-      createKind = "login";
-      rightMode = "create";
-      selectedId = null;
-      renderPanesOnly();
+      enterCreateMode("login");
     });
     actions.append(newIdentityBtn, newLoginBtn);
     box.append(actions);
@@ -2540,31 +2588,83 @@ function renderCreatePane(right) {
   }
   kindSel.addEventListener("change", () => {
     createKind = kindSel.value;
+    createDraft = null;
+    clearCreateDraft();
     renderPanesOnly();
   });
-  head.append(kindSel);
+
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", () => {
+    clearCreateDraft();
+    rightMode = "detail";
+    const visible = getVisibleList();
+    if (visible[0]) {
+      selectItem(visible[0].id, true).catch(() => draw());
+    } else {
+      draw();
+    }
+  });
+
+  head.append(kindSel, cancelBtn);
   right.append(head);
 
   const form = document.createElement("form");
   form.className = "form-stack";
+  form.noValidate = true;
   const inputs = {};
 
-  function addInput(key, label, value = "", type = "text", placeholder = "") {
+  if (!createDraft || createDraft.kind !== createKind) {
+    const matchingPending =
+      pendingSave &&
+      pendingSave.url &&
+      (!pageInfo.domain || pendingSave.url.toLowerCase().includes(pageInfo.domain.toLowerCase()))
+        ? pendingSave
+        : null;
+    createDraft = {
+      kind: createKind,
+      domain: pageInfo.domain || "",
+      fields:
+        createKind === "login"
+          ? {
+              title: matchingPending?.title || pageInfo.domain || "",
+              url: matchingPending?.url || pageInfo.url || "",
+              username: matchingPending?.username || "",
+              password: matchingPending?.password || generatedPassword,
+              totp: "",
+            }
+          : {},
+    };
+  }
+
+  function addInput(key, label, fallbackValue = "", type = "text", placeholder = "") {
     const wrap = el("div", "", "form-field");
     wrap.append(el("label", label));
     const inp = document.createElement("input");
     inp.type = type;
     inp.className = "text-input";
-    inp.value = value;
+    const hasDraftVal =
+      createDraft &&
+      createDraft.fields &&
+      Object.prototype.hasOwnProperty.call(createDraft.fields, key);
+    inp.value = hasDraftVal ? String(createDraft.fields[key] ?? "") : fallbackValue;
     inp.placeholder = placeholder;
+    inp.addEventListener("input", () => {
+      if (!createDraft) createDraft = { kind: createKind, domain: pageInfo.domain || "", fields: {} };
+      createDraft.fields[key] = inp.value;
+      persistCreateDraftSoon();
+    });
     inputs[key] = inp;
     wrap.append(inp);
     form.append(wrap);
   }
 
+  const errorBox = el("div", "", "form-error");
+  errorBox.hidden = true;
+
   if (createKind === "login") {
     addInput("title", "Titre", pageInfo.domain || "", "text", "Ex. MonSite");
-    addInput("url", "Adresse du site", pageInfo.url || "", "url", "https://exemple.fr");
+    addInput("url", "Adresse du site", pageInfo.url || "", "text", "https://exemple.fr");
     addInput("username", "Identifiant / e-mail", "", "text", "nom@exemple.fr");
     addInput("password", "Mot de passe", generatedPassword, "text");
     addInput("totp", "Clé 2FA (optionnel : Base32 ou otpauth://)", "", "text", "Ex. JBSW Y3DP EHPK 3PXP");
@@ -2572,18 +2672,28 @@ function renderCreatePane(right) {
       const scanCreateBtn = el("button", "Scanner le QR 2FA de la page", "btn btn-secondary btn-sm");
       scanCreateBtn.type = "button";
       scanCreateBtn.addEventListener("click", async () => {
+        scanCreateBtn.disabled = true;
         const scanRes = await send({ cmd: "scan-qr-tab" });
+        scanCreateBtn.disabled = false;
         if (scanRes && scanRes.ok && scanRes.otp?.uri) {
           inputs.totp.value = scanRes.otp.uri;
+          createDraft.fields.totp = scanRes.otp.uri;
           if (!inputs.username.value.trim() && scanRes.otp.account) {
             inputs.username.value = scanRes.otp.account;
+            createDraft.fields.username = scanRes.otp.account;
           }
           if (!inputs.title.value.trim() && scanRes.otp.issuer) {
             inputs.title.value = scanRes.otp.issuer;
+            createDraft.fields.title = scanRes.otp.issuer;
           }
-          showToast("QR code 2FA détecté");
+          persistCreateDraftSoon();
+          errorBox.hidden = true;
+          showToast("Clé 2FA détectée");
         } else {
-          showToast(scanRes?.error || "Aucun QR code 2FA détecté");
+          const msg = scanRes?.error || "Aucun QR code ni clé 2FA détecté sur cette page.";
+          errorBox.textContent = msg;
+          errorBox.hidden = false;
+          showToast(msg);
         }
       });
       form.append(scanCreateBtn);
@@ -2604,12 +2714,15 @@ function renderCreatePane(right) {
     addInput("cvv", "N° de vérification (CVV)", "", "password", "123");
   }
 
+  form.append(errorBox);
+
   const submit = el("button", "Enregistrer dans LocalVault", "btn");
   submit.type = "submit";
   form.append(submit);
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    errorBox.hidden = true;
     let payload;
     if (createKind === "login") {
       const rawTotp = inputs.totp.value.trim();
@@ -2620,16 +2733,23 @@ function renderCreatePane(right) {
           account: inputs.username.value.trim(),
         });
         if (!normalized) {
+          errorBox.textContent = "Clé 2FA invalide (Base32 ou otpauth://).";
+          errorBox.hidden = false;
           showToast("Clé 2FA invalide (Base32 ou otpauth://)");
           return;
         }
         totpUri = normalized;
       }
+      let normalizedUrl = inputs.url.value.trim();
+      if (normalizedUrl && !/^https?:\/\//i.test(normalizedUrl) && normalizedUrl.includes(".")) {
+        normalizedUrl = `https://${normalizedUrl}`;
+      }
       payload = {
         cmd: "save",
         kind: "login",
+        vaultId: activeVaultScopeId || undefined,
         title: inputs.title.value.trim() || pageInfo.domain || "Site",
-        url: inputs.url.value.trim(),
+        url: normalizedUrl,
         username: inputs.username.value.trim(),
         password: inputs.password.value,
         totpUri,
@@ -2638,6 +2758,7 @@ function renderCreatePane(right) {
       payload = {
         cmd: "save",
         kind: "identity",
+        vaultId: activeVaultScopeId || undefined,
         title: inputs.title.value.trim() || `${inputs.firstName.value} ${inputs.lastName.value}`.trim() || "Identité",
         customFields: [
           { name: "Identifiant / Pseudo", value: inputs.username.value.trim(), kind: "text", section: "" },
@@ -2652,6 +2773,7 @@ function renderCreatePane(right) {
       payload = {
         cmd: "save",
         kind: "card",
+        vaultId: activeVaultScopeId || undefined,
         title: inputs.title.value.trim() || "Carte bancaire",
         customFields: [
           { name: "Nom du titulaire de la carte", value: inputs.holder.value.trim(), kind: "text", section: "" },
@@ -2661,8 +2783,13 @@ function renderCreatePane(right) {
         ],
       };
     }
+    submit.disabled = true;
+    submit.textContent = "Enregistrement…";
     const res = await send(payload);
+    submit.disabled = false;
+    submit.textContent = "Enregistrer dans LocalVault";
     if (res && res.ok !== false) {
+      clearCreateDraft();
       if (res.totp && pageInfo.url) {
         await send({ cmd: "fill-totp-tab", code: res.totp });
       }
@@ -2673,7 +2800,10 @@ function renderCreatePane(right) {
       if (savedId) await selectItem(savedId, false);
       draw();
     } else {
-      showToast(res?.error || "Échec de l'enregistrement");
+      const msg = res?.error || "Échec de l'enregistrement dans LocalVault.";
+      errorBox.textContent = msg;
+      errorBox.hidden = false;
+      showToast(msg);
     }
   });
 
@@ -3347,14 +3477,26 @@ Promise.all([
   resolveActiveTabInfo(),
   ext.storage?.session
     ? ext.storage.session
-        .get([POPUP_SNAPSHOT_KEY, "pendingSave", "openCreateKind"])
+        .get([POPUP_SNAPSHOT_KEY, POPUP_CREATE_DRAFT_KEY, "pendingSave", "openCreateKind"])
         .catch(() => ({}))
     : Promise.resolve({}),
 ])
   .then(async ([, initialSession]) => {
+    const savedDraft = initialSession?.[POPUP_CREATE_DRAFT_KEY];
+    if (
+      savedDraft &&
+      typeof savedDraft === "object" &&
+      savedDraft.fields &&
+      (!savedDraft.domain || !pageInfo.domain || savedDraft.domain === pageInfo.domain)
+    ) {
+      createDraft = savedDraft;
+      createKind = savedDraft.kind || "login";
+      rightMode = "create";
+      selectedId = null;
+    }
     const hydrated = await hydratePopupSnapshot(initialSession);
     draw();
-    if (hydrated) {
+    if (hydrated && !isUserEditingRightPane()) {
       const visible = getVisibleList();
       if (visible[0] && !selectedId) {
         selectedId = visible[0].id;
@@ -3364,7 +3506,11 @@ Promise.all([
     return loadState(initialSession);
   })
   .then(() => {
-    draw();
+    if (isUserEditingRightPane()) {
+      refreshLeftPaneOnly();
+    } else {
+      draw();
+    }
     maybeAutoTriggerTouchId();
   })
   .catch((err) => {
@@ -3377,7 +3523,11 @@ document.addEventListener("click", () => {
   if (showMenu || showFilterMenu) {
     showMenu = false;
     showFilterMenu = false;
-    renderPanesOnly();
+    if (isUserEditingRightPane()) {
+      refreshLeftPaneOnly();
+    } else {
+      renderPanesOnly();
+    }
   }
 });
 document.addEventListener("keydown", (event) => {
