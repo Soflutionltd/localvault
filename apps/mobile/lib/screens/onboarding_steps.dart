@@ -121,7 +121,7 @@ Future<SignInChoice?> showSignInMethodSheet(BuildContext context) {
                     badgeColor: isDark ? const Color(0xFF2D313B) : const Color(0xFFE2E6EE),
                     iconColor: scheme.onSurfaceVariant,
                     title: 'Coller le code de connexion',
-                    subtitle: 'Copié depuis Réglages > Général sur votre Mac',
+                    subtitle: 'Copié depuis Réglages > Appareillage sur votre Mac',
                     onTap: () => Navigator.of(ctx).pop(SignInChoice.pasteCode),
                   ),
                 ],

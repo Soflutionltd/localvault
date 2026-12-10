@@ -888,17 +888,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(height: 14),
           ],
 
-          // Wi-Fi P2P sync card
+          // P2P & remote E2EE sync card
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('Synchronisation Wi-Fi P2P (Rust)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
+                  const Text('Synchronisation et appareillage', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
                   const SizedBox(height: 4),
                   Text(
-                    'Synchronisez votre Mac et votre iPhone sur le même Wi-Fi, sans serveur cloud.',
+                    'Synchronisez votre Mac et votre iPhone en Wi-Fi local ou à distance via relais chiffré, sans serveur cloud.',
                     style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),

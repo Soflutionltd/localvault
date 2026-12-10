@@ -10,7 +10,7 @@ class QrScannerScreen extends StatefulWidget {
   const QrScannerScreen({
     super.key,
     this.title = 'Scanner le code QR',
-    this.stepOne = 'Ouvrez LocalVault sur votre Mac > Réglages > Général.',
+    this.stepOne = 'Ouvrez LocalVault sur votre Mac > Réglages > Appareillage.',
     this.stepTwo = 'Utilisez cet appareil photo pour scanner le code QR affiché.',
   });
 

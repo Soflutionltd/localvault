@@ -304,7 +304,7 @@ let pairDeviceLoading = false;
 let pairDeviceError = "";
 /** @type {boolean} */
 let settingsOpen = false;
-/** @type {"general" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
+/** @type {"general" | "pairing" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
 let settingsTab = "general";
 /** @type {boolean} */
 let initialViewApplied = false;
@@ -429,6 +429,7 @@ const ICONS = {
   filterList: "M3 6h14M3 12h10M3 18h6M16 17a3 3 0 1 0 6 0 3 3 0 0 0-6 0Zm5.2 2.2 1.8 1.8",
   share: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm11 1v6m-3-3h6",
   wifi: "M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M12 20h.01M2 8.8a15 15 0 0 1 20 0",
+  qr: "M3 3h6v6H3V3Zm12 0h6v6h-6V3ZM3 15h6v6H3v-6Zm12 0h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-4 4h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-2-2h2v2h-2v-2Z",
   globe: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z",
   key: "M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8Zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4",
   terminal: "m4 17 6-5-6-5M12 19h8",
@@ -3972,7 +3973,11 @@ function drawPairDeviceModal() {
     });
     stepsCol.append(
       stepsList,
-      el("p", "Même réseau Wi-Fi · valable 5 minutes, à usage unique.", "pair-qr-footnote"),
+      el(
+        "p",
+        "Wi-Fi local ou à distance (relais chiffré) · valable 5 minutes, à usage unique.",
+        "pair-qr-footnote",
+      ),
     );
 
     body.append(qrCol, stepsCol);
@@ -7622,6 +7627,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string, sepBefore?: boolean}>} */
   const tabs = [
     { id: "general", label: "Général", ic: ICONS.gear, color: "c-blue" },
+    { id: "pairing", label: "Appareillage", ic: ICONS.qr, color: "c-teal" },
     { id: "appearance", label: "Apparence", ic: ICONS.palette, color: "c-pink" },
     { id: "security", label: "Sécurité", ic: ICONS.lock, color: "c-amber" },
     { id: "privacy", label: "Confidentialité", ic: ICONS.privacy, color: "c-green" },
@@ -7853,6 +7859,133 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     defGrp.append(saveVaultRow, openRow);
     pane.append(grp, el("div", "", "sec-divider"), defGrp);
+    return;
+  }
+
+  if (settingsTab === "pairing") {
+    const qrGrp = el("div", "", "setting-group");
+    qrGrp.append(
+      el("h3", "Connecter un appareil par QR code"),
+      el(
+        "p",
+        "Scannez ce code QR depuis votre iPhone ou un autre appareil LocalVault. La synchronisation fonctionne en Wi-Fi local comme à distance via relais chiffré de bout en bout, sans serveur cloud.",
+        "sec-note",
+      ),
+    );
+
+    const qrBody = el("div", "", "pair-qr-body");
+    const qrCol = el("div", "", "pair-qr-col");
+    const qrFrame = el("div", "", "pair-qr-frame");
+    qrFrame.append(el("span", "Génération du code QR…", "sec-note"));
+
+    /** @type {string} */
+    let currentPayload = "";
+    const copyCodeBtn = el("button", "Copier le code texte", "btn btn-secondary btn-sm");
+    copyCodeBtn.type = "button";
+    copyCodeBtn.disabled = true;
+
+    const loadQr = async () => {
+      qrFrame.replaceChildren(el("span", "Génération du code QR…", "sec-note"));
+      copyCodeBtn.disabled = true;
+      try {
+        const result = await api({ cmd: "pairing_qr" });
+        currentPayload = String(result?.payload || "");
+        qrFrame.innerHTML = String(result?.svg || "");
+        copyCodeBtn.disabled = !currentPayload;
+      } catch (err) {
+        qrFrame.replaceChildren(el("span", errorMessage(err), "gate-error"));
+      }
+    };
+
+    const regenBtn = el("button", "Actualiser le code QR", "btn-link-subtle");
+    regenBtn.type = "button";
+    regenBtn.addEventListener("click", () => {
+      loadQr().catch(() => {});
+    });
+    qrCol.append(qrFrame, regenBtn);
+
+    const stepsCol = el("div", "", "pair-steps-col");
+    stepsCol.append(el("h3", "Comment connecter un appareil", "pair-steps-title"));
+    const stepsList = el("ol", "", "pair-steps-list");
+    for (const [idx, stepText] of [
+      "Ouvrez LocalVault sur votre iPhone ou votre autre ordinateur.",
+      "Choisissez « S'identifier » ou « Scanner QR » dans Synchronisation.",
+      "Scannez ce code QR (valable 5 minutes, à usage unique).",
+    ].entries()) {
+      const li = el("li", "", "pair-step-item");
+      li.append(el("span", String(idx + 1), "pair-step-num"), el("span", stepText));
+      stepsList.append(li);
+    }
+
+    const actionsRow = el("div", "", "actions-row");
+    copyCodeBtn.addEventListener("click", async () => {
+      if (!currentPayload) return;
+      try {
+        await api({ cmd: "copy", text: currentPayload });
+        showToast("Code d'appairage copié.");
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    const syncNowBtn = el("button", "Synchroniser maintenant", "btn btn-primary btn-sm");
+    syncNowBtn.type = "button";
+    syncNowBtn.addEventListener("click", async () => {
+      syncNowBtn.disabled = true;
+      try {
+        const res = await api({ cmd: "sync_now" });
+        showToast(`${Number(res?.peers || 0)} appareil(s) synchronisé(s).`);
+      } catch (err) {
+        showToast(errorMessage(err));
+      } finally {
+        syncNowBtn.disabled = false;
+      }
+    });
+    actionsRow.append(syncNowBtn, copyCodeBtn);
+    stepsCol.append(
+      stepsList,
+      el(
+        "p",
+        "Wi-Fi local ou à distance (relais chiffré) · aucun serveur cloud.",
+        "pair-qr-footnote",
+      ),
+      actionsRow,
+    );
+    qrBody.append(qrCol, stepsCol);
+    qrGrp.append(qrBody);
+    pane.append(qrGrp);
+
+    const manualGrp = el("div", "", "setting-group");
+    manualGrp.append(el("h3", "Appairer avec un code reçu"));
+    const payloadInput = document.createElement("textarea");
+    payloadInput.className = "input input-mono";
+    payloadInput.rows = 3;
+    payloadInput.placeholder = "Coller ici le code d'appairage généré par votre autre appareil…";
+    const pairErr = el("p", "", "gate-error");
+    pairErr.hidden = true;
+    const pairSubmit = el("button", "Connecter et synchroniser", "btn btn-primary btn-sm");
+    pairSubmit.type = "button";
+    pairSubmit.addEventListener("click", async () => {
+      const raw = payloadInput.value.trim();
+      if (!raw) return;
+      pairErr.hidden = true;
+      pairSubmit.disabled = true;
+      try {
+        await api({ cmd: "accept_pairing", payload: raw });
+        payloadInput.value = "";
+        showToast("Appareil connecté et synchronisé.");
+      } catch (err) {
+        pairErr.textContent = errorMessage(err);
+        pairErr.hidden = false;
+      } finally {
+        pairSubmit.disabled = false;
+      }
+    });
+    const manualActs = el("div", "", "actions-row");
+    manualActs.append(pairSubmit);
+    manualGrp.append(payloadInput, pairErr, manualActs);
+    pane.append(manualGrp);
+
+    loadQr().catch(() => {});
     return;
   }
 

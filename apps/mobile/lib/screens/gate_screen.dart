@@ -442,7 +442,7 @@ class _GateScreenState extends State<GateScreen> {
         iconColor: Color(0xFF064E3B),
         overline: '',
         title: 'Synchro directe par QR code',
-        subtitle: 'Connectez votre Mac et votre iPhone sur le même Wi-Fi en un scan, sans serveur tiers.',
+        subtitle: 'Connectez votre Mac et votre iPhone en un scan, en Wi-Fi local ou à distance via relais chiffré.',
       ),
       (
         icon: Icons.verified_user_rounded,
