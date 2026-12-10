@@ -4,6 +4,7 @@ const ACCENT_BLUE = "#1A6DFF";
 const DEFAULT_PREFS = {
   desktopIntegration: true,
   defaultPasswordManager: true,
+  suppressBrowserPasskeyAutofill: true,
   showInlineIcons: true,
   showQuickSignInBanner: true,
   showSaveBanner: true,

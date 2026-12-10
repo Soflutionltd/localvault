@@ -5,6 +5,7 @@ let activeSection = location.hash.replace("#", "") || "general";
 let prefs = {
   desktopIntegration: true,
   defaultPasswordManager: true,
+  suppressBrowserPasskeyAutofill: true,
   showInlineIcons: true,
   showQuickSignInBanner: true,
   showSaveBanner: true,
@@ -223,6 +224,12 @@ function renderAutofill(main) {
       "Clique automatiquement sur « Suivant » ou « Connexion » après un remplissage (jamais sur une inscription ou un CAPTCHA).",
       prefs.defaultAutosubmit,
       (val) => savePrefs({ defaultAutosubmit: val }),
+    ),
+    makeToggleRow(
+      "Masquer le menu Passkeys natif du navigateur sur les champs de connexion",
+      "Empêche Chrome et Brave d'afficher leur menu « Clé d'accès » par-dessus LocalVault (les boutons explicites « Clé d'accès » des sites restent fonctionnels).",
+      prefs.suppressBrowserPasskeyAutofill !== false,
+      (val) => savePrefs({ suppressBrowserPasskeyAutofill: val }),
     ),
   );
 

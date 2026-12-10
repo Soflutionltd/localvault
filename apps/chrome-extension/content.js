@@ -17,6 +17,7 @@ function isForeignFrame() {
 
   let prefs = {
     desktopIntegration: true,
+    suppressBrowserPasskeyAutofill: true,
     showInlineIcons: true,
     showSaveBanner: true,
     showQuickSignInBanner: true,
@@ -86,6 +87,17 @@ function isForeignFrame() {
       const host = location.hostname.replace(/^www\./, "").toLowerCase();
       pageExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
     }
+    window.dispatchEvent(
+      new CustomEvent("lv-passkey-guard-config", {
+        detail: {
+          enabled: Boolean(
+            !pageExcluded &&
+              prefs.desktopIntegration &&
+              prefs.suppressBrowserPasskeyAutofill !== false,
+          ),
+        },
+      }),
+    );
     if (!pageExcluded && prefs.desktopIntegration) {
       if (!foreign) {
         ext.runtime.sendMessage({ cmd: "status" }, (st) => {
