@@ -2526,23 +2526,82 @@ function isForeignFrame() {
   }
 
   // --- 2FA Recovery Codes automatic detection & saving (top frame only) ---
+  function hasNearbyRecoveryContext(container) {
+    let cur = container;
+    for (let depth = 0; cur && depth <= 4; depth += 1) {
+      if (cur === document.body || cur === document.documentElement) break;
+      const text = cur.innerText || "";
+      if (text.length <= 6000 && detect.hasRecoveryContext(text)) {
+        return true;
+      }
+      const prev = cur.previousElementSibling;
+      if (prev && (prev.innerText || "").length <= 1000 && detect.hasRecoveryContext(prev.innerText || "")) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   function collectRecoveryCodesOnPage({ requireContext = true } = {}) {
     if (foreign || !document.body) return [];
     const pageText = document.body.innerText || "";
     if (requireContext && !detect.hasRecoveryContext(pageText)) return [];
 
-    const candidates = [];
+    // Group candidate code elements by compact ancestor container so unrelated tokens
+    // scattered across a documentation page or GitHub repo can never form a batch.
+    const containerCandidates = new Map();
+    const addCandidate = (container, text) => {
+      if (!container || container === document.body || container === document.documentElement) return;
+      const containerTextLen = (container.textContent || "").length;
+      if (containerTextLen > 3000) return;
+      if (!containerCandidates.has(container)) containerCandidates.set(container, []);
+      containerCandidates.get(container).push(text);
+    };
+
     const nodes = document.body.querySelectorAll("code, pre, li, span, div, p, td, kbd");
     for (const node of nodes) {
       if (node.children.length > 0 && node.tagName !== "PRE") continue;
       if (node.closest("script, style, noscript, nav, footer, header")) continue;
+      if (
+        requireContext &&
+        node.closest(
+          'article, .markdown-body, #readme, [data-testid="readme"], .blob-wrapper, .react-code-lines, .highlight',
+        )
+      ) {
+        continue;
+      }
       const text = (node.textContent || "").trim();
-      if (text.length < 6 || text.length > 60) continue;
+      if (text.length < 6 || text.length > 600) continue;
+      if (node.tagName !== "PRE" && text.length > 60) continue;
       const rect = node.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 10) continue;
-      candidates.push(text);
+
+      if (node.tagName === "PRE" && /[\r\n]/.test(text)) {
+        addCandidate(node, text);
+        continue;
+      }
+
+      // Register under up to 3 compact parent containers (e.g., <li> -> <ul>, <td> -> <tbody>, <span> -> grid <div>)
+      let anc = node.parentElement;
+      for (let depth = 0; anc && depth < 3; depth += 1) {
+        if (anc === document.body || anc === document.documentElement) break;
+        addCandidate(anc, text);
+        anc = anc.parentElement;
+      }
     }
-    return detect.extractRecoveryCodesFromCandidates(pageText, candidates, { requireContext });
+
+    let best = [];
+    for (const [container, candidates] of containerCandidates.entries()) {
+      if (requireContext && !hasNearbyRecoveryContext(container)) continue;
+      const extracted = detect.extractRecoveryCodesFromCandidates(pageText, candidates, {
+        requireContext: false,
+      });
+      if (extracted.length > best.length) {
+        best = extracted;
+      }
+    }
+    return best;
   }
 
   function scheduleRecoveryScan() {

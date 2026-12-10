@@ -1165,17 +1165,79 @@
     }
     const grouped = trimmed.match(/^([A-Za-z0-9]{3,8})(?:([- ])([A-Za-z0-9]{3,8})){1,3}$/);
     if (grouped) {
-      const sep = trimmed.includes("-") ? "-" : " ";
+      const hasDash = trimmed.includes("-");
+      const hasSpace = trimmed.includes(" ");
+      if (hasDash && hasSpace) return null;
+      const sep = hasDash ? "-" : " ";
       const parts = trimmed.split(sep);
       const hasDigit = /\d/.test(trimmed);
-      const hasUpperAndLower = /[A-Z]/.test(trimmed) && /[a-z]/.test(trimmed);
-      if (!hasDigit && !hasUpperAndLower && parts.every((p) => p.length >= 4)) return null;
+      const hasUpper = /[A-Z]/.test(trimmed);
+      const hasLower = /[a-z]/.test(trimmed);
+      const equalLengths = parts.every((p) => p.length === parts[0].length);
+
+      // Reject Title-Case words like "Lire-moi" or "Local-Vault".
+      if (hasUpper && hasLower && parts.some((p) => /^[A-Z][a-z]+$/.test(p))) {
+        return null;
+      }
+
+      if (!hasDigit) {
+        // Purely alphabetic recovery codes only occur as uniform ALL-CAPS equal-length groups (e.g. ABCD-EFGH).
+        const allUpperAlpha = parts.every((p) => /^[A-Z]{4,8}$/.test(p));
+        if (!allUpperAlpha || !equalLengths) return null;
+      } else if (!equalLengths) {
+        // Asymmetric groups (e.g. 5-3) are only plausible if the length delta is at most 1 and digits are spread out.
+        const lengths = parts.map((p) => p.length);
+        if (Math.max(...lengths) - Math.min(...lengths) > 1) return null;
+        if ((trimmed.match(/\d/g) || []).length < 2) return null;
+      }
+
       return `${sep}:${parts.map((p) => p.length).join("-")}`;
     }
     if (/^[A-Za-z0-9]{8,20}$/.test(trimmed) && /\d/.test(trimmed)) {
+      // Reject ordinary version strings or single words ending in a lone digit (e.g. "release1").
+      if (/^[A-Za-z]{5,}\d$/.test(trimmed)) return null;
       return `solid:${trimmed.length}`;
     }
     return null;
+  }
+
+  function recoveryCodeCaseClass(code) {
+    const hasUpper = /[A-Z]/.test(code);
+    const hasLower = /[a-z]/.test(code);
+    if (hasUpper && hasLower) return "mixed";
+    if (hasUpper) return "upper";
+    if (hasLower) return "lower";
+    return "digits";
+  }
+
+  function isValidRecoveryBatch(list) {
+    if (list.length < 4 || list.length > 24) return false;
+
+    // A batch cannot mix all-lowercase codes with all-uppercase or mixed-case codes.
+    const nonDigitClasses = new Set(
+      list.map(recoveryCodeCaseClass).filter((cls) => cls !== "digits"),
+    );
+    if (nonDigitClasses.size > 1) return false;
+
+    const digitsCount = list.filter((code) => /\d/.test(code)).length;
+    const allUpperGrouped = list.every((code) => /^[A-Z]{4,8}(?:[- ][A-Z]{4,8}){1,3}$/.test(code));
+    if (!allUpperGrouped && digitsCount / list.length < 0.75) {
+      return false;
+    }
+
+    // Real random recovery codes do not share the same 4-character prefix across more than half the batch.
+    const prefixCounts = new Map();
+    for (const code of list) {
+      const prefix = code.replace(/[- ]/g, "").slice(0, 4).toLowerCase();
+      if (prefix.length >= 4) {
+        prefixCounts.set(prefix, (prefixCounts.get(prefix) || 0) + 1);
+      }
+    }
+    for (const count of prefixCounts.values()) {
+      if (count / list.length > 0.5) return false;
+    }
+
+    return true;
   }
 
   function extractRecoveryCodesFromCandidates(pageText, candidates, { requireContext = true } = {}) {
@@ -1185,19 +1247,24 @@
 
     for (const raw of candidates || []) {
       const text = String(raw || "").trim();
-      if (!text || text.length > 60) continue;
-      const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+      if (!text || text.length > 1200) continue;
+      const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l && l.length <= 60);
       for (const item of lines) {
         const shape = recoveryCodeShape(item);
         if (!shape || seenGlobal.has(item)) continue;
         seenGlobal.add(item);
-        if (!byShape.has(shape)) byShape.set(shape, []);
-        byShape.get(shape).push(item);
+        const cls = recoveryCodeCaseClass(item);
+        const keys = cls === "digits" ? [`${shape}:digits`, `${shape}:lower`, `${shape}:upper`, `${shape}:mixed`] : [`${shape}:${cls}`];
+        for (const key of keys) {
+          if (!byShape.has(key)) byShape.set(key, []);
+          byShape.get(key).push(item);
+        }
       }
     }
 
     let best = [];
     for (const list of byShape.values()) {
+      if (!isValidRecoveryBatch(list)) continue;
       if (list.length > best.length) best = list;
     }
     if (best.length < 4 || best.length > 24) return [];

@@ -229,6 +229,64 @@ test("recovery codes parser, page extractor, password strength and TOTP formatte
   assert.equal(extracted.length, 5);
   assert.equal(extracted[0].code, "AA111-BB222");
 
+  // Must never mistake repository crate names, kebab-case tags or Title-Case text for 2FA recovery codes
+  const repoFalsePositives = [
+    "vault-mcp",
+    "vault-cli",
+    "vault-ffi",
+    "Lire-moi",
+    "open-source",
+    "local-first",
+  ];
+  assert.equal(
+    detect.extractRecoveryCodesFromCandidates(
+      "LocalVault gère les codes de secours 2FA.",
+      repoFalsePositives,
+    ).length,
+    0,
+  );
+
+  // Must reject non-random batches sharing the same 4-char prefix
+  assert.equal(
+    detect.extractRecoveryCodesFromCandidates("Codes de secours", [
+      "item1-a123",
+      "item1-b456",
+      "item1-c789",
+      "item1-d012",
+    ]).length,
+    0,
+  );
+
+  // Must still detect real GitHub hex 5-5, Google numeric 4-4 and ALL-CAPS 4-4-4 batches
+  const githubHex = detect.extractRecoveryCodesFromCandidates("Recovery codes", [
+    "a1b2c-d3e4f",
+    "9f8e7-6d5c4",
+    "12345-67890",
+    "0a1b2-3c4d5",
+  ]);
+  assert.equal(githubHex.length, 4);
+
+  const googleDigits = detect.extractRecoveryCodesFromCandidates("Backup codes", [
+    "1234 5678",
+    "8765 4321",
+    "2468 1357",
+    "9012 3456",
+  ]);
+  assert.equal(googleDigits.length, 4);
+
+  const upperGroups = detect.extractRecoveryCodesFromCandidates("Emergency codes", [
+    "ABCD-EFGH-IJKL",
+    "MNOP-QRST-UVWX",
+    "YZAB-CDEF-GHIJ",
+    "KLMN-OPQR-STUV",
+  ]);
+  assert.equal(upperGroups.length, 4);
+
+  const multilinePre = detect.extractRecoveryCodesFromCandidates("Codes de secours", [
+    "a1b2c-d3e4f\n9f8e7-6d5c4\n12345-67890\n0a1b2-3c4d5\n5e6f7-8a9b0\n2c3d4-5e6f7",
+  ]);
+  assert.equal(multilinePre.length, 6);
+
   assert.equal(detect.formatTotpDisplay("222050"), "222 • 050");
   assert.equal(detect.evaluatePasswordStrength("Ab3!kL9@mN2#pQ5$").label, "Fort");
   assert.equal(detect.evaluatePasswordStrength("abc").label, "Faible");
