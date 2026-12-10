@@ -2057,6 +2057,12 @@ async function drawShell(status, gen = drawGeneration) {
   const scopedItems = allowedVaultSet
     ? allItems.filter((/** @type {any} */ item) => allowedVaultSet.has(item.vault_id))
     : allItems;
+  const scopedArchivedItems = allowedVaultSet
+    ? archivedItems.filter((/** @type {any} */ item) => allowedVaultSet.has(item.vault_id))
+    : archivedItems;
+  const scopedDeletedItems = allowedVaultSet
+    ? deletedItems.filter((/** @type {any} */ item) => allowedVaultSet.has(item.vault_id))
+    : deletedItems;
 
   const personalVault =
     visibleVaults.find((/** @type {any} */ v) => v.kind === "personal") ||
@@ -2362,7 +2368,7 @@ async function drawShell(status, gen = drawGeneration) {
       ICONS.archive,
       "tone-slate",
       navSection === "archived" && activeView === "item",
-      archivedItems.length > 0 ? archivedItems.length : null,
+      scopedArchivedItems.length > 0 ? scopedArchivedItems.length : null,
       () => {
         navSection = "archived";
         selectedItem = "";
@@ -2376,7 +2382,7 @@ async function drawShell(status, gen = drawGeneration) {
       ICONS.minusCircle,
       "tone-slate",
       navSection === "trash" && activeView === "item",
-      deletedItems.length > 0 ? deletedItems.length : null,
+      scopedDeletedItems.length > 0 ? scopedDeletedItems.length : null,
       () => {
         navSection = "trash";
         selectedItem = "";
@@ -2470,9 +2476,9 @@ async function drawShell(status, gen = drawGeneration) {
 
     const pool =
       navSection === "archived"
-        ? archivedItems
+        ? scopedArchivedItems
         : navSection === "trash"
-          ? deletedItems
+          ? scopedDeletedItems
           : scopedItems;
     const ranked = rankItemsForSearch(pool, q);
     const totalCount = ranked.length;
@@ -2662,7 +2668,14 @@ async function drawShell(status, gen = drawGeneration) {
     const detailInner = el("div", "", "detail-inner");
     detailCol.append(detailInner);
 
-    await drawItemsColumn(itemsCol, scopedItems, archivedItems, deletedItems, allowedVaultSet);
+    await drawItemsColumn(
+      itemsCol,
+      scopedItems,
+      scopedArchivedItems,
+      scopedDeletedItems,
+      allowedVaultSet,
+      activeAccount?.id || "",
+    );
     if (gen !== drawGeneration) return;
     await drawItemView(detailInner, vaults, vaultMap);
     if (gen !== drawGeneration) {
@@ -4477,7 +4490,14 @@ function closeColumnPopover() {
   }
 }
 
-async function drawItemsColumn(container, allItems, archivedItems, deletedItems, allowedVaultSet = null) {
+async function drawItemsColumn(
+  container,
+  allItems,
+  archivedItems,
+  deletedItems,
+  allowedVaultSet = null,
+  activeAccountId = "",
+) {
   closeColumnPopover();
 
   const bar = el("div", "", "items-bar");
@@ -4705,7 +4725,15 @@ async function drawItemsColumn(container, allItems, archivedItems, deletedItems,
     const emptyBtn = el("button", "Vider la corbeille", "btn btn-danger btn-sm");
     emptyBtn.type = "button";
     emptyBtn.addEventListener("click", async () => {
-      await api({ cmd: "empty_trash" });
+      if (activeAccountId) {
+        await api({ cmd: "empty_trash", account_id: activeAccountId });
+      } else if (allowedVaultSet) {
+        for (const item of deletedItems) {
+          await api({ cmd: "purge_item", item_id: item.id });
+        }
+      } else {
+        await api({ cmd: "empty_trash" });
+      }
       selectedItem = "";
       showToast("Corbeille vidée définitivement.");
       await draw();
