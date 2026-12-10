@@ -4,6 +4,7 @@ const ACCENT_BLUE = "#1A6DFF";
 const DEFAULT_PREFS = {
   desktopIntegration: true,
   defaultPasswordManager: true,
+  showBadgeCount: true,
   suppressBrowserPasskeyAutofill: true,
   showInlineIcons: true,
   showQuickSignInBanner: true,
@@ -491,7 +492,7 @@ async function updateBadgeForTab(tabId, url) {
     return;
   }
   const prefs = await getPrefs();
-  if (!prefs.desktopIntegration) {
+  if (!prefs.desktopIntegration || prefs.showBadgeCount === false) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
@@ -506,7 +507,13 @@ async function updateBadgeForTab(tabId, url) {
     url,
     vault_ids: prefs.enabledVaultIds,
   });
-  if (!response || response.ok === false || !Array.isArray(response.matches) || !response.matches.length) {
+  if (
+    !response ||
+    response.ok === false ||
+    response.browser_show_badge === false ||
+    !Array.isArray(response.matches) ||
+    !response.matches.length
+  ) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
@@ -556,9 +563,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const browserOverride = await applyBrowserPasswordManagerOverride(
         next.defaultPasswordManager !== false,
       );
-      chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-        if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
-      });
+      if (next.showBadgeCount === false || !next.desktopIntegration) {
+        chrome.tabs.query({}, (tabs) => {
+          for (const tab of tabs || []) {
+            if (tab.id) chrome.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => {});
+          }
+        });
+      } else {
+        chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+        });
+      }
       sendResponse({ ok: true, prefs: next, browserOverride });
     });
     return true;

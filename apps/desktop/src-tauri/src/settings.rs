@@ -243,6 +243,8 @@ pub struct Settings {
     pub browser_autofill_only: bool,
     #[serde(default = "default_true")]
     pub browser_hide_page_eye: bool,
+    #[serde(default = "default_true")]
+    pub browser_show_badge: bool,
 
     /* Developer */
     #[serde(default = "default_true")]
@@ -315,6 +317,7 @@ impl Default for Settings {
             browser_allowed_vault_ids: Vec::new(),
             browser_autofill_only: false,
             browser_hide_page_eye: true,
+            browser_show_badge: true,
             show_developer: true,
             mcp_enabled: false,
             labs_qr_2fa_detect: true,

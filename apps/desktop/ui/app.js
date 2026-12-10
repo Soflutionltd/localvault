@@ -8493,6 +8493,23 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   }
 
   if (settingsTab === "browser") {
+    const iconGrp = el("div", "", "setting-group");
+    iconGrp.append(el("h3", "Icône et affichage dans le navigateur"));
+    const badgeToggle = makeSettingCheckBlock(
+      "Afficher le compteur d'éléments sur l'icône du navigateur",
+      "Affiche le badge bleu avec le nombre d'identifiants disponibles sur l'icône LocalVault dans Chrome / Brave. Désactivez pour garder une icône épurée sans compteur.",
+      settings.browser_show_badge !== false,
+      async (next) => {
+        await updateSettings({ browser_show_badge: next });
+        showToast(
+          next
+            ? "Compteur sur l'icône navigateur activé."
+            : "Compteur sur l'icône navigateur masqué.",
+        );
+      },
+    );
+    iconGrp.append(badgeToggle.wrap);
+
     const grp = el("div", "", "setting-group");
     grp.append(
       el("h3", "Extension Chrome"),
@@ -8652,7 +8669,15 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       restrictRow,
     );
 
-    pane.append(grp, el("div", "", "sec-divider"), restrictGrp, el("div", "", "sec-divider"), authGrp);
+    pane.append(
+      iconGrp,
+      el("div", "", "sec-divider"),
+      grp,
+      el("div", "", "sec-divider"),
+      restrictGrp,
+      el("div", "", "sec-divider"),
+      authGrp,
+    );
     return;
   }
 

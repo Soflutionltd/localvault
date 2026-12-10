@@ -2903,6 +2903,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 "touch_id_reason": policy.reason,
                 "browser_restricted": restricted_browser,
                 "browser_autofill_only": force_autofill_only,
+                "browser_show_badge": current_settings.browser_show_badge,
             }));
         }
         return Ok(
@@ -2936,6 +2937,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 "browser_autofill_only": force_autofill_only || all_autofill_role,
                 "has_autofill_only_vaults": force_autofill_only || any_autofill_role,
                 "browser_hide_page_eye": hide_page_eye,
+                "browser_show_badge": current_settings.browser_show_badge,
                 "browser_allowed_vault_ids": current_settings.browser_allowed_vault_ids,
                 "autofill": {
                     "suggest_inline": current_settings.autofill_suggest_inline,
@@ -3141,7 +3143,10 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 })?;
                 all.extend(matches);
             }
-            Ok(json!({ "matches": all }))
+            Ok(json!({
+                "matches": all,
+                "browser_show_badge": current_settings.browser_show_badge,
+            }))
         }
         "autofill_fill" => {
             let item_id = request.get("item_id").and_then(Value::as_str).unwrap_or("");

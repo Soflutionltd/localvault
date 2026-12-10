@@ -5,6 +5,7 @@ let activeSection = location.hash.replace("#", "") || "general";
 let prefs = {
   desktopIntegration: true,
   defaultPasswordManager: true,
+  showBadgeCount: true,
   suppressBrowserPasskeyAutofill: true,
   showInlineIcons: true,
   showQuickSignInBanner: true,
@@ -20,7 +21,14 @@ let browserOverride = {
   blockedByOther: false,
   blockedByPolicy: false,
 };
-let status = { unlocked: false, hostMissing: false, offline: false, browserRestricted: false, browserAutofillOnly: false };
+let status = {
+  unlocked: false,
+  hostMissing: false,
+  offline: false,
+  browserRestricted: false,
+  browserAutofillOnly: false,
+  browserShowBadge: true,
+};
 let vaults = [];
 
 function el(tag, text = "", className = "") {
@@ -58,7 +66,7 @@ async function savePrefs(patch) {
   draw();
 }
 
-function makeToggleRow(title, desc, checked, onChange) {
+function makeToggleRow(title, desc, checked, onChange, disabled = false) {
   const row = el("div", "", "row");
   const text = el("div", "");
   text.append(el("div", title, "row-title"));
@@ -68,6 +76,7 @@ function makeToggleRow(title, desc, checked, onChange) {
   const input = document.createElement("input");
   input.type = "checkbox";
   input.checked = Boolean(checked);
+  input.disabled = Boolean(disabled);
   input.addEventListener("change", () => onChange(input.checked));
   sw.append(input, el("span", "", "slider"));
 
@@ -89,6 +98,7 @@ async function load() {
     offline: Boolean(s && s.offline),
     browserRestricted: Boolean(s && s.browser_restricted),
     browserAutofillOnly: Boolean(s && s.browser_autofill_only),
+    browserShowBadge: !s || s.browser_show_badge !== false,
   };
   if (status.unlocked) {
     const vRes = await send({ cmd: "vaults", ignoreVaultFilter: true });
@@ -120,34 +130,6 @@ function renderGeneral(main) {
         : "État de l'intégration : Coffre verrouillé";
   statusLine.append(el("span", label), el("span", "", `dot${status.unlocked ? "" : " warn"}`));
   main.append(statusLine);
-
-  main.append(
-    makeToggleRow(
-      "Définir LocalVault comme gestionnaire de mots de passe par défaut dans ce navigateur",
-      "Désactive l'enregistrement et les suggestions intégrés (mots de passe, adresses et cartes) dans Brave, Chrome, Edge, Arc et les autres navigateurs Chromium.",
-      prefs.defaultPasswordManager !== false,
-      (val) => savePrefs({ defaultPasswordManager: val }),
-    ),
-  );
-
-  if (browserOverride.supported) {
-    const overrideLine = el("div", "", "status-line");
-    const overrideLabel =
-      prefs.defaultPasswordManager === false
-        ? "Gestionnaire intégré du navigateur : Réactivé"
-        : browserOverride.controlled
-          ? "Gestionnaire intégré du navigateur : Contrôlé par LocalVault"
-          : browserOverride.blockedByOther
-            ? "Gestionnaire intégré du navigateur : Contrôlé par une autre extension"
-            : browserOverride.blockedByPolicy
-              ? "Gestionnaire intégré du navigateur : Verrouillé par stratégie système"
-              : "Gestionnaire intégré du navigateur : Non contrôlé";
-    overrideLine.append(
-      el("span", overrideLabel),
-      el("span", "", `dot${browserOverride.controlled ? "" : " warn"}`),
-    );
-    main.append(overrideLine);
-  }
 
   main.append(
     el("h3", "Coffres actifs dans ce navigateur"),
@@ -240,12 +222,6 @@ function renderAutofill(main) {
       prefs.defaultAutosubmit,
       (val) => savePrefs({ defaultAutosubmit: val }),
     ),
-    makeToggleRow(
-      "Masquer le menu Passkeys natif du navigateur sur les champs de connexion",
-      "Empêche Chrome et Brave d'afficher leur menu « Clé d'accès » par-dessus LocalVault (les boutons explicites « Clé d'accès » des sites restent fonctionnels).",
-      prefs.suppressBrowserPasskeyAutofill !== false,
-      (val) => savePrefs({ suppressBrowserPasskeyAutofill: val }),
-    ),
   );
 
   main.append(
@@ -285,6 +261,55 @@ function renderAutofill(main) {
     pills.append(chip);
   }
   main.append(pills);
+}
+
+function renderBrowser(main) {
+  main.append(el("h2", "Navigateur"));
+
+  const badgeDesc = status.browserShowBadge
+    ? "Affiche le badge bleu avec le nombre d'identifiants disponibles sur l'icône LocalVault de la barre d'outils. Désactivez pour masquer le compteur."
+    : "Actuellement masqué globalement depuis LocalVault Desktop (Réglages > Navigateur).";
+
+  main.append(
+    makeToggleRow(
+      "Afficher le compteur d'éléments sur l'icône du navigateur",
+      badgeDesc,
+      status.browserShowBadge && prefs.showBadgeCount !== false,
+      (val) => savePrefs({ showBadgeCount: val }),
+      !status.browserShowBadge,
+    ),
+    makeToggleRow(
+      "Définir LocalVault comme gestionnaire de mots de passe par défaut dans ce navigateur",
+      "Désactive l'enregistrement et les suggestions intégrés (mots de passe, adresses et cartes) dans Brave, Chrome, Edge, Arc et les autres navigateurs Chromium.",
+      prefs.defaultPasswordManager !== false,
+      (val) => savePrefs({ defaultPasswordManager: val }),
+    ),
+    makeToggleRow(
+      "Masquer le menu Passkeys natif du navigateur sur les champs de connexion",
+      "Empêche Chrome et Brave d'afficher leur menu « Clé d'accès » par-dessus LocalVault (les boutons explicites « Clé d'accès » des sites restent fonctionnels).",
+      prefs.suppressBrowserPasskeyAutofill !== false,
+      (val) => savePrefs({ suppressBrowserPasskeyAutofill: val }),
+    ),
+  );
+
+  if (browserOverride.supported) {
+    const overrideLine = el("div", "", "status-line");
+    const overrideLabel =
+      prefs.defaultPasswordManager === false
+        ? "Gestionnaire intégré du navigateur : Réactivé"
+        : browserOverride.controlled
+          ? "Gestionnaire intégré du navigateur : Contrôlé par LocalVault"
+          : browserOverride.blockedByOther
+            ? "Gestionnaire intégré du navigateur : Contrôlé par une autre extension"
+            : browserOverride.blockedByPolicy
+              ? "Gestionnaire intégré du navigateur : Verrouillé par stratégie système"
+              : "Gestionnaire intégré du navigateur : Non contrôlé";
+    overrideLine.append(
+      el("span", overrideLabel),
+      el("span", "", `dot${browserOverride.controlled ? "" : " warn"}`),
+    );
+    main.append(overrideLine);
+  }
 }
 
 function renderSecurity(main) {
@@ -396,6 +421,7 @@ function draw() {
   const nav = el("nav", "", "sidebar");
   const sections = [
     ["general", "Général", "⚙️", "ic-blue"],
+    ["browser", "Navigateur", "🌐", "ic-cyan"],
     ["security", "Sécurité et confidentialité", "🔒", "ic-amber"],
     ["autofill", "Remplir automatiquement et enregistrer", "✨", "ic-green"],
     ["shortcuts", "Apparence et raccourcis", "⌨️", "ic-purple"],
@@ -415,7 +441,8 @@ function draw() {
   }
 
   const main = el("main", "", "content");
-  if (activeSection === "autofill") renderAutofill(main);
+  if (activeSection === "browser") renderBrowser(main);
+  else if (activeSection === "autofill") renderAutofill(main);
   else if (activeSection === "security") renderSecurity(main);
   else if (activeSection === "shortcuts") renderShortcuts(main);
   else if (activeSection === "about") renderAbout(main);
