@@ -329,7 +329,7 @@ let toastTimer;
 
 /**
  * @typedef {{
- *   tab: "1pux" | "csv",
+ *   tab: "1pux" | "csv" | "cxf",
  *   filePath: string,
  *   preview: any,
  *   loading: boolean,
@@ -5335,12 +5335,9 @@ async function drawItemView(inner, vaults, vaultMap) {
         delPkBtn.title = "Supprimer cette passkey";
         delPkBtn.append(icon(ICONS.trash, 14));
         delPkBtn.addEventListener("click", async () => {
-          const confirmed = await openConfirmModal({
-            title: "Supprimer cette passkey ?",
-            message: `La clé d'accès${pk.rp_id ? ` pour ${pk.rp_id}` : ""} sera retirée de cette fiche.`,
-            confirmLabel: "Supprimer",
-            danger: true,
-          });
+          const confirmed = window.confirm(
+            `Supprimer cette passkey ?\nLa clé d'accès${pk.rp_id ? ` pour ${pk.rp_id}` : ""} sera retirée de cette fiche.`,
+          );
           if (!confirmed) return;
           try {
             await api({
