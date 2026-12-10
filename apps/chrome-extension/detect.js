@@ -1613,6 +1613,152 @@
     return compareSiteLoginsAlphabetically(a, b);
   }
 
+  const DISPLAY_IDENTITY_STOPWORDS = new Set([
+    "connexion",
+    "connecter",
+    "inscription",
+    "mot",
+    "passe",
+    "password",
+    "login",
+    "log",
+    "sign",
+    "signin",
+    "compte",
+    "comptes",
+    "account",
+    "continuer",
+    "continue",
+    "suivant",
+    "next",
+    "oublie",
+    "forgot",
+    "identifiant",
+    "identifiants",
+    "email",
+    "mail",
+    "adresse",
+    "securite",
+    "security",
+    "valider",
+    "entrer",
+    "enter",
+    "confirmer",
+    "confirm",
+    "verifier",
+    "verify",
+    "facebook",
+    "google",
+    "microsoft",
+    "apple",
+    "linkedin",
+    "instagram",
+    "github",
+    "localvault",
+    "avatar",
+    "photo",
+    "profil",
+    "profile",
+    "logo",
+  ]);
+
+  const USERNAME_TLD_STOPWORDS = new Set([
+    "com",
+    "net",
+    "org",
+    "gov",
+    "edu",
+    "app",
+    "dev",
+    "www",
+    "http",
+    "https",
+  ]);
+
+  function normalizeIdentityTokens(raw) {
+    return String(raw || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !DISPLAY_IDENTITY_STOPWORDS.has(t));
+  }
+
+  /**
+   * Matches visible identity labels (e.g. full name or email displayed in a password-only
+   * re-auth modal) against candidate login entries' usernames without false positives from site titles.
+   * @param {Array<{ username?: string, title?: string }>} matches
+   * @param {string[]} candidateTexts
+   */
+  function matchDisplayedIdentityToEntry(matches, candidateTexts) {
+    if (!Array.isArray(matches) || !matches.length || !Array.isArray(candidateTexts)) return null;
+    const cleanedCandidates = candidateTexts
+      .map((t) => String(t || "").trim())
+      .filter((t) => t.length >= 3 && t.length <= 160);
+    if (!cleanedCandidates.length) return null;
+
+    // 1. Exact email match takes immediate precedence
+    const emailRe = /[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[a-z]{2,}/i;
+    for (const text of cleanedCandidates) {
+      const m = text.match(emailRe);
+      if (!m) continue;
+      const needle = m[0].toLowerCase();
+      const exact = matches.find(
+        (entry) => String(entry?.username || "").trim().toLowerCase() === needle,
+      );
+      if (exact) return exact;
+    }
+
+    // 2. Score each candidate text in priority order against entry usernames only
+    for (const text of cleanedCandidates) {
+      const tokens = [...new Set(normalizeIdentityTokens(text))];
+      if (!tokens.length || tokens.length > 6) continue;
+
+      let best = null;
+      let bestScore = 0;
+      let tied = false;
+
+      for (const entry of matches) {
+        const rawUser = String(entry?.username || "")
+          .trim()
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "");
+        if (!rawUser) continue;
+        const userTokens = rawUser
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 2 && !USERNAME_TLD_STOPWORDS.has(t));
+
+        let score = 0;
+        let matchedCount = 0;
+        for (const tok of tokens) {
+          if (userTokens.includes(tok)) {
+            score += 3;
+            matchedCount += 1;
+          } else if (tok.length >= 4 && rawUser.includes(tok)) {
+            score += 1.5;
+            matchedCount += 1;
+          }
+        }
+        if (tokens.length >= 2 && matchedCount === tokens.length) {
+          score += 2;
+        }
+        if (score > bestScore) {
+          best = entry;
+          bestScore = score;
+          tied = false;
+        } else if (score > 0 && score === bestScore) {
+          tied = true;
+        }
+      }
+
+      if (best && bestScore >= 3 && !tied) {
+        return best;
+      }
+    }
+    return null;
+  }
+
   function rankLoginMatchesForQuery(matches, query, preferredUsername = "") {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
@@ -1672,6 +1818,7 @@
     evaluatePasswordStrength,
     formatTotpDisplay,
     rankLoginMatchesForQuery,
+    matchDisplayedIdentityToEntry,
     registrableDomain,
     isSignup,
     isSignupContext,

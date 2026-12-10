@@ -158,6 +158,7 @@ function isForeignFrame(rulesText = "") {
   let quickExpanded = false;
   let quickSearchQuery = "";
   let quickTypedQuery = "";
+  let quickPreferredUsername = "";
   let quickActiveIndex = 0;
   let quickDismissedKey = "";
   let quickCheckTimer = null;
@@ -1044,7 +1045,9 @@ function isForeignFrame(rulesText = "") {
     };
 
     const form = field instanceof HTMLElement ? field.closest("form") : null;
-    const scope = form || document;
+    const dialog =
+      field instanceof HTMLElement ? field.closest('[role="dialog"], [aria-modal="true"]') : null;
+    const scope = dialog || form || document;
 
     // Step-2 login providers (Microsoft #displayName / hidden loginfmt, Google #profileIdentifier / data-identifier, etc.)
     const selectors = [
@@ -1077,6 +1080,113 @@ function isForeignFrame(rulesText = "") {
     return "";
   }
 
+  function findActivePasswordModal(field) {
+    if (field instanceof HTMLElement) {
+      const enclosing = field.closest('[role="dialog"], [aria-modal="true"]');
+      if (enclosing && isFieldVisible(enclosing)) return enclosing;
+    }
+    const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].filter(
+      isFieldVisible,
+    );
+    for (let i = dialogs.length - 1; i >= 0; i -= 1) {
+      const dlg = dialogs[i];
+      const hasVisiblePw = [...dlg.querySelectorAll('input[type="password"]')].some(isFieldVisible);
+      if (hasVisiblePw) return dlg;
+    }
+    return null;
+  }
+
+  function collectDisplayedIdentityTexts(field) {
+    const activeModal = findActivePasswordModal(field);
+    const refPw =
+      field instanceof HTMLInputElement && field.type === "password" && isFieldVisible(field)
+        ? field
+        : [...(activeModal || document).querySelectorAll('input[type="password"]')].find(
+            isFieldVisible,
+          ) || null;
+    const scope =
+      activeModal ||
+      (refPw && (refPw.closest("form") || refPw.parentElement?.parentElement)) ||
+      (field instanceof HTMLElement && field.closest("form")) ||
+      document;
+
+    const results = [];
+    const seen = new Set();
+    const pushText = (raw) => {
+      const clean = String(raw || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!clean || clean.length < 3 || clean.length > 80) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      results.push(clean);
+    };
+
+    const email = detectDisplayedAccountEmail(refPw || field);
+    if (email) pushText(email);
+
+    const pwRect = refPw ? refPw.getBoundingClientRect() : null;
+
+    // 1. Visible headings inside the modal/form
+    const headings = [...scope.querySelectorAll('h1, h2, h3, h4, [role="heading"]')].filter(
+      isFieldVisible,
+    );
+    for (const h of headings) {
+      pushText(h.textContent);
+    }
+
+    // 2. Visible short prominent text directly above the password field (e.g. Facebook/Google profile name in React <span>/<div>)
+    if (pwRect && scope !== document) {
+      const aboveCandidates = [];
+      const nodes = scope.querySelectorAll("span, div, p, strong, b, label");
+      for (const node of nodes) {
+        if (!(node instanceof HTMLElement) || !isFieldVisible(node)) continue;
+        if (node.closest('button, a, input, select, textarea, [role="button"]')) continue;
+        if (node.querySelector("input, textarea, select, button")) continue;
+        // Prefer leaf/near-leaf text nodes so large wrapper divs are ignored
+        if (node.children.length > 2) continue;
+        const txt = String(node.textContent || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (txt.length < 3 || txt.length > 60) continue;
+        const wordCount = txt.split(/\s+/).length;
+        if (wordCount > 5) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) continue;
+        if (rect.bottom > pwRect.top + 12) continue;
+        const dist = Math.max(0, pwRect.top - rect.bottom);
+        if (dist > 320) continue;
+        aboveCandidates.push({ txt, dist });
+      }
+      aboveCandidates.sort((a, b) => a.dist - b.dist);
+      for (const item of aboveCandidates) {
+        pushText(item.txt);
+      }
+    }
+
+    // 3. Avatar image alt / aria-label inside the modal/form
+    if (scope !== document) {
+      for (const img of scope.querySelectorAll("img[alt], [aria-label]")) {
+        if (!(img instanceof HTMLElement) || !isFieldVisible(img)) continue;
+        if (img.closest('button, [role="button"], input')) continue;
+        pushText(img.getAttribute("alt"));
+        pushText(img.getAttribute("aria-label"));
+      }
+    }
+
+    return results;
+  }
+
+  function detectDisplayedPreferredUsername(field, matches) {
+    const email = detectDisplayedAccountEmail(field);
+    if (email) return email;
+    if (!Array.isArray(matches) || matches.length < 2) return "";
+    const candidates = collectDisplayedIdentityTexts(field);
+    const matched = detect.matchDisplayedIdentityToEntry(matches, candidates);
+    return matched?.username ? String(matched.username) : "";
+  }
+
   function getFilteredPopupSuggestions() {
     const activeQuery = popupSearchQuery.trim()
       ? popupSearchQuery
@@ -1090,7 +1200,7 @@ function isForeignFrame(rulesText = "") {
     const extraEntries = suggestions.filter((item) => item._type !== "login");
     const preferredUsername =
       !activeQuery && (currentDetailedKind === "password" || currentGroup === "totp")
-        ? detectDisplayedAccountEmail(currentField)
+        ? detectDisplayedPreferredUsername(currentField, loginEntries)
         : "";
     let rankedLogins = detect.rankLoginMatchesForQuery(
       loginEntries,
@@ -2210,40 +2320,7 @@ function isForeignFrame(rulesText = "") {
 
   function matchProfileHeadingToEntry(matches) {
     if (!Array.isArray(matches) || !matches.length) return null;
-    const pwEl = [...document.querySelectorAll('input[type="password"]')].find(isFieldVisible);
-    const scope = (pwEl && (pwEl.closest('[role="dialog"], form') || pwEl.parentElement)) || document;
-    const headings = [...scope.querySelectorAll('h1, h2, h3, [role="heading"]')].filter(isFieldVisible);
-    const tokens = [];
-    for (const h of headings) {
-      const raw = (h.textContent || "").trim().toLowerCase();
-      if (!raw || raw.length > 80) continue;
-      for (const word of raw.split(/[\s._-]+/)) {
-        const clean = word.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-        if (clean.length >= 3) tokens.push(clean);
-      }
-    }
-    if (!tokens.length) return null;
-    let best = null;
-    let bestScore = 0;
-    let tied = false;
-    for (const m of matches) {
-      const hay = `${m.username || ""} ${m.title || ""}`
-        .toLowerCase()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
-      let score = 0;
-      for (const t of tokens) {
-        if (hay.includes(t)) score += 1;
-      }
-      if (score > bestScore) {
-        best = m;
-        bestScore = score;
-        tied = false;
-      } else if (score > 0 && score === bestScore) {
-        tied = true;
-      }
-    }
-    return bestScore > 0 && !tied ? best : null;
+    return detect.matchDisplayedIdentityToEntry(matches, collectDisplayedIdentityTexts(currentField));
   }
 
   function revealItemAsync(itemId) {
@@ -4067,7 +4144,8 @@ function isForeignFrame(rulesText = "") {
 
   function detectLoginPageContext() {
     if (foreign) return null;
-    const controls = collectFormControls(document);
+    const activeModal = findActivePasswordModal(currentField);
+    const controls = collectFormControls(activeModal || document);
     if (!controls.length) return null;
     const structured = detect.pickStructuredFields(controls);
     const pw = structured.login.password?.element || null;
@@ -4076,7 +4154,7 @@ function isForeignFrame(rulesText = "") {
 
     // Avoid triggering on signup / registration / reset password pages
     const primaryField = pw || user;
-    const root = primaryField.form || document.body;
+    const root = activeModal || primaryField.form || document.body;
     const rootText = (root?.innerText || "").slice(0, 2000);
     if (pw && isNewPasswordContext(pw, "password")) return null;
     if (!pw && detect.isSignup(rootText)) return null;
@@ -4096,13 +4174,18 @@ function isForeignFrame(rulesText = "") {
     }
     quickExpanded = false;
     quickSearchQuery = "";
+    quickPreferredUsername = "";
     quickActiveIndex = 0;
     quickShadow.replaceChildren();
     if (quickHost.isConnected) quickHost.remove();
   }
 
   function getFilteredQuickMatches() {
-    const preferredUsername = !quickSearchQuery.trim() ? detectDisplayedAccountEmail(currentField) : "";
+    const ctx = detectLoginPageContext();
+    const refField = currentField || ctx?.passwordField || ctx?.primaryField || null;
+    const preferredUsername = !quickSearchQuery.trim()
+      ? detectDisplayedPreferredUsername(refField, quickMatches)
+      : "";
     return detect.rankLoginMatchesForQuery(quickMatches, quickSearchQuery, preferredUsername);
   }
 
@@ -4171,7 +4254,13 @@ function isForeignFrame(rulesText = "") {
 
     if (!quickExpanded) {
       const typed = quickTypedQuery.trim();
-      const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed);
+      const ctx = detectLoginPageContext();
+      const refField = currentField || ctx?.passwordField || ctx?.primaryField || null;
+      const preferredUsername = !typed
+        ? detectDisplayedPreferredUsername(refField, quickMatches)
+        : "";
+      quickPreferredUsername = preferredUsername;
+      const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername);
       const top = ranked[0] || null;
       const pill = document.createElement("div");
       pill.style.cssText = [
@@ -4551,13 +4640,19 @@ function isForeignFrame(rulesText = "") {
           if (quickHost.isConnected) closeQuickSignIn(false);
           return;
         }
+        const refField = currentField || ctx.passwordField || ctx.primaryField || null;
+        const nextPreferred = !nextTyped
+          ? detectDisplayedPreferredUsername(refField, list)
+          : "";
         const same =
           quickHost.isConnected &&
           quickTypedQuery === nextTyped &&
+          quickPreferredUsername === nextPreferred &&
           quickMatches.length === list.length &&
           quickMatches[0]?.id === list[0]?.id;
         quickMatches = list;
         quickTypedQuery = nextTyped;
+        quickPreferredUsername = nextPreferred;
         if (!same) paintQuickSignIn();
       });
     }, 260);
@@ -4612,6 +4707,13 @@ function isForeignFrame(rulesText = "") {
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
     openSuggestionsForField(target);
+    if (quickHost.isConnected && !quickExpanded && quickMatches.length && !quickTypedQuery.trim()) {
+      const nextPreferred = detectDisplayedPreferredUsername(target, quickMatches);
+      if (nextPreferred !== quickPreferredUsername) {
+        quickPreferredUsername = nextPreferred;
+        paintQuickSignIn();
+      }
+    }
   });
 
   document.addEventListener(

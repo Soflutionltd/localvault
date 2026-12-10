@@ -662,4 +662,40 @@ test("classifyDetailedField detects French & English 2FA confirmation inputs and
   );
 });
 
+test("matchDisplayedIdentityToEntry promotes the displayed profile in password-only modals", () => {
+  const entries = [
+    { id: "1", title: "Facebook", username: "contact@agency-example.com", favorite: true },
+    { id: "2", title: "facebook.com", username: "alice@martin.example", favorite: false },
+    { id: "3", title: "www.facebook.com", username: "comm@other-example.com", favorite: false },
+  ];
+
+  // Displayed full name in a re-auth modal matches the owner's email tokens
+  const matched = detect.matchDisplayedIdentityToEntry(entries, ["Alice Martin", "Mot de passe"]);
+  assert.equal(matched?.id, "2");
+
+  // Ranking promotes the matched username ahead of favorites and alphabetical order
+  const ranked = detect.rankLoginMatchesForQuery(entries, "", matched.username);
+  assert.equal(ranked[0].id, "2");
+
+  // Generic site headings must not cause false positives via item titles
+  assert.equal(
+    detect.matchDisplayedIdentityToEntry(entries, ["Facebook", "Connexion ou inscription"]),
+    null,
+  );
+
+  // Ambiguous tie across two matching accounts returns null instead of guessing
+  const tiedEntries = [
+    { id: "a", title: "Site", username: "alice@home.example" },
+    { id: "b", title: "Site", username: "alice@work.example" },
+  ];
+  assert.equal(detect.matchDisplayedIdentityToEntry(tiedEntries, ["Alice"]), null);
+
+  // Explicit email displayed in the modal matches directly
+  assert.equal(
+    detect.matchDisplayedIdentityToEntry(entries, ["comm@other-example.com"])?.id,
+    "3",
+  );
+});
+
+
 
