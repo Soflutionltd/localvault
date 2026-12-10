@@ -30,7 +30,8 @@
 
 <p>
   <strong>No cloud accounts. No monthly subscription. No Electron bloat.</strong><br />
-  Your encrypted vault lives on your own disk and syncs directly across your devices over Wi-Fi.
+  Your encrypted vault lives on your own disk and syncs directly across your devices over Wi-Fi.<br />
+  <sub>Built by <a href="https://soflution.com"><strong>Soflution</strong></a> · <a href="https://x.com/Soflutionltd">X (@Soflutionltd)</a> · <a href="https://github.com/Soflutionltd">GitHub</a></sub>
 </p>
 
 <br />
@@ -243,3 +244,31 @@ localvault/
 ## 📄 License
 
 LocalVault is open-source software licensed under the **Apache License 2.0**. See [LICENSE](LICENSE) for details.
+
+---
+
+<div align="center">
+
+<a href="https://soflution.com">
+  <img src="docs/assets/soflution-logo.png" width="56" height="56" alt="Soflution" />
+</a>
+
+### Built by [Soflution](https://soflution.com)
+
+*Structure. Products. Execution.*
+
+<p>
+  <a href="https://soflution.com">
+    <img src="https://img.shields.io/badge/Website-soflution.com-2563EB?style=for-the-badge&logo=googlechrome&logoColor=white&labelColor=0F172A" alt="Soflution Website" />
+  </a>
+  &nbsp;
+  <a href="https://x.com/Soflutionltd">
+    <img src="https://img.shields.io/badge/X-@Soflutionltd-111827?style=for-the-badge&logo=x&logoColor=white&labelColor=0F172A" alt="Soflution on X" />
+  </a>
+  &nbsp;
+  <a href="https://github.com/Soflutionltd">
+    <img src="https://img.shields.io/badge/GitHub-Soflutionltd-181717?style=for-the-badge&logo=github&logoColor=white&labelColor=0F172A" alt="Soflution on GitHub" />
+  </a>
+</p>
+
+</div>

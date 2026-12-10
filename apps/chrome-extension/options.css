@@ -309,3 +309,70 @@ body {
   background: var(--surface);
   font: 600 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
 }
+
+.soflution-card {
+  margin-top: 22px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.soflution-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.soflution-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.soflution-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.soflution-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.soflution-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.soflution-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.soflution-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.soflution-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}

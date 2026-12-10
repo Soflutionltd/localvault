@@ -8845,6 +8845,63 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     }
   });
   updateRow.append(checkUpdateBtn);
+
+  const brandCard = el("div", "", "about-soflution-card");
+  const brandHead = el("div", "", "about-soflution-head");
+  const brandLogo = document.createElement("img");
+  brandLogo.src = "soflution-logo.png";
+  brandLogo.alt = "Soflution";
+  brandLogo.className = "about-soflution-logo";
+  const brandMeta = el("div", "", "about-soflution-meta");
+  const brandTitle = el("div", "", "about-soflution-title");
+  brandTitle.append(
+    el("span", "Conçu par ", "about-soflution-by"),
+    el("strong", "Soflution"),
+  );
+  brandMeta.append(
+    brandTitle,
+    el("div", "Structure. Products. Execution.", "about-soflution-tagline"),
+  );
+  brandHead.append(brandLogo, brandMeta);
+
+  const brandLinks = el("div", "", "about-soflution-links");
+  const soflutionLinks = [
+    { label: "soflution.com", url: "https://soflution.com", ic: ICONS.globe, filled: false },
+    {
+      label: "X · @Soflutionltd",
+      url: "https://x.com/Soflutionltd",
+      ic: "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z",
+      filled: true,
+    },
+    {
+      label: "GitHub",
+      url: "https://github.com/Soflutionltd",
+      ic: "M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.95 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.95.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z",
+      filled: true,
+    },
+  ];
+  for (const item of soflutionLinks) {
+    const linkBtn = el("button", "", "about-soflution-link");
+    linkBtn.type = "button";
+    linkBtn.title = item.url;
+    const svg = icon(item.ic, 14);
+    if (item.filled) {
+      svg.setAttribute("fill", "currentColor");
+      svg.setAttribute("stroke", "none");
+    }
+    linkBtn.append(svg, el("span", item.label));
+    linkBtn.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "open_external_url", url: item.url });
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    });
+    brandLinks.append(linkBtn);
+  }
+
+  brandCard.append(brandHead, brandLinks);
+
   about.append(
     emblem,
     el("h2", "LocalVault", "gate-title"),
@@ -8855,6 +8912,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       "section-desc",
     ),
     updateRow,
+    brandCard,
   );
   pane.append(about);
 }

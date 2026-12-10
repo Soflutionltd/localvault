@@ -311,6 +311,36 @@ function renderShortcuts(main) {
 
 function renderAbout(main) {
   const manifest = ext.runtime.getManifest();
+  const brandCard = el("div", "", "soflution-card");
+  const brandHead = el("div", "", "soflution-head");
+  const brandLogo = document.createElement("img");
+  brandLogo.src = "icons/soflution-logo.png";
+  brandLogo.alt = "Soflution";
+  brandLogo.className = "soflution-logo";
+  const brandMeta = el("div", "", "soflution-meta");
+  brandMeta.append(
+    el("div", "Conçu par Soflution", "soflution-title"),
+    el("div", "Structure. Products. Execution.", "soflution-sub"),
+  );
+  brandHead.append(brandLogo, brandMeta);
+
+  const linksRow = el("div", "", "soflution-links");
+  const links = [
+    ["soflution.com", "https://soflution.com"],
+    ["X · @Soflutionltd", "https://x.com/Soflutionltd"],
+    ["GitHub", "https://github.com/Soflutionltd"],
+  ];
+  for (const [label, url] of links) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.className = "soflution-link";
+    a.textContent = label;
+    linksRow.append(a);
+  }
+  brandCard.append(brandHead, linksRow);
+
   main.append(
     el("h2", "À propos de LocalVault"),
     el("p", `Version de l'extension : ${manifest.version}`, "row-title"),
@@ -320,6 +350,7 @@ function renderAbout(main) {
       "LocalVault est un gestionnaire de mots de passe, d'identités et de cartes bancaires 100 % local, chiffré de bout en bout, sans cloud ni abonnement.",
       "row-desc",
     ),
+    brandCard,
   );
 }
 
