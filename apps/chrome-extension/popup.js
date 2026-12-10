@@ -1877,11 +1877,12 @@ function appendPasskeyRow(card, pk) {
       const fillCode = el("button", "Remplir", "btn btn-sm");
       fillCode.type = "button";
       fillCode.addEventListener("click", async () => {
-        const res = await send({ cmd: "fill-totp-tab", code: item.totp });
+        const res = await send({ cmd: "fill-totp-tab", code: item.totp, itemId: item.id });
         if (res && res.filled) {
           window.close();
         } else {
-          await copyText(item.totp, "Code 2FA");
+          await navigator.clipboard.writeText(item.totp);
+          showToast("Aucun champ 2FA trouvé · Code copié");
         }
       });
       btnGroup.append(fillCode);

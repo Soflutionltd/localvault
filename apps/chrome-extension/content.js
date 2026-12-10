@@ -1882,13 +1882,19 @@ function isForeignFrame() {
             loginCtx.submitRoot,
           );
         }
-      } else if (options.autoAdvanceTotp && filledTotp) {
+      } else if (filledTotp && (options.autoAdvanceTotp || options.respectAutosubmitOnTotp)) {
         const totpTarget =
           structured.login.totp?.element ||
           structured.login.totpDigits[0]?.element ||
           field;
         scanAndPlaceIcons();
-        if (totpTarget) autoAdvanceTotpConfirmation(totpTarget);
+        if (totpTarget) {
+          if (options.autoAdvanceTotp) {
+            autoAdvanceTotpConfirmation(totpTarget);
+          } else {
+            maybeAutoAdvanceTotp(totpTarget);
+          }
+        }
       }
     });
   }
@@ -3818,6 +3824,19 @@ function isForeignFrame() {
     return modalRoot || totpEl.form || document;
   }
 
+  function maybeAutoAdvanceTotp(totpEl) {
+    if (foreign || !(totpEl instanceof Element)) return;
+    const domain =
+      rules.length >= 1000
+        ? detect.registrableDomain(location.hostname, rules)
+        : location.hostname.toLowerCase().replace(/^www\./, "");
+    sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
+      if (enabled === true) {
+        autoAdvanceTotpConfirmation(totpEl);
+      }
+    });
+  }
+
   function autoAdvanceTotpConfirmation(totpEl) {
     if (foreign || !(totpEl instanceof Element)) return;
     const root = resolveTotpConfirmRoot(totpEl);
@@ -4821,29 +4840,84 @@ function isForeignFrame() {
         return false;
       }
       const detailed = detect.classifyDetailedField(describeElement(target));
-      revealAndFillLogin(message.itemId, target, detailed === "totp" || detailed === "totp-digit");
+      const isTotp = detailed === "totp" || detailed === "totp-digit";
+      revealAndFillLogin(message.itemId, target, isTotp, {
+        respectAutosubmitOnTotp: isTotp,
+      });
       sendResponse({ ok: true });
       return false;
     }
 
     if (message.cmd === "fill-totp-code") {
-      let filled = fillTotpOnPage(message.code || "");
-      if (!filled) {
-        const digits = String(message.code || "").replace(/\D/g, "");
-        const active = document.activeElement;
-        if (
-          digits &&
-          active instanceof HTMLInputElement &&
-          isFieldVisible(active) &&
-          ["text", "tel", "number", ""].includes((active.type || "").toLowerCase())
-        ) {
-          setControlValue(active, digits);
-          highlightFilledControl(active);
+      if (message.subFrameOnly && window === window.top) return false;
+      const digits = String(message.code || "").replace(/\D/g, "");
+      let targetEl = digits ? fillTotpOnPageAndGetTarget(digits) : null;
+
+      if (!targetEl && digits) {
+        const isPlainCodeInput = (el) => {
+          if (!(el instanceof HTMLInputElement) || !isFieldVisible(el)) return false;
+          const t = (el.type || "text").toLowerCase();
+          if (t !== "text" && t !== "tel" && t !== "number") return false;
+          if ((el.getAttribute("role") || "").toLowerCase() === "searchbox") return false;
+          const hint = `${el.name || ""} ${el.id || ""} ${el.placeholder || ""} ${el.getAttribute("aria-label") || ""}`.toLowerCase();
+          return !/(search|recherch|filtr|filter)/.test(hint);
+        };
+
+        // Fallback 1: focused visible text/tel/number input
+        if (isPlainCodeInput(document.activeElement)) {
+          setControlValue(document.activeElement, digits);
+          highlightFilledControl(document.activeElement);
           filledAt = Date.now();
-          filled = true;
+          targetEl = document.activeElement;
+        }
+
+        // Fallback 2: sole visible text/tel/number input (or 6-8 digit boxes) inside the active modal
+        if (!targetEl) {
+          const activeModal = getActiveVisibleModal();
+          if (activeModal) {
+            const modalInputs = [...activeModal.querySelectorAll("input")].filter(isPlainCodeInput);
+            if (modalInputs.length === 1) {
+              setControlValue(modalInputs[0], digits);
+              highlightFilledControl(modalInputs[0]);
+              filledAt = Date.now();
+              targetEl = modalInputs[0];
+            } else if (
+              modalInputs.length >= digits.length &&
+              modalInputs.length <= 8 &&
+              modalInputs.every((inp) => inp.maxLength === 1)
+            ) {
+              for (let i = 0; i < digits.length; i += 1) {
+                setControlValue(modalInputs[i], digits[i]);
+                highlightFilledControl(modalInputs[i]);
+              }
+              filledAt = Date.now();
+              targetEl = modalInputs[0];
+            }
+          }
+        }
+
+        // Fallback 3: sole visible empty non-search text/tel/number input on the page
+        if (!targetEl) {
+          const pageInputs = [...document.querySelectorAll("input")].filter(
+            (inp) => isPlainCodeInput(inp) && !inp.value,
+          );
+          if (pageInputs.length === 1) {
+            setControlValue(pageInputs[0], digits);
+            highlightFilledControl(pageInputs[0]);
+            filledAt = Date.now();
+            targetEl = pageInputs[0];
+          }
         }
       }
-      sendResponse({ ok: true, filled });
+
+      if (targetEl) {
+        scanAndPlaceIcons();
+        maybeAutoAdvanceTotp(targetEl);
+        sendResponse({ ok: true, filled: true });
+        return false;
+      }
+      if (message.subFrameOnly) return false;
+      sendResponse({ ok: true, filled: false });
       return false;
     }
 

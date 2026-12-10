@@ -866,16 +866,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
       }
+      if (message.itemId && tab.url) {
+        recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
+      }
       chrome.tabs.sendMessage(
         tab.id,
         { cmd: "fill-totp-code", code: message.code },
         { frameId: 0 },
         (reply) => {
-          if (chrome.runtime.lastError) {
-            sendResponse({ ok: false, filled: false });
+          if (!chrome.runtime.lastError && reply && reply.filled) {
+            sendResponse(reply);
             return;
           }
-          sendResponse(reply || { ok: true, filled: false });
+          chrome.tabs.sendMessage(
+            tab.id,
+            { cmd: "fill-totp-code", code: message.code, subFrameOnly: true },
+            (subReply) => {
+              if (!chrome.runtime.lastError && subReply && subReply.filled) {
+                sendResponse(subReply);
+                return;
+              }
+              sendResponse(reply || { ok: true, filled: false });
+            },
+          );
         },
       );
     });
