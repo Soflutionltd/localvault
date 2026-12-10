@@ -2590,6 +2590,7 @@ function renderCreatePane(right) {
     }
   } else if (createKind === "identity") {
     addInput("title", "Nom de la fiche", "", "text", "Ex. Identité personnelle");
+    addInput("username", "Identifiant / Pseudo", "", "text", "mon-identifiant");
     addInput("firstName", "Prénom");
     addInput("lastName", "Nom");
     addInput("email", "E-mail", "", "email");
@@ -2639,6 +2640,7 @@ function renderCreatePane(right) {
         kind: "identity",
         title: inputs.title.value.trim() || `${inputs.firstName.value} ${inputs.lastName.value}`.trim() || "Identité",
         customFields: [
+          { name: "Identifiant / Pseudo", value: inputs.username.value.trim(), kind: "text", section: "" },
           { name: "Prénom", value: inputs.firstName.value.trim(), kind: "text", section: "" },
           { name: "Nom", value: inputs.lastName.value.trim(), kind: "text", section: "" },
           { name: "E-mail", value: inputs.email.value.trim(), kind: "email", section: "Coordonnées" },

@@ -5654,19 +5654,36 @@ fn autofill_profiles_json(items: &[Item], allowed_vaults: Option<&HashSet<Uuid>>
                 let email = find_field_value(item, &["e-mail", "email", "courriel", "mail"], &[])
                     .or_else(|| {
                         let u = item.username.trim();
-                        (!u.is_empty()).then_some(u)
+                        (!u.is_empty() && u.contains('@')).then_some(u)
                     });
+                let pseudo = find_field_value(
+                    item,
+                    &[
+                        "identifiant / pseudo",
+                        "identifiant",
+                        "pseudo",
+                        "nom d'utilisateur",
+                        "username",
+                        "handle",
+                    ],
+                    &["e-mail", "email", "mail"],
+                )
+                .or_else(|| {
+                    let u = item.username.trim();
+                    (!u.is_empty() && !u.contains('@')).then_some(u)
+                });
                 let full_name = match (first, last) {
                     (Some(f), Some(l)) if f != l => format!("{f} {l}"),
                     (Some(f), _) => f.to_string(),
                     (_, Some(l)) => l.to_string(),
                     (None, None) => String::new(),
                 };
-                let subtitle = if let Some(mail) = email {
+                let contact = email.or(pseudo);
+                let subtitle = if let Some(info) = contact {
                     if !full_name.is_empty() && full_name != item.title {
-                        format!("{full_name} · {mail}")
+                        format!("{full_name} · {info}")
                     } else {
-                        mail.to_string()
+                        info.to_string()
                     }
                 } else {
                     full_name
@@ -5725,6 +5742,15 @@ fn autofill_profiles_json(items: &[Item], allowed_vaults: Option<&HashSet<Uuid>>
             _ => {}
         }
     }
+    let sort_profile = |a: &Value, b: &Value| {
+        let fa = a.get("favorite").and_then(Value::as_bool).unwrap_or(false);
+        let fb = b.get("favorite").and_then(Value::as_bool).unwrap_or(false);
+        let ta = a.get("title").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let tb = b.get("title").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        fb.cmp(&fa).then_with(|| ta.cmp(&tb))
+    };
+    identities.sort_by(&sort_profile);
+    cards.sort_by(&sort_profile);
     json!({
         "identities": identities,
         "cards": cards,

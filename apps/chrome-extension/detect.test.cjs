@@ -718,5 +718,71 @@ test("matchDisplayedIdentityToEntry promotes the displayed profile in password-o
   );
 });
 
+test("signup form maps username + identity fields together and parseIdentityRecord extracts pseudo", () => {
+  const fields = [
+    { id: "handle", type: "text", label: "Identifiant", placeholder: "mon-identifiant" },
+    { id: "first", type: "text", label: "Prénom" },
+    { id: "last", type: "text", label: "Nom" },
+    { id: "mail", type: "email", label: "E-mail", placeholder: "vous@exemple.fr" },
+    { id: "pw", type: "password", label: "Mot de passe", siblingPasswordCount: 2 },
+    { id: "pw2", type: "password", label: "Confirmer le mot de passe", siblingPasswordCount: 2 },
+  ];
+
+  const structured = detect.pickStructuredFields(fields);
+  assert.equal(structured.identity.username?.id, "handle");
+  assert.equal(structured.identity["given-name"]?.id, "first");
+  assert.equal(structured.identity["family-name"]?.id, "last");
+  assert.equal(structured.identity.email?.id, "mail");
+  assert.equal(structured.login.password?.id, "pw");
+  assert.equal(structured.login.newPasswords[0]?.id, "pw2");
+
+  const record = detect.parseIdentityRecord({
+    title: "MonApp",
+    username: "",
+    custom_fields: [
+      { name: "Identifiant / Pseudo", value: "monapp-studio" },
+      { name: "Prénom", value: "Camille" },
+      { name: "Nom", value: "Martin" },
+      { name: "E-mail", value: "camille@exemple.fr" },
+    ],
+  });
+  assert.equal(record.username, "monapp-studio");
+  assert.equal(record["given-name"], "Camille");
+  assert.equal(record["family-name"], "Martin");
+  assert.equal(record.email, "camille@exemple.fr");
+
+  // Non-email item.username maps to username, never pollutes email
+  const fallbackRecord = detect.parseIdentityRecord({
+    title: "Profil",
+    username: "camille_dev",
+    custom_fields: [{ name: "Prénom", value: "Camille" }],
+  });
+  assert.equal(fallbackRecord.username, "camille_dev");
+  assert.equal(fallbackRecord.email, "");
+
+  // Generated signup password meets all common complexity rules
+  const pwd = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true });
+  assert.ok(pwd.length >= 20);
+  assert.ok(/[a-z]/.test(pwd));
+  assert.ok(/[A-Z]/.test(pwd));
+  assert.ok(/[0-9]/.test(pwd));
+  assert.ok(/[^a-zA-Z0-9]/.test(pwd));
+
+  // Eye-toggled French password inputs (type="text") still classify as password / new-password
+  assert.equal(
+    detect.classifyDetailedField({ type: "text", label: "Mot de passe", siblingPasswordCount: 2 }),
+    "password",
+  );
+  assert.equal(
+    detect.classifyDetailedField({
+      type: "text",
+      label: "Confirmer le mot de passe",
+      siblingPasswordCount: 2,
+    }),
+    "new-password",
+  );
+});
+
+
 
 

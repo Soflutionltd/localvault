@@ -233,7 +233,15 @@
     }
 
     // 2. Password fields (must come before generic heuristics)
-    if (type === "password" || tokens.some((t) => t.includes("password"))) {
+    if (
+      type === "password" ||
+      tokens.some((t) => t.includes("password")) ||
+      (tag !== "select" &&
+        type !== "email" &&
+        type !== "tel" &&
+        type !== "url" &&
+        /(^|\b)mot de passe(\b|$)/.test(blob))
+    ) {
       if (/(new|nouveau|repeat|create|creer|choisir|choose)/.test(blob)) {
         return "new-password";
       }
@@ -295,7 +303,7 @@
     if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
       return "email";
     }
-    if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo)(\b|$)/.test(blob)) {
+    if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo|nom d.?utilisateur|handle)(\b|$)/.test(blob)) {
       return "username";
     }
 
@@ -470,6 +478,7 @@
       if (kind === "ignore") continue;
       if (kind === "username") {
         if (!buckets.login.username) buckets.login.username = field;
+        if (!buckets.identity.username) buckets.identity.username = field;
       } else if (kind === "email") {
         if (!buckets.login.email) buckets.login.email = field;
         if (!buckets.login.username) buckets.login.username = field;
@@ -730,9 +739,26 @@
       if (!lastName && parts.length > 1) lastName = parts.slice(1).join(" ");
     }
 
-    const email =
-      findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []) ||
-      String(item?.username || "").trim();
+    const explicitUsername = findCustomField(
+      fields,
+      [
+        "identifiant / pseudo",
+        "identifiant",
+        "pseudo",
+        "nom d'utilisateur",
+        "nom d utilisateur",
+        "username",
+        "handle",
+        "alias",
+        "login",
+      ],
+      ["e-mail", "email", "mail", "client", "api", "fiscale", "siret", "siren"],
+    );
+    const rawItemUsername = String(item?.username || "").trim();
+    const emailFromFields = findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []);
+    const email = emailFromFields || (rawItemUsername.includes("@") ? rawItemUsername : "");
+    const username =
+      explicitUsername || (!rawItemUsername.includes("@") ? rawItemUsername : "");
     const tel = findCustomField(fields, ["telephone", "phone", "mobile", "portable", "tel"], []);
     const organization = findCustomField(
       fields,
@@ -763,6 +789,7 @@
     const parsedBday = parseBirthDate(bday);
 
     return {
+      username,
       "given-name": firstName,
       "family-name": lastName,
       "full-name": fullName,

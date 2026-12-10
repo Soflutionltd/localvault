@@ -503,6 +503,7 @@ function defaultFieldsForKind(kind) {
       ];
     case "identity":
       return [
+        { name: "Identifiant / Pseudo", value: "", kind: "text", section: "" },
         { name: "Prénom", value: "", kind: "text", section: "" },
         { name: "Nom", value: "", kind: "text", section: "" },
         { name: "E-mail", value: "", kind: "email", section: "Coordonnées" },

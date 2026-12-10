@@ -49,6 +49,7 @@ List<MobileCustomField> defaultFieldsForKind(String kind) {
       ];
     case 'identity':
       return const [
+        MobileCustomField(name: 'Identifiant / Pseudo', value: '', kind: 'text', section: ''),
         MobileCustomField(name: 'Prénom', value: '', kind: 'text', section: ''),
         MobileCustomField(name: 'Nom', value: '', kind: 'text', section: ''),
         MobileCustomField(name: 'E-mail', value: '', kind: 'email', section: 'Coordonnées'),

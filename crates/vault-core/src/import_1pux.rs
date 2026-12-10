@@ -776,6 +776,17 @@ fn canonical_field_label(
             "creditLimit" => ("Plafond de crédit".into(), None),
             _ => (fallback_title(raw_title, field_id), None),
         },
+        ItemKind::Identity => match field_id {
+            "username" => ("Identifiant / Pseudo".into(), Some("text")),
+            "firstname" => ("Prénom".into(), Some("text")),
+            "lastname" => ("Nom".into(), Some("text")),
+            "email" => ("E-mail".into(), Some("email")),
+            "company" => ("Organisation".into(), Some("text")),
+            "defphone" | "cellphone" | "homephone" | "busphone" => {
+                ("Téléphone".into(), Some("phone"))
+            }
+            _ => (fallback_title(raw_title, field_id), None),
+        },
         ItemKind::Wifi => match field_id {
             "network_name" => ("Nom du réseau (SSID)".into(), Some("text")),
             "wireless_password" => ("Mot de passe Wi-Fi".into(), Some("password")),

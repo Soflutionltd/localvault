@@ -151,6 +151,7 @@ function isForeignFrame(rulesText = "") {
   let popupViewMode = "list";
   let popupGeneratedPassword = "";
   let showGenerateOption = false;
+  let popupPreferIdentitiesFirst = false;
   let pageExcluded = false;
 
   // Quick Sign-In banner state
@@ -962,6 +963,7 @@ function isForeignFrame(rulesText = "") {
     popupSearchQuery = "";
     popupViewMode = "list";
     popupGeneratedPassword = "";
+    popupPreferIdentitiesFirst = false;
     showGenerateOption =
       !foreign && !hostStatus.browser_autofill_only && isNewPasswordContext(target, detailedKind);
 
@@ -1039,8 +1041,9 @@ function isForeignFrame(rulesText = "") {
       quickTypedQuery = fieldTypedQuery;
     }
     const hasIdentitySiblings =
-      detailedKind === "email" &&
+      (detailedKind === "email" || detailedKind === "username") &&
       controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
+    const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
     sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
@@ -1071,8 +1074,17 @@ function isForeignFrame(rulesText = "") {
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities
               : [];
-          const identitySuggestions = ids.map((id) => ({ ...id, _type: "identity" }));
-          finalizeLoginPopup([...loginSuggestions, ...identitySuggestions]);
+          const identitySuggestions = ids
+            .map((id) => ({ ...id, _type: "identity" }))
+            .sort(detect.compareFavoritesFirstAlphabetically);
+          popupPreferIdentitiesFirst = Boolean(
+            identitySuggestions.length && (inSignupForm || loginSuggestions.length === 0),
+          );
+          finalizeLoginPopup(
+            popupPreferIdentitiesFirst
+              ? [...identitySuggestions, ...loginSuggestions]
+              : [...loginSuggestions, ...identitySuggestions],
+          );
         });
         return;
       }
@@ -1086,6 +1098,7 @@ function isForeignFrame(rulesText = "") {
     fieldTypedQuery = "";
     popupViewMode = "list";
     popupGeneratedPassword = "";
+    popupPreferIdentitiesFirst = false;
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
     updateBadgeCaretStates();
@@ -1284,7 +1297,9 @@ function isForeignFrame(rulesText = "") {
         return hay.includes(needle);
       })
       .sort(detect.compareFavoritesFirstAlphabetically);
-    return [...rankedLogins, ...filteredExtras];
+    return popupPreferIdentitiesFirst
+      ? [...filteredExtras, ...rankedLogins]
+      : [...rankedLogins, ...filteredExtras];
   }
 
   function placePopup(field) {
@@ -1490,7 +1505,9 @@ function isForeignFrame(rulesText = "") {
     }
 
     const headLeft = document.createElement("span");
-    headLeft.textContent = labelMap[currentGroup] || "LocalVault";
+    headLeft.textContent = popupPreferIdentitiesFirst
+      ? labelMap.identity
+      : labelMap[currentGroup] || "LocalVault";
     const headCount = document.createElement("span");
     headCount.style.cssText = `font-size:11px;font-weight:500;color:${sub};`;
     headCount.textContent = suggestions.length ? `${suggestions.length}` : "";
@@ -1960,13 +1977,38 @@ function isForeignFrame(rulesText = "") {
     return "";
   }
 
+  function collectPasswordInputsInScope(scope, controls) {
+    const seen = new Set();
+    const out = [];
+    const pushIfValid = (el) => {
+      if (!(el instanceof HTMLInputElement) || !isFieldVisible(el) || seen.has(el)) return;
+      seen.add(el);
+      out.push(el);
+    };
+    for (const input of scope.querySelectorAll('input[type="password"]')) {
+      pushIfValid(input);
+    }
+    const list = Array.isArray(controls) ? controls : collectFormControls(scope);
+    for (const desc of list) {
+      const kind = detect.classifyDetailedField(desc);
+      if (kind === "password" || kind === "new-password") {
+        pushIfValid(desc.element);
+      }
+    }
+    return out;
+  }
+
   function fillPasswordValue(targetField, passwordValue) {
     const scope = targetField.form || document;
-    const passwordInputs = [...scope.querySelectorAll('input[type="password"]')].filter(isFieldVisible);
+    const passwordInputs = collectPasswordInputsInScope(scope);
     if (passwordInputs.length) {
-      for (const input of passwordInputs) setControlValue(input, passwordValue);
+      for (const input of passwordInputs) {
+        setControlValue(input, passwordValue);
+        highlightFilledControl(input);
+      }
     } else {
       setControlValue(targetField, passwordValue);
+      highlightFilledControl(targetField);
     }
     const candidate = {
       title: document.title || location.hostname,
@@ -2272,6 +2314,27 @@ function isForeignFrame(rulesText = "") {
       }
       for (const task of comboboxQueue) {
         await fillAriaCombobox(task.element, task.value, task.kind);
+      }
+
+      // On signup forms that also include empty password / confirm-password fields,
+      // generate and fill a strong password into both fields in the same click.
+      if (!hostStatus.browser_autofill_only) {
+        const passwordInputs = collectPasswordInputsInScope(scope, controls);
+        const isSignupForm =
+          passwordInputs.length >= 2 ||
+          structured.login.newPasswords.length > 0 ||
+          detect.isSignup((scope instanceof HTMLElement ? scope.innerText : document.body?.innerText) || "");
+        const allPasswordsEmpty =
+          passwordInputs.length > 0 && passwordInputs.every((el) => !String(el.value || "").trim());
+        if (isSignupForm && allPasswordsEmpty) {
+          const generated = detect.generateSmartPassword({
+            mode: "random",
+            length: 20,
+            digits: true,
+            symbols: true,
+          });
+          fillPasswordValue(passwordInputs[0], generated);
+        }
       }
       filledAt = Date.now();
     });
