@@ -2844,9 +2844,15 @@ async function drawShell(status, gen = drawGeneration) {
   });
   sidebarFooter.append(settingsBtn);
 
-  sidebar.append(accountBtn, smartSection, vaultSection);
-  if (sortedTags.length) sidebar.append(tagsSection);
-  sidebar.append(archiveTrashSection, sidebarFooter);
+  const sidebarHeader = el("div", "", "sidebar-header");
+  sidebarHeader.append(accountBtn);
+
+  const sidebarScroll = el("div", "", "sidebar-scroll");
+  sidebarScroll.append(smartSection, vaultSection);
+  if (sortedTags.length) sidebarScroll.append(tagsSection);
+  sidebarScroll.append(archiveTrashSection);
+
+  sidebar.append(sidebarHeader, sidebarScroll, sidebarFooter);
 
   /* Main area */
   const mainArea = el("div", "", "main-area");
@@ -3124,8 +3130,12 @@ async function drawShell(status, gen = drawGeneration) {
     mainArea.append(split);
   }
 
+  const prevSidebarScroll = app?.querySelector(".sidebar-scroll")?.scrollTop ?? 0;
   shell.append(sidebar, mainArea);
   app?.replaceChildren(shell);
+  if (prevSidebarScroll > 0) {
+    sidebarScroll.scrollTop = prevSidebarScroll;
+  }
 
   if (accountMenuOpen) {
     drawAccountMenu(status, vaults);
