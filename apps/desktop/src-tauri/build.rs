@@ -25,8 +25,9 @@ fn ensure_dev_sidecar_stubs() {
     };
     let bin_dir = PathBuf::from("binaries");
     let _ = std::fs::create_dir_all(&bin_dir);
+    let ext = if target.contains("windows") { ".exe" } else { "" };
     for name in SIDECARS {
-        let path = bin_dir.join(format!("{name}-{target}"));
+        let path = bin_dir.join(format!("{name}-{target}{ext}"));
         if !path.exists() {
             let _ = std::fs::write(path, b"");
         }

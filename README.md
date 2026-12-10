@@ -76,7 +76,7 @@ All official installers and SHA-256 checksums are published on [GitHub Releases]
 
 | Platform | Package Formats | Architecture | Notes | Download |
 | :--- | :--- | :--- | :--- | :--- |
-| **macOS** | `.dmg` (signed & notarized) | Apple Silicon (`arm64`) & Intel (`x86_64`) | macOS 12+ · Touch ID & Keychain support | [**Download for macOS →**](https://github.com/Soflutionltd/localvault/releases/latest) |
+| **macOS** | `.dmg` | Apple Silicon (`arm64`) & Intel (`x86_64`) | macOS 12+ · Touch ID & Keychain support | [**Download for macOS →**](https://github.com/Soflutionltd/localvault/releases/latest) |
 | **Linux** | `.AppImage`, `.deb` | `x86_64` | Native GTK / WebKitGTK · XDG autostart | [**Download for Linux →**](https://github.com/Soflutionltd/localvault/releases/latest) |
 | **Windows** | `.exe` (NSIS), `.msi` | `x86_64` | Windows 10 / 11 · Native WebView2 | [**Download for Windows →**](https://github.com/Soflutionltd/localvault/releases/latest) |
 | **Browser Extension** | Chrome · Brave · Edge · Chromium | All desktop OS | Persistent native port · Autofill & TOTP | [**Download Extension →**](https://github.com/Soflutionltd/localvault/releases/latest) |
@@ -101,7 +101,7 @@ Most modern password managers force a false trade-off: either hand your entire d
 | **Works 100% offline forever** | **Yes** — zero network required to unlock, edit, or search | Often degraded or locked behind cloud auth |
 | **Device-to-device sync** | Direct **end-to-end encrypted Wi-Fi LAN P2P** (or your own folder) | Vendor servers required |
 | **Shared team vaults & revocation** | Built-in **X25519 + Ed25519** cryptographic invites & instant key revocation | Paid team tier on vendor infrastructure |
-| **Browser extension speed** | **Persistent native port** + memory-only session cache (`< 16ms` paint) | Cloud sync latency / heavy background scripts |
+| **Browser extension speed** | **Persistent native port** + memory-only session cache (instant paint) | Cloud sync latency / heavy background scripts |
 | **AI agent integration (MCP)** | **Native local MCP server** (`vault-mcp`) with explicit opt-in & per-vault scoping | Rarely native or requires cloud tokens |
 | **1Password migration** | Native **`.1pux`** (vaults, categories, TOTP, tags, attachments) & **CSV** import | Varies |
 

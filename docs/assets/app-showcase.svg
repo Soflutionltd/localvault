@@ -239,7 +239,7 @@
       <rect x="176" y="154" width="150" height="66" rx="11" fill="#131C31" stroke="#1E293B"/>
       <text x="188" y="176" fill="#6EE7B7" font-size="10" font-weight="700">INSTANT OPEN</text>
       <text x="188" y="199" fill="#F8FAFC" font-size="12.5" font-weight="600">Persistent Port</text>
-      <text x="188" y="213" fill="#94A3B8" font-size="10">&lt; 16ms popup paint</text>
+      <text x="188" y="213" fill="#94A3B8" font-size="10">Session snapshot cache</text>
 
       <!-- Supported browsers footer -->
       <rect x="14" y="234" width="312" height="58" rx="11" fill="#0B1221" stroke="#1E293B"/>

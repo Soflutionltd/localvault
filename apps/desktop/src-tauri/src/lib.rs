@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use vault_core::{
@@ -225,13 +225,16 @@ pub fn run() {
         .expect("fenêtre LocalVault");
 
     app.run(|app_handle, event| {
-        if let RunEvent::Reopen {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
             has_visible_windows: false,
             ..
         } = event
         {
             show_main_window(app_handle);
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
     });
 }
 
