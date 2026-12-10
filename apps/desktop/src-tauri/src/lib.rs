@@ -2826,7 +2826,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let matches = with_account_store(state, &acc_id, |store| {
                     let af = autofill_only_vault_set(store);
-                    search_items_with_policy(
+                    match_items_by_url_with_policy(
                         store,
                         &url,
                         &SearchPolicy {
@@ -4348,6 +4348,31 @@ fn rank_search_items(items: Vec<Item>, query: &str) -> Vec<Item> {
     scored.into_iter().map(|(_, item)| item).collect()
 }
 
+fn match_items_by_url_with_policy(
+    store: &Store,
+    url: &str,
+    policy: &SearchPolicy<'_>,
+) -> Result<Vec<Value>, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(Vec::new());
+    }
+    let domain_matches: Vec<Item> = store
+        .search_by_domain(url)
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .filter(|item| vault_allowed(item.vault_id, policy.allowed_vaults))
+        .collect();
+    Ok(items_public_with_policy(
+        &domain_matches,
+        policy.account_id,
+        policy.account_name,
+        policy.account_color,
+        policy.force_autofill_only,
+        policy.autofill_vaults,
+    ))
+}
+
 fn search_items_with_policy(
     store: &Store,
     query: &str,
@@ -5690,6 +5715,91 @@ mod tests {
         assert_eq!(titles[1], "www.instagram.com");
         assert_eq!(titles[2], "http://alpha.example");
         assert_eq!(titles[3], "global · Setup");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn url_matching_never_falls_back_to_text_search() {
+        let dir = std::env::temp_dir().join(format!("lv-url-match-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::create(
+            &dir.join("vault.db"),
+            "test-password",
+            &KdfParams {
+                memory_kib: 8 * 1024,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+
+        store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "https://github.com/org/repo".into(),
+                    urls: vec!["https://other.example.com".into()],
+                    username: "user".into(),
+                    password: Zeroizing::new("secret".into()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: Vec::new(),
+                    attachments: Vec::new(),
+                    tags: Vec::new(),
+                    favorite: false,
+                },
+            )
+            .unwrap();
+        store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Login,
+                    title: "GitHub".into(),
+                    urls: vec!["https://github.com/login".into()],
+                    username: "dev".into(),
+                    password: Zeroizing::new("secret".into()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: Vec::new(),
+                    attachments: Vec::new(),
+                    tags: Vec::new(),
+                    favorite: false,
+                },
+            )
+            .unwrap();
+
+        let empty_af = HashSet::new();
+        let policy = SearchPolicy {
+            allowed_vaults: None,
+            account_id: "primary",
+            account_name: "Perso",
+            account_color: "blue",
+            force_autofill_only: false,
+            autofill_vaults: &empty_af,
+        };
+
+        let unmatched = match_items_by_url_with_policy(
+            &store,
+            "https://unrelated.example.net/https://github.com/org/repo",
+            &policy,
+        )
+        .unwrap();
+        assert!(unmatched.is_empty());
+
+        let matched = match_items_by_url_with_policy(
+            &store,
+            "https://github.com/org/repo",
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0]["title"], "GitHub");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
