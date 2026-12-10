@@ -18,8 +18,9 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use vault_core::{
     Attachment, CustomField, Item, ItemDraft, ItemKind, KdfParams, MAX_ATTACHMENT_BYTES,
-    OnePuxImportMode, PasswordOptions, Role, Store, VaultKind, encode_public_key,
-    generate_password, preview_1password_1pux_file, preview_cxf_file, totp_now,
+    OnePuxImportMode, PasskeyAssertRequest, PasskeyCreateRequest, PasswordOptions, Role, Store,
+    VaultKind, encode_public_key, generate_password, preview_1password_1pux_file,
+    preview_cxf_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
@@ -927,6 +928,8 @@ enum Command {
         item_id: String,
         credential_id: String,
     },
+    OpenMacosAutofillSettings,
+    SyncMacosAutofill,
     PickAttachment {
         item_id: String,
     },
@@ -2051,8 +2054,17 @@ async fn api(
                 let saved = ui(store.remove_passkey(id, &credential_id))?;
                 Ok((acc_id.to_string(), saved))
             })?;
+            sync_macos_autofill_from_sessions(&state);
             let (acc_name, acc_color) = account_meta(&state, &acc_id);
             item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::OpenMacosAutofillSettings => {
+            macos::open_macos_autofill_settings()?;
+            Ok(json!({ "opened": true }))
+        }
+        Command::SyncMacosAutofill => {
+            let count = sync_macos_autofill_from_sessions(&state);
+            Ok(json!({ "synced": count }))
         }
         Command::PickAttachment { item_id } => {
             let id = parse_uuid(&item_id)?;
@@ -3730,6 +3742,276 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 Ok(json!({ "item_id": item_id, "deleted": true }))
             })
         }
+        "passkey_list" => {
+            if is_mcp {
+                return Err("passkeys réservées au navigateur".into());
+            }
+            let rp_id = request
+                .get("rp_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if rp_id.is_empty() {
+                return Err("rp_id requis".into());
+            }
+            let allow_ids: Vec<String> = request
+                .get("allow_credential_ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let account_ids = ordered_unlocked_account_ids(state);
+            if account_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
+            let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+            let mut results = Vec::new();
+            for acc_id in account_ids {
+                let Some(session) = sessions.get(&acc_id) else {
+                    continue;
+                };
+                let (acc_name, acc_color) = account_meta(state, &acc_id);
+                let store = session
+                    .node
+                    .store()
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let hits = ui(store.find_passkeys_for_rp(rp_id, &allow_ids))?;
+                for (item, pk) in hits {
+                    if !vault_allowed(item.vault_id, vault_ids.as_ref()) {
+                        continue;
+                    }
+                    results.push(json!({
+                        "account_id": acc_id,
+                        "account_name": acc_name,
+                        "account_color": acc_color,
+                        "item_id": item.id,
+                        "vault_id": item.vault_id,
+                        "title": item.title,
+                        "rp_id": pk.rp_id,
+                        "rp_name": pk.rp_name,
+                        "user_name": pk.user_name,
+                        "user_display_name": pk.user_display_name,
+                        "credential_id": pk.credential_id,
+                        "user_handle_b64": pk.user_handle_b64,
+                        "created_at_unix": pk.created_at_unix,
+                    }));
+                }
+            }
+            Ok(json!({ "passkeys": results }))
+        }
+        "passkey_create" => {
+            if is_mcp {
+                return Err("passkeys réservées au navigateur".into());
+            }
+            if force_autofill_only {
+                return Err("enregistrement désactivé en mode Remplissage seul".into());
+            }
+            let rp_id = request
+                .get("rp_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let rp_name = request
+                .get("rp_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let user_name = request
+                .get("user_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let user_display_name = request
+                .get("user_display_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let user_handle_b64 = request
+                .get("user_handle_b64")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let challenge_b64 = request
+                .get("challenge_b64")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let origin = request
+                .get("origin")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let client_data_hash_b64 = request
+                .get("client_data_hash_b64")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string());
+            let exclude_credential_ids: Vec<String> = request
+                .get("exclude_credential_ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let requested_item_id = request
+                .get("item_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(parse_uuid)
+                .transpose()?;
+            let requested_vault_id = request
+                .get("vault_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(parse_uuid)
+                .transpose()?;
+            if let Some(vid) = requested_vault_id
+                && !vault_allowed(vid, vault_ids.as_ref())
+            {
+                return Err("coffre non autorisé pour ce navigateur".into());
+            }
+            let requested_acc_id = request
+                .get("account_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+
+            let target_acc_id = if let Some(item_uuid) = requested_item_id {
+                find_account_for_item(state, item_uuid)?
+            } else if let Some(vid) = requested_vault_id {
+                find_account_for_vault(state, vid)?
+            } else {
+                resolve_account_id(state, requested_acc_id)
+            };
+
+            let req = PasskeyCreateRequest {
+                rp_id,
+                rp_name,
+                user_name,
+                user_display_name,
+                user_handle_b64,
+                challenge_b64,
+                origin,
+                client_data_hash_b64,
+                exclude_credential_ids,
+            };
+
+            with_account_store_mut(state, &target_acc_id, |store| {
+                let effective_vault_id = match requested_vault_id {
+                    Some(vid) => Some(vid),
+                    None => match vault_ids.as_ref() {
+                        Some(allowed) => store
+                            .list_vaults()
+                            .map_err(|e| e.to_string())?
+                            .into_iter()
+                            .find(|v| allowed.contains(&v.id) && v.role.can_write())
+                            .map(|v| v.id),
+                        None => None,
+                    },
+                };
+                if vault_ids.is_some() && requested_item_id.is_none() && effective_vault_id.is_none()
+                {
+                    return Err("aucun coffre inscriptible autorisé pour ce navigateur".into());
+                }
+                let (saved_item, passkey, output) =
+                    ui(store.create_passkey_and_save(effective_vault_id, requested_item_id, req))?;
+                Ok(json!({
+                    "account_id": target_acc_id,
+                    "item_id": saved_item.id,
+                    "vault_id": saved_item.vault_id,
+                    "title": saved_item.title,
+                    "rp_id": passkey.rp_id,
+                    "user_name": passkey.user_name,
+                    "credential_id_b64": output.credential_id_b64,
+                    "attestation_object_b64": output.attestation_object_b64,
+                    "authenticator_data_b64": output.authenticator_data_b64,
+                    "public_key_spki_b64": output.public_key_spki_b64,
+                    "public_key_algorithm": output.public_key_algorithm,
+                    "client_data_json_b64": output.client_data_json_b64,
+                }))
+            })
+            .inspect(|_| {
+                sync_macos_autofill_from_sessions(state);
+            })
+        }
+        "passkey_assert" => {
+            if is_mcp {
+                return Err("passkeys réservées au navigateur".into());
+            }
+            let item_id = parse_uuid(
+                request
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )?;
+            let credential_id = request
+                .get("credential_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let rp_id = request
+                .get("rp_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let challenge_b64 = request
+                .get("challenge_b64")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let origin = request
+                .get("origin")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let client_data_hash_b64 = request
+                .get("client_data_hash_b64")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.trim().to_string());
+
+            let req = PasskeyAssertRequest {
+                rp_id,
+                challenge_b64,
+                origin,
+                client_data_hash_b64,
+            };
+
+            with_item_store_mut(state, item_id, |store| {
+                let existing = ui(store.get_item(item_id))?;
+                if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
+                    return Err("coffre non autorisé pour ce navigateur".into());
+                }
+                let output = ui(store.sign_passkey_assertion(item_id, &credential_id, req))?;
+                Ok(json!({
+                    "credential_id_b64": output.credential_id_b64,
+                    "user_handle_b64": output.user_handle_b64,
+                    "authenticator_data_b64": output.authenticator_data_b64,
+                    "signature_b64": output.signature_b64,
+                    "client_data_json_b64": output.client_data_json_b64,
+                    "sign_count": output.sign_count,
+                }))
+            })
+        }
         _ => Err("commande inconnue".to_string()),
     })();
     match result {
@@ -3859,7 +4141,118 @@ async fn bind_account_store(
     }
     touch(state);
     refresh_app_menu(state);
+    sync_macos_autofill_from_sessions(state);
     Ok(status(state))
+}
+
+fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
+    if !macos::macos_autofill_available() {
+        return 0;
+    }
+    // 1. Drain any passkeys newly registered via the native macOS Credential Provider Extension
+    if let Some(pending_cxf) = macos::peek_pending_macos_passkeys() {
+        let primary_id = resolve_account_id(state, None);
+        let imported = with_account_store_mut(state, &primary_id, |store| {
+            store
+                .import_cxf_json(&pending_cxf, None)
+                .map_err(|err| err.to_string())
+        });
+        if imported.is_ok() {
+            macos::clear_pending_macos_passkeys();
+        }
+    }
+
+    // 2. Collect all active login entries + passkeys across unlocked sessions
+    let account_ids = ordered_unlocked_account_ids(state);
+    if account_ids.is_empty() {
+        return 0;
+    }
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    let mut entries = Vec::new();
+    let mut passkeys = Vec::new();
+    for acc_id in account_ids {
+        let Some(session) = sessions.get(&acc_id) else {
+            continue;
+        };
+        let store = session
+            .node
+            .store()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let Ok(vaults) = store.list_vaults() else {
+            continue;
+        };
+        for vault in vaults {
+            let Ok(items) = store.list_items(vault.id) else {
+                continue;
+            };
+            for item in items {
+                if item.archived {
+                    continue;
+                }
+                let effective_pw = effective_login_password(&item);
+                if !effective_pw.is_empty() || item.totp_uri.is_some() {
+                    let domains: Vec<String> = item
+                        .urls
+                        .iter()
+                        .filter_map(|u| vault_core::normalize_host(u))
+                        .collect();
+                    if domains.is_empty() {
+                        entries.push(json!({
+                            "id": item.id.to_string(),
+                            "title": item.title,
+                            "domain": "",
+                            "username": item.username,
+                            "password": effective_pw,
+                            "totp_secret": item.totp_uri.as_ref().map(|t| t.as_str()),
+                        }));
+                    } else {
+                        for domain in domains {
+                            entries.push(json!({
+                                "id": item.id.to_string(),
+                                "title": item.title,
+                                "domain": domain,
+                                "username": item.username,
+                                "password": effective_pw,
+                                "totp_secret": item.totp_uri.as_ref().map(|t| t.as_str()),
+                            }));
+                        }
+                    }
+                }
+                for pk in &item.passkeys {
+                    if pk.credential_id.is_empty()
+                        || pk.rp_id.is_empty()
+                        || pk.private_key_pkcs8_b64.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    passkeys.push(json!({
+                        "item_id": item.id.to_string(),
+                        "title": item.title,
+                        "credential_id": pk.credential_id,
+                        "rp_id": pk.rp_id,
+                        "rp_name": pk.rp_name,
+                        "user_name": pk.user_name,
+                        "user_display_name": pk.user_display_name,
+                        "user_handle_b64": pk.user_handle_b64,
+                        "private_key_pkcs8_b64": pk.private_key_pkcs8_b64.as_str(),
+                        "sign_count": pk.sign_count,
+                        "created_at_unix": pk.created_at_unix,
+                    }));
+                }
+            }
+        }
+    }
+    drop(sessions);
+
+    let total = entries.len() + passkeys.len();
+    let payload = json!({
+        "entries": entries,
+        "passkeys": passkeys,
+    })
+    .to_string();
+    macos::sync_macos_autofill(payload);
+    total
 }
 
 async fn lock_account(state: &AppState, account_id: Option<&str>) {
@@ -4349,6 +4742,7 @@ fn status(state: &AppState) -> Value {
         "host_path": suggested_binary_path("vault-native-host"),
         "mcp_path": suggested_binary_path("vault-mcp"),
         "cli_path": suggested_binary_path("vault-cli"),
+        "macos_autofill_available": macos::macos_autofill_available(),
         "version": env!("CARGO_PKG_VERSION"),
         "settings": current_settings,
     })

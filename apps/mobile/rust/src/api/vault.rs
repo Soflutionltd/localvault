@@ -110,6 +110,20 @@ pub struct MobileAutofillEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct MobileAutofillPasskey {
+    pub item_id: String,
+    pub title: String,
+    pub credential_id: String,
+    pub rp_id: String,
+    pub rp_name: String,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub user_handle_b64: String,
+    pub private_key_pkcs8_b64: String,
+    pub sign_count: u32,
+}
+
+#[derive(Debug, Clone)]
 pub struct MobileItemDetail {
     pub id: String,
     pub vault_id: String,
@@ -1296,6 +1310,39 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                         totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
                     });
                 }
+            }
+        }
+        Ok(out)
+    })
+}
+
+pub fn list_autofill_passkeys() -> Result<Vec<MobileAutofillPasskey>, String> {
+    with_store(|store, _| {
+        let items = store.list_all_items().map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for item in items {
+            if item.archived || item.deleted || item.passkeys.is_empty() {
+                continue;
+            }
+            for pk in &item.passkeys {
+                if pk.credential_id.is_empty()
+                    || pk.rp_id.is_empty()
+                    || pk.private_key_pkcs8_b64.trim().is_empty()
+                {
+                    continue;
+                }
+                out.push(MobileAutofillPasskey {
+                    item_id: item.id.to_string(),
+                    title: item.title.clone(),
+                    credential_id: pk.credential_id.clone(),
+                    rp_id: pk.rp_id.clone(),
+                    rp_name: pk.rp_name.clone(),
+                    user_name: pk.user_name.clone(),
+                    user_display_name: pk.user_display_name.clone(),
+                    user_handle_b64: pk.user_handle_b64.clone(),
+                    private_key_pkcs8_b64: pk.private_key_pkcs8_b64.as_str().to_string(),
+                    sign_count: pk.sign_count,
+                });
             }
         }
         Ok(out)

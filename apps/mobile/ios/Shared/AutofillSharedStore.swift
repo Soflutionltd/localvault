@@ -17,6 +17,35 @@ struct AutofillEntry: Identifiable, Codable {
     }
 }
 
+struct AutofillPasskey: Identifiable, Codable {
+    var id: String { credentialId }
+    var itemId: String
+    var title: String
+    var credentialId: String
+    var rpId: String
+    var rpName: String
+    var userName: String
+    var userDisplayName: String
+    var userHandleB64: String
+    var privateKeyPkcs8B64: String
+    var signCount: UInt32
+    var createdAtUnix: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case itemId = "item_id"
+        case title
+        case credentialId = "credential_id"
+        case rpId = "rp_id"
+        case rpName = "rp_name"
+        case userName = "user_name"
+        case userDisplayName = "user_display_name"
+        case userHandleB64 = "user_handle_b64"
+        case privateKeyPkcs8B64 = "private_key_pkcs8_b64"
+        case signCount = "sign_count"
+        case createdAtUnix = "created_at_unix"
+    }
+}
+
 struct AutofillProfileField: Codable {
     var name: String
     var value: String
@@ -46,20 +75,140 @@ enum AutofillSharedStore {
         return prefix.isEmpty ? "com.soflution.localvault" : "\(prefix)com.soflution.localvault"
     }
     static let fileName = "autofill.idx"
+    static let passkeysFileName = "autofill_passkeys.idx"
+    static let pendingPasskeysFileName = "pending_passkeys.idx"
     static let profilesFileName = "autofill_profiles.idx"
     private static let magic = Data("LVIX".utf8)
     private static let aad = Data("localvault-autofill-v1".utf8)
+    private static let passkeysAad = Data("localvault-passkeys-v1".utf8)
+    private static let pendingPasskeysAad = Data("localvault-pending-passkeys-v1".utf8)
     private static let profilesAad = Data("localvault-profiles-v1".utf8)
 
     static func save(_ entries: [AutofillEntry]) {
+        guard writeEncrypted(entries, fileName: fileName, aad: aad) else { return }
+        registerIdentities(entries: entries, passkeys: loadPasskeys())
+    }
+
+    static func load() -> [AutofillEntry] {
+        readEncrypted(fileName: fileName, aad: aad) ?? []
+    }
+
+    static func savePasskeys(_ passkeys: [AutofillPasskey]) {
+        // Keep any locally created pending passkeys not yet merged into the main vault
+        let pending = loadPendingPasskeys()
+        var merged = passkeys
+        for pk in pending where !merged.contains(where: { $0.credentialId == pk.credentialId }) {
+            merged.append(pk)
+        }
+        guard writeEncrypted(merged, fileName: passkeysFileName, aad: passkeysAad) else { return }
+        registerIdentities(entries: load(), passkeys: merged)
+    }
+
+    static func loadPasskeys() -> [AutofillPasskey] {
+        readEncrypted(fileName: passkeysFileName, aad: passkeysAad) ?? []
+    }
+
+    static func appendPendingPasskey(_ passkey: AutofillPasskey) {
+        var pending = loadPendingPasskeys()
+        if !pending.contains(where: { $0.credentialId == passkey.credentialId }) {
+            pending.append(passkey)
+        }
+        _ = writeEncrypted(pending, fileName: pendingPasskeysFileName, aad: pendingPasskeysAad)
+
+        var current = loadPasskeys()
+        if !current.contains(where: { $0.credentialId == passkey.credentialId }) {
+            current.append(passkey)
+        }
+        _ = writeEncrypted(current, fileName: passkeysFileName, aad: passkeysAad)
+        registerIdentities(entries: load(), passkeys: current)
+    }
+
+    static func loadPendingPasskeys() -> [AutofillPasskey] {
+        readEncrypted(fileName: pendingPasskeysFileName, aad: pendingPasskeysAad) ?? []
+    }
+
+    static func peekPendingPasskeysCxfJson() -> String? {
+        let pending = loadPendingPasskeys()
+        guard !pending.isEmpty else { return nil }
+        let items: [[String: Any]] = pending.map { pk in
+            let now = pk.createdAtUnix ?? Int64(Date().timeIntervalSince1970)
+            let cred: [String: Any] = [
+                "type": "passkey",
+                "credentialId": pk.credentialId,
+                "rpId": pk.rpId,
+                "rpName": pk.rpName,
+                "userName": pk.userName,
+                "userDisplayName": pk.userDisplayName,
+                "userHandle": pk.userHandleB64,
+                "key": pk.privateKeyPkcs8B64,
+                "creationAt": now,
+                "signCount": Int(pk.signCount),
+            ]
+            return [
+                "id": pk.credentialId,
+                "title": pk.title.isEmpty ? (pk.rpName.isEmpty ? pk.rpId : pk.rpName) : pk.title,
+                "creationAt": now,
+                "scope": ["urls": ["https://\(pk.rpId)"]],
+                "credentials": [cred],
+            ]
+        }
+        let root: [String: Any] = [
+            "version": ["major": 1, "minor": 0],
+            "exporter": "LocalVault AutoFill",
+            "timestamp": Int64(Date().timeIntervalSince1970),
+            "accounts": [[
+                "id": "localvault-autofill",
+                "userName": "",
+                "email": "",
+                "collections": [],
+                "items": items,
+            ]],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: root, options: []) else {
+            return nil
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func clearPendingPasskeys() {
+        if let directory = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroup
+        ) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(pendingPasskeysFileName))
+        }
+    }
+
+    static func saveProfiles(_ profiles: [AutofillProfile]) {
+        _ = writeEncrypted(profiles, fileName: profilesFileName, aad: profilesAad)
+    }
+
+    static func loadProfiles() -> [AutofillProfile] {
+        readEncrypted(fileName: profilesFileName, aad: profilesAad) ?? []
+    }
+
+    static func clear() {
+        if let directory = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroup
+        ) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(passkeysFileName))
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(pendingPasskeysFileName))
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(profilesFileName))
+        }
+        KeychainHelper.delete(account: "autofill-index-key", accessGroup: keychainGroup)
+        ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
+    }
+
+    @discardableResult
+    private static func writeEncrypted<T: Encodable>(_ value: T, fileName: String, aad: Data) -> Bool {
         guard let directory = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroup
         ) else {
-            return
+            return false
         }
         do {
             let key = loadOrCreateKey()
-            let plain = try JSONEncoder().encode(entries)
+            let plain = try JSONEncoder().encode(value)
             let sealed = try AES.GCM.seal(plain, using: key, authenticating: aad)
             var output = Data()
             output.append(magic)
@@ -69,72 +218,24 @@ enum AutofillSharedStore {
             output.append(sealed.tag)
             let target = directory.appendingPathComponent(fileName)
             try output.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            registerIdentities(entries)
+            return true
         } catch {
-            return
+            return false
         }
     }
 
-    static func load() -> [AutofillEntry] {
+    private static func readEncrypted<T: Decodable>(fileName: String, aad: Data) -> T? {
         guard
             let directory = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: appGroup
             ),
             let keyData = KeychainHelper.read(account: "autofill-index-key", accessGroup: keychainGroup),
             let data = try? Data(contentsOf: directory.appendingPathComponent(fileName)),
-            let entries = try? decrypt(data, keyData: keyData)
+            let decoded: T = try? decryptPayload(data, keyData: keyData, aad: aad)
         else {
-            return []
+            return nil
         }
-        return entries
-    }
-
-    static func saveProfiles(_ profiles: [AutofillProfile]) {
-        guard let directory = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroup
-        ) else {
-            return
-        }
-        do {
-            let key = loadOrCreateKey()
-            let plain = try JSONEncoder().encode(profiles)
-            let sealed = try AES.GCM.seal(plain, using: key, authenticating: profilesAad)
-            var output = Data()
-            output.append(magic)
-            output.append(1)
-            output.append(contentsOf: sealed.nonce)
-            output.append(sealed.ciphertext)
-            output.append(sealed.tag)
-            let target = directory.appendingPathComponent(profilesFileName)
-            try output.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch {
-            return
-        }
-    }
-
-    static func loadProfiles() -> [AutofillProfile] {
-        guard
-            let directory = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: appGroup
-            ),
-            let keyData = KeychainHelper.read(account: "autofill-index-key", accessGroup: keychainGroup),
-            let data = try? Data(contentsOf: directory.appendingPathComponent(profilesFileName)),
-            let profiles: [AutofillProfile] = try? decryptPayload(data, keyData: keyData, aad: profilesAad)
-        else {
-            return []
-        }
-        return profiles
-    }
-
-    static func clear() {
-        if let directory = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroup
-        ) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(fileName))
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(profilesFileName))
-        }
-        KeychainHelper.delete(account: "autofill-index-key", accessGroup: keychainGroup)
-        ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in }
+        return decoded
     }
 
     private static func loadOrCreateKey() -> SymmetricKey {
@@ -147,10 +248,6 @@ enum AutofillSharedStore {
         let data = fresh.withUnsafeBytes { Data($0) }
         KeychainHelper.save(data, account: "autofill-index-key", accessGroup: keychainGroup)
         return fresh
-    }
-
-    private static func decrypt(_ data: Data, keyData: Data) throws -> [AutofillEntry] {
-        try decryptPayload(data, keyData: keyData, aad: aad)
     }
 
     private static func decryptPayload<T: Decodable>(_ data: Data, keyData: Data, aad: Data) throws -> T {
@@ -166,8 +263,8 @@ enum AutofillSharedStore {
         return try JSONDecoder().decode(T.self, from: plain)
     }
 
-    private static func registerIdentities(_ entries: [AutofillEntry]) {
-        if #available(iOS 17.0, *) {
+    private static func registerIdentities(entries: [AutofillEntry], passkeys: [AutofillPasskey]) {
+        if #available(iOS 17.0, macOS 14.0, *) {
             var identities: [any ASCredentialIdentity] = []
             for entry in entries where !entry.domain.isEmpty {
                 let service = ASCredentialServiceIdentifier(identifier: entry.domain, type: .domain)
@@ -181,12 +278,28 @@ enum AutofillSharedStore {
                         )
                     )
                 }
-                if #available(iOS 18.0, *), entry.totpSecret != nil {
+                if #available(iOS 18.0, macOS 15.0, *), entry.totpSecret != nil {
                     identities.append(
                         ASOneTimeCodeCredentialIdentity(
                             serviceIdentifier: service,
                             label: userLabel,
                             recordIdentifier: entry.id
+                        )
+                    )
+                }
+            }
+            for pk in passkeys where !pk.rpId.isEmpty {
+                if let credID = PasskeyCrypto.decodeBase64Flexible(pk.credentialId),
+                   !credID.isEmpty,
+                   let userHandle = PasskeyCrypto.decodeBase64Flexible(pk.userHandleB64)
+                {
+                    identities.append(
+                        ASPasskeyCredentialIdentity(
+                            relyingPartyIdentifier: pk.rpId,
+                            userName: pk.userName.isEmpty ? pk.title : pk.userName,
+                            credentialID: credID,
+                            userHandle: userHandle,
+                            recordIdentifier: pk.credentialId
                         )
                     )
                 }
@@ -210,6 +323,202 @@ enum AutofillSharedStore {
     }
 }
 
+enum PasskeyCrypto {
+    // UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) | AT (0x40) = 0x5D
+    private static let flagsRegistration: UInt8 = 0x5D
+    // UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) = 0x1D
+    private static let flagsAssertion: UInt8 = 0x1D
+
+    struct RegistrationResult {
+        let passkey: AutofillPasskey
+        let credentialID: Data
+        let attestationObject: Data
+    }
+
+    struct AssertionResult {
+        let credentialID: Data
+        let userHandle: Data
+        let authenticatorData: Data
+        let signature: Data
+    }
+
+    static func createPasskey(
+        rpId: String,
+        rpName: String,
+        userName: String,
+        userDisplayName: String,
+        userHandle: Data
+    ) -> RegistrationResult? {
+        let normalizedRp = rpId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalizedRp.isEmpty else { return nil }
+
+        var credBytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, credBytes.count, &credBytes) == errSecSuccess else {
+            return nil
+        }
+        let credentialID = Data(credBytes)
+        let privateKey = P256.Signing.PrivateKey()
+        let pkcs8Der = privateKey.derRepresentation
+
+        // Raw representation of P-256 public key in CryptoKit is 64 bytes: X (32B) || Y (32B).
+        let rawPub = privateKey.publicKey.rawRepresentation
+        guard rawPub.count == 64 else { return nil }
+        let xCoord = rawPub.prefix(32)
+        let yCoord = rawPub.suffix(32)
+        let coseKey = encodeCoseEs256Key(x: xCoord, y: yCoord)
+
+        let rpHash = Data(SHA256.hash(data: Data(normalizedRp.utf8)))
+        var authData = Data()
+        authData.append(rpHash)
+        authData.append(flagsRegistration)
+        authData.append(contentsOf: [0, 0, 0, 0]) // signCount = 0 for synced passkeys
+        authData.append(Data(repeating: 0, count: 16)) // zero AAGUID for "none" attestation
+        var credLenBE = UInt16(credentialID.count).bigEndian
+        authData.append(Data(bytes: &credLenBE, count: 2))
+        authData.append(credentialID)
+        authData.append(coseKey)
+
+        let attestationObject = encodeNoneAttestationObject(authData: authData)
+
+        let now = Int64(Date().timeIntervalSince1970)
+        let pk = AutofillPasskey(
+            itemId: "",
+            title: rpName.isEmpty ? normalizedRp : rpName,
+            credentialId: encodeBase64Url(credentialID),
+            rpId: normalizedRp,
+            rpName: rpName,
+            userName: userName,
+            userDisplayName: userDisplayName.isEmpty ? userName : userDisplayName,
+            userHandleB64: encodeBase64Url(userHandle),
+            privateKeyPkcs8B64: encodeBase64Url(pkcs8Der),
+            signCount: 0,
+            createdAtUnix: now
+        )
+        return RegistrationResult(
+            passkey: pk,
+            credentialID: credentialID,
+            attestationObject: attestationObject
+        )
+    }
+
+    static func signAssertion(
+        passkey: AutofillPasskey,
+        clientDataHash: Data
+    ) -> AssertionResult? {
+        guard clientDataHash.count == 32,
+              let keyBytes = decodeBase64Flexible(passkey.privateKeyPkcs8B64),
+              let credID = decodeBase64Flexible(passkey.credentialId),
+              let userHandle = decodeBase64Flexible(passkey.userHandleB64)
+        else {
+            return nil
+        }
+
+        let privateKey: P256.Signing.PrivateKey
+        if let derKey = try? P256.Signing.PrivateKey(derRepresentation: keyBytes) {
+            privateKey = derKey
+        } else if keyBytes.count == 32, let rawKey = try? P256.Signing.PrivateKey(rawRepresentation: keyBytes) {
+            privateKey = rawKey
+        } else if let x963Key = try? P256.Signing.PrivateKey(x963Representation: keyBytes) {
+            privateKey = x963Key
+        } else {
+            return nil
+        }
+
+        let normalizedRp = passkey.rpId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rpHash = Data(SHA256.hash(data: Data(normalizedRp.utf8)))
+        var authData = Data()
+        authData.append(rpHash)
+        authData.append(flagsAssertion)
+        var signCountBE = (passkey.signCount > 0 ? passkey.signCount &+ 1 : 0).bigEndian
+        authData.append(Data(bytes: &signCountBE, count: 4))
+
+        var signedPayload = Data()
+        signedPayload.append(authData)
+        signedPayload.append(clientDataHash)
+
+        guard let signature = try? privateKey.signature(for: signedPayload) else {
+            return nil
+        }
+        return AssertionResult(
+            credentialID: credID,
+            userHandle: userHandle,
+            authenticatorData: authData,
+            signature: signature.derRepresentation
+        )
+    }
+
+    static func encodeBase64Url(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    static func decodeBase64Flexible(_ input: String) -> Data? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return Data() }
+        var normalized = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = normalized.count % 4
+        if rem > 0 {
+            normalized.append(String(repeating: "=", count: 4 - rem))
+        }
+        return Data(base64Encoded: normalized)
+    }
+
+    // CTAP2 canonical CBOR: { 1: 2, 3: -7, -1: 1, -2: x, -3: y }
+    private static func encodeCoseEs256Key(x: Data, y: Data) -> Data {
+        var out = Data()
+        cborHead(&out, major: 5, value: 5)
+        cborHead(&out, major: 0, value: 1); cborHead(&out, major: 0, value: 2)
+        cborHead(&out, major: 0, value: 3); cborHead(&out, major: 1, value: 6) // -7
+        cborHead(&out, major: 1, value: 0); cborHead(&out, major: 0, value: 1) // -1: 1
+        cborHead(&out, major: 1, value: 1); cborBytes(&out, x) // -2: x
+        cborHead(&out, major: 1, value: 2); cborBytes(&out, y) // -3: y
+        return out
+    }
+
+    // CTAP2 canonical CBOR: { "fmt": "none", "attStmt": {}, "authData": authData }
+    private static func encodeNoneAttestationObject(authData: Data) -> Data {
+        var out = Data()
+        cborHead(&out, major: 5, value: 3)
+        cborText(&out, "fmt"); cborText(&out, "none")
+        cborText(&out, "attStmt"); cborHead(&out, major: 5, value: 0)
+        cborText(&out, "authData"); cborBytes(&out, authData)
+        return out
+    }
+
+    private static func cborHead(_ out: inout Data, major: UInt8, value: UInt64) {
+        let prefix = major << 5
+        if value < 24 {
+            out.append(prefix | UInt8(value))
+        } else if value <= UInt64(UInt8.max) {
+            out.append(prefix | 24)
+            out.append(UInt8(value))
+        } else if value <= UInt64(UInt16.max) {
+            out.append(prefix | 25)
+            var v = UInt16(value).bigEndian
+            out.append(Data(bytes: &v, count: 2))
+        } else {
+            out.append(prefix | 26)
+            var v = UInt32(value).bigEndian
+            out.append(Data(bytes: &v, count: 4))
+        }
+    }
+
+    private static func cborBytes(_ out: inout Data, _ data: Data) {
+        cborHead(&out, major: 2, value: UInt64(data.count))
+        out.append(data)
+    }
+
+    private static func cborText(_ out: inout Data, _ text: String) {
+        let utf8 = Data(text.utf8)
+        cborHead(&out, major: 3, value: UInt64(utf8.count))
+        out.append(utf8)
+    }
+}
+
 private enum KeychainHelper {
     static func save(_ data: Data, account: String, accessGroup: String) {
         let query = baseQuery(account: account, accessGroup: accessGroup)
@@ -219,7 +528,6 @@ private enum KeychainHelper {
         insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(insert as CFDictionary, nil)
         if status != errSecSuccess {
-            // Fallback without explicit access group (simulator / ad-hoc provisioning)
             let fallback = baseQuery(account: account, accessGroup: nil)
             SecItemDelete(fallback as CFDictionary)
             var fallbackInsert = fallback

@@ -46,6 +46,50 @@ enum AutofillChannel {
                         result(entries.count)
                     }
                 }
+            case "syncPasskeys":
+                guard
+                    let args = call.arguments as? [String: Any],
+                    let rawList = args["passkeys"] as? [[String: Any]]
+                else {
+                    result(0)
+                    return
+                }
+                let passkeys: [AutofillPasskey] = rawList.compactMap { dict in
+                    guard
+                        let credentialId = dict["credential_id"] as? String,
+                        let rpId = dict["rp_id"] as? String,
+                        let privateKey = dict["private_key_pkcs8_b64"] as? String
+                    else { return nil }
+                    return AutofillPasskey(
+                        itemId: (dict["item_id"] as? String) ?? "",
+                        title: (dict["title"] as? String) ?? rpId,
+                        credentialId: credentialId,
+                        rpId: rpId,
+                        rpName: (dict["rp_name"] as? String) ?? "",
+                        userName: (dict["user_name"] as? String) ?? "",
+                        userDisplayName: (dict["user_display_name"] as? String) ?? "",
+                        userHandleB64: (dict["user_handle_b64"] as? String) ?? "",
+                        privateKeyPkcs8B64: privateKey,
+                        signCount: UInt32((dict["sign_count"] as? Int) ?? 0),
+                        createdAtUnix: nil
+                    )
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    AutofillSharedStore.savePasskeys(passkeys)
+                    DispatchQueue.main.async {
+                        result(passkeys.count)
+                    }
+                }
+            case "peekPendingPasskeysCxf":
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let json = AutofillSharedStore.peekPendingPasskeysCxfJson()
+                    DispatchQueue.main.async {
+                        result(json)
+                    }
+                }
+            case "clearPendingPasskeys":
+                AutofillSharedStore.clearPendingPasskeys()
+                result(nil)
             case "syncProfiles":
                 guard
                     let args = call.arguments as? [String: Any],

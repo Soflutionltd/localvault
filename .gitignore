@@ -22,3 +22,4 @@ mcp.pub
 *.p8
 *.dmg
 /apps/desktop/src-tauri/binaries/
+/apps/desktop/macos-autofill/build/

@@ -145,6 +145,13 @@ class AutofillBridge {
   static Future<int> syncFromVault() async {
     if (!Platform.isIOS) return 0;
     try {
+      // First import any passkeys newly registered via the iOS Credential Provider Extension
+      final pendingCxf = await _channel.invokeMethod<String>('peekPendingPasskeysCxf');
+      if (pendingCxf != null && pendingCxf.isNotEmpty) {
+        await importCxfJson(jsonPayload: pendingCxf);
+        await _channel.invokeMethod<void>('clearPendingPasskeys');
+      }
+
       final entries = await listAutofillEntries();
       final payload = entries
           .map((e) => {
@@ -157,6 +164,23 @@ class AutofillBridge {
               })
           .toList();
       final count = await _channel.invokeMethod<int>('syncEntries', {'entries': payload});
+
+      final passkeys = await listAutofillPasskeys();
+      final passkeyPayload = passkeys
+          .map((pk) => {
+                'item_id': pk.itemId,
+                'title': pk.title,
+                'credential_id': pk.credentialId,
+                'rp_id': pk.rpId,
+                'rp_name': pk.rpName,
+                'user_name': pk.userName,
+                'user_display_name': pk.userDisplayName,
+                'user_handle_b64': pk.userHandleB64,
+                'private_key_pkcs8_b64': pk.privateKeyPkcs8B64,
+                'sign_count': pk.signCount,
+              })
+          .toList();
+      await _channel.invokeMethod<int>('syncPasskeys', {'passkeys': passkeyPayload});
 
       final profiles = await listAutofillProfiles();
       final profilePayload = profiles

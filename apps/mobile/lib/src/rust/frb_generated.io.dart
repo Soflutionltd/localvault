@@ -50,6 +50,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobileAutofillEntry> dco_decode_list_mobile_autofill_entry(dynamic raw);
 
   @protected
+  List<MobileAutofillPasskey> dco_decode_list_mobile_autofill_passkey(
+    dynamic raw,
+  );
+
+  @protected
   List<MobileAutofillProfile> dco_decode_list_mobile_autofill_profile(
     dynamic raw,
   );
@@ -101,6 +106,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileAutofillEntry dco_decode_mobile_autofill_entry(dynamic raw);
+
+  @protected
+  MobileAutofillPasskey dco_decode_mobile_autofill_passkey(dynamic raw);
 
   @protected
   MobileAutofillProfile dco_decode_mobile_autofill_profile(dynamic raw);
@@ -213,6 +221,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileAutofillPasskey> sse_decode_list_mobile_autofill_passkey(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobileAutofillProfile> sse_decode_list_mobile_autofill_profile(
     SseDeserializer deserializer,
   );
@@ -274,6 +287,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileAutofillEntry sse_decode_mobile_autofill_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileAutofillPasskey sse_decode_mobile_autofill_passkey(
     SseDeserializer deserializer,
   );
 
@@ -411,6 +429,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_autofill_passkey(
+    List<MobileAutofillPasskey> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_autofill_profile(
     List<MobileAutofillProfile> self,
     SseSerializer serializer,
@@ -494,6 +518,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_autofill_entry(
     MobileAutofillEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_autofill_passkey(
+    MobileAutofillPasskey self,
     SseSerializer serializer,
   );
 

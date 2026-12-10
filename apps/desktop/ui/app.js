@@ -9474,6 +9474,41 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     actions.append(installBtn);
     grp.append(host, ext, actions);
 
+    let macAfGrp = null;
+    if (status.macos_autofill_available) {
+      macAfGrp = el("div", "", "setting-group");
+      macAfGrp.append(
+        el("h3", "Clés d'accès et remplissage système macOS"),
+        el(
+          "p",
+          "Fait apparaître LocalVault dans la fenêtre système « Enregistrer une clé d'accès » (Safari, Chrome, apps macOS) et dans Réglages Système > Général > Remplissage automatique et mots de passe.",
+          "section-desc",
+        ),
+      );
+      const macAfRow = el("div", "", "actions-row");
+      const openMacAfBtn = el("button", "Activer dans Réglages Système", "btn btn-primary");
+      openMacAfBtn.type = "button";
+      openMacAfBtn.addEventListener("click", async () => {
+        try {
+          await api({ cmd: "open_macos_autofill_settings" });
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+      });
+      const syncMacAfBtn = el("button", "Synchroniser maintenant", "btn btn-secondary");
+      syncMacAfBtn.type = "button";
+      syncMacAfBtn.addEventListener("click", async () => {
+        try {
+          const res = await api({ cmd: "sync_macos_autofill" });
+          showToast(`${res?.synced || 0} identifiant(s) et clé(s) d'accès synchronisé(s) avec macOS.`);
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+      });
+      macAfRow.append(openMacAfBtn, syncMacAfBtn);
+      macAfGrp.append(macAfRow);
+    }
+
     const authGrp = el("div", "", "setting-group");
     authGrp.append(
       el("h3", "Clients autorisés"),
@@ -9607,6 +9642,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       iconGrp,
       el("div", "", "sec-divider"),
       grp,
+      ...(macAfGrp ? [el("div", "", "sec-divider"), macAfGrp] : []),
       el("div", "", "sec-divider"),
       restrictGrp,
       el("div", "", "sec-divider"),
