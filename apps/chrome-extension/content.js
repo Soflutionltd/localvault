@@ -916,11 +916,18 @@ function isForeignFrame() {
       !activeQuery && (currentDetailedKind === "password" || currentGroup === "totp")
         ? detectDisplayedAccountEmail(currentField)
         : "";
-    const rankedLogins = detect.rankLoginMatchesForQuery(
+    let rankedLogins = detect.rankLoginMatchesForQuery(
       loginEntries,
       activeQuery,
       preferredUsername,
     );
+    if (currentDetailedKind === "password") {
+      const withPassword = rankedLogins.filter((item) => item.has_password !== false);
+      const withoutPassword = rankedLogins.filter((item) => item.has_password === false);
+      if (withPassword.length && withoutPassword.length) {
+        rankedLogins = [...withPassword, ...withoutPassword];
+      }
+    }
     if (!extraEntries.length) return rankedLogins;
     const needle = activeQuery.trim().toLowerCase();
     const filteredExtras = extraEntries
@@ -1148,7 +1155,7 @@ function isForeignFrame() {
     const prevList = popupShadow.querySelector("[data-lv-popup-list]");
     const prevScrollTop = prevList instanceof HTMLElement ? prevList.scrollTop : 0;
 
-    /** @type {Array<{ row: HTMLElement, detail?: HTMLElement, otpTag?: HTMLElement, iconInner?: HTMLElement, star?: HTMLElement, isGen?: boolean }>} */
+    /** @type {Array<{ row: HTMLElement, detail?: HTMLElement, otpTag?: HTMLElement, statusTag?: HTMLElement, statusTone?: string, iconInner?: HTMLElement, star?: HTMLElement, isGen?: boolean }>} */
     const rowRefs = [];
 
     const applyPopupSelectionInPlace = (scrollIntoView) => {
@@ -1164,6 +1171,18 @@ function isForeignFrame() {
             ? "rgba(255,255,255,0.22)"
             : "rgba(26,109,255,0.12)";
           ref.otpTag.style.color = selected ? "#ffffff" : ACCENT;
+        }
+        if (ref.statusTag) {
+          if (selected) {
+            ref.statusTag.style.background = "rgba(255,255,255,0.22)";
+            ref.statusTag.style.color = "#ffffff";
+          } else if (ref.statusTone === "passkey") {
+            ref.statusTag.style.background = "rgba(124,58,237,0.14)";
+            ref.statusTag.style.color = dark ? "#c4b5fd" : "#6d28d9";
+          } else {
+            ref.statusTag.style.background = "rgba(245,158,11,0.16)";
+            ref.statusTag.style.color = dark ? "#fbbf24" : "#b45309";
+          }
         }
         if (ref.star) {
           ref.star.style.background = selected ? ACCENT : bg;
@@ -1365,6 +1384,22 @@ function isForeignFrame() {
       meta.append(title, detail);
       row.append(badge, meta);
 
+      let statusTag = null;
+      let statusTone = "";
+      if (entry._type === "login" && entry.has_password === false) {
+        statusTag = document.createElement("span");
+        if (entry.has_passkey) {
+          statusTone = "passkey";
+          statusTag.textContent = "Clé d'accès";
+          statusTag.style.cssText = `font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;flex:0 0 auto;background:${isSelected ? "rgba(255,255,255,0.22)" : "rgba(124,58,237,0.14)"};color:${isSelected ? "#fff" : dark ? "#c4b5fd" : "#6d28d9"};`;
+        } else {
+          statusTone = "nopass";
+          statusTag.textContent = "Sans mdp";
+          statusTag.style.cssText = `font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;flex:0 0 auto;background:${isSelected ? "rgba(255,255,255,0.22)" : "rgba(245,158,11,0.16)"};color:${isSelected ? "#fff" : dark ? "#fbbf24" : "#b45309"};`;
+        }
+        row.append(statusTag);
+      }
+
       let otpTag = null;
       if (entry.has_totp) {
         otpTag = document.createElement("span");
@@ -1378,6 +1413,8 @@ function isForeignFrame() {
         row,
         detail,
         otpTag: otpTag || undefined,
+        statusTag: statusTag || undefined,
+        statusTone,
         star: starEl instanceof HTMLElement ? starEl : undefined,
       });
 
@@ -1632,7 +1669,13 @@ function isForeignFrame() {
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign) return;
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
-      if (!item || item.ok === false) return;
+      if (!item || item.ok === false) {
+        closePopup();
+        showSaveToast(
+          (item && item.error) || "Impossible de récupérer cet identifiant depuis LocalVault.",
+        );
+        return;
+      }
       const loginCtx = resolveLoginContext(field);
       const structured = { login: loginCtx.login };
       const isAutofillOnly = Boolean(item.autofill_only || hostStatus.browser_autofill_only);
@@ -1660,6 +1703,13 @@ function isForeignFrame() {
             protectAutofillPasswordField(structured.login.password.element);
             if (shouldHideEye) hideAdjacentPasswordToggle(structured.login.password.element);
           }
+        } else if (structured.login.password && !item.password) {
+          const itemLabel = item.title || item.username || "cet identifiant";
+          showSaveToast(
+            item.has_passkey
+              ? `« ${itemLabel} » utilise une clé d'accès (aucun mot de passe enregistré).`
+              : `Aucun mot de passe enregistré pour « ${itemLabel} » dans LocalVault.`,
+          );
         }
         if (structured.login.totp && item.totp) {
           setControlValue(structured.login.totp.element, item.totp);
@@ -3370,6 +3420,7 @@ function isForeignFrame() {
         const visiblePasswords = [...root.querySelectorAll('input[type="password"]')].filter(
           isFieldVisible,
         );
+        const emptyVisiblePassword = visiblePasswords.some((pw) => !pw.value);
         const hasNewPassword = visiblePasswords.some(
           (pw) => detect.classifyDetailedField(describeElement(pw)) === "new-password",
         );
@@ -3385,7 +3436,7 @@ function isForeignFrame() {
             enabled: true,
             signup,
             captcha: detect.hasCaptcha(html),
-            emptyRequired,
+            emptyRequired: emptyRequired || emptyVisiblePassword,
           })
         ) {
           return;

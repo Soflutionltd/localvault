@@ -600,6 +600,10 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
         if matches!(field_type.as_str(), "C" | "I" | "B" | "R") || value.trim().is_empty() {
             continue;
         }
+        if field_type == "P" && password.is_empty() {
+            password = value;
+            continue;
+        }
         let label = login_field
             .name
             .as_deref()

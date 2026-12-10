@@ -3308,11 +3308,13 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 Ok((acc_id.to_string(), found, force_autofill_only || role_af))
             })?;
             let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
+            let effective_pw = effective_login_password(&item);
             Ok(json!({
                 "item_id": item.id,
                 "title": item.title,
                 "username": item.username,
-                "password": item.password.as_str(),
+                "password": effective_pw,
+                "has_passkey": !item.passkeys.is_empty(),
                 "totp": totp.as_ref().map(|code| code.code.clone()),
                 "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
                 "autofill_only": is_af_only,
@@ -4384,7 +4386,7 @@ fn items_public_for_with_dates(
                 "deleted_at": item.deleted_at,
                 "updated_at": updated_at,
                 "created_at": created_at,
-                "has_password": !item.password.is_empty(),
+                "has_password": !effective_login_password(item).is_empty(),
                 "has_totp": item.totp_uri.is_some(),
                 "has_passkey": !item.passkeys.is_empty()
             })
@@ -4593,6 +4595,46 @@ fn all_unlocked_vaults_autofill_only(state: &AppState, allowed: Option<&HashSet<
     total > 0 && total == restricted
 }
 
+fn effective_login_password(item: &Item) -> &str {
+    if !item.password.is_empty() {
+        return item.password.as_str();
+    }
+    if item.kind != ItemKind::Login {
+        return "";
+    }
+    // Fallback for logins imported from 1PUX where a web form password field had field_type="P"
+    // without designation="password" and landed in custom_fields ("Formulaire web").
+    if let Some(cf) = item.custom_fields.iter().find(|cf| {
+        cf.kind == "password"
+            && !cf.value.is_empty()
+            && cf.section.eq_ignore_ascii_case("Formulaire web")
+    }) {
+        return cf.value.as_str();
+    }
+    if let Some(cf) = item.custom_fields.iter().find(|cf| {
+        if cf.kind != "password" || cf.value.is_empty() {
+            return false;
+        }
+        let lower = cf.name.to_lowercase();
+        let excluded = lower.contains("cvv")
+            || lower.contains("cvc")
+            || lower.contains("pin")
+            || lower.contains("secours")
+            || lower.contains("recovery")
+            || lower.contains("backup")
+            || lower.contains("wi-fi")
+            || lower.contains("wifi");
+        !excluded
+            && (lower == "pass"
+                || lower == "password"
+                || lower.contains("password")
+                || lower.contains("mot de passe"))
+    }) {
+        return cf.value.as_str();
+    }
+    ""
+}
+
 fn items_public_with_policy(
     items: &[Item],
     account_id: &str,
@@ -4620,7 +4662,8 @@ fn items_public_with_policy(
                 "deleted": item.deleted,
                 "deleted_at": item.deleted_at,
                 "updated_at": item.updated.ts,
-                "has_password": !item.password.is_empty(),
+                "has_password": !effective_login_password(item).is_empty(),
+                "has_passkey": !item.passkeys.is_empty(),
                 "has_totp": item.totp_uri.is_some(),
                 "attachment_count": item.attachments.len(),
                 "autofill_only": force_autofill_only || autofill_vaults.contains(&item.vault_id),
@@ -4690,7 +4733,7 @@ fn item_redacted_for(
         "title": item.title,
         "username": item.username,
         "password": "",
-        "has_password": !item.password.is_empty(),
+        "has_password": !effective_login_password(item).is_empty(),
         "urls": item.urls,
         "notes": "",
         "custom_fields": custom_fields,
