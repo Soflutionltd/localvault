@@ -545,3 +545,27 @@ test("partitionOtpAccounts excludes accounts that already have 2FA from primary 
   assert.equal(partAll.exactWithTotp?.id, "b1");
 });
 
+test("classifyDetailedField detects French & English 2FA confirmation inputs and isTotpConfirmLabel matches advance buttons", () => {
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Entrez le code" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", placeholder: "Entrer le code" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", ariaLabel: "Saisissez le code" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code de confirmation" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Enter the code" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code d'authentification", maxLength: 16 }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code promo" }), "ignore");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Code postal" }), "postal-code");
+
+  assert.equal(detect.isTotpConfirmLabel("Suivant"), true);
+  assert.equal(detect.isTotpConfirmLabel("Valider"), true);
+  assert.equal(detect.isTotpConfirmLabel("Confirmer"), true);
+  assert.equal(detect.isTotpConfirmLabel("Vérifier le code"), true);
+  assert.equal(detect.isTotpConfirmLabel("Activer"), true);
+  assert.equal(detect.isTotpConfirmLabel("Next"), true);
+  assert.equal(detect.isTotpConfirmLabel("Verify"), true);
+  assert.equal(detect.isTotpConfirmLabel("Annuler"), false);
+  assert.equal(detect.isTotpConfirmLabel("Précédent"), false);
+  assert.equal(detect.isTotpConfirmLabel("Renvoyer le code"), false);
+  assert.equal(detect.isTotpConfirmLabel("Back"), false);
+});
+
+

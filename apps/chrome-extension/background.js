@@ -777,6 +777,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         itemId: message.itemId,
         host,
         autoSubmit: Boolean(message.autoSubmit),
+        autoSubmitTotp: Boolean(message.autoSubmitTotp),
         expiresAt: Date.now() + LOGIN_FLOW_TTL_MS,
       });
     }

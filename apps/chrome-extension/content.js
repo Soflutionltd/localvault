@@ -298,15 +298,34 @@ function isForeignFrame() {
       const nearestLabel = el.parentElement.closest("label");
       if (nearestLabel) labelText = nearestLabel.textContent || "";
     }
+    if (!labelText) {
+      const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+      if (labelledBy) {
+        labelText = labelledBy
+          .split(/\s+/)
+          .map((id) => document.getElementById(id)?.textContent || "")
+          .join(" ")
+          .trim();
+      }
+    }
     if (!labelText && combobox) {
       const ownText = (el.textContent || "").trim();
       if (ownText && ownText.length <= 40) labelText = ownText;
     }
     if (!labelText) {
-      const prev = el.previousElementSibling || el.parentElement?.previousElementSibling;
-      if (prev && !(prev instanceof HTMLInputElement || prev instanceof HTMLButtonElement)) {
-        const candidate = (prev.textContent || "").trim();
-        if (candidate && candidate.length <= 60) labelText = candidate;
+      const siblingCandidates = [
+        el.previousElementSibling,
+        el.nextElementSibling,
+        el.parentElement?.previousElementSibling,
+        el.parentElement?.nextElementSibling,
+      ];
+      for (const sib of siblingCandidates) {
+        if (!sib || sib instanceof HTMLInputElement || sib instanceof HTMLButtonElement) continue;
+        const candidate = (sib.textContent || "").trim();
+        if (candidate && candidate.length <= 60) {
+          labelText = candidate;
+          break;
+        }
       }
     }
     return {
@@ -533,7 +552,9 @@ function isForeignFrame() {
         ? "Remplir avec une carte LocalVault"
         : group === "identity"
           ? "Remplir avec une identité LocalVault"
-          : "Remplir rapidement avec LocalVault";
+          : group === "totp"
+            ? "Remplir le code 2FA LocalVault"
+            : "Remplir rapidement avec LocalVault";
     logoBtn.style.cssText = [
       "flex: 1 1 auto",
       "height: 100%",
@@ -664,7 +685,17 @@ function isForeignFrame() {
       if (topEl === inputEl || inputEl.contains(topEl) || topEl.contains(inputEl)) {
         continue;
       }
-      if (topEl instanceof HTMLLabelElement && topEl.control === inputEl) {
+      if (topEl instanceof HTMLLabelElement && (topEl.control === inputEl || topEl.parentElement === inputEl.parentElement)) {
+        continue;
+      }
+      const labelledBy = (inputEl.getAttribute("aria-labelledby") || "").trim();
+      if (
+        labelledBy &&
+        labelledBy.split(/\s+/).some((id) => {
+          const refEl = document.getElementById(id);
+          return refEl && (refEl === topEl || refEl.contains(topEl) || topEl.contains(refEl));
+        })
+      ) {
         continue;
       }
       return true;
@@ -752,7 +783,23 @@ function isForeignFrame() {
       !foreign && !hostStatus.browser_autofill_only && isNewPasswordContext(target, detailedKind);
 
     if (!foreign && group === "totp" && !forceOpen) {
-      const pending = detect.readRemembered(remembered, Date.now());
+      const hasPendingConfirm = Boolean(
+        pendingOtpConfirmation &&
+          !pendingOtpConfirmation.inFlight &&
+          Date.now() - pendingOtpConfirmation.at <= 2 * 60 * 1000 &&
+          target instanceof HTMLInputElement &&
+          !target.value,
+      );
+      if (hasPendingConfirm && pendingOtpConfirmation) {
+        const confirmItemId = pendingOtpConfirmation.itemId;
+        pendingOtpConfirmation = null;
+        sendRuntimeMessage({ cmd: "clear-login-flow" });
+        revealAndFillLogin(confirmItemId, target, true, { autoAdvanceTotp: true });
+        return;
+      }
+      const recentLinked =
+        lastLinkedItemId && Date.now() - lastLinkedAt < 5 * 60 * 1000 ? lastLinkedItemId : null;
+      const pending = recentLinked || detect.readRemembered(remembered, Date.now());
       if (pending) {
         revealAndFillLogin(pending, target, true);
         return;
@@ -1752,6 +1799,13 @@ function isForeignFrame() {
             loginCtx.submitRoot,
           );
         }
+      } else if (options.autoAdvanceTotp && filledTotp) {
+        const totpTarget =
+          structured.login.totp?.element ||
+          structured.login.totpDigits[0]?.element ||
+          field;
+        scanAndPlaceIcons();
+        if (totpTarget) autoAdvanceTotpConfirmation(totpTarget);
       }
     });
   }
@@ -1774,12 +1828,17 @@ function isForeignFrame() {
     return false;
   }
 
-  function fillTotpOnPage(code) {
+  function fillTotpOnPageAndGetTarget(code) {
     const controls = collectFormControls(document);
     const structured = detect.pickStructuredFields(controls);
     const filled = fillTotpIntoStructured(structured, code);
-    if (filled) filledAt = Date.now();
-    return filled;
+    if (!filled) return null;
+    filledAt = Date.now();
+    return structured.login.totp?.element || structured.login.totpDigits[0]?.element || null;
+  }
+
+  function fillTotpOnPage(code) {
+    return Boolean(fillTotpOnPageAndGetTarget(code));
   }
 
   function highlightFilledControl(element) {
@@ -2707,6 +2766,10 @@ function isForeignFrame() {
   const handledOtpSecrets = new Set();
   const handledRecoveryKeys = new Set();
   let lastLinkedItemId = null;
+  let lastLinkedAt = 0;
+  /** @type {{ itemId: string, at: number, inFlight: boolean, fallbackCode: string } | null} */
+  let pendingOtpConfirmation = null;
+  let otpConfirmTimer = null;
   let qrScanTimer = null;
   let recoveryScanTimer = null;
   let qrScanBusy = false;
@@ -3281,13 +3344,39 @@ function isForeignFrame() {
         }
 
         const code = res.totp || "";
-        lastLinkedItemId = res.item_id || (isNew ? null : select.value);
-        const filled = code ? fillTotpOnPage(code) : false;
+        const savedItemId = res.item_id || (isNew ? null : select.value);
+        lastLinkedItemId = savedItemId;
+        lastLinkedAt = Date.now();
+        if (savedItemId) {
+          remembered = detect.remember(savedItemId, Date.now());
+        }
+        scanAndPlaceIcons();
+        const filledTarget = code ? fillTotpOnPageAndGetTarget(code) : null;
         statusLine.style.display = "block";
         statusLine.style.color = "#16a34a";
         const verb = replaceMode ? "2FA remplacée" : "2FA liée";
-        if (filled) {
-          statusLine.textContent = `${verb} et code ${code.slice(0, 3)} ${code.slice(3)} rempli.`;
+        if (filledTarget) {
+          pendingOtpConfirmation = null;
+          autoAdvanceTotpConfirmation(filledTarget);
+          statusLine.textContent = `${verb} · Code ${code.slice(0, 3)} ${code.slice(3)} rempli et validé.`;
+        } else if (savedItemId) {
+          pendingOtpConfirmation = {
+            itemId: savedItemId,
+            at: Date.now(),
+            inFlight: false,
+            fallbackCode: code,
+          };
+          sendRuntimeMessage({
+            cmd: "set-login-flow",
+            itemId: savedItemId,
+            url: location.href,
+            autoSubmit: false,
+            autoSubmitTotp: true,
+          });
+          if (code) navigator.clipboard?.writeText(code).catch(() => {});
+          statusLine.textContent = code
+            ? `${verb} · Remplissage auto au champ suivant (code ${code.slice(0, 3)} ${code.slice(3)} copié).`
+            : `${verb} · Remplissage automatique dès l'apparition du champ de code.`;
         } else if (code) {
           navigator.clipboard?.writeText(code).catch(() => {});
           statusLine.textContent = `${verb} · Code ${code.slice(0, 3)} ${code.slice(3)} copié.`;
@@ -3555,6 +3644,135 @@ function isForeignFrame() {
     card.append(head, preview, selectLabel, statusLine, actions);
     bannerShadow.replaceChildren(card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+  }
+
+  function findTotpConfirmButton(root, { allowDisabled = false } = {}) {
+    if (!root || typeof root.querySelectorAll !== "function") return null;
+    const candidates = [
+      ...root.querySelectorAll("button, input[type='submit'], input[type='button'], [role='button']"),
+    ];
+    for (const candidate of candidates) {
+      if (!(candidate instanceof HTMLElement)) continue;
+      if (candidate.closest('[aria-hidden="true"], [hidden], [inert]')) continue;
+      const style = window.getComputedStyle(candidate);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        parseFloat(style.opacity || "1") <= 0.05
+      ) {
+        continue;
+      }
+      if (!allowDisabled) {
+        if (candidate instanceof HTMLButtonElement && candidate.disabled) continue;
+        if (candidate instanceof HTMLInputElement && candidate.disabled) continue;
+        if (candidate.getAttribute("aria-disabled") === "true") continue;
+        if (style.pointerEvents === "none") continue;
+      }
+      const rect = candidate.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 16) continue;
+      const label = (
+        candidate.innerText ||
+        (candidate instanceof HTMLInputElement ? candidate.value : "") ||
+        candidate.getAttribute("aria-label") ||
+        ""
+      ).trim();
+      if (!label) continue;
+      if (detect.isTotpConfirmLabel(label)) return candidate;
+    }
+    return null;
+  }
+
+  function resolveTotpConfirmRoot(totpEl) {
+    if (!(totpEl instanceof Element)) return document;
+    const modalRoot = totpEl.closest('dialog, [role="dialog"], [aria-modal="true"]');
+    if (modalRoot && findTotpConfirmButton(modalRoot, { allowDisabled: true })) {
+      return modalRoot;
+    }
+    if (totpEl.form && findTotpConfirmButton(totpEl.form, { allowDisabled: true })) {
+      return totpEl.form;
+    }
+    let cur = totpEl.parentElement;
+    let depth = 0;
+    while (cur && depth < 10) {
+      if (findTotpConfirmButton(cur, { allowDisabled: true })) return cur;
+      if (cur === modalRoot || cur === document.body) break;
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return modalRoot || totpEl.form || document;
+  }
+
+  function autoAdvanceTotpConfirmation(totpEl) {
+    if (foreign || !(totpEl instanceof Element)) return;
+    const root = resolveTotpConfirmRoot(totpEl);
+    const html = root instanceof HTMLElement ? root.innerHTML : "";
+    if (detect.hasCaptcha(html)) return;
+
+    let attempts = 0;
+    const maxAttempts = 22;
+    const tryClick = () => {
+      attempts += 1;
+      if (root instanceof Element && !root.isConnected) return;
+      if (!totpEl.isConnected) return;
+      const btn = findTotpConfirmButton(root, { allowDisabled: false });
+      if (btn instanceof HTMLElement && btn.isConnected) {
+        btn.click();
+        return;
+      }
+      if (attempts < maxAttempts) {
+        setTimeout(tryClick, 65);
+      }
+    };
+    // Let React/SPA controlled inputs commit the 6-digit code and enable "Suivant".
+    setTimeout(tryClick, 70);
+  }
+
+  function scheduleOtpConfirmationCheck() {
+    if (foreign || pageExcluded || !prefs.desktopIntegration) return;
+    if (!pendingOtpConfirmation || pendingOtpConfirmation.inFlight) return;
+    if (Date.now() - pendingOtpConfirmation.at > 2 * 60 * 1000) {
+      pendingOtpConfirmation = null;
+      return;
+    }
+    if (otpConfirmTimer) clearTimeout(otpConfirmTimer);
+    otpConfirmTimer = setTimeout(() => {
+      otpConfirmTimer = null;
+      const pending = pendingOtpConfirmation;
+      if (!pending || pending.inFlight) return;
+      if (Date.now() - pending.at > 2 * 60 * 1000) {
+        pendingOtpConfirmation = null;
+        return;
+      }
+      const controls = collectFormControls(document);
+      const structured = detect.pickStructuredFields(controls);
+      const totpEl =
+        structured.login.totp?.element || structured.login.totpDigits[0]?.element || null;
+      if (!totpEl || totpEl.value) return;
+
+      pending.inFlight = true;
+      scanAndPlaceIcons();
+      sendRuntimeMessage({ cmd: "autofill_fill", itemId: pending.itemId }, (item) => {
+        const freshCode = (item && item.ok !== false && item.totp) || pending.fallbackCode || "";
+        pendingOtpConfirmation = null;
+        sendRuntimeMessage({ cmd: "clear-login-flow" });
+        if (!freshCode) return;
+
+        const latestControls = collectFormControls(document);
+        const latestStructured = detect.pickStructuredFields(latestControls);
+        const targetEl =
+          latestStructured.login.totp?.element ||
+          latestStructured.login.totpDigits[0]?.element ||
+          null;
+        if (!targetEl || targetEl.value) return;
+
+        if (fillTotpIntoStructured(latestStructured, freshCode)) {
+          filledAt = Date.now();
+          scanAndPlaceIcons();
+          repositionAllBadges();
+          autoAdvanceTotpConfirmation(targetEl);
+        }
+      });
+    }, 80);
   }
 
   function findLoginAdvanceButton(root, allowNext, { allowDisabled = false } = {}) {
@@ -4190,12 +4408,14 @@ function isForeignFrame() {
           }
         }
         if (totpEl && !totpEl.value) {
+          if (pendingOtpConfirmation) return;
           const stepKey = `${flow.itemId}:totp:${location.pathname}`;
           if (!completedFlowSteps.has(stepKey)) {
             completedFlowSteps.add(stepKey);
             revealAndFillLogin(flow.itemId, totpEl, true, {
               forceSubmit: false,
               fromFlow: true,
+              autoAdvanceTotp: Boolean(flow.autoSubmitTotp),
             });
           }
         }
@@ -4565,6 +4785,7 @@ function isForeignFrame() {
     scheduleQrScan();
     scheduleRecoveryScan();
     scheduleQuickSignInCheck();
+    scheduleOtpConfirmationCheck();
     scheduleLoginFlowCheck();
   });
   if (document.body) {

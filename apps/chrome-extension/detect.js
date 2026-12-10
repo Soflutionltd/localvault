@@ -247,7 +247,7 @@
       ) ||
       /^0(\s*0){5}$/.test(norm(field.placeholder || ""))
     ) {
-      if (field.maxLength === undefined || field.maxLength <= 12) {
+      if (field.maxLength === undefined || field.maxLength <= 16) {
         return field.maxLength === 1 ? "totp-digit" : "totp";
       }
     }
@@ -376,7 +376,7 @@
       tag !== "select" &&
       type !== "email" &&
       type !== "url" &&
-      (field.maxLength === undefined || field.maxLength <= 12) &&
+      (field.maxLength === undefined || field.maxLength <= 16) &&
       !/(promo|coupon|postal|zip|pays|country|area|dial|tel|phone|card|carte|cvv|cvc|iban|bic|swift|bank|routing|sort|branch|product|sku|article|client|customer|company|org|invite|referral|gift|voucher|discount|captcha|color|colour|hex|source|embed|html|css|js|lang|currency|airport|iata|hs.?code|naf|ape|siret|siren|tva|vat|tax|ein)/.test(
         blob,
       )
@@ -386,7 +386,7 @@
         .filter(Boolean);
       const isShortCodeField =
         exactShort.some((v) => v === "code" || v === "code 2fa" || v === "2fa code") ||
-        /(^|\b)(enter code|saisir le code|code de connexion|login code|sign.?in code|code recu|code sms|code email|code temporaire|code unique|authentication code)(\b|$)/.test(
+        /(^|\b)(enter code|enter the code|input code|entrez le code|entrer le code|saisir le code|saisissez le code|code de confirmation|confirmation code|code d.?authentification|authentication code|code de l.?application|app code|code de connexion|login code|sign.?in code|code recu|code sms|code email|code temporaire|code unique|code genere|generated code)(\b|$)/.test(
           blob,
         );
       if (isShortCodeField) {
@@ -1116,6 +1116,43 @@
     return SUBMIT_LABELS.some((label) => value === label || value.startsWith(`${label} `));
   }
 
+  function isTotpConfirmLabel(text) {
+    const cleaned = norm(text).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length > 42) return false;
+    if (
+      /(^|\b)(annuler|cancel|fermer|close|retour|back|precedent|previous|ignorer|skip|renvoyer|resend|reessayer|try again|autre|other|aide|help)(\b|$)/.test(
+        cleaned,
+      )
+    ) {
+      return false;
+    }
+    if (isSubmitLabel(cleaned)) return true;
+    const confirmLabels = [
+      "suivant",
+      "next",
+      "continuer",
+      "continue",
+      "poursuivre",
+      "valider",
+      "confirmer",
+      "confirm",
+      "verifier",
+      "verify",
+      "activer",
+      "enable",
+      "activate",
+      "terminer",
+      "done",
+      "finish",
+      "envoyer",
+      "submit",
+      "enregistrer",
+      "save",
+      "ok",
+    ];
+    return confirmLabels.some((label) => cleaned === label || cleaned.startsWith(`${label} `));
+  }
+
   function shouldAutoSubmit(context) {
     if (!context || context.enabled === false) return false;
     if (context.signup || context.captcha || context.emptyRequired) return false;
@@ -1573,6 +1610,7 @@
     isSignupContext,
     hasCaptcha,
     isSubmitLabel,
+    isTotpConfirmLabel,
     shouldAutoSubmit,
     inCrossOriginFrame,
     remember,
