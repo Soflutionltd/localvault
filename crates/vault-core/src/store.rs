@@ -20,10 +20,14 @@ use crate::import_csv::parse_1password_csv;
 use crate::import_cxf::{CxfImportReport, ParsedCxf, parse_cxf_file, parse_cxf_json};
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
-    ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, MAX_ATTACHMENT_BYTES,
-    MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp, SyncBundle, VaultInfo,
-    VaultKind, VaultRecord, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict,
-    label_message, member_message, op_message, vault_message, wrap_message,
+    ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
+    MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
+    SyncBundle, VaultInfo, VaultKind, VaultRecord, Watermark, WrappedKeyRecord, hosts_match,
+    hosts_match_strict, label_message, member_message, op_message, vault_message, wrap_message,
+};
+use crate::passkey::{
+    PasskeyAssertRequest, PasskeyAssertionOutput, PasskeyCreateRequest, PasskeyRegistrationOutput,
+    decode_b64_flexible, generate_passkey, normalize_rp_id, sign_assertion,
 };
 
 const SCHEMA: &str = "
@@ -1130,6 +1134,202 @@ impl Store {
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         self.commit_item(&item, ts, counter)?;
         Ok(item)
+    }
+
+    pub fn find_passkeys_for_rp(
+        &self,
+        rp_id: &str,
+        allow_credential_ids: &[String],
+    ) -> Result<Vec<(Item, Passkey)>> {
+        let target_rp = normalize_rp_id(rp_id);
+        if target_rp.is_empty() {
+            return Ok(Vec::new());
+        }
+        let allowed_raw: Vec<Vec<u8>> = allow_credential_ids
+            .iter()
+            .filter_map(|id| decode_b64_flexible(id).ok())
+            .filter(|raw| !raw.is_empty())
+            .collect();
+        let has_allow_filter = !allow_credential_ids.is_empty();
+
+        let mut matches = Vec::new();
+        for vault in self.list_vaults()? {
+            for item in self.list_items(vault.id)? {
+                if item.archived || item.passkeys.is_empty() {
+                    continue;
+                }
+                for pk in &item.passkeys {
+                    if pk.private_key_pkcs8_b64.trim().is_empty() {
+                        continue;
+                    }
+                    let pk_rp = normalize_rp_id(&pk.rp_id);
+                    if pk_rp != target_rp {
+                        continue;
+                    }
+                    if has_allow_filter {
+                        let pk_raw = decode_b64_flexible(&pk.credential_id).ok();
+                        let matched = allow_credential_ids
+                            .iter()
+                            .any(|id| id.trim() == pk.credential_id.trim())
+                            || pk_raw
+                                .as_ref()
+                                .is_some_and(|raw| allowed_raw.iter().any(|allowed| allowed == raw));
+                        if !matched {
+                            continue;
+                        }
+                    }
+                    matches.push((item.clone(), pk.clone()));
+                }
+            }
+        }
+        Ok(matches)
+    }
+
+    pub fn create_passkey_and_save(
+        &mut self,
+        vault_id: Option<uuid::Uuid>,
+        item_id: Option<uuid::Uuid>,
+        req: PasskeyCreateRequest,
+    ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
+        if !req.exclude_credential_ids.is_empty() {
+            let existing = self.find_passkeys_for_rp(&req.rp_id, &req.exclude_credential_ids)?;
+            if !existing.is_empty() {
+                return Err(Error::Message(
+                    "une clé d'accès existe déjà pour ce compte dans LocalVault".into(),
+                ));
+            }
+        }
+
+        let (passkey, output) = generate_passkey(&req)?;
+
+        if let Some(target_item_id) = item_id {
+            let saved = self.add_passkey(target_item_id, passkey.clone())?;
+            return Ok((saved, passkey, output));
+        }
+
+        let target_rp = normalize_rp_id(&passkey.rp_id);
+        let target_user = passkey.user_name.trim().to_ascii_lowercase();
+        let search_vaults: Vec<uuid::Uuid> = match vault_id {
+            Some(vid) => vec![vid],
+            None => self.list_vaults()?.into_iter().map(|v| v.id).collect(),
+        };
+        let mut all_items = Vec::new();
+        for vid in search_vaults {
+            all_items.extend(self.list_items(vid)?);
+        }
+        let matching_existing = all_items.into_iter().find(|item| {
+            if item.archived || item.kind != ItemKind::Login {
+                return false;
+            }
+            let can_write = self
+                .role_of(item.vault_id)
+                .map(|r| r.can_write())
+                .unwrap_or(false);
+            if !can_write {
+                return false;
+            }
+            let domain_matches = item.urls.iter().any(|u| hosts_match(u, &target_rp))
+                || item
+                    .passkeys
+                    .iter()
+                    .any(|pk| normalize_rp_id(&pk.rp_id) == target_rp);
+            if !domain_matches {
+                return false;
+            }
+            if target_user.is_empty() {
+                true
+            } else {
+                item.username.trim().to_ascii_lowercase() == target_user
+                    || item
+                        .passkeys
+                        .iter()
+                        .any(|pk| pk.user_name.trim().to_ascii_lowercase() == target_user)
+            }
+        });
+
+        if let Some(existing) = matching_existing {
+            let saved = self.add_passkey(existing.id, passkey.clone())?;
+            return Ok((saved, passkey, output));
+        }
+
+        let target_vault = match vault_id {
+            Some(vid) => vid,
+            None => self
+                .list_vaults()?
+                .into_iter()
+                .find(|v| v.role.can_write())
+                .map(|v| v.id)
+                .ok_or(Error::AccessDenied)?,
+        };
+
+        let title = if !passkey.rp_name.trim().is_empty() {
+            passkey.rp_name.trim().to_string()
+        } else {
+            passkey.rp_id.clone()
+        };
+        let url_entry = if !req.origin.trim().is_empty() {
+            req.origin.trim().to_string()
+        } else {
+            format!("https://{}", passkey.rp_id)
+        };
+        let saved = self.put_item(
+            target_vault,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title,
+                urls: vec![url_entry],
+                username: passkey.user_name.clone(),
+                password: Zeroizing::new(String::new()),
+                totp_uri: None,
+                notes: Zeroizing::new(String::new()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: vec![passkey.clone()],
+            },
+        )?;
+        Ok((saved, passkey, output))
+    }
+
+    pub fn sign_passkey_assertion(
+        &mut self,
+        item_id: uuid::Uuid,
+        credential_id: &str,
+        req: PasskeyAssertRequest,
+    ) -> Result<PasskeyAssertionOutput> {
+        let mut item = self.get_item(item_id)?;
+        let target_raw = decode_b64_flexible(credential_id).ok();
+        let idx = item
+            .passkeys
+            .iter()
+            .position(|pk| {
+                pk.credential_id.trim() == credential_id.trim()
+                    || target_raw.as_ref().is_some_and(|raw| {
+                        !raw.is_empty()
+                            && decode_b64_flexible(&pk.credential_id)
+                                .ok()
+                                .as_ref()
+                                == Some(raw)
+                    })
+            })
+            .ok_or_else(|| Error::Message("passkey introuvable sur cette fiche".into()))?;
+
+        let output = sign_assertion(&item.passkeys[idx], &req)?;
+        if output.sign_count != item.passkeys[idx].sign_count
+            && self
+                .role_of(item.vault_id)
+                .map(|r| r.can_write())
+                .unwrap_or(false)
+        {
+            item.passkeys[idx].sign_count = output.sign_count;
+            let mut ts = self.hlc_ts;
+            let mut counter = self.hlc_counter;
+            item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+            self.commit_item(&item, ts, counter)?;
+        }
+        Ok(output)
     }
 
     pub fn add_attachment(&mut self, item_id: uuid::Uuid, attachment: Attachment) -> Result<Item> {

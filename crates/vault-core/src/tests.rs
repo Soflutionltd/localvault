@@ -1379,3 +1379,155 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
     assert!(legacy_item.passkeys.is_empty());
 }
 
+#[test]
+fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
+    use p256::ecdsa::{DerSignature, VerifyingKey, signature::Verifier as _};
+    use p256::pkcs8::DecodePublicKey as _;
+    use sha2::{Digest as _, Sha256};
+
+    let (_d, mut store) = fresh("webauthn-passkey.db");
+    let personal = store.ensure_personal_vault().unwrap();
+
+    // RP ID validation rules
+    assert!(crate::rp_id_matches_origin("meta.com", "https://accounts.meta.com"));
+    assert!(crate::rp_id_matches_origin("accounts.meta.com", "https://accounts.meta.com"));
+    assert!(crate::rp_id_matches_origin("localhost", "http://localhost:3000"));
+    assert!(!crate::rp_id_matches_origin("com", "https://accounts.meta.com"));
+    assert!(!crate::rp_id_matches_origin("evil.com", "https://accounts.meta.com"));
+    assert!(!crate::rp_id_matches_origin("meta.com", "http://accounts.meta.com"));
+
+    // Existing login item should automatically receive the new passkey
+    let existing = store
+        .put_item(
+            personal,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title: "MonApp".into(),
+                urls: vec!["https://accounts.monapp.example".into()],
+                username: "alice@monapp.example".into(),
+                password: Zeroizing::new("S3cret!".into()),
+                totp_uri: None,
+                notes: Zeroizing::new(String::new()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    let challenge = crate::encode_b64url(b"random-server-challenge-32-bytes!");
+    let user_handle = crate::encode_b64url(b"user-handle-42");
+
+    let (saved_item, passkey, reg) = store
+        .create_passkey_and_save(
+            Some(personal),
+            None,
+            crate::PasskeyCreateRequest {
+                rp_id: "monapp.example".into(),
+                rp_name: "MonApp".into(),
+                user_name: "alice@monapp.example".into(),
+                user_display_name: "Alice".into(),
+                user_handle_b64: user_handle.clone(),
+                challenge_b64: challenge.clone(),
+                origin: "https://accounts.monapp.example".into(),
+                client_data_hash_b64: None,
+                exclude_credential_ids: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    // Attached to existing item without wiping its password
+    assert_eq!(saved_item.id, existing.id);
+    assert_eq!(saved_item.password.as_str(), "S3cret!");
+    assert_eq!(saved_item.passkeys.len(), 1);
+    assert_eq!(reg.public_key_algorithm, crate::COSE_ALG_ES256);
+
+    // Verify authenticatorData flags & RP ID hash in registration
+    let auth_data = crate::decode_b64_flexible(&reg.authenticator_data_b64).unwrap();
+    let expected_rp_hash: [u8; 32] = Sha256::digest(b"monapp.example").into();
+    assert_eq!(&auth_data[..32], &expected_rp_hash);
+    assert_eq!(auth_data[32], 0x5D); // UP | UV | BE | BS | AT
+
+    // excludeCredentials blocks duplicate creation
+    let dup_err = store.create_passkey_and_save(
+        Some(personal),
+        None,
+        crate::PasskeyCreateRequest {
+            rp_id: "monapp.example".into(),
+            rp_name: "MonApp".into(),
+            user_name: "alice@monapp.example".into(),
+            user_display_name: "Alice".into(),
+            user_handle_b64: user_handle,
+            challenge_b64: challenge,
+            origin: "https://accounts.monapp.example".into(),
+            client_data_hash_b64: None,
+            exclude_credential_ids: vec![passkey.credential_id.clone()],
+        },
+    );
+    assert!(dup_err.is_err());
+
+    // Find passkeys for RP and sign assertion
+    let found = store.find_passkeys_for_rp("monapp.example", &[]).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0.id, existing.id);
+
+    let assert_challenge = crate::encode_b64url(b"login-challenge-001");
+    let assertion = store
+        .sign_passkey_assertion(
+            existing.id,
+            &passkey.credential_id,
+            crate::PasskeyAssertRequest {
+                rp_id: "monapp.example".into(),
+                challenge_b64: assert_challenge,
+                origin: "https://accounts.monapp.example".into(),
+                client_data_hash_b64: None,
+            },
+        )
+        .unwrap();
+
+    // Cryptographically verify the ECDSA P-256 DER signature using the SPKI public key!
+    let spki = crate::decode_b64_flexible(&reg.public_key_spki_b64).unwrap();
+    let verifying_key = VerifyingKey::from_public_key_der(&spki).unwrap();
+    let assert_auth_data = crate::decode_b64_flexible(&assertion.authenticator_data_b64).unwrap();
+    assert_eq!(assert_auth_data.len(), 37);
+    assert_eq!(assert_auth_data[32], 0x1D); // UP | UV | BE | BS
+    let client_data_bytes =
+        crate::decode_b64_flexible(assertion.client_data_json_b64.as_deref().unwrap()).unwrap();
+    let client_data_hash: [u8; 32] = Sha256::digest(&client_data_bytes).into();
+    let mut signed = Vec::new();
+    signed.extend_from_slice(&assert_auth_data);
+    signed.extend_from_slice(&client_data_hash);
+    let sig_bytes = crate::decode_b64_flexible(&assertion.signature_b64).unwrap();
+    let der_sig = DerSignature::from_bytes(&sig_bytes).unwrap();
+    verifying_key.verify(&signed, &der_sig).unwrap();
+
+    // Also verify Apple AuthenticationServices pre-hashed clientDataHash path!
+    let raw_hash = Sha256::digest(b"apple-native-client-data");
+    let native_assertion = store
+        .sign_passkey_assertion(
+            existing.id,
+            &passkey.credential_id,
+            crate::PasskeyAssertRequest {
+                rp_id: "monapp.example".into(),
+                challenge_b64: String::new(),
+                origin: String::new(),
+                client_data_hash_b64: Some(crate::encode_b64url(&raw_hash)),
+            },
+        )
+        .unwrap();
+    assert!(native_assertion.client_data_json_b64.is_none());
+    let native_auth_data =
+        crate::decode_b64_flexible(&native_assertion.authenticator_data_b64).unwrap();
+    let mut native_signed = Vec::new();
+    native_signed.extend_from_slice(&native_auth_data);
+    native_signed.extend_from_slice(&raw_hash);
+    let native_sig = DerSignature::from_bytes(
+        &crate::decode_b64_flexible(&native_assertion.signature_b64).unwrap(),
+    )
+    .unwrap();
+    verifying_key.verify(&native_signed, &native_sig).unwrap();
+}
+

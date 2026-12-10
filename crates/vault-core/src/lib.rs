@@ -7,6 +7,7 @@ mod import_csv;
 mod import_cxf;
 mod kdf;
 mod model;
+mod passkey;
 mod password;
 mod store;
 mod totp;
@@ -22,6 +23,11 @@ pub use model::{
     ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SyncBundle, VaultInfo, VaultKind, Watermark,
     clean_login_url, guess_mime_from_name, member_email, normalize_host,
+};
+pub use passkey::{
+    COSE_ALG_ES256, PasskeyAssertRequest, PasskeyAssertionOutput, PasskeyCreateRequest,
+    PasskeyRegistrationOutput, decode_b64_flexible, encode_b64url, generate_passkey,
+    normalize_rp_id, rp_id_matches_origin, sign_assertion,
 };
 pub use password::{PasswordOptions, generate_password};
 pub use store::{BackupInfo, Store};
