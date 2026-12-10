@@ -335,7 +335,32 @@ fn open_path_in_os(path: &Path, reveal: bool) -> Result<(), String> {
             .map_err(|err| format!("ouverture dans le Finder impossible : {err}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let target = if reveal {
+            path.parent().unwrap_or(path)
+        } else {
+            path
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|err| format!("ouverture du dossier impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        if reveal {
+            cmd.arg(format!("/select,{}", path.display()));
+        } else {
+            cmd.arg(path);
+        }
+        cmd.spawn()
+            .map_err(|err| format!("ouverture de l'explorateur impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (path, reveal);
         Ok(())
@@ -351,7 +376,23 @@ fn open_url_in_os(url: &str) -> Result<(), String> {
             .map_err(|err| format!("ouverture du navigateur impossible : {err}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|err| format!("ouverture du navigateur impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|err| format!("ouverture du navigateur impossible : {err}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = url;
         Ok(())
