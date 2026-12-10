@@ -3591,9 +3591,18 @@ if (IS_DETACHED_POPUP) {
     blurCloseTimer = setTimeout(() => {
       blurCloseTimer = null;
       if (!document.hasFocus() && !shouldKeepDetachedPopupOpen()) {
-        window.close();
+        let closed = false;
+        const finishClose = () => {
+          if (closed) return;
+          closed = true;
+          window.close();
+        };
+        setTimeout(finishClose, 60);
+        chrome.runtime
+          .sendMessage({ cmd: "popup-blur-closing" })
+          .then(finishClose, finishClose);
       }
-    }, 140);
+    }, 220);
   });
   window.addEventListener("focus", () => {
     if (blurCloseTimer) {

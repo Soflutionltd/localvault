@@ -426,13 +426,42 @@ function setupContextMenus() {
 
 const POPUP_WINDOW_WIDTH = 600;
 const POPUP_WINDOW_HEIGHT = 492;
+const POPUP_BLUR_TOGGLE_GUARD_MS = 400;
 let popupWindowId = null;
+let lastPopupBlurClosedAt = 0;
 let lastNormalWindowId = null;
 let lastNormalTabId = null;
 
 function isExtensionPopupTab(tab) {
   if (!tab || typeof tab.url !== "string") return false;
   return tab.url.startsWith(chrome.runtime.getURL("popup.html"));
+}
+
+async function findExistingPopupWindowId() {
+  if (popupWindowId !== null) {
+    try {
+      const existing = await chrome.windows.get(popupWindowId);
+      if (existing?.id) return existing.id;
+    } catch {
+      popupWindowId = null;
+    }
+  }
+  try {
+    const popupWindows = await chrome.windows.getAll({
+      windowTypes: ["popup"],
+      populate: true,
+    });
+    const match = popupWindows.find((win) =>
+      Array.isArray(win.tabs) && win.tabs.some((tab) => isExtensionPopupTab(tab)),
+    );
+    if (match?.id) {
+      popupWindowId = match.id;
+      return match.id;
+    }
+  } catch {
+    // Ignore enumeration errors
+  }
+  return null;
 }
 
 async function resolveTargetTab(explicitTabId = null) {
@@ -468,26 +497,19 @@ async function resolveTargetTab(explicitTabId = null) {
 }
 
 async function openOrTogglePopupWindow(sourceTab = null, { createKind = null } = {}) {
-  if (popupWindowId !== null) {
-    try {
-      const existing = await chrome.windows.get(popupWindowId);
-      if (existing) {
-        if (!createKind) {
-          if (existing.focused) {
-            await chrome.windows.remove(popupWindowId).catch(() => {});
-            popupWindowId = null;
-          } else {
-            await chrome.windows.update(popupWindowId, { focused: true }).catch(() => {});
-          }
-          return;
-        }
-        await chrome.windows.remove(popupWindowId).catch(() => {});
-        popupWindowId = null;
-      }
-    } catch {
-      popupWindowId = null;
-    }
+  const existingId = await findExistingPopupWindowId();
+  if (existingId !== null) {
+    await chrome.windows.remove(existingId).catch(() => {});
+    popupWindowId = null;
+    lastPopupBlurClosedAt = 0;
+    if (!createKind) return;
+  } else if (!createKind && Date.now() - lastPopupBlurClosedAt < POPUP_BLUR_TOGGLE_GUARD_MS) {
+    // Popup just closed via blur on mousedown over the toolbar icon: keep it closed.
+    lastPopupBlurClosedAt = 0;
+    return;
   }
+
+  lastPopupBlurClosedAt = 0;
 
   const targetTab =
     sourceTab && !isExtensionPopupTab(sourceTab) ? sourceTab : await resolveTargetTab();
@@ -679,6 +701,12 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.cmd === "popup-blur-closing") {
+    lastPopupBlurClosedAt = Date.now();
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (message.cmd === "get-prefs") {
     getPrefs().then(sendResponse);
     return true;
