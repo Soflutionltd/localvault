@@ -245,6 +245,39 @@ class BiometricStore {
   static Future<void> saveIcloudAutoBackup(bool enabled) async {
     await _writeSafely(_icloudAutoBackupKey, enabled ? '1' : '0');
   }
+
+  static String _accountSecretKey(String accountId) => 'localvault_account_secret_v1_$accountId';
+
+  static Future<void> saveAccountSecret(String accountId, String password) async {
+    if (accountId.isEmpty || accountId == 'primary') {
+      await saveSecret(password);
+      return;
+    }
+    await _writeSafely(_accountSecretKey(accountId), password);
+  }
+
+  static Future<String?> readAccountSecret(String accountId) async {
+    if (accountId.isEmpty || accountId == 'primary') {
+      try {
+        return await _storage.read(key: _masterKey);
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      final raw = await _storage.read(key: _accountSecretKey(accountId));
+      return (raw != null && raw.isNotEmpty) ? raw : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> clearAccountSecret(String accountId) async {
+    if (accountId.isEmpty || accountId == 'primary') return;
+    try {
+      await _storage.delete(key: _accountSecretKey(accountId));
+    } catch (_) {}
+  }
 }
 
 class ICloudBackupBridge {

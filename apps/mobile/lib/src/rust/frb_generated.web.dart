@@ -49,6 +49,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileAccount> dco_decode_list_mobile_account(dynamic raw);
+
+  @protected
   List<MobileAutofillEntry> dco_decode_list_mobile_autofill_entry(dynamic raw);
 
   @protected
@@ -105,6 +108,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Mobile1PuxVaultPreview dco_decode_mobile_1_pux_vault_preview(dynamic raw);
+
+  @protected
+  MobileAccount dco_decode_mobile_account(dynamic raw);
 
   @protected
   MobileAutofillEntry dco_decode_mobile_autofill_entry(dynamic raw);
@@ -218,6 +224,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobileAccount> sse_decode_list_mobile_account(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobileAutofillEntry> sse_decode_list_mobile_autofill_entry(
     SseDeserializer deserializer,
   );
@@ -286,6 +297,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Mobile1PuxVaultPreview sse_decode_mobile_1_pux_vault_preview(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MobileAccount sse_decode_mobile_account(SseDeserializer deserializer);
 
   @protected
   MobileAutofillEntry sse_decode_mobile_autofill_entry(
@@ -425,6 +439,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_account(
+    List<MobileAccount> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_autofill_entry(
     List<MobileAutofillEntry> self,
     SseSerializer serializer,
@@ -516,6 +536,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     Mobile1PuxVaultPreview self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_mobile_account(MobileAccount self, SseSerializer serializer);
 
   @protected
   void sse_encode_mobile_autofill_entry(

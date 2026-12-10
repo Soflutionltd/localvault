@@ -7,9 +7,10 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `restore_mobile_backup_bytes`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveSession`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `build_mobile_account`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `shared_runtime`, `state_lock`, `to_summary`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
 Future<bool> vaultExists({required String path}) =>
     RustLib.instance.api.crateApiVaultVaultExists(path: path);
@@ -21,6 +22,74 @@ Future<bool> hasRecoveryCodeOnDisk({required String path}) =>
     RustLib.instance.api.crateApiVaultHasRecoveryCodeOnDisk(path: path);
 
 Future<bool> isUnlocked() => RustLib.instance.api.crateApiVaultIsUnlocked();
+
+Future<List<MobileAccount>> listAccounts() =>
+    RustLib.instance.api.crateApiVaultListAccounts();
+
+Future<MobileStatus> setActiveAccount({required String accountId}) =>
+    RustLib.instance.api.crateApiVaultSetActiveAccount(accountId: accountId);
+
+Future<MobileAccount> createSecondaryAccount({
+  required String name,
+  required String email,
+  required String color,
+  required String password,
+  required String deviceName,
+}) => RustLib.instance.api.crateApiVaultCreateSecondaryAccount(
+  name: name,
+  email: email,
+  color: color,
+  password: password,
+  deviceName: deviceName,
+);
+
+Future<MobileAccount> joinSecondaryAccount({
+  required String name,
+  required String email,
+  required String color,
+  required String password,
+  required String deviceName,
+  required String qrPayload,
+}) => RustLib.instance.api.crateApiVaultJoinSecondaryAccount(
+  name: name,
+  email: email,
+  color: color,
+  password: password,
+  deviceName: deviceName,
+  qrPayload: qrPayload,
+);
+
+Future<MobileAccount> unlockSecondaryAccount({
+  required String accountId,
+  required String password,
+  required String deviceName,
+}) => RustLib.instance.api.crateApiVaultUnlockSecondaryAccount(
+  accountId: accountId,
+  password: password,
+  deviceName: deviceName,
+);
+
+Future<void> lockSecondaryAccount({required String accountId}) => RustLib
+    .instance
+    .api
+    .crateApiVaultLockSecondaryAccount(accountId: accountId);
+
+Future<void> removeSecondaryAccount({required String accountId}) => RustLib
+    .instance
+    .api
+    .crateApiVaultRemoveSecondaryAccount(accountId: accountId);
+
+Future<void> renameAccount({
+  required String accountId,
+  required String name,
+  required String email,
+  required String color,
+}) => RustLib.instance.api.crateApiVaultRenameAccount(
+  accountId: accountId,
+  name: name,
+  email: email,
+  color: color,
+);
 
 Future<MobileStatus> unlockOrCreate({
   required String path,
@@ -389,6 +458,57 @@ class Mobile1PuxVaultPreview {
           vaultType == other.vaultType &&
           activeCount == other.activeCount &&
           archivedCount == other.archivedCount;
+}
+
+class MobileAccount {
+  final String id;
+  final String name;
+  final String email;
+  final String color;
+  final bool isPrimary;
+  final bool unlocked;
+  final bool active;
+  final int vaultCount;
+  final int itemCount;
+
+  const MobileAccount({
+    required this.id,
+    required this.name,
+    required this.email,
+    required this.color,
+    required this.isPrimary,
+    required this.unlocked,
+    required this.active,
+    required this.vaultCount,
+    required this.itemCount,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      email.hashCode ^
+      color.hashCode ^
+      isPrimary.hashCode ^
+      unlocked.hashCode ^
+      active.hashCode ^
+      vaultCount.hashCode ^
+      itemCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileAccount &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          email == other.email &&
+          color == other.color &&
+          isPrimary == other.isPrimary &&
+          unlocked == other.unlocked &&
+          active == other.active &&
+          vaultCount == other.vaultCount &&
+          itemCount == other.itemCount;
 }
 
 class MobileAutofillEntry {

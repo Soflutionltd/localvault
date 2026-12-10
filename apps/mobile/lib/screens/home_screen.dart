@@ -4,11 +4,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
-import 'package:mobile/screens/search_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -24,9 +24,12 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tab = 0; // 0: Accueil, 1: Éléments, 2: Sécurité
+  List<MobileAccount> _accounts = [];
   List<MobileVault> _vaults = [];
   List<MobileItemSummary> _allItems = [];
   List<MobileItemSummary> _filteredItems = [];
+  final _itemsSearchCtrl = TextEditingController();
+  String _itemsSearchQuery = '';
   List<MobilePeer> _peers = [];
   List<MobileGuardianSummary> _guardians = [];
   List<MobileGuardedVaultSummary> _guardedVaults = [];
@@ -66,6 +69,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _syncWatchTimer;
   BigInt? _lastSyncRevision;
   bool _syncWatchBusy = false;
+  Set<String>? _searchMatchedIds;
+  int _searchGen = 0;
 
   @override
   void initState() {
@@ -80,6 +85,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _refreshAll();
     _regenPassword();
     _startSyncWatch();
+    unawaited(_autoUnlockSavedSecondaryAccounts());
     unawaited(_drainCredentialExchange());
   }
 
@@ -88,8 +94,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     CredentialExchangeBridge.clearHandlers();
     _syncWatchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    _itemsSearchCtrl.dispose();
     _pairInputCtrl.dispose();
     super.dispose();
+  }
+
+  MobileAccount? get _activeAccount {
+    for (final acc in _accounts) {
+      if (acc.active) return acc;
+    }
+    return _accounts.isNotEmpty ? _accounts.first : null;
+  }
+
+  Future<void> _autoUnlockSavedSecondaryAccounts() async {
+    try {
+      final accounts = await listAccounts();
+      final activeBefore = accounts.where((a) => a.active).firstOrNull?.id;
+      var unlockedAny = false;
+      for (final acc in accounts) {
+        if (acc.isPrimary || acc.unlocked) continue;
+        final saved = await BiometricStore.readAccountSecret(acc.id);
+        if (saved == null || saved.isEmpty) continue;
+        try {
+          await unlockSecondaryAccount(
+            accountId: acc.id,
+            password: saved,
+            deviceName: BiometricStore.deviceDisplayName(),
+          );
+          unlockedAny = true;
+        } catch (_) {}
+      }
+      if (unlockedAny) {
+        if (activeBefore != null) {
+          try {
+            await setActiveAccount(accountId: activeBefore);
+          } catch (_) {}
+        }
+        if (mounted) await _refreshAll(silent: true);
+      }
+    } catch (_) {}
   }
 
   bool _credentialExchangeBusy = false;
@@ -255,6 +298,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _refreshAll({bool silent = false}) async {
     if (!silent) setState(() => _loading = true);
     try {
+      final accounts = await listAccounts();
       final vaults = await listVaults();
       final status = await currentStatus();
       final allItems = await listItems(vaultId: _selectedVaultId, section: 'all');
@@ -283,6 +327,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       if (!mounted) return;
       setState(() {
+        _accounts = accounts;
         _vaults = vaults;
         _allItems = allItems;
         _filteredItems = sectionItems;
@@ -584,67 +629,374 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (saved == true) await _refreshAll();
   }
 
-  Future<void> _openSearch() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SearchScreen(scopeLabel: _currentScopeLabel, vaults: _vaults),
-      ),
+  void _onItemsSearchChanged(String raw) {
+    final trimmed = raw.trim();
+    final gen = ++_searchGen;
+    setState(() {
+      _itemsSearchQuery = raw;
+      if (trimmed.isEmpty) _searchMatchedIds = null;
+    });
+    if (trimmed.isEmpty) return;
+    unawaited(
+      searchItems(query: trimmed).then((hits) {
+        if (!mounted || gen != _searchGen) return;
+        setState(() {
+          _searchMatchedIds = hits.map((it) => it.id).toSet();
+        });
+      }).catchError((_) {}),
     );
-    await _refreshAll();
   }
 
-  Future<void> _showVaultSwitcher() async {
-    final scheme = Theme.of(context).colorScheme;
-    final chosen = await showModalBottomSheet<String>(
+  void _resetFiltersAndSearch() {
+    _searchGen++;
+    _selectedVaultId = null;
+    _section = 'all';
+    _categoryFilter = 'all';
+    _itemsSearchQuery = '';
+    _searchMatchedIds = null;
+    _itemsSearchCtrl.clear();
+  }
+
+  Future<void> _openAddAccountSheet({String initialTab = 'join'}) async {
+    final added = await showModalBottomSheet<MobileAccount>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          children: [
-            const Padding(
-              padding: EdgeInsets.only(bottom: 10),
-              child: Text('Coffres', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            ),
-            ListTile(
-              leading: Icon(Icons.all_inclusive_rounded, color: scheme.primary),
-              title: const Text('Tous les coffres', style: TextStyle(fontWeight: FontWeight.w600)),
-              trailing: _selectedVaultId == null ? Icon(Icons.check_rounded, color: scheme.primary) : null,
-              onTap: () => Navigator.of(ctx).pop('__ALL__'),
-            ),
-            for (final v in _vaults)
-              ListTile(
-                leading: Icon(v.kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded),
-                title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: Text('${v.itemCount} élément(s)'),
-                trailing: _selectedVaultId == v.id ? Icon(Icons.check_rounded, color: scheme.primary) : null,
-                onTap: () => Navigator.of(ctx).pop(v.id),
+      builder: (_) => AddAccountSheet(
+        initialTab: initialTab,
+        biometricLabel: _biometricLabel,
+      ),
+    );
+    if (added == null || !mounted) return;
+    setState(_resetFiltersAndSearch);
+    await _refreshAll();
+    _snack('Compte « ${added.name} » ouvert.');
+  }
+
+  Future<void> _switchToAccount(MobileAccount account) async {
+    try {
+      if (account.unlocked) {
+        await setActiveAccount(accountId: account.id);
+      } else {
+        final saved = await BiometricStore.readAccountSecret(account.id);
+        var unlocked = false;
+        if (saved != null && saved.isNotEmpty) {
+          try {
+            await unlockSecondaryAccount(
+              accountId: account.id,
+              password: saved,
+              deviceName: BiometricStore.deviceDisplayName(),
+            );
+            unlocked = true;
+          } catch (_) {}
+        }
+        if (!unlocked) {
+          final ok = await _promptUnlockAccount(account);
+          if (!ok) return;
+        }
+      }
+      if (!mounted) return;
+      setState(_resetFiltersAndSearch);
+      await _refreshAll();
+      _snack('Compte « ${account.name} » actif.');
+    } catch (err) {
+      if (mounted) _snack('Impossible d\'ouvrir ce compte : $err');
+    }
+  }
+
+  Future<bool> _promptUnlockAccount(MobileAccount account) async {
+    final passCtrl = TextEditingController();
+    var remember = true;
+    String? errMsg;
+    var busy = false;
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('Déverrouiller ${account.name}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: passCtrl,
+                autofocus: true,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Mot de passe maître',
+                  border: OutlineInputBorder(),
+                ),
               ),
-            const Divider(),
-            ListTile(
-              leading: const Icon(Icons.add_rounded),
-              title: const Text('Nouveau coffre'),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _showCreateVaultDialog();
-              },
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Mémoriser avec $_biometricLabel', style: const TextStyle(fontSize: 13.5)),
+                value: remember,
+                onChanged: busy ? null : (v) => setLocal(() => remember = v),
+              ),
+              if (errMsg != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  errMsg!,
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12.5),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Annuler'),
             ),
-            ListTile(
-              leading: const Icon(Icons.file_upload_outlined),
-              title: const Text('Importer un fichier 1Password (.1pux)'),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                _import1Pux();
-              },
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final pw = passCtrl.text;
+                      if (pw.isEmpty) return;
+                      setLocal(() {
+                        busy = true;
+                        errMsg = null;
+                      });
+                      try {
+                        await unlockSecondaryAccount(
+                          accountId: account.id,
+                          password: pw,
+                          deviceName: BiometricStore.deviceDisplayName(),
+                        );
+                        if (remember) {
+                          try {
+                            await BiometricStore.saveAccountSecret(account.id, pw);
+                          } catch (_) {}
+                        }
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (err) {
+                        setLocal(() {
+                          busy = false;
+                          errMsg = 'Mot de passe incorrect ($err).';
+                        });
+                      }
+                    },
+              child: const Text('Déverrouiller'),
             ),
           ],
         ),
       ),
     );
-    if (chosen == null) return;
-    setState(() => _selectedVaultId = chosen == '__ALL__' ? null : chosen);
-    await _refreshAll();
+    passCtrl.dispose();
+    return result == true;
+  }
+
+  Future<void> _confirmRemoveSecondaryAccount(MobileAccount account) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Retirer « ${account.name} » ?'),
+        content: const Text(
+          'Ce compte sera déconnecté de cet iPhone et son mot de passe mémorisé sera effacé. '
+          'Les données synchronisées sur vos autres appareils restent intactes.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Retirer'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await removeSecondaryAccount(accountId: account.id);
+      await BiometricStore.clearAccountSecret(account.id);
+      if (!mounted) return;
+      setState(_resetFiltersAndSearch);
+      await _refreshAll();
+      _snack('Compte « ${account.name} » retiré.');
+    } catch (err) {
+      if (mounted) _snack('Impossible de retirer ce compte : $err');
+    }
+  }
+
+  Future<void> _showVaultSwitcher() async {
+    final scheme = Theme.of(context).colorScheme;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          maxChildSize: 0.9,
+          minChildSize: 0.4,
+          builder: (_, scrollCtrl) => ListView(
+            controller: scrollCtrl,
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('Comptes', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              ),
+              for (final acc in _accounts)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  leading: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: accountColorFromKey(acc.color),
+                    child: Text(
+                      acc.name.isNotEmpty ? acc.name.substring(0, 1).toUpperCase() : 'L',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  title: Text(acc.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    acc.unlocked
+                        ? '${acc.vaultCount} coffre(s) · ${acc.itemCount} élément(s)'
+                        : 'Verrouillé · toucher pour déverrouiller',
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (acc.active)
+                        Icon(Icons.check_circle_rounded, color: scheme.primary)
+                      else
+                        Icon(
+                          acc.unlocked ? Icons.chevron_right_rounded : Icons.lock_outline_rounded,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      if (!acc.isPrimary)
+                        PopupMenuButton<String>(
+                          tooltip: 'Options du compte',
+                          onSelected: (action) async {
+                            Navigator.of(ctx).pop();
+                            if (action == 'lock') {
+                              await lockSecondaryAccount(accountId: acc.id);
+                              await _refreshAll();
+                              _snack('Compte « ${acc.name} » verrouillé.');
+                            } else if (action == 'remove') {
+                              await _confirmRemoveSecondaryAccount(acc);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            if (acc.unlocked)
+                              const PopupMenuItem(
+                                value: 'lock',
+                                child: Text('Verrouiller'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'remove',
+                              child: Text('Retirer de cet iPhone'),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    if (!acc.active) {
+                      _switchToAccount(acc);
+                    }
+                  },
+                ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _openAddAccountSheet(initialTab: 'join');
+                      },
+                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                      label: const Text('Se connecter'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _openAddAccountSheet(initialTab: 'create');
+                      },
+                      icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                      label: const Text('Créer'),
+                    ),
+                  ),
+                ],
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 16, bottom: 8),
+                child: Divider(height: 1),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 6),
+                child: Text('Coffres', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                leading: Icon(Icons.all_inclusive_rounded, color: scheme.primary),
+                title: const Text('Tous les coffres', style: TextStyle(fontWeight: FontWeight.w600)),
+                trailing: _selectedVaultId == null ? Icon(Icons.check_rounded, color: scheme.primary) : null,
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => _selectedVaultId = null);
+                  _refreshAll();
+                },
+              ),
+              for (final v in _vaults)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  leading: Icon(v.kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded),
+                  title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('${v.itemCount} élément(s)'),
+                  trailing: _selectedVaultId == v.id ? Icon(Icons.check_rounded, color: scheme.primary) : null,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    setState(() => _selectedVaultId = v.id);
+                    _refreshAll();
+                  },
+                ),
+              const Divider(),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                leading: const Icon(Icons.create_new_folder_outlined),
+                title: const Text('Nouveau coffre'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _showCreateVaultDialog();
+                },
+              ),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                leading: const Icon(Icons.file_upload_outlined),
+                title: const Text('Importer un fichier 1Password (.1pux)'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _import1Pux();
+                },
+              ),
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                leading: const Icon(Icons.key_rounded),
+                title: const Text('Importer des passkeys (1Password iOS / CXF)'),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  _importPasskeysCxf();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _showCreateVaultDialog() async {
@@ -835,7 +1187,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Row(
         children: [
-          // Vault selector pill on left (1Password style)
+          // Account & vault selector pill on left (aligned with Mac)
           InkWell(
             borderRadius: BorderRadius.circular(20),
             onTap: _showVaultSwitcher,
@@ -848,10 +1200,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     width: 34,
                     height: 34,
                     decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.16),
+                      color: _accounts.length > 1 && _activeAccount != null
+                          ? accountColorFromKey(_activeAccount!.color)
+                          : scheme.primary.withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: Icon(Icons.shield_rounded, color: scheme.primary, size: 19),
+                    child: _accounts.length > 1 && _activeAccount != null
+                        ? Center(
+                            child: Text(
+                              _activeAccount!.name.isNotEmpty
+                                  ? _activeAccount!.name.substring(0, 1).toUpperCase()
+                                  : 'L',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                            ),
+                          )
+                        : Icon(Icons.shield_rounded, color: scheme.primary, size: 19),
                   ),
                   const SizedBox(width: 4),
                   Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: scheme.onSurfaceVariant),
@@ -1068,17 +1435,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 12),
 
-          // Vaults & 1Password import card
+          // Vaults, Accounts & Imports card (aligned with Mac)
           _CollapsibleSectionCard(
             icon: Icons.folder_rounded,
             badgeBg: const Color(0xFF86EFAC),
             badgeFg: const Color(0xFF065F46),
-            title: 'Coffres',
+            title: _activeAccount != null && _accounts.length > 1
+                ? 'Coffres · ${_activeAccount!.name}'
+                : 'Coffres',
             count: _vaults.length,
             expanded: _showVaults,
             onToggle: () => setState(() => _showVaults = !_showVaults),
             emptyLabel: 'Aucun coffre.',
             children: [
+              if (_accounts.length > 1) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final acc in _accounts)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              avatar: CircleAvatar(
+                                backgroundColor: accountColorFromKey(acc.color),
+                                child: Text(
+                                  acc.name.isNotEmpty ? acc.name.substring(0, 1).toUpperCase() : 'L',
+                                  style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              label: Text(acc.name),
+                              selected: acc.active,
+                              onSelected: (_) {
+                                if (!acc.active) _switchToAccount(acc);
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              ],
               for (int i = 0; i < _vaults.length; i++) ...[
                 if (i > 0) Divider(height: 1, indent: 66, color: scheme.outlineVariant.withValues(alpha: 0.45)),
                 ListTile(
@@ -1100,12 +1500,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
               Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
               ListTile(
+                leading: Icon(Icons.create_new_folder_outlined, color: scheme.primary),
+                title: const Text('Nouveau coffre', style: TextStyle(fontWeight: FontWeight.w600)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _showCreateVaultDialog,
+              ),
+              Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              ListTile(
+                leading: const Icon(Icons.qr_code_scanner_rounded, color: Color(0xFF10B981)),
+                title: const Text('Se connecter à un compte', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Scanner un QR code ou coller un code d\'appairage'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _openAddAccountSheet(initialTab: 'join'),
+              ),
+              Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              ListTile(
+                leading: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF6366F1)),
+                title: const Text('Créer un autre compte', style: TextStyle(fontWeight: FontWeight.w600)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _openAddAccountSheet(initialTab: 'create'),
+              ),
+              Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              ListTile(
                 leading: Icon(Icons.file_upload_outlined, color: scheme.primary),
                 title: const Text('Importer 1Password (.1pux)', style: TextStyle(fontWeight: FontWeight.w600)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _import1Pux,
               ),
-              Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.45)),
               ListTile(
                 leading: const Icon(Icons.key_rounded, color: Color(0xFF6852D6)),
                 title: const Text('Importer des passkeys (1Password iOS / CXF)', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -1120,15 +1542,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildItemsTab() {
-    final displayed = _categoryFilter == 'all'
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final needle = _itemsSearchQuery.trim().toLowerCase();
+    final byCategory = _categoryFilter == 'all'
         ? _filteredItems
         : _filteredItems.where((it) => it.kind == _categoryFilter).toList();
+    final displayed = needle.isEmpty
+        ? byCategory
+        : byCategory.where((it) {
+            if (_searchMatchedIds != null && _searchMatchedIds!.contains(it.id)) return true;
+            if (it.title.toLowerCase().contains(needle)) return true;
+            if (it.username.toLowerCase().contains(needle)) return true;
+            if (it.urls.any((u) => u.toLowerCase().contains(needle))) return true;
+            if (it.tags.any((t) => t.toLowerCase().contains(needle))) return true;
+            return false;
+          }).toList();
 
     return Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: TextField(
+            controller: _itemsSearchCtrl,
+            textInputAction: TextInputAction.search,
+            onChanged: _onItemsSearchChanged,
+            decoration: InputDecoration(
+              hintText: 'Rechercher dans $_currentScopeLabel…',
+              prefixIcon: const Icon(Icons.search_rounded, size: 21),
+              suffixIcon: _itemsSearchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 19),
+                      tooltip: 'Effacer',
+                      onPressed: () {
+                        _itemsSearchCtrl.clear();
+                        _onItemsSearchChanged('');
+                      },
+                    )
+                  : null,
+              filled: true,
+              fillColor: isDark ? const Color(0xFF1D2028) : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+            ),
+          ),
+        ),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
           child: Row(
             children: [
               _filterChip('Tous', 'all', isSection: true),
@@ -1159,15 +1623,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.lock_open_rounded, size: 48, color: Theme.of(context).colorScheme.onSurfaceVariant),
-                            const SizedBox(height: 10),
-                            const Text('Aucun élément ici', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 16)),
-                            const SizedBox(height: 10),
-                            FilledButton.icon(
-                              onPressed: _createNewItem,
-                              icon: const Icon(Icons.add_rounded),
-                              label: const Text('Nouvel élément'),
+                            Icon(
+                              needle.isNotEmpty ? Icons.search_off_rounded : Icons.lock_open_rounded,
+                              size: 48,
+                              color: scheme.onSurfaceVariant,
                             ),
+                            const SizedBox(height: 10),
+                            Text(
+                              needle.isNotEmpty
+                                  ? 'Aucun résultat pour « ${_itemsSearchQuery.trim()} »'
+                                  : 'Aucun élément ici',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                            ),
+                            const SizedBox(height: 10),
+                            if (needle.isNotEmpty)
+                              TextButton(
+                                onPressed: () {
+                                  _itemsSearchCtrl.clear();
+                                  _onItemsSearchChanged('');
+                                },
+                                child: const Text('Effacer la recherche'),
+                              )
+                            else
+                              FilledButton.icon(
+                                onPressed: _createNewItem,
+                                icon: const Icon(Icons.add_rounded),
+                                label: const Text('Nouvel élément'),
+                              ),
                           ],
                         ),
                       ),
@@ -1175,6 +1658,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : RefreshIndicator(
                       onRefresh: _refreshAll,
                       child: ListView.separated(
+                        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
                         itemCount: displayed.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -1884,7 +2368,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// Floating iOS 26 pill navigation bar + separate circular Search button on the right.
+  /// Floating iOS 26 pill navigation bar (inline search lives directly at the top of Éléments).
   Widget _buildFloatingBottomBar() {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1894,82 +2378,50 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: Container(
-                height: 62,
-                padding: const EdgeInsets.all(5),
-                decoration: BoxDecoration(
-                  color: pillBg,
-                  borderRadius: BorderRadius.circular(34),
-                  border: Border.all(color: borderCol),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.1),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    _PillTabItem(
-                      icon: Icons.home_rounded,
-                      label: 'Accueil',
-                      selected: _tab == 0,
-                      scheme: scheme,
-                      isDark: isDark,
-                      onTap: () => setState(() => _tab = 0),
-                    ),
-                    _PillTabItem(
-                      icon: Icons.view_agenda_rounded,
-                      label: 'Éléments',
-                      selected: _tab == 1,
-                      scheme: scheme,
-                      isDark: isDark,
-                      onTap: () => setState(() => _tab = 1),
-                    ),
-                    _PillTabItem(
-                      icon: Icons.security_rounded,
-                      label: 'Sécurité',
-                      selected: _tab == 2,
-                      scheme: scheme,
-                      isDark: isDark,
-                      onTap: () => setState(() => _tab = 2),
-                    ),
-                  ],
-                ),
+        padding: const EdgeInsets.fromLTRB(28, 0, 28, 12),
+        child: Container(
+          height: 62,
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            color: pillBg,
+            borderRadius: BorderRadius.circular(34),
+            border: Border.all(color: borderCol),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.1),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
               ),
-            ),
-            const SizedBox(width: 12),
-            Container(
-              width: 62,
-              height: 62,
-              decoration: BoxDecoration(
-                color: pillBg,
-                shape: BoxShape.circle,
-                border: Border.all(color: borderCol),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.1),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
+            ],
+          ),
+          child: Row(
+            children: [
+              _PillTabItem(
+                icon: Icons.home_rounded,
+                label: 'Accueil',
+                selected: _tab == 0,
+                scheme: scheme,
+                isDark: isDark,
+                onTap: () => setState(() => _tab = 0),
               ),
-              child: Material(
-                color: Colors.transparent,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: _openSearch,
-                  child: const Icon(Icons.search_rounded, size: 28),
-                ),
+              _PillTabItem(
+                icon: Icons.view_agenda_rounded,
+                label: 'Éléments',
+                selected: _tab == 1,
+                scheme: scheme,
+                isDark: isDark,
+                onTap: () => setState(() => _tab = 1),
               ),
-            ),
-          ],
+              _PillTabItem(
+                icon: Icons.security_rounded,
+                label: 'Sécurité',
+                selected: _tab == 2,
+                scheme: scheme,
+                isDark: isDark,
+                onTap: () => setState(() => _tab = 2),
+              ),
+            ],
+          ),
         ),
       ),
     );

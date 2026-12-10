@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vault_core::{
     CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Store,
@@ -9,21 +11,179 @@ use vault_core::{
 use vault_sync::{Node, NodeOptions, SyncMode};
 use zeroize::Zeroizing;
 
-struct ActiveSession {
-    runtime: tokio::runtime::Runtime,
+const PRIMARY_ACCOUNT_ID: &str = "primary";
+
+#[flutter_rust_bridge::frb(ignore)]
+struct AccountSession {
     node: Node,
     path: PathBuf,
 }
 
-static SESSION: OnceLock<Mutex<Option<ActiveSession>>> = OnceLock::new();
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AccountMeta {
+    id: String,
+    name: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default = "default_account_color")]
+    color: String,
+    db_rel_path: String,
+}
 
-fn session_lock() -> &'static Mutex<Option<ActiveSession>> {
-    SESSION.get_or_init(|| Mutex::new(None))
+fn default_account_color() -> String {
+    "blue".to_string()
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct AccountsManifest {
+    #[serde(default)]
+    active_account_id: String,
+    #[serde(default)]
+    accounts: Vec<AccountMeta>,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Default)]
+struct MultiSessionState {
+    root_dir: Option<PathBuf>,
+    active_account_id: String,
+    manifest: AccountsManifest,
+    sessions: HashMap<String, AccountSession>,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+impl MultiSessionState {
+    fn active_session(&self) -> Option<&AccountSession> {
+        if !self.active_account_id.is_empty() {
+            if let Some(sess) = self.sessions.get(&self.active_account_id) {
+                return Some(sess);
+            }
+        }
+        self.sessions
+            .get(PRIMARY_ACCOUNT_ID)
+            .or_else(|| self.sessions.values().next())
+    }
+
+    fn ensure_manifest_loaded(&mut self, primary_db_path: &Path) {
+        let root = primary_db_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        if self.root_dir.as_deref() == Some(root.as_path()) && !self.manifest.accounts.is_empty() {
+            return;
+        }
+        self.root_dir = Some(root.clone());
+        let manifest_path = root.join("accounts.json");
+        let mut loaded: AccountsManifest = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        if !loaded.accounts.iter().any(|a| a.id == PRIMARY_ACCOUNT_ID) {
+            let file_name = primary_db_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("vault.db")
+                .to_string();
+            loaded.accounts.insert(
+                0,
+                AccountMeta {
+                    id: PRIMARY_ACCOUNT_ID.to_string(),
+                    name: "Compte principal".to_string(),
+                    email: String::new(),
+                    color: "blue".to_string(),
+                    db_rel_path: file_name,
+                },
+            );
+        }
+        if loaded.active_account_id.is_empty() {
+            loaded.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+        }
+        self.manifest = loaded;
+        self.save_manifest();
+    }
+
+    fn save_manifest(&self) {
+        let Some(root) = &self.root_dir else {
+            return;
+        };
+        let manifest_path = root.join("accounts.json");
+        if let Ok(json) = serde_json::to_string_pretty(&self.manifest) {
+            let _ = std::fs::write(manifest_path, json);
+        }
+    }
+
+    fn resolve_db_path(&self, meta: &AccountMeta) -> Result<PathBuf, String> {
+        let root = self
+            .root_dir
+            .as_ref()
+            .ok_or_else(|| "dossier racine non initialisé".to_string())?;
+        Ok(root.join(&meta.db_rel_path))
+    }
+
+    fn build_mobile_account(&self, meta: &AccountMeta) -> MobileAccount {
+        let sess = self.sessions.get(&meta.id);
+        let (vault_count, item_count) = match sess {
+            Some(s) => {
+                let store = s.node.store().lock().unwrap_or_else(|err| err.into_inner());
+                let vc = store.list_vaults().map(|v| v.len() as u32).unwrap_or(0);
+                let ic = store.list_all_items().map(|i| i.len() as u32).unwrap_or(0);
+                (vc, ic)
+            }
+            None => (0, 0),
+        };
+        MobileAccount {
+            id: meta.id.clone(),
+            name: meta.name.clone(),
+            email: meta.email.clone(),
+            color: meta.color.clone(),
+            is_primary: meta.id == PRIMARY_ACCOUNT_ID,
+            unlocked: sess.is_some(),
+            active: self.active_account_id == meta.id,
+            vault_count,
+            item_count,
+        }
+    }
+}
+
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static STATE: OnceLock<Mutex<MultiSessionState>> = OnceLock::new();
+
+fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    if let Some(rt) = RUNTIME.get() {
+        return Ok(rt);
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    let _ = RUNTIME.set(built);
+    RUNTIME
+        .get()
+        .ok_or_else(|| "runtime Tokio indisponible".to_string())
+}
+
+fn state_lock() -> &'static Mutex<MultiSessionState> {
+    STATE.get_or_init(|| Mutex::new(MultiSessionState::default()))
 }
 
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileAccount {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub color: String,
+    pub is_primary: bool,
+    pub unlocked: bool,
+    pub active: bool,
+    pub vault_count: u32,
+    pub item_count: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -228,10 +388,362 @@ pub fn has_recovery_code_on_disk(path: String) -> bool {
 }
 
 pub fn is_unlocked() -> bool {
-    session_lock()
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    !guard.sessions.is_empty()
+}
+
+pub fn list_accounts() -> Result<Vec<MobileAccount>, String> {
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.sessions.is_empty() {
+        return Err("coffre verrouillé".into());
+    }
+    Ok(guard
+        .manifest
+        .accounts
+        .iter()
+        .map(|meta| guard.build_mobile_account(meta))
+        .collect())
+}
+
+pub fn set_active_account(account_id: String) -> Result<MobileStatus, String> {
+    let target_id = account_id.trim().to_string();
+    let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if !guard.sessions.contains_key(&target_id) {
+        return Err("Ce compte est verrouillé. Déverrouillez-le d'abord.".into());
+    }
+    guard.active_account_id = target_id.clone();
+    guard.manifest.active_account_id = target_id;
+    guard.save_manifest();
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
+    let store = active
+        .node
+        .store()
         .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .is_some()
+        .unwrap_or_else(|err| err.into_inner());
+    let vault_count = store.list_vaults().map(|v| v.len() as u32).unwrap_or(0);
+    let item_count = store.list_all_items().map(|i| i.len() as u32).unwrap_or(0);
+    let has_recovery_code = store.has_recovery_code().ok().flatten().is_some();
+    Ok(MobileStatus {
+        unlocked: true,
+        path: active.path.display().to_string(),
+        vault_count,
+        item_count,
+        has_recovery_code,
+    })
+}
+
+pub fn create_secondary_account(
+    name: String,
+    email: String,
+    color: String,
+    password: String,
+    device_name: String,
+) -> Result<MobileAccount, String> {
+    let trimmed_name = name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err("Saisissez un nom pour ce compte.".into());
+    }
+    if password.chars().count() < 8 {
+        return Err("Choisissez un mot de passe maître d'au moins 8 caractères.".into());
+    }
+    let root_dir = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard
+            .root_dir
+            .clone()
+            .ok_or_else(|| "Déverrouillez d'abord votre compte principal.".to_string())?
+    };
+    let acc_id = format!("acc-{}", Uuid::new_v4());
+    let rel_dir = format!("accounts/{acc_id}");
+    let acc_dir = root_dir.join(&rel_dir);
+    std::fs::create_dir_all(&acc_dir).map_err(|err| err.to_string())?;
+    let db_path = acc_dir.join("vault.db");
+    let peers_path = acc_dir.join("peers.db");
+
+    let mut store = Store::create(&db_path, &password, &KdfParams::default())
+        .map_err(|err| err.to_string())?;
+    store
+        .ensure_personal_vault()
+        .map_err(|err| err.to_string())?;
+
+    let rt = shared_runtime()?;
+    let mut options = NodeOptions::new(device_name, peers_path);
+    options.auto_sync = true;
+    options.mode = SyncMode::Relay;
+    let node = match rt.block_on(Node::bind(store, options)) {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&acc_dir);
+            return Err(err.to_string());
+        }
+    };
+
+    let meta = AccountMeta {
+        id: acc_id.clone(),
+        name: trimmed_name,
+        email: email.trim().to_string(),
+        color: if color.trim().is_empty() {
+            "indigo".to_string()
+        } else {
+            color.trim().to_string()
+        },
+        db_rel_path: format!("{rel_dir}/vault.db"),
+    };
+
+    let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    guard.manifest.accounts.push(meta.clone());
+    guard.sessions.insert(
+        acc_id.clone(),
+        AccountSession {
+            node,
+            path: db_path,
+        },
+    );
+    guard.active_account_id = acc_id.clone();
+    guard.manifest.active_account_id = acc_id;
+    guard.save_manifest();
+    Ok(guard.build_mobile_account(&meta))
+}
+
+pub fn join_secondary_account(
+    name: String,
+    email: String,
+    color: String,
+    password: String,
+    device_name: String,
+    qr_payload: String,
+) -> Result<MobileAccount, String> {
+    let parsed_preview = vault_sync::parse_pairing_payload(&qr_payload).map_err(|_| {
+        "Code QR ou code d'appairage invalide ou expiré. Générez un nouveau code sur votre autre appareil."
+            .to_string()
+    })?;
+    if password.chars().count() < 8 {
+        return Err("Choisissez un mot de passe maître local d'au moins 8 caractères.".into());
+    }
+    let root_dir = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard
+            .root_dir
+            .clone()
+            .ok_or_else(|| "Déverrouillez d'abord votre compte principal.".to_string())?
+    };
+
+    let trimmed_name = if name.trim().is_empty() {
+        if parsed_preview.device_name.trim().is_empty() {
+            "Compte partagé".to_string()
+        } else {
+            parsed_preview.device_name.trim().to_string()
+        }
+    } else {
+        name.trim().to_string()
+    };
+
+    let acc_id = format!("acc-{}", Uuid::new_v4());
+    let rel_dir = format!("accounts/{acc_id}");
+    let acc_dir = root_dir.join(&rel_dir);
+    std::fs::create_dir_all(&acc_dir).map_err(|err| err.to_string())?;
+    let db_path = acc_dir.join("vault.db");
+    let peers_path = acc_dir.join("peers.db");
+
+    let store = match Store::create(&db_path, &password, &KdfParams::default()) {
+        Ok(s) => s,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&acc_dir);
+            return Err(err.to_string());
+        }
+    };
+
+    let rt = shared_runtime()?;
+    let mut options = NodeOptions::new(device_name, peers_path);
+    options.auto_sync = false;
+    options.mode = SyncMode::Relay;
+    let node = match rt.block_on(Node::bind(store, options)) {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&acc_dir);
+            return Err(err.to_string());
+        }
+    };
+
+    if let Err(err) = rt.block_on(node.connect_with_pairing(&qr_payload)) {
+        rt.block_on(node.shutdown());
+        drop(node);
+        let _ = std::fs::remove_dir_all(&acc_dir);
+        return Err(format!(
+            "Connexion impossible à cet autre appareil ({err}). Vérifiez que LocalVault y est ouvert et déverrouillé."
+        ));
+    }
+    node.start_auto_sync();
+    {
+        let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+        if store.list_vaults().map(|v| v.is_empty()).unwrap_or(true) {
+            let _ = store.ensure_personal_vault();
+        }
+    }
+
+    let meta = AccountMeta {
+        id: acc_id.clone(),
+        name: trimmed_name,
+        email: email.trim().to_string(),
+        color: if color.trim().is_empty() {
+            "emerald".to_string()
+        } else {
+            color.trim().to_string()
+        },
+        db_rel_path: format!("{rel_dir}/vault.db"),
+    };
+
+    let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    guard.manifest.accounts.push(meta.clone());
+    guard.sessions.insert(
+        acc_id.clone(),
+        AccountSession {
+            node,
+            path: db_path,
+        },
+    );
+    guard.active_account_id = acc_id.clone();
+    guard.manifest.active_account_id = acc_id;
+    guard.save_manifest();
+    Ok(guard.build_mobile_account(&meta))
+}
+
+pub fn unlock_secondary_account(
+    account_id: String,
+    password: String,
+    device_name: String,
+) -> Result<MobileAccount, String> {
+    let target_id = account_id.trim().to_string();
+    let (meta, db_path) = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        if guard.sessions.contains_key(&target_id) {
+            let meta = guard
+                .manifest
+                .accounts
+                .iter()
+                .find(|a| a.id == target_id)
+                .cloned()
+                .ok_or_else(|| "compte introuvable".to_string())?;
+            return Ok(guard.build_mobile_account(&meta));
+        }
+        let meta = guard
+            .manifest
+            .accounts
+            .iter()
+            .find(|a| a.id == target_id)
+            .cloned()
+            .ok_or_else(|| "compte introuvable".to_string())?;
+        let db_path = guard.resolve_db_path(&meta)?;
+        (meta, db_path)
+    };
+
+    let mut store = Store::open(&db_path, &password).map_err(|err| err.to_string())?;
+    store
+        .ensure_personal_vault()
+        .map_err(|err| err.to_string())?;
+    let _ = store.purge_expired_trash(30 * 86_400);
+
+    let peers_path = db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("peers.db");
+    let rt = shared_runtime()?;
+    let mut options = NodeOptions::new(device_name, peers_path);
+    options.auto_sync = true;
+    options.mode = SyncMode::Relay;
+    let node = rt
+        .block_on(Node::bind(store, options))
+        .map_err(|err| err.to_string())?;
+
+    let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    guard.sessions.insert(
+        target_id.clone(),
+        AccountSession {
+            node,
+            path: db_path,
+        },
+    );
+    guard.active_account_id = target_id.clone();
+    guard.manifest.active_account_id = target_id;
+    guard.save_manifest();
+    Ok(guard.build_mobile_account(&meta))
+}
+
+pub fn lock_secondary_account(account_id: String) -> Result<(), String> {
+    let target_id = account_id.trim().to_string();
+    if target_id == PRIMARY_ACCOUNT_ID {
+        return Err("Utilisez le verrouillage global pour le compte principal.".into());
+    }
+    let removed = {
+        let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let sess = guard.sessions.remove(&target_id);
+        if guard.active_account_id == target_id {
+            let fallback = if guard.sessions.contains_key(PRIMARY_ACCOUNT_ID) {
+                PRIMARY_ACCOUNT_ID.to_string()
+            } else {
+                guard.sessions.keys().next().cloned().unwrap_or_default()
+            };
+            guard.active_account_id = fallback.clone();
+            guard.manifest.active_account_id = fallback;
+            guard.save_manifest();
+        }
+        sess
+    };
+    if let (Some(sess), Ok(rt)) = (removed, shared_runtime()) {
+        rt.block_on(sess.node.shutdown());
+    }
+    Ok(())
+}
+
+pub fn remove_secondary_account(account_id: String) -> Result<(), String> {
+    let target_id = account_id.trim().to_string();
+    if target_id == PRIMARY_ACCOUNT_ID {
+        return Err("Impossible de retirer le compte principal.".into());
+    }
+    let removed = {
+        let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let sess = guard.sessions.remove(&target_id);
+        guard.manifest.accounts.retain(|a| a.id != target_id);
+        if guard.active_account_id == target_id {
+            guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+            guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+        }
+        guard.save_manifest();
+        sess
+    };
+    if let (Some(sess), Ok(rt)) = (removed, shared_runtime()) {
+        rt.block_on(sess.node.shutdown());
+    }
+    Ok(())
+}
+
+pub fn rename_account(
+    account_id: String,
+    name: String,
+    email: String,
+    color: String,
+) -> Result<(), String> {
+    let target_id = account_id.trim().to_string();
+    let trimmed_name = name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err("Le nom du compte ne peut pas être vide.".into());
+    }
+    let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let Some(meta) = guard
+        .manifest
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == target_id)
+    else {
+        return Err("Compte introuvable.".into());
+    };
+    meta.name = trimmed_name;
+    meta.email = email.trim().to_string();
+    if !color.trim().is_empty() {
+        meta.color = color.trim().to_string();
+    }
+    guard.save_manifest();
+    Ok(())
 }
 
 pub fn unlock_or_create(
@@ -303,15 +815,12 @@ pub fn link_device_from_qr(
 
     let store = Store::create(&db_path, &password, &KdfParams::default())
         .map_err(|err| err.to_string())?;
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match shared_runtime() {
         Ok(rt) => rt,
         Err(err) => {
             drop(store);
             cleanup(&db_path, &peers_path, &endpoint_key_path);
-            return Err(err.to_string());
+            return Err(err);
         }
     };
 
@@ -331,7 +840,6 @@ pub fn link_device_from_qr(
     if let Err(err) = runtime.block_on(node.connect_with_pairing(&qr_payload)) {
         runtime.block_on(node.shutdown());
         drop(node);
-        drop(runtime);
         cleanup(&db_path, &peers_path, &endpoint_key_path);
         return Err(format!(
             "Connexion impossible à votre autre appareil ({err}). Vérifiez que LocalVault est ouvert et déverrouillé sur votre autre appareil, avec une connexion Internet ou Wi-Fi active."
@@ -351,15 +859,21 @@ pub fn link_device_from_qr(
     };
 
     let previous = {
-        let mut guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-        guard.replace(ActiveSession {
-            runtime,
-            node,
-            path: db_path.clone(),
-        })
+        let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.ensure_manifest_loaded(&db_path);
+        guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+        guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+        guard.save_manifest();
+        guard.sessions.insert(
+            PRIMARY_ACCOUNT_ID.to_string(),
+            AccountSession {
+                node,
+                path: db_path.clone(),
+            },
+        )
     };
     if let Some(prev) = previous {
-        prev.runtime.block_on(prev.node.shutdown());
+        runtime.block_on(prev.node.shutdown());
     }
 
     Ok(MobileStatus {
@@ -389,10 +903,7 @@ fn activate_session(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("peers.db");
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| err.to_string())?;
+    let runtime = shared_runtime()?;
 
     let mut options = NodeOptions::new(device_name, peers_path);
     options.auto_sync = true;
@@ -402,15 +913,21 @@ fn activate_session(
         .map_err(|err| err.to_string())?;
 
     let previous = {
-        let mut guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-        guard.replace(ActiveSession {
-            runtime,
-            node,
-            path: db_path.clone(),
-        })
+        let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.ensure_manifest_loaded(&db_path);
+        guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+        guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+        guard.save_manifest();
+        guard.sessions.insert(
+            PRIMARY_ACCOUNT_ID.to_string(),
+            AccountSession {
+                node,
+                path: db_path.clone(),
+            },
+        )
     };
     if let Some(prev) = previous {
-        prev.runtime.block_on(prev.node.shutdown());
+        runtime.block_on(prev.node.shutdown());
     }
 
     Ok(MobileStatus {
@@ -423,12 +940,14 @@ fn activate_session(
 }
 
 pub fn lock_vault() -> Result<(), String> {
-    let existing = {
-        let mut guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-        guard.take()
+    let sessions: Vec<AccountSession> = {
+        let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.sessions.drain().map(|(_, sess)| sess).collect()
     };
-    if let Some(active) = existing {
-        active.runtime.block_on(active.node.shutdown());
+    if let Ok(rt) = shared_runtime() {
+        for sess in sessions {
+            rt.block_on(sess.node.shutdown());
+        }
     }
     Ok(())
 }
@@ -496,8 +1015,12 @@ pub fn delete_vault(vault_id: String) -> Result<(), String> {
 }
 
 pub fn list_items(vault_id: Option<String>, section: String) -> Result<Vec<MobileItemSummary>, String> {
+    let target_vault = match vault_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(parse_uuid(raw)?),
+        None => None,
+    };
     with_store(|store, _| {
-        let items = match section.as_str() {
+        let mut items = match section.as_str() {
             "archived" => store.list_archived_items().map_err(|e| e.to_string())?,
             "trash" => store.list_deleted_items().map_err(|e| e.to_string())?,
             "favorites" => store
@@ -507,13 +1030,14 @@ pub fn list_items(vault_id: Option<String>, section: String) -> Result<Vec<Mobil
                 .filter(|item| item.favorite)
                 .collect(),
             "vault" => {
-                let raw = vault_id.as_deref().ok_or("coffre manquant")?;
-                store
-                    .list_items(parse_uuid(raw)?)
-                    .map_err(|e| e.to_string())?
+                let id = target_vault.ok_or("coffre manquant")?;
+                store.list_items(id).map_err(|e| e.to_string())?
             }
             _ => store.list_all_items().map_err(|e| e.to_string())?,
         };
+        if let Some(vid) = target_vault {
+            items.retain(|item| item.vault_id == vid);
+        }
         Ok(items.iter().map(to_summary).collect())
     })
 }
@@ -835,24 +1359,23 @@ pub fn remove_passkey(item_id: String, credential_id: String) -> Result<(), Stri
 }
 
 pub fn get_pairing_payload() -> Result<String, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     active.node.pairing_payload().map_err(|e| e.to_string())
 }
 
 pub fn accept_pairing(payload: String) -> Result<(), String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
-    active
-        .runtime
-        .block_on(active.node.connect_with_pairing(&payload))
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
+    let rt = shared_runtime()?;
+    rt.block_on(active.node.connect_with_pairing(&payload))
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 pub fn list_peers() -> Result<Vec<MobilePeer>, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let peers = active
         .node
         .trusted_peer_summaries()
@@ -867,26 +1390,32 @@ pub fn list_peers() -> Result<Vec<MobilePeer>, String> {
 }
 
 pub fn sync_now() -> Result<u32, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
-    let reports = active
-        .runtime
-        .block_on(active.node.sync_now())
-        .map_err(|e| e.to_string())?;
-    Ok(reports.len() as u32)
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.sessions.is_empty() {
+        return Err("coffre verrouillé".into());
+    }
+    let rt = shared_runtime()?;
+    let mut total_reports = 0u32;
+    for sess in guard.sessions.values() {
+        if let Ok(reports) = rt.block_on(sess.node.sync_now()) {
+            total_reports = total_reports.saturating_add(reports.len() as u32);
+        }
+    }
+    Ok(total_reports)
 }
 
 pub fn sync_revision() -> u64 {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     guard
-        .as_ref()
-        .map(|active| active.node.change_revision())
-        .unwrap_or(0)
+        .sessions
+        .values()
+        .map(|sess| sess.node.change_revision())
+        .sum()
 }
 
 pub fn set_sync_folder(path: String) -> Result<u32, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let trimmed = path.trim().to_string();
     let folder = if trimmed.is_empty() {
         None
@@ -897,8 +1426,8 @@ pub fn set_sync_folder(path: String) -> Result<u32, String> {
     };
     active.node.set_sync_folder(folder.clone());
     if folder.is_some() {
-        let reports = active
-            .runtime
+        let rt = shared_runtime()?;
+        let reports = rt
             .block_on(active.node.sync_now())
             .map_err(|e| e.to_string())?;
         let applied: u64 = reports.iter().map(|r| r.applied_ops).sum();
@@ -908,9 +1437,9 @@ pub fn set_sync_folder(path: String) -> Result<u32, String> {
 }
 
 pub fn get_sync_folder() -> String {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     guard
-        .as_ref()
+        .active_session()
         .and_then(|active| active.node.sync_folder())
         .map(|p| p.display().to_string())
         .unwrap_or_default()
@@ -930,23 +1459,23 @@ pub struct MobileFolderBackupEntry {
 }
 
 pub fn set_auto_backup_enabled(enabled: bool) -> Result<(), String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     active.node.set_auto_backup_enabled(enabled);
     Ok(())
 }
 
 pub fn get_auto_backup_enabled() -> bool {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     guard
-        .as_ref()
+        .active_session()
         .map(|active| active.node.auto_backup_enabled())
         .unwrap_or(false)
 }
 
 pub fn backup_folder_now() -> Result<Option<MobileFolderBackupEntry>, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let entry = active.node.backup_folder_now().map_err(|e| e.to_string())?;
     Ok(entry.map(|e| MobileFolderBackupEntry {
         file_name: e.filename,
@@ -957,8 +1486,8 @@ pub fn backup_folder_now() -> Result<Option<MobileFolderBackupEntry>, String> {
 }
 
 pub fn list_folder_backups() -> Result<Vec<MobileFolderBackupEntry>, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     Ok(active
         .node
         .list_folder_backups()
@@ -989,8 +1518,8 @@ pub struct MobileGuardedVaultSummary {
 }
 
 pub fn revoke_peer(endpoint_id: String) -> Result<u32, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let rotated = active
         .node
         .revoke_peer(endpoint_id.trim())
@@ -999,8 +1528,8 @@ pub fn revoke_peer(endpoint_id: String) -> Result<u32, String> {
 }
 
 pub fn get_identity_card() -> Result<String, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     active.node.identity_card().map_err(|e| e.to_string())
 }
 
@@ -1115,13 +1644,15 @@ fn restore_mobile_backup_bytes(
 }
 
 pub fn enroll_guardian(card_json: String, label: String) -> Result<MobileGuardianSummary, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let summary = active
         .node
         .enroll_guardian(&card_json, &label)
         .map_err(|e| e.to_string())?;
-    let _ = active.runtime.block_on(active.node.push_to_guardians());
+    if let Ok(rt) = shared_runtime() {
+        let _ = rt.block_on(active.node.push_to_guardians());
+    }
     let updated = active
         .node
         .list_guardians()
@@ -1140,8 +1671,8 @@ pub fn enroll_guardian(card_json: String, label: String) -> Result<MobileGuardia
 }
 
 pub fn list_guardians() -> Result<Vec<MobileGuardianSummary>, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     Ok(active
         .node
         .list_guardians()
@@ -1159,27 +1690,26 @@ pub fn list_guardians() -> Result<Vec<MobileGuardianSummary>, String> {
 }
 
 pub fn push_to_guardians() -> Result<u32, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
-    let results = active
-        .runtime
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
+    let rt = shared_runtime()?;
+    let results = rt
         .block_on(active.node.push_to_guardians())
         .map_err(|e| e.to_string())?;
     Ok(results.into_iter().filter(|r| r.ok).count() as u32)
 }
 
 pub fn revoke_guardian(endpoint_id: String) -> Result<(), String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
-    active
-        .runtime
-        .block_on(active.node.revoke_guardian(endpoint_id.trim()))
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
+    let rt = shared_runtime()?;
+    rt.block_on(active.node.revoke_guardian(endpoint_id.trim()))
         .map_err(|e| e.to_string())
 }
 
 pub fn list_guarded_vaults() -> Result<Vec<MobileGuardedVaultSummary>, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     Ok(active
         .node
         .list_guarded_vaults()
@@ -1195,8 +1725,8 @@ pub fn list_guarded_vaults() -> Result<Vec<MobileGuardedVaultSummary>, String> {
 }
 
 pub fn create_guardian_restore_qr(owner_ed25519_hex: String) -> Result<String, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     active
         .node
         .create_guardian_restore_qr(owner_ed25519_hex.trim())
@@ -1204,8 +1734,8 @@ pub fn create_guardian_restore_qr(owner_ed25519_hex: String) -> Result<String, S
 }
 
 pub fn delete_guarded_vault(owner_ed25519_hex: String) -> Result<(), String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     active
         .node
         .delete_guarded_vault(owner_ed25519_hex.trim())
@@ -1275,40 +1805,42 @@ pub fn security_audit() -> Result<MobileSecurityAudit, String> {
 }
 
 pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
-    with_store(|store, _| {
-        let items = store.list_all_items().map_err(|e| e.to_string())?;
+    with_all_unlocked_stores(|stores| {
         let mut out = Vec::new();
-        for item in items {
-            if item.archived || item.deleted {
-                continue;
-            }
-            if item.password.is_empty() && item.totp_uri.is_none() {
-                continue;
-            }
-            let domains: Vec<String> = item
-                .urls
-                .iter()
-                .filter_map(|u| normalize_domain(u))
-                .collect();
-            if domains.is_empty() {
-                out.push(MobileAutofillEntry {
-                    id: item.id.to_string(),
-                    title: item.title.clone(),
-                    domain: String::new(),
-                    username: item.username.clone(),
-                    password: item.password.as_str().to_string(),
-                    totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
-                });
-            } else {
-                for domain in domains {
+        for store in stores {
+            let items = store.list_all_items().map_err(|e| e.to_string())?;
+            for item in items {
+                if item.archived || item.deleted {
+                    continue;
+                }
+                if item.password.is_empty() && item.totp_uri.is_none() {
+                    continue;
+                }
+                let domains: Vec<String> = item
+                    .urls
+                    .iter()
+                    .filter_map(|u| normalize_domain(u))
+                    .collect();
+                if domains.is_empty() {
                     out.push(MobileAutofillEntry {
                         id: item.id.to_string(),
                         title: item.title.clone(),
-                        domain,
+                        domain: String::new(),
                         username: item.username.clone(),
                         password: item.password.as_str().to_string(),
                         totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
                     });
+                } else {
+                    for domain in domains {
+                        out.push(MobileAutofillEntry {
+                            id: item.id.to_string(),
+                            title: item.title.clone(),
+                            domain,
+                            username: item.username.clone(),
+                            password: item.password.as_str().to_string(),
+                            totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
+                        });
+                    }
                 }
             }
         }
@@ -1317,32 +1849,34 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
 }
 
 pub fn list_autofill_passkeys() -> Result<Vec<MobileAutofillPasskey>, String> {
-    with_store(|store, _| {
-        let items = store.list_all_items().map_err(|e| e.to_string())?;
+    with_all_unlocked_stores(|stores| {
         let mut out = Vec::new();
-        for item in items {
-            if item.archived || item.deleted || item.passkeys.is_empty() {
-                continue;
-            }
-            for pk in &item.passkeys {
-                if pk.credential_id.is_empty()
-                    || pk.rp_id.is_empty()
-                    || pk.private_key_pkcs8_b64.trim().is_empty()
-                {
+        for store in stores {
+            let items = store.list_all_items().map_err(|e| e.to_string())?;
+            for item in items {
+                if item.archived || item.deleted || item.passkeys.is_empty() {
                     continue;
                 }
-                out.push(MobileAutofillPasskey {
-                    item_id: item.id.to_string(),
-                    title: item.title.clone(),
-                    credential_id: pk.credential_id.clone(),
-                    rp_id: pk.rp_id.clone(),
-                    rp_name: pk.rp_name.clone(),
-                    user_name: pk.user_name.clone(),
-                    user_display_name: pk.user_display_name.clone(),
-                    user_handle_b64: pk.user_handle_b64.clone(),
-                    private_key_pkcs8_b64: pk.private_key_pkcs8_b64.as_str().to_string(),
-                    sign_count: pk.sign_count,
-                });
+                for pk in &item.passkeys {
+                    if pk.credential_id.is_empty()
+                        || pk.rp_id.is_empty()
+                        || pk.private_key_pkcs8_b64.trim().is_empty()
+                    {
+                        continue;
+                    }
+                    out.push(MobileAutofillPasskey {
+                        item_id: item.id.to_string(),
+                        title: item.title.clone(),
+                        credential_id: pk.credential_id.clone(),
+                        rp_id: pk.rp_id.clone(),
+                        rp_name: pk.rp_name.clone(),
+                        user_name: pk.user_name.clone(),
+                        user_display_name: pk.user_display_name.clone(),
+                        user_handle_b64: pk.user_handle_b64.clone(),
+                        private_key_pkcs8_b64: pk.private_key_pkcs8_b64.as_str().to_string(),
+                        sign_count: pk.sign_count,
+                    });
+                }
             }
         }
         Ok(out)
@@ -1361,91 +1895,93 @@ pub struct MobileAutofillProfile {
 }
 
 pub fn list_autofill_profiles() -> Result<Vec<MobileAutofillProfile>, String> {
-    with_store(|store, _| {
-        let items = store.list_all_items().map_err(|e| e.to_string())?;
+    with_all_unlocked_stores(|stores| {
         let mut out = Vec::new();
-        for item in items {
-            if item.archived || item.deleted {
-                continue;
-            }
-            if !matches!(item.kind, ItemKind::Identity | ItemKind::Card) {
-                continue;
-            }
-            let fields: Vec<MobileCustomField> = item
-                .custom_fields
-                .iter()
-                .map(|f| MobileCustomField {
-                    name: f.name.clone(),
-                    value: f.value.as_str().to_string(),
-                    kind: f.kind.clone(),
-                    section: f.section.clone(),
-                })
-                .collect();
-            let (subtitle, brand, last4) = if item.kind == ItemKind::Card {
-                let raw_num = find_mobile_field(
-                    &item,
-                    &["numéro", "numero", "number", "ccnum", "card number"],
-                    &["vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin"],
-                )
-                .unwrap_or("");
-                let digits: String = raw_num.chars().filter(char::is_ascii_digit).collect();
-                let l4 = if digits.len() >= 4 {
-                    digits[digits.len() - 4..].to_string()
+        for store in stores {
+            let items = store.list_all_items().map_err(|e| e.to_string())?;
+            for item in items {
+                if item.archived || item.deleted {
+                    continue;
+                }
+                if !matches!(item.kind, ItemKind::Identity | ItemKind::Card) {
+                    continue;
+                }
+                let fields: Vec<MobileCustomField> = item
+                    .custom_fields
+                    .iter()
+                    .map(|f| MobileCustomField {
+                        name: f.name.clone(),
+                        value: f.value.as_str().to_string(),
+                        kind: f.kind.clone(),
+                        section: f.section.clone(),
+                    })
+                    .collect();
+                let (subtitle, brand, last4) = if item.kind == ItemKind::Card {
+                    let raw_num = find_mobile_field(
+                        &item,
+                        &["numéro", "numero", "number", "ccnum", "card number"],
+                        &["vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin"],
+                    )
+                    .unwrap_or("");
+                    let digits: String = raw_num.chars().filter(char::is_ascii_digit).collect();
+                    let l4 = if digits.len() >= 4 {
+                        digits[digits.len() - 4..].to_string()
+                    } else {
+                        String::new()
+                    };
+                    let b = find_mobile_field(&item, &["type", "brand", "réseau", "network"], &[])
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            if digits.starts_with('4') {
+                                "Visa".into()
+                            } else if digits.starts_with("34") || digits.starts_with("37") {
+                                "Amex".into()
+                            } else if digits.starts_with('5') {
+                                "Mastercard".into()
+                            } else {
+                                "Carte".into()
+                            }
+                        });
+                    let sub = if l4.is_empty() {
+                        b.clone()
+                    } else {
+                        format!("{b} •••• {l4}")
+                    };
+                    (sub, b, l4)
                 } else {
-                    String::new()
+                    let first =
+                        find_mobile_field(&item, &["prénom", "prenom", "first name", "given"], &[]);
+                    let last = find_mobile_field(
+                        &item,
+                        &["nom", "nom de famille", "last name", "family", "surname"],
+                        &["prénom", "prenom", "first", "utilisateur", "user"],
+                    );
+                    let email = find_mobile_field(&item, &["e-mail", "email", "courriel", "mail"], &[]);
+                    let name = match (first, last) {
+                        (Some(f), Some(l)) if f != l => format!("{f} {l}"),
+                        (Some(f), _) => f.to_string(),
+                        (_, Some(l)) => l.to_string(),
+                        (None, None) => String::new(),
+                    };
+                    let sub = match (name.is_empty(), email) {
+                        (false, Some(m)) => format!("{name} · {m}"),
+                        (true, Some(m)) => m.to_string(),
+                        (false, None) => name,
+                        (true, None) => "Identité".to_string(),
+                    };
+                    (sub, String::new(), String::new())
                 };
-                let b = find_mobile_field(&item, &["type", "brand", "réseau", "network"], &[])
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        if digits.starts_with('4') {
-                            "Visa".into()
-                        } else if digits.starts_with("34") || digits.starts_with("37") {
-                            "Amex".into()
-                        } else if digits.starts_with('5') {
-                            "Mastercard".into()
-                        } else {
-                            "Carte".into()
-                        }
-                    });
-                let sub = if l4.is_empty() {
-                    b.clone()
-                } else {
-                    format!("{b} •••• {l4}")
-                };
-                (sub, b, l4)
-            } else {
-                let first =
-                    find_mobile_field(&item, &["prénom", "prenom", "first name", "given"], &[]);
-                let last = find_mobile_field(
-                    &item,
-                    &["nom", "nom de famille", "last name", "family", "surname"],
-                    &["prénom", "prenom", "first", "utilisateur", "user"],
-                );
-                let email = find_mobile_field(&item, &["e-mail", "email", "courriel", "mail"], &[]);
-                let name = match (first, last) {
-                    (Some(f), Some(l)) if f != l => format!("{f} {l}"),
-                    (Some(f), _) => f.to_string(),
-                    (_, Some(l)) => l.to_string(),
-                    (None, None) => String::new(),
-                };
-                let sub = match (name.is_empty(), email) {
-                    (false, Some(m)) => format!("{name} · {m}"),
-                    (true, Some(m)) => m.to_string(),
-                    (false, None) => name,
-                    (true, None) => "Identité".to_string(),
-                };
-                (sub, String::new(), String::new())
-            };
 
-            out.push(MobileAutofillProfile {
-                id: item.id.to_string(),
-                kind: item.kind.as_str().to_string(),
-                title: item.title,
-                subtitle,
-                brand,
-                last4,
-                custom_fields: fields,
-            });
+                out.push(MobileAutofillProfile {
+                    id: item.id.to_string(),
+                    kind: item.kind.as_str().to_string(),
+                    title: item.title,
+                    subtitle,
+                    brand,
+                    last4,
+                    custom_fields: fields,
+                });
+            }
         }
         Ok(out)
     })
@@ -1516,8 +2052,8 @@ fn normalize_domain(raw: &str) -> Option<String> {
 }
 
 fn with_store<T>(run: impl FnOnce(&Store, &Path) -> Result<T, String>) -> Result<T, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let store = active
         .node
         .store()
@@ -1526,9 +2062,28 @@ fn with_store<T>(run: impl FnOnce(&Store, &Path) -> Result<T, String>) -> Result
     run(&store, &active.path)
 }
 
+fn with_all_unlocked_stores<T>(
+    run: impl FnOnce(&[std::sync::MutexGuard<'_, Store>]) -> Result<T, String>,
+) -> Result<T, String> {
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.sessions.is_empty() {
+        return Err("coffre verrouillé".into());
+    }
+    let mut locked = Vec::with_capacity(guard.sessions.len());
+    for sess in guard.sessions.values() {
+        locked.push(
+            sess.node
+                .store()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()),
+        );
+    }
+    run(&locked)
+}
+
 fn with_store_mut<T>(run: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
-    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
-    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
     let mut store = active
         .node
         .store()
@@ -1679,6 +2234,50 @@ mod tests {
         let autofill = list_autofill_entries().unwrap();
         assert_eq!(autofill.len(), 1);
         assert_eq!(autofill[0].domain, "mac.test");
+
+        // Create and switch to a secondary account; verify isolation and multi-account autofill
+        let secondary = create_secondary_account(
+            "Équipe Pro".into(),
+            "equipe@example.com".into(),
+            "emerald".into(),
+            "second-pass-1234".into(),
+            "iPhone Test".into(),
+        )
+        .unwrap();
+        assert!(secondary.unlocked);
+        assert!(secondary.active);
+
+        let accounts = list_accounts().unwrap();
+        assert_eq!(accounts.len(), 2);
+        assert_eq!(list_items(None, "all".into()).unwrap().len(), 0);
+
+        let sec_vault = list_vaults().unwrap()[0].id.clone();
+        save_item(
+            sec_vault,
+            MobileItemDraft {
+                id: None,
+                kind: "login".into(),
+                title: "Outil Pro".into(),
+                urls: vec!["https://pro.example".into()],
+                username: "pro@example.com".into(),
+                password: "ProPassword123!".into(),
+                totp_uri: None,
+                notes: String::new(),
+                tags: vec![],
+                favorite: false,
+                custom_fields: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(list_items(None, "all".into()).unwrap().len(), 1);
+        // Autofill aggregates both unlocked accounts
+        assert_eq!(list_autofill_entries().unwrap().len(), 2);
+
+        // Switch back to primary account
+        set_active_account(PRIMARY_ACCOUNT_ID.into()).unwrap();
+        let primary_items = list_items(None, "all".into()).unwrap();
+        assert_eq!(primary_items.len(), 1);
+        assert_eq!(primary_items[0].title, "Compte Mac");
 
         lock_vault().unwrap();
         rt.block_on(mac_node.shutdown());
