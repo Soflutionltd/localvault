@@ -5927,8 +5927,8 @@ mod tests {
                     id: None,
                     kind: ItemKind::Login,
                     title: "Banque Privée".into(),
-                    urls: vec!["https://banque.example.com".into()],
-                    username: "owner@example.com".into(),
+                    urls: vec!["https://banque.example.org".into()],
+                    username: "owner@example.org".into(),
                     password: Zeroizing::new("secret-banque".into()),
                     totp_uri: None,
                     notes: Zeroizing::new(String::new()),
@@ -5996,7 +5996,7 @@ mod tests {
         // matches returns only team_item for its domain, never personal_item
         let matches_bank = handle_ipc(
             &state,
-            json!({ "id": 3, "cmd": "matches", "url": "https://banque.example.com" }),
+            json!({ "id": 3, "cmd": "matches", "url": "https://banque.example.org" }),
         )
         .unwrap();
         assert!(matches_bank["matches"].as_array().unwrap().is_empty());
