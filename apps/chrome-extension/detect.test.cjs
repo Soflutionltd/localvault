@@ -404,3 +404,16 @@ test("compareItemsAlphabetically groups domain variants and sorts usernames asce
     ["3", "4", "2", "1"],
   );
 });
+
+test("rankLoginMatchesForQuery puts active-tab and domain-recent logins first", () => {
+  const entries = [
+    { id: "alpha", title: "www.example.com", username: "aaa@example.com", _recentScore: 0, _recentAt: 0 },
+    { id: "domain-recent", title: "Example", username: "zzz@example.com", _recentScore: 1, _recentAt: 200 },
+    { id: "tab-recent", title: "Example", username: "mmm@example.com", _recentScore: 2, _recentAt: 100 },
+    { id: "beta", title: "www.example.com", username: "bbb@example.com", _recentScore: 0, _recentAt: 0 },
+  ];
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(entries, "").map((e) => e.id),
+    ["tab-recent", "domain-recent", "alpha", "beta"],
+  );
+});

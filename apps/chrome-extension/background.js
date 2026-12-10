@@ -109,18 +109,111 @@ async function syncBrowserDefaultManager() {
 const LOGIN_FLOW_TTL_MS = 90_000;
 const DRAFT_USERNAME_TTL_MS = 5 * 60_000;
 const PENDING_SAVE_TTL_MS = 3 * 60_000;
+const TAB_RECENT_TTL_MS = 30 * 60_000;
+const RECENT_BY_DOMAIN_KEY = "lv_recent_by_domain";
+const MAX_RECENT_PER_DOMAIN = 5;
+const MAX_RECENT_DOMAINS = 200;
 /** @type {Map<number, { itemId: string, host: string, autoSubmit: boolean, expiresAt: number }>} */
 const loginFlows = new Map();
 /** @type {Map<number, { username: string, host: string, expiresAt: number }>} */
 const tabDraftUsernames = new Map();
 /** @type {Map<number, { title: string, username: string, password: string, url: string, host: string, createdAt: number, expiresAt: number }>} */
 const tabPendingSaves = new Map();
+/** @type {Map<number, { itemId: string, host: string, at: number }>} */
+const tabRecentItems = new Map();
 
 chrome.tabs.onRemoved?.addListener((tabId) => {
   loginFlows.delete(tabId);
   tabDraftUsernames.delete(tabId);
   tabPendingSaves.delete(tabId);
+  tabRecentItems.delete(tabId);
 });
+
+async function recordItemUsage(itemId, url, tabId) {
+  const id = String(itemId || "").trim();
+  const host = baseHost(url || "");
+  if (!id || !host) return;
+  const now = Date.now();
+  if (tabId) {
+    tabRecentItems.set(tabId, { itemId: id, host, at: now });
+  }
+  try {
+    const stored = await chrome.storage.local.get(RECENT_BY_DOMAIN_KEY);
+    const map =
+      stored && stored[RECENT_BY_DOMAIN_KEY] && typeof stored[RECENT_BY_DOMAIN_KEY] === "object"
+        ? { ...stored[RECENT_BY_DOMAIN_KEY] }
+        : {};
+    const prev = Array.isArray(map[host]) ? map[host] : [];
+    const next = [{ id, at: now }, ...prev.filter((e) => e && e.id !== id)].slice(
+      0,
+      MAX_RECENT_PER_DOMAIN,
+    );
+    map[host] = next;
+    const keys = Object.keys(map);
+    if (keys.length > MAX_RECENT_DOMAINS) {
+      keys
+        .sort((a, b) => ((map[b]?.[0]?.at || 0) - (map[a]?.[0]?.at || 0)))
+        .slice(MAX_RECENT_DOMAINS)
+        .forEach((k) => delete map[k]);
+    }
+    await chrome.storage.local.set({ [RECENT_BY_DOMAIN_KEY]: map });
+  } catch {
+    // Non-fatal: recency tracking is best-effort
+  }
+}
+
+async function annotateAndSortMatches(matches, url, tabId) {
+  if (!Array.isArray(matches) || matches.length <= 1) return matches;
+  const host = baseHost(url || "");
+  if (!host) return matches;
+  const now = Date.now();
+  const tabEntry = tabId ? tabRecentItems.get(tabId) : null;
+  const activeTabItemId =
+    tabEntry && tabEntry.host === host && now - tabEntry.at < TAB_RECENT_TTL_MS
+      ? tabEntry.itemId
+      : null;
+  const activeTabAt = activeTabItemId ? tabEntry.at : 0;
+
+  let domainEntries = [];
+  try {
+    const stored = await chrome.storage.local.get(RECENT_BY_DOMAIN_KEY);
+    const map = stored && stored[RECENT_BY_DOMAIN_KEY];
+    if (map && Array.isArray(map[host])) {
+      domainEntries = map[host];
+    }
+  } catch {
+    // ignore storage read error
+  }
+  const domainAtById = new Map();
+  for (const entry of domainEntries) {
+    if (entry && entry.id && !domainAtById.has(entry.id)) {
+      domainAtById.set(entry.id, Number(entry.at || 0));
+    }
+  }
+  if (!activeTabItemId && domainAtById.size === 0) return matches;
+
+  return matches
+    .map((item, idx) => {
+      const id = item && item.id;
+      let score = 0;
+      let at = 0;
+      if (id && id === activeTabItemId) {
+        score = 2;
+        at = activeTabAt;
+      } else if (id && domainAtById.has(id)) {
+        score = 1;
+        at = domainAtById.get(id) || 0;
+      }
+      return {
+        item: { ...item, _recentScore: score, _recentAt: at },
+        score,
+        at,
+        idx,
+      };
+    })
+    .sort((a, b) => b.score - a.score || b.at - a.at || a.idx - b.idx)
+    .map((entry) => entry.item);
+}
 
 function baseHost(urlStr) {
   try {
@@ -692,6 +785,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.cmd === "record-item-usage") {
+    const tabId = sender.tab?.id || message.tabId || null;
+    const url = message.url || sender.tab?.url || "";
+    recordItemUsage(message.itemId, url, tabId).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
   if (message.cmd === "autofill_fill") {
     (async () => {
       const prefs = await getPrefs();
@@ -699,10 +799,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée." });
         return;
       }
+      let tabId = sender.tab?.id || message.tabId || null;
       let tabUrl = sender.tab?.url || "";
-      if (!tabUrl) {
+      if (!tabUrl || !tabId) {
         const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        tabUrl = activeTab?.url || "";
+        if (!tabUrl) tabUrl = activeTab?.url || "";
+        if (!tabId) tabId = activeTab?.id || null;
       }
       const response = await sendNative({
         id: Date.now(),
@@ -711,6 +813,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         tab_url: tabUrl,
         vault_ids: prefs.enabledVaultIds,
       });
+      if (response && response.ok !== false && message.itemId) {
+        recordItemUsage(message.itemId, tabUrl, tabId).catch(() => {});
+      }
       sendResponse(response);
     })();
     return true;
@@ -765,6 +870,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         );
         return;
       }
+      if (message.itemId && tab.url) {
+        recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
+      }
       chrome.tabs.sendMessage(
         tab.id,
         {
@@ -812,6 +920,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       custom_fields: message.customFields,
     };
     const response = await sendNative(command);
+    if (message.cmd === "matches" && response && Array.isArray(response.matches)) {
+      let tabId = sender.tab?.id || message.tabId || null;
+      if (!tabId) {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = activeTab?.id || null;
+      }
+      response.matches = await annotateAndSortMatches(
+        response.matches,
+        message.url || sender.tab?.url || "",
+        tabId,
+      );
+    }
+    if (
+      message.cmd === "save" &&
+      response &&
+      response.ok !== false &&
+      (response.item_id || message.itemId)
+    ) {
+      const savedId = response.item_id || message.itemId;
+      const savedUrl = message.url || sender.tab?.url || "";
+      const savedTabId = sender.tab?.id || message.tabId || null;
+      recordItemUsage(savedId, savedUrl, savedTabId).catch(() => {});
+    }
     if (
       (message.cmd === "save" || message.cmd === "unlock_touch_id" || message.cmd === "unlock_password") &&
       response &&

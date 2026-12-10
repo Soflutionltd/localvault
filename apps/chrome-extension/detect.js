@@ -1329,10 +1329,18 @@
     return compareItemsAlphabetically(a, b);
   }
 
+  function compareRecentThenFavAlpha(a, b) {
+    const scoreDiff = (Number(b && b._recentScore) || 0) - (Number(a && a._recentScore) || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const atDiff = (Number(b && b._recentAt) || 0) - (Number(a && a._recentAt) || 0);
+    if (atDiff !== 0) return atDiff;
+    return compareFavoritesFirstAlphabetically(a, b);
+  }
+
   function rankLoginMatchesForQuery(matches, query) {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
-    if (!needle) return matches.slice().sort(compareFavoritesFirstAlphabetically);
+    if (!needle) return matches.slice().sort(compareRecentThenFavAlpha);
 
     const scored = [];
     for (let index = 0; index < matches.length; index += 1) {
@@ -1348,7 +1356,7 @@
       else if (title.includes(needle)) rank = 4;
       if (rank >= 0) scored.push({ item, rank, index });
     }
-    scored.sort((a, b) => a.rank - b.rank || compareFavoritesFirstAlphabetically(a.item, b.item));
+    scored.sort((a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item));
     return scored.map((entry) => entry.item);
   }
 

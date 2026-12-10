@@ -58,6 +58,8 @@ let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
 let searchSeq = 0;
+let activeTabId = null;
+let userManuallySelected = false;
 let listFilter = "favorites"; // favorites | suggestions | all | identities | cards
 let listFilterManuallyChosen = false;
 let rightMode = "detail"; // detail | generator | create
@@ -507,6 +509,11 @@ function showToast(message) {
 async function copyText(value, label) {
   if (!value) return;
   await navigator.clipboard.writeText(value);
+  if (selectedId && pageInfo.url && siteMatches.some((m) => m.id === selectedId)) {
+    send({ cmd: "record-item-usage", itemId: selectedId, url: pageInfo.url, tabId: activeTabId }).catch(
+      () => {},
+    );
+  }
   showToast(`${label} copié`);
 }
 
@@ -532,6 +539,7 @@ function buildColoredPasswordNode(password) {
 
 async function loadState() {
   const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  activeTabId = tab?.id || null;
   if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
     const parsed = new URL(tab.url);
     pageInfo = {
@@ -617,7 +625,9 @@ async function loadState() {
     const [prefsRes, vaultsRes, matchRes, itemsRes, profilesRes] = await Promise.all([
       send({ cmd: "get-prefs" }),
       send({ cmd: "vaults", ignoreVaultFilter: true }),
-      pageInfo.url ? send({ cmd: "matches", url: pageInfo.url }) : Promise.resolve({ matches: [] }),
+      pageInfo.url
+        ? send({ cmd: "matches", url: pageInfo.url, tabId: activeTabId })
+        : Promise.resolve({ matches: [] }),
       statusState.browserAutofillOnly ? Promise.resolve({ items: [] }) : send({ cmd: "list_items" }),
       statusState.browserAutofillOnly
         ? Promise.resolve({ identities: [], cards: [] })
@@ -651,7 +661,12 @@ async function loadState() {
     }
     siteMatches =
       matchRes && Array.isArray(matchRes.matches)
-        ? matchRes.matches.slice().sort(compareExtensionItemsAlpha)
+        ? matchRes.matches.slice().sort(
+            (a, b) =>
+              (Number(b._recentScore) || 0) - (Number(a._recentScore) || 0) ||
+              (Number(b._recentAt) || 0) - (Number(a._recentAt) || 0) ||
+              compareExtensionItemsAlpha(a, b),
+          )
         : [];
     allItems =
       itemsRes && Array.isArray(itemsRes.items)
@@ -698,7 +713,13 @@ async function loadState() {
 
   if (rightMode === "detail" && statusState.unlocked) {
     const visible = getVisibleList();
-    const keepSelected = selectedId && visible.some((item) => item.id === selectedId);
+    const topIsRecent =
+      listFilter === "suggestions" &&
+      !searchQuery.trim() &&
+      !userManuallySelected &&
+      visible[0] &&
+      siteMatches.some((m) => m.id === visible[0].id && (Number(m._recentScore) || 0) > 0);
+    const keepSelected = !topIsRecent && selectedId && visible.some((item) => item.id === selectedId);
     const first = keepSelected ? { id: selectedId } : visible[0];
     if (first) {
       await selectItem(first.id, false);
@@ -1175,7 +1196,10 @@ function renderLeftPane(left) {
         el("div", item.subtitle || "LocalVault", "row-sub"),
       );
       row.append(meta);
-      row.addEventListener("click", () => selectItem(item.id));
+      row.addEventListener("click", () => {
+        userManuallySelected = true;
+        selectItem(item.id);
+      });
       scroll.append(row);
     }
   }

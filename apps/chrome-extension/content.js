@@ -1713,10 +1713,23 @@ function isForeignFrame() {
         }
 
         Promise.all(toCheck.map((m) => revealItemAsync(m.id))).then((revealedList) => {
-          const alreadySaved = revealedList.some(
+          const matchedIdx = revealedList.findIndex(
             (r) => r && r.ok !== false && r.password === candidate.password,
           );
-          if (alreadySaved) {
+          if (matchedIdx >= 0) {
+            const matchedItem = toCheck[matchedIdx];
+            if (matchedItem && matchedItem.id) {
+              lastFilledLogin = {
+                itemId: matchedItem.id,
+                host: currentHost,
+                at: Date.now(),
+              };
+              ext.runtime.sendMessage({
+                cmd: "record-item-usage",
+                itemId: matchedItem.id,
+                url: location.href,
+              });
+            }
             // Exact password already saved for this site / equivalent domain: stay silent
             dismissSaveFloatingBanner(true);
             return;
