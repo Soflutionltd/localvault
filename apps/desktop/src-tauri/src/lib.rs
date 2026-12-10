@@ -1,3 +1,4 @@
+mod emergency_kit_pdf;
 mod macos;
 mod settings;
 mod touch;
@@ -799,6 +800,12 @@ enum Command {
         new_password: String,
         remember_touch_id: bool,
     },
+    ChangeMasterPassword {
+        #[serde(default)]
+        account_id: Option<String>,
+        current_password: String,
+        new_password: String,
+    },
     Unlock {
         #[serde(default)]
         account_id: Option<String>,
@@ -1372,6 +1379,26 @@ async fn api(
                 touch::clear_password_for(&acc_id);
             }
             Ok(value)
+        }
+        Command::ChangeMasterPassword {
+            account_id,
+            current_password,
+            new_password,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let current_password = Zeroizing::new(current_password);
+            let new_password = Zeroizing::new(new_password);
+            with_account_store_mut(&state, &acc_id, |store| {
+                ui(store.change_master_password(&current_password, &new_password))?;
+                Ok(())
+            })?;
+            if touch::is_enabled_for(&acc_id) {
+                let _ = touch::store_password_for(&acc_id, &new_password);
+            }
+            if let Ok(node) = node_for_account(&state, Some(&acc_id)) {
+                let _ = node.backup_folder_now();
+            }
+            Ok(json!({ "ok": true }))
         }
         Command::Unlock {
             account_id,
@@ -2690,28 +2717,46 @@ async fn api(
             if clean_code.is_empty() {
                 return Err("code de récupération requis".into());
             }
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let vault_path = resolve_account_path(&state, &acc_id, None)
+                .display()
+                .to_string();
             let node = node_for_account(&state, account_id.as_deref())?;
-            let (profile_name, sync_folder_path) = {
+            let (profile_name, profile_email, sync_folder_path) = {
                 let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-                (s.profile_name.clone(), s.sync_folder_path.clone())
+                (
+                    s.profile_name.clone(),
+                    s.profile_email.clone(),
+                    s.sync_folder_path.clone(),
+                )
             };
-            let guardians = node.list_guardians().unwrap_or_default();
-            let qr = qr_svg(clean_code)?;
-            let html = build_emergency_kit_html(
-                &profile_name,
-                clean_code,
-                &qr,
-                &sync_folder_path,
-                &guardians,
-            );
-            let default_name = format!("LocalVault-Kit-Urgence-{}.html", now_epoch_secs());
+            let guardians: Vec<(String, String)> = node
+                .list_guardians()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|g| (g.label, g.device_name))
+                .collect();
+            let (year, month, day) = civil_date_from_unix(now_epoch_secs());
+            let created_date_fr = format!("{day:02}/{month:02}/{year:04}");
+            let pdf_bytes = emergency_kit_pdf::build_emergency_kit_pdf(
+                &emergency_kit_pdf::EmergencyKitData {
+                    profile_name: &profile_name,
+                    profile_email: &profile_email,
+                    recovery_code: clean_code,
+                    created_date_fr: &created_date_fr,
+                    vault_path: &vault_path,
+                    sync_folder_path: &sync_folder_path,
+                    guardians: &guardians,
+                },
+            )?;
+            let default_name = format!("LocalVault-Kit-Urgence-{year:04}-{month:02}-{day:02}.pdf");
             let (tx, rx) = tokio::sync::oneshot::channel();
             app_handle
                 .dialog()
                 .file()
-                .set_title("Enregistrer le Kit d'urgence LocalVault (prêt à imprimer)")
+                .set_title("Enregistrer le Kit d'urgence LocalVault (.pdf)")
                 .set_file_name(&default_name)
-                .add_filter("Fiche imprimable HTML", &["html"])
+                .add_filter("Document PDF", &["pdf"])
                 .save_file(move |picked| {
                     let path = picked
                         .and_then(|file| file.into_path().ok())
@@ -2721,7 +2766,7 @@ async fn api(
             let Some(out_path) = rx.await.ok().flatten() else {
                 return Ok(json!({ "cancelled": true }));
             };
-            std::fs::write(&out_path, html.as_bytes()).map_err(|err| err.to_string())?;
+            std::fs::write(&out_path, &pdf_bytes).map_err(|err| err.to_string())?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -5365,115 +5410,19 @@ async fn restore_vault_bytes_and_open(
     bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, true, true).await
 }
 
-fn escape_html(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-fn build_emergency_kit_html(
-    profile_name: &str,
-    recovery_code: &str,
-    qr_svg_markup: &str,
-    sync_folder_path: &str,
-    guardians: &[vault_sync::GuardianSummary],
-) -> String {
-    let safe_profile = escape_html(profile_name);
-    let safe_code = escape_html(recovery_code);
-    let safe_folder = if sync_folder_path.trim().is_empty() {
-        "Non configuré (pensez à activer iCloud Drive, Google Drive, Dropbox ou une clé USB)"
-            .to_string()
-    } else {
-        escape_html(sync_folder_path.trim())
-    };
-    let guardians_html = if guardians.is_empty() {
-        "<li>Aucun proche gardien configuré pour le moment.</li>".to_string()
-    } else {
-        guardians
-            .iter()
-            .map(|g| {
-                format!(
-                    "<li><strong>{}</strong> ({})</li>",
-                    escape_html(&g.label),
-                    escape_html(&g.device_name)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    format!(
-        r#"<!DOCTYPE html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<title>Kit d'urgence LocalVault — {safe_profile}</title>
-<style>
-  @page {{ size: A4; margin: 18mm; }}
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; color: #111827; max-width: 720px; margin: 24px auto; padding: 0 20px; line-height: 1.5; }}
-  .head {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1A6DFF; padding-bottom: 14px; margin-bottom: 20px; }}
-  .badge {{ background: #EFF6FF; color: #1A6DFF; font-weight: 700; padding: 4px 10px; border-radius: 999px; font-size: 12px; }}
-  h1 {{ margin: 0; font-size: 22px; }}
-  .box {{ border: 1px solid #D1D5DB; border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; background: #F9FAFB; }}
-  .code-row {{ display: flex; gap: 20px; align-items: center; }}
-  .code-text {{ font-family: "SF Mono", ui-monospace, monospace; font-size: 17px; font-weight: 700; letter-spacing: 0.04em; background: #fff; border: 1px solid #D1D5DB; border-radius: 8px; padding: 12px 14px; word-break: break-all; flex: 1; }}
-  .qr {{ width: 132px; height: 132px; background: #fff; padding: 6px; border: 1px solid #E5E7EB; border-radius: 8px; flex-shrink: 0; }}
-  .qr svg {{ width: 100%; height: 100%; display: block; }}
-  .warn {{ background: #FEF2F2; border-color: #FECACA; color: #991B1B; }}
-  .pw-line {{ border-bottom: 1px dashed #6B7280; height: 26px; margin-top: 8px; }}
-  .muted {{ color: #6B7280; font-size: 13px; }}
-  ul {{ margin: 6px 0 0 18px; padding: 0; }}
-  @media print {{ .no-print {{ display: none; }} }}
-</style>
-</head>
-<body>
-  <div class="head">
-    <div>
-      <h1>Kit d'urgence LocalVault</h1>
-      <div class="muted">Titulaire : <strong>{safe_profile}</strong> · 100 % local, zéro cloud LocalVault</div>
-    </div>
-    <span class="badge">À CONSERVER EN LIEU SÛR</span>
-  </div>
-
-  <div class="box">
-    <strong>Code de récupération (déverrouille vos sauvegardes .lvbk)</strong>
-    <div class="code-row" style="margin-top: 10px;">
-      <div class="code-text">{safe_code}</div>
-      <div class="qr">{qr_svg_markup}</div>
-    </div>
-    <p class="muted" style="margin-bottom: 0;">Ce code permet de restaurer votre coffre depuis un fichier <code>.lvbk</code> ou chez un proche gardien même si vous avez oublié votre mot de passe maître.</p>
-  </div>
-
-  <div class="box">
-    <strong>Mot de passe maître (à écrire à la main uniquement si souhaité)</strong>
-    <div class="pw-line"></div>
-    <p class="muted" style="margin-bottom: 0;">LocalVault n'inscrit jamais votre mot de passe maître dans ce document.</p>
-  </div>
-
-  <div class="box">
-    <strong>Où retrouver vos sauvegardes chiffrées (.lvbk)</strong>
-    <p style="margin: 6px 0;"><strong>Dossier personnel :</strong> <code>{safe_folder}</code></p>
-    <p style="margin: 6px 0 4px;"><strong>Proches gardiens P2P :</strong></p>
-    <ul>{guardians_html}</ul>
-  </div>
-
-  <div class="box warn">
-    <strong>En cas de vol ou de perte totale de vos appareils :</strong>
-    <ol style="margin: 6px 0 0 18px; padding: 0;">
-      <li>Installez LocalVault sur votre nouvel appareil.</li>
-      <li>Sur l'écran d'accueil, cliquez <strong>Restaurer une sauvegarde</strong>.</li>
-      <li>Sélectionnez le dernier fichier <code>.lvbk</code> (iCloud Drive, Google Drive, Dropbox, clé USB) ou scannez le QR affiché par l'un de vos proches gardiens.</li>
-      <li>Saisissez votre mot de passe maître ou le code de récupération ci-dessus.</li>
-    </ol>
-  </div>
-
-  <p class="no-print"><button onclick="window.print()" style="padding:10px 16px;background:#1A6DFF;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;">Imprimer / Enregistrer en PDF</button></p>
-</body>
-</html>
-"#
-    )
+fn civil_date_from_unix(secs: u64) -> (i64, u32, u32) {
+    // Howard Hinnant's civil-from-days algorithm (UTC calendar date without external date crate).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d)
 }
 
 fn suggested_binary_path(name: &str) -> String {

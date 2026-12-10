@@ -303,6 +303,38 @@ impl Store {
         Ok(ok)
     }
 
+    /// Re-encrypts the master identity key under a new master password without altering any
+    /// vault DEKs, items, or the existing emergency recovery slot.
+    pub fn change_master_password(
+        &mut self,
+        current_master_password: &str,
+        new_master_password: &str,
+    ) -> Result<()> {
+        if new_master_password.chars().count() < 8 {
+            return Err(Error::ShortPassword);
+        }
+        if !self.verify_master_password(current_master_password)? {
+            return Err(Error::BadPassword);
+        }
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
+        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
+        let mut salt = random_bytes::<16>()?;
+        let mut kek = self.kdf.derive(new_master_password, &salt)?;
+        let nonce = random_bytes::<24>()?;
+        let identity_ct = aead_encrypt(&kek, &nonce, b"localvault-identity-v1", &identity);
+        identity.zeroize();
+        zeroize_key(&mut kek);
+        let identity_ct = identity_ct?;
+        self.conn.execute(
+            "UPDATE meta SET salt = ?1, identity_nonce = ?2, identity_ct = ?3 WHERE id = 1",
+            params![salt.as_slice(), nonce.as_slice(), identity_ct],
+        )?;
+        salt.zeroize();
+        Ok(())
+    }
+
     pub fn create_recovery_code(&mut self) -> Result<Zeroizing<String>> {
         ensure_recovery_slot(&self.conn)?;
         let unlocked = self.unlocked()?;

@@ -265,18 +265,18 @@ export function renderBackupSettingsPane({
   );
   pane.append(guardianGrp);
 
-  /* 3. Kit d'urgence imprimable */
+  /* 3. Kit d'urgence PDF */
   const kitGrp = createSettingGroup({
-    title: "Kit d'urgence imprimable (vol total + oubli du mot de passe)",
+    title: "Kit d'urgence PDF (vol total + oubli du mot de passe)",
     description:
-      "Crée une fiche prête à imprimer (ou à enregistrer en PDF / sur clé USB) contenant votre code de récupération (QR + texte), l'emplacement de votre dossier chiffré et vos proches gardiens. Votre mot de passe maître n'est jamais écrit dedans.",
+      "Génère un document PDF A4 officiel contenant votre clé de récupération 160 bits (QR code vectoriel + texte), votre adresse e-mail locale, l'emplacement de votre dossier chiffré et vos proches gardiens. Votre mot de passe maître n'est jamais écrit dedans.",
   });
   const kitCodeInput = document.createElement("input");
   kitCodeInput.type = "text";
   kitCodeInput.className = "input input-mono";
   kitCodeInput.placeholder =
     "Code de récupération existant (LV-…) ou laissez vide pour en générer un";
-  const kitBtn = createButton("Générer / Enregistrer le Kit d'urgence", "btn btn-primary btn-sm", async () => {
+  const kitBtn = createButton("Télécharger le Kit d'urgence (.pdf)", "btn btn-primary btn-sm", async () => {
     kitBtn.disabled = true;
     try {
       let code = kitCodeInput.value.trim();

@@ -518,6 +518,47 @@ fn recovery_code_resets_master_password_and_preserves_data() {
     assert!(!Store::has_recovery_code_on_disk(&path));
 }
 
+#[test]
+fn change_master_password_rekeys_identity_and_preserves_data_and_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rekey.db");
+    let mut store = Store::create(&path, "InitialPass!2026", &KdfParams::testing()).unwrap();
+    let personal = store.ensure_personal_vault().unwrap();
+    let item = store
+        .put_item(personal, login("Banque", "https://banque.test", "secret-42"))
+        .unwrap();
+    let code = store.create_recovery_code().unwrap();
+
+    // Reject wrong current password and too-short new password
+    assert!(matches!(
+        store.change_master_password("WrongPass!2026", "NewStrongPass!2026"),
+        Err(Error::BadPassword)
+    ));
+    assert!(matches!(
+        store.change_master_password("InitialPass!2026", "short"),
+        Err(Error::ShortPassword)
+    ));
+
+    // Change master password cleanly
+    store
+        .change_master_password("InitialPass!2026", "NewStrongPass!2026")
+        .unwrap();
+    assert!(store.verify_master_password("NewStrongPass!2026").unwrap());
+    assert!(!store.verify_master_password("InitialPass!2026").unwrap());
+    assert!(store.has_recovery_code().unwrap().is_some());
+    drop(store);
+
+    // Old password fails, new password opens and reads existing data
+    assert!(Store::open(&path, "InitialPass!2026").is_err());
+    let reopened = Store::open(&path, "NewStrongPass!2026").unwrap();
+    assert_eq!(reopened.get_item(item.id).unwrap().password.as_str(), "secret-42");
+    drop(reopened);
+
+    // Existing recovery code remains valid after changing master password
+    let recovered = Store::recover_with_code(&path, &code, "RecoveredPass!2026").unwrap();
+    assert_eq!(recovered.get_item(item.id).unwrap().password.as_str(), "secret-42");
+}
+
 fn make_test_1pux(attributes: &str, data: &str) -> Vec<u8> {
     use std::io::{Cursor, Write};
     let mut cursor = Cursor::new(Vec::new());

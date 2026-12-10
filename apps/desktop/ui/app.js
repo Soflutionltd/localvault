@@ -278,6 +278,8 @@ let accountMenuOpen = false;
 let profileModalOpen = false;
 /** @type {boolean} */
 let ownerOnboardingOpen = false;
+/** @type {{ step: 2 | 3, recoveryCode: string, kitDownloaded: boolean, kitPath: string, confirmed: boolean, backupFolder: string } | null} */
+let securityOnboardingState = null;
 /** @type {boolean} */
 let accountsModalOpen = false;
 /** @type {boolean} */
@@ -308,8 +310,8 @@ let pairDeviceLoading = false;
 let pairDeviceError = "";
 /** @type {boolean} */
 let settingsOpen = false;
-/** @type {"general" | "pairing" | "backup" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
-let settingsTab = "general";
+/** @type {"account" | "general" | "pairing" | "backup" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
+let settingsTab = "account";
 /** @type {boolean} */
 let initialViewApplied = false;
 /** @type {any} */
@@ -923,6 +925,97 @@ function evaluatePasswordStrength(password) {
   if (score >= 4) return { label: "Bon", tone: "good", ratio: 0.78 };
   if (score >= 3) return { label: "Moyen", tone: "medium", ratio: 0.52 };
   return { label: "Faible", tone: "weak", ratio: 0.25 };
+}
+
+/** @param {string} raw */
+function isValidLocalEmail(raw) {
+  const clean = String(raw || "").trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+
+/** @param {string} password */
+function isSolidMasterPassword(password) {
+  const value = String(password || "");
+  if (value.length < 12) return false;
+  const strength = evaluatePasswordStrength(value);
+  return Boolean(strength && (strength.tone === "good" || strength.tone === "strong"));
+}
+
+/**
+ * Creates a password input wrapped with a native eye show/hide toggle button.
+ * @param {{ placeholder: string, autocomplete: string, ariaLabel: string }} opts
+ */
+function createPasswordInputWithEye({ placeholder, autocomplete, ariaLabel }) {
+  const box = el("div", "", "password-box");
+  const input = document.createElement("input");
+  input.type = "password";
+  input.className = "input";
+  input.autocomplete = /** @type {AutoFill} */ (autocomplete);
+  input.placeholder = placeholder;
+  input.setAttribute("aria-label", ariaLabel);
+
+  const eyeBtn = el("button", "", "password-eye");
+  eyeBtn.type = "button";
+  eyeBtn.setAttribute("aria-label", "Afficher ou masquer le mot de passe");
+  eyeBtn.append(icon(ICONS.eye, 16));
+  eyeBtn.addEventListener("click", () => {
+    const visible = input.type === "text";
+    input.type = visible ? "password" : "text";
+    eyeBtn.replaceChildren(icon(visible ? ICONS.eye : ICONS.eyeOff, 16));
+    input.focus();
+  });
+
+  box.append(input, eyeBtn);
+  return { box, input, eyeBtn };
+}
+
+/**
+ * Live master password strength bar + criteria chips.
+ */
+function createMasterPasswordStrengthBlock() {
+  const wrap = el("div", "", "pwd-meter-wrap");
+  const topRow = el("div", "", "pwd-meter-top");
+  const track = el("div", "", "pwd-meter-track");
+  const bar = el("div", "", "pwd-meter-bar");
+  track.append(bar);
+  const labelEl = el("span", "Saisissez un mot de passe solide", "pwd-meter-label");
+  topRow.append(track, labelEl);
+
+  const criteriaRow = el("div", "", "pwd-criteria-row");
+  const critLen = el("span", "12+ caractères", "pwd-crit");
+  const critCase = el("span", "Maj. & min.", "pwd-crit");
+  const critNum = el("span", "Chiffre", "pwd-crit");
+  const critSym = el("span", "Symbole", "pwd-crit");
+  criteriaRow.append(critLen, critCase, critNum, critSym);
+
+  wrap.append(topRow, criteriaRow);
+
+  /** @param {string} pw */
+  function update(pw) {
+    const value = String(pw || "");
+    const strength = evaluatePasswordStrength(value);
+    critLen.classList.toggle("is-met", value.length >= 12);
+    critCase.classList.toggle("is-met", /[a-z]/.test(value) && /[A-Z]/.test(value));
+    critNum.classList.toggle("is-met", /\d/.test(value));
+    critSym.classList.toggle("is-met", /[^a-zA-Z0-9]/.test(value));
+
+    bar.className = "pwd-meter-bar";
+    labelEl.className = "pwd-meter-label";
+    if (!strength) {
+      bar.style.width = "0%";
+      labelEl.textContent = "12 caractères min. recommandés";
+      return;
+    }
+    bar.style.width = `${Math.round(strength.ratio * 100)}%`;
+    bar.classList.add(`tone-${strength.tone}`);
+    labelEl.classList.add(`tone-${strength.tone}`);
+    labelEl.textContent = isSolidMasterPassword(value)
+      ? `${strength.label} ✓`
+      : `${strength.label} (renforcez-le)`;
+  }
+
+  update("");
+  return { wrap, update };
 }
 
 /**
@@ -1556,7 +1649,7 @@ function drawGate(status) {
   password.type = "password";
   password.className = "input";
   password.autocomplete = status.exists ? "current-password" : "new-password";
-  password.placeholder = status.exists ? "Mot de passe maître" : "Choisir un mot de passe maître";
+  password.placeholder = status.exists ? "Mot de passe maître" : "Choisir un mot de passe maître solide";
   password.setAttribute("aria-label", "Mot de passe maître");
 
   const eyeBtn = el("button", "", status.exists ? "password-eye gate-eye-btn" : "password-eye");
@@ -1569,6 +1662,24 @@ function drawGate(status) {
     eyeBtn.replaceChildren(icon(visible ? ICONS.eye : ICONS.eyeOff, 16));
     password.focus();
   });
+
+  // First-run onboarding fields (email + confirm password with eye + strength meter)
+  const emailInput = document.createElement("input");
+  emailInput.type = "email";
+  emailInput.className = "input";
+  emailInput.autocomplete = "email";
+  emailInput.placeholder = "prenom@exemple.fr";
+  emailInput.setAttribute("aria-label", "Adresse e-mail");
+  const emailFeedback = el("p", "Utilisée localement (et sur votre Kit d'urgence PDF). Aucun e-mail n'est envoyé ; modifiable dans Réglages > Mon compte.", "field-hint");
+
+  const confirmPass = createPasswordInputWithEye({
+    placeholder: "Répéter le mot de passe maître",
+    autocomplete: "new-password",
+    ariaLabel: "Confirmer le mot de passe maître",
+  });
+  const strengthBlock = createMasterPasswordStrengthBlock();
+  const matchHint = el("p", "", "pwd-match-hint");
+  matchHint.hidden = true;
 
   const touchSwitch = createSwitchRow(
     "Déverrouiller avec Touch ID",
@@ -1589,7 +1700,7 @@ function drawGate(status) {
     submit.title = "Déverrouiller (Entrée)";
     submit.append(icon(ICONS.arrowRight, 16));
   } else {
-    submit = el("button", "Créer le coffre", "btn btn-primary btn-lg");
+    submit = el("button", "Créer mon coffre", "btn btn-primary btn-lg");
     submit.type = "submit";
   }
 
@@ -1597,16 +1708,50 @@ function drawGate(status) {
   function updateGateControls() {
     if (status.exists) {
       submit.classList.toggle("has-value", password.value.length > 0);
+      if (status.device_unlock_reason && !password.value) {
+        hint.textContent = status.device_unlock_reason;
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+      }
+      return;
     }
-    if (status.exists && status.device_unlock_reason && !password.value) {
-      hint.textContent = status.device_unlock_reason;
-      hint.hidden = false;
-    } else if (!status.exists) {
-      hint.textContent = "8 caractères minimum. La dérivation prend quelques secondes.";
-      hint.hidden = false;
+
+    const emailVal = emailInput.value.trim();
+    const emailOk = isValidLocalEmail(emailVal);
+    if (emailVal.length > 0 && !emailOk) {
+      emailFeedback.textContent = "Format d'adresse e-mail invalide (ex. nom@domaine.fr).";
+      emailFeedback.className = "field-hint is-error";
+    } else if (emailOk) {
+      emailFeedback.textContent = "Adresse valide (stockée localement, modifiable à tout moment).";
+      emailFeedback.className = "field-hint is-ok";
     } else {
-      hint.hidden = true;
+      emailFeedback.textContent =
+        "Utilisée localement et inscrite sur votre Kit d'urgence PDF. Aucun e-mail envoyé ; modifiable dans Mon compte.";
+      emailFeedback.className = "field-hint";
     }
+
+    strengthBlock.update(password.value);
+    const pwSolid = isSolidMasterPassword(password.value);
+    const confirmVal = confirmPass.input.value;
+    const matches = password.value.length > 0 && password.value === confirmVal;
+
+    if (confirmVal.length === 0) {
+      matchHint.hidden = true;
+    } else if (matches) {
+      matchHint.hidden = false;
+      matchHint.className = "pwd-match-hint is-match";
+      matchHint.textContent = "Les deux mots de passe sont identiques ✓";
+    } else {
+      matchHint.hidden = false;
+      matchHint.className = "pwd-match-hint is-mismatch";
+      matchHint.textContent = "Les deux mots de passe ne correspondent pas.";
+    }
+
+    submit.disabled = !emailOk || !pwSolid || !matches;
+    hint.textContent =
+      "Votre mot de passe maître ne quitte jamais votre Mac. À l'étape suivante, vous téléchargerez votre Kit d'urgence PDF.";
+    hint.hidden = false;
   }
   updateGateControls();
   password.addEventListener("input", () => {
@@ -1616,6 +1761,8 @@ function drawGate(status) {
     }
     updateGateControls();
   });
+  emailInput.addEventListener("input", updateGateControls);
+  confirmPass.input.addEventListener("input", updateGateControls);
   touchSwitch.input.addEventListener("change", updateGateControls);
 
   let busy = false;
@@ -1672,7 +1819,30 @@ function drawGate(status) {
     if (busy) return;
     errorBox.hidden = true;
 
-    if (!password.value) {
+    const createdNewVault = !status.exists;
+
+    if (createdNewVault) {
+      const cleanEmail = emailInput.value.trim();
+      if (!isValidLocalEmail(cleanEmail)) {
+        errorBox.textContent = "Saisissez une adresse e-mail valide.";
+        errorBox.hidden = false;
+        emailInput.focus();
+        return;
+      }
+      if (!isSolidMasterPassword(password.value)) {
+        errorBox.textContent =
+          "Choisissez un mot de passe maître solide (au moins 12 caractères, niveau Bon ou Fort).";
+        errorBox.hidden = false;
+        password.focus();
+        return;
+      }
+      if (password.value !== confirmPass.input.value) {
+        errorBox.textContent = "Les deux mots de passe maîtres doivent être identiques.";
+        errorBox.hidden = false;
+        confirmPass.input.focus();
+        return;
+      }
+    } else if (!password.value) {
       if (canDeviceUnlock) {
         await triggerTouchUnlock();
         return;
@@ -1689,11 +1859,10 @@ function drawGate(status) {
     if (status.exists) {
       submit.classList.add("is-busy");
     } else {
-      submit.textContent = "Création…";
+      submit.textContent = "Création du coffre…";
     }
 
     try {
-      const createdNewVault = !status.exists;
       await api({
         cmd: "unlock",
         path: pathInput.value,
@@ -1701,10 +1870,31 @@ function drawGate(status) {
         create: createdNewVault,
         remember_touch_id: canDeviceUnlock ? true : touchSwitch.input.checked,
       });
+      const enteredEmail = emailInput.value.trim();
       password.value = "";
+      confirmPass.input.value = "";
       autoTouchAttempted = false;
       if (createdNewVault) {
-        ownerOnboardingOpen = true;
+        if (enteredEmail) {
+          try {
+            await updateSettings({ profile_email: enteredEmail });
+          } catch (_) {
+            // Non-blocking: user can still edit email in Settings > Mon compte
+          }
+        }
+        try {
+          const rec = await api({ cmd: "create_recovery_code" });
+          securityOnboardingState = {
+            step: 2,
+            recoveryCode: String(rec?.code || ""),
+            kitDownloaded: false,
+            kitPath: "",
+            confirmed: false,
+            backupFolder: "",
+          };
+        } catch (_) {
+          ownerOnboardingOpen = true;
+        }
       }
       await draw();
     } catch (error) {
@@ -1719,7 +1909,8 @@ function drawGate(status) {
       if (status.exists) {
         submit.classList.remove("is-busy");
       } else {
-        submit.textContent = "Créer le coffre";
+        submit.textContent = "Créer mon coffre";
+        updateGateControls();
       }
     }
   });
@@ -1738,12 +1929,41 @@ function drawGate(status) {
     }
     card.append(hint, errorBox);
   } else {
+    card.classList.add("gate-card-onboarding");
+    const stepsBar = el("div", "", "onboarding-steps");
+    stepsBar.append(
+      el("span", "1. Compte", "onboarding-step is-active"),
+      el("span", "2. Kit d'urgence", "onboarding-step"),
+      el("span", "3. Sauvegarde", "onboarding-step"),
+    );
+
+    const emailField = el("div", "", "field");
+    emailField.append(el("label", "Adresse e-mail", "field-label"), emailInput, emailFeedback);
+
     const passField = el("div", "", "field");
     passField.append(el("label", "Mot de passe maître", "field-label"));
     const passBox = el("div", "", "password-box");
     passBox.append(password, eyeBtn);
-    passField.append(passBox);
-    card.append(head, passField, touchSwitch.row, submit, hint, errorBox);
+    passField.append(passBox, strengthBlock.wrap);
+
+    const confirmField = el("div", "", "field");
+    confirmField.append(
+      el("label", "Confirmer le mot de passe maître", "field-label"),
+      confirmPass.box,
+      matchHint,
+    );
+
+    card.append(
+      head,
+      stepsBar,
+      emailField,
+      passField,
+      confirmField,
+      touchSwitch.row,
+      submit,
+      hint,
+      errorBox,
+    );
   }
 
   if (status.exists && status.has_recovery_code) {
@@ -1774,7 +1994,11 @@ function drawGate(status) {
   card.append(details);
   screen.append(card);
   app?.append(screen);
-  password.focus();
+  if (status.exists) {
+    password.focus();
+  } else {
+    emailInput.focus();
+  }
 
   if (canDeviceUnlock && !autoTouchAttempted) {
     if (document.hasFocus()) {
@@ -2457,7 +2681,9 @@ async function drawShell(status, gen = drawGeneration) {
   if (profileModalOpen) {
     drawProfileModal(status);
   }
-  if (ownerOnboardingOpen && personalVault) {
+  if (securityOnboardingState) {
+    drawSecurityOnboardingModal(status);
+  } else if (ownerOnboardingOpen && personalVault) {
     drawOwnerOnboardingModal(status, personalVault);
   }
   if (collectionsModalOpen) {
@@ -7864,6 +8090,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
 
   /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string, sepBefore?: boolean}>} */
   const tabs = [
+    { id: "account", label: "Mon compte", ic: ICONS.user, color: "c-indigo" },
     { id: "general", label: "Général", ic: ICONS.gear, color: "c-blue" },
     { id: "pairing", label: "Appareillage", ic: ICONS.qr, color: "c-teal" },
     { id: "backup", label: "Sauvegarde", ic: ICONS.shield, color: "c-green" },
@@ -7968,6 +8195,283 @@ function makeSettingCheckBlock(labelText, descText, checked, onChange) {
  * @param {any[]} vaults
  */
 function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
+  if (settingsTab === "account") {
+    const stack = el("div", "", "account-settings-stack");
+
+    // 1. Profil & Adresse e-mail
+    const profileCard = el("form", "", "setting-group account-section-card");
+    const profileHead = el("div", "", "account-card-head");
+    const avatarHolder = el("div", "");
+    let selectedColor = settings.profile_color || "blue";
+
+    const nameInput = document.createElement("input");
+    nameInput.className = "input";
+    nameInput.value = settings.profile_name || "Compte personnel";
+    nameInput.placeholder = "Votre nom ou nom du profil";
+
+    const emailInput = document.createElement("input");
+    emailInput.className = "input";
+    emailInput.type = "email";
+    emailInput.value = settings.profile_email || "";
+    emailInput.placeholder = "prenom@exemple.fr";
+
+    function refreshAvatar() {
+      avatarHolder.replaceChildren(
+        profileAvatarNode(
+          { profile_name: nameInput.value.trim() || "Compte personnel", profile_color: selectedColor },
+          "lg",
+        ),
+      );
+    }
+    refreshAvatar();
+    nameInput.addEventListener("input", refreshAvatar);
+
+    const headText = el("div", "", "account-card-title-col");
+    headText.append(
+      el("h3", "Profil & adresse e-mail"),
+      el(
+        "p",
+        "Informations stockées localement sur cet appareil, affichées sur votre Kit d'urgence PDF et utilisées pour préremplir vos identifiants.",
+        "sec-note",
+      ),
+    );
+    profileHead.append(avatarHolder, headText);
+
+    const gridFields = el("div", "", "account-two-col");
+    const nameField = el("label", "", "field-group");
+    nameField.append(el("span", "Nom affiché", "field-label"), nameInput);
+    const emailField = el("label", "", "field-group");
+    emailField.append(el("span", "Adresse e-mail", "field-label"), emailInput);
+    gridFields.append(nameField, emailField);
+
+    const emailStatusHint = el(
+      "p",
+      "Aucun e-mail de vérification n'est envoyé : LocalVault fonctionne 100 % hors ligne.",
+      "field-hint",
+    );
+
+    const swatches = el("div", "", "color-swatches");
+    const colors = [
+      ["blue", "Bleu"],
+      ["indigo", "Indigo"],
+      ["emerald", "Vert"],
+      ["amber", "Ambre"],
+      ["rose", "Rose"],
+      ["slate", "Ardoise"],
+    ];
+    for (const [key, label] of colors) {
+      const sw = el("button", "", `color-swatch pav-${key}${selectedColor === key ? " active" : ""}`);
+      sw.type = "button";
+      sw.title = label;
+      sw.setAttribute("aria-label", label);
+      sw.addEventListener("click", () => {
+        selectedColor = key;
+        for (const child of Array.from(swatches.children)) child.classList.remove("active");
+        sw.classList.add("active");
+        refreshAvatar();
+      });
+      swatches.append(sw);
+    }
+
+    const profileActions = el("div", "", "actions-row");
+    const saveProfileBtn = el("button", "Enregistrer le profil", "btn btn-primary btn-sm");
+    saveProfileBtn.type = "submit";
+    profileActions.append(saveProfileBtn);
+
+    profileCard.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const cleanEmail = emailInput.value.trim();
+      if (cleanEmail && !isValidLocalEmail(cleanEmail)) {
+        emailStatusHint.textContent = "Format d'adresse e-mail invalide (ex. nom@domaine.fr).";
+        emailStatusHint.className = "field-hint is-error";
+        emailInput.focus();
+        return;
+      }
+      saveProfileBtn.disabled = true;
+      try {
+        await updateSettings({
+          profile_name: nameInput.value.trim() || "Compte personnel",
+          profile_email: cleanEmail,
+          profile_color: selectedColor,
+        });
+        emailStatusHint.textContent = "Profil et adresse e-mail enregistrés localement.";
+        emailStatusHint.className = "field-hint is-ok";
+        showToast("Profil mis à jour.");
+        await draw();
+      } catch (err) {
+        showToast(errorMessage(err));
+      } finally {
+        saveProfileBtn.disabled = false;
+      }
+    });
+
+    profileCard.append(profileHead, gridFields, emailStatusHint, swatches, profileActions);
+
+    // 2. Changer le mot de passe maître
+    const pwCard = el("form", "", "setting-group account-section-card");
+    pwCard.append(
+      el("h3", "Mot de passe maître"),
+      el(
+        "p",
+        "Modifie immédiatement la clé de déverrouillage de votre coffre (et met à jour Touch ID si activé). Votre Kit d'urgence reste valide.",
+        "sec-note",
+      ),
+    );
+
+    const curPass = createPasswordInputWithEye({
+      placeholder: "Mot de passe maître actuel",
+      autocomplete: "current-password",
+      ariaLabel: "Mot de passe maître actuel",
+    });
+    const newPass = createPasswordInputWithEye({
+      placeholder: "Nouveau mot de passe maître solide (12+ caractères)",
+      autocomplete: "new-password",
+      ariaLabel: "Nouveau mot de passe maître",
+    });
+    const confirmNewPass = createPasswordInputWithEye({
+      placeholder: "Confirmer le nouveau mot de passe maître",
+      autocomplete: "new-password",
+      ariaLabel: "Confirmer le nouveau mot de passe maître",
+    });
+    const pwMeter = createMasterPasswordStrengthBlock();
+    const pwMatchHint = el("p", "", "pwd-match-hint");
+    pwMatchHint.hidden = true;
+    const pwErrorBox = el("p", "", "gate-error");
+    pwErrorBox.hidden = true;
+
+    const savePwBtn = el("button", "Mettre à jour le mot de passe maître", "btn btn-primary btn-sm");
+    savePwBtn.type = "submit";
+    savePwBtn.disabled = true;
+
+    function updatePwFormState() {
+      pwMeter.update(newPass.input.value);
+      const curOk = curPass.input.value.length > 0;
+      const newSolid = isSolidMasterPassword(newPass.input.value);
+      const confirmVal = confirmNewPass.input.value;
+      const matches = newPass.input.value.length > 0 && newPass.input.value === confirmVal;
+      if (confirmVal.length === 0) {
+        pwMatchHint.hidden = true;
+      } else if (matches) {
+        pwMatchHint.hidden = false;
+        pwMatchHint.className = "pwd-match-hint is-match";
+        pwMatchHint.textContent = "Les deux nouveaux mots de passe sont identiques ✓";
+      } else {
+        pwMatchHint.hidden = false;
+        pwMatchHint.className = "pwd-match-hint is-mismatch";
+        pwMatchHint.textContent = "Les deux nouveaux mots de passe ne correspondent pas.";
+      }
+      savePwBtn.disabled = !curOk || !newSolid || !matches;
+    }
+    curPass.input.addEventListener("input", updatePwFormState);
+    newPass.input.addEventListener("input", updatePwFormState);
+    confirmNewPass.input.addEventListener("input", updatePwFormState);
+
+    const curField = el("div", "", "field-group");
+    curField.append(el("span", "Mot de passe actuel", "field-label"), curPass.box);
+    const newField = el("div", "", "field-group");
+    newField.append(el("span", "Nouveau mot de passe maître", "field-label"), newPass.box, pwMeter.wrap);
+    const confField = el("div", "", "field-group");
+    confField.append(el("span", "Confirmer le nouveau mot de passe", "field-label"), confirmNewPass.box, pwMatchHint);
+
+    pwCard.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      pwErrorBox.hidden = true;
+      if (!isSolidMasterPassword(newPass.input.value)) {
+        pwErrorBox.textContent = "Choisissez un nouveau mot de passe solide (12+ caractères, niveau Bon ou Fort).";
+        pwErrorBox.hidden = false;
+        return;
+      }
+      if (newPass.input.value !== confirmNewPass.input.value) {
+        pwErrorBox.textContent = "Les deux nouveaux mots de passe doivent être identiques.";
+        pwErrorBox.hidden = false;
+        return;
+      }
+      savePwBtn.disabled = true;
+      savePwBtn.textContent = "Mise à jour…";
+      try {
+        await api({
+          cmd: "change_master_password",
+          current_password: curPass.input.value,
+          new_password: newPass.input.value,
+        });
+        curPass.input.value = "";
+        newPass.input.value = "";
+        confirmNewPass.input.value = "";
+        updatePwFormState();
+        showToast("Mot de passe maître mis à jour.");
+      } catch (err) {
+        pwErrorBox.textContent = errorMessage(err);
+        pwErrorBox.hidden = false;
+      } finally {
+        savePwBtn.textContent = "Mettre à jour le mot de passe maître";
+        updatePwFormState();
+      }
+    });
+
+    const pwActions = el("div", "", "actions-row");
+    pwActions.append(savePwBtn);
+    pwCard.append(curField, newField, confField, pwErrorBox, pwActions);
+
+    // 3. Kit d'urgence PDF (clé de récupération 160 bits)
+    const kitCard = el("div", "", "setting-group account-section-card");
+    const hasRec = Boolean(status.has_recovery_code);
+    const kitStatusText = hasRec
+      ? "Clé de récupération 160 bits active. Le document PDF contient votre code secret, un QR code et la procédure en cas de vol ou d'oubli."
+      : "Aucune clé de récupération active pour l'instant. Générez votre Kit d'urgence PDF dès maintenant pour protéger votre coffre contre la perte du mot de passe ou le vol de vos appareils.";
+    kitCard.append(
+      el("h3", "Kit d'urgence PDF (clé de récupération)"),
+      el("p", kitStatusText, "sec-note"),
+    );
+
+    const kitActions = el("div", "", "actions-row");
+    const genKitBtn = el(
+      "button",
+      hasRec ? "Régénérer et télécharger le Kit d'urgence (.pdf)" : "Générer et télécharger le Kit d'urgence (.pdf)",
+      "btn btn-primary btn-sm",
+    );
+    genKitBtn.type = "button";
+    genKitBtn.addEventListener("click", async () => {
+      genKitBtn.disabled = true;
+      try {
+        const rec = await api({ cmd: "create_recovery_code" });
+        const exported = await api({ cmd: "export_emergency_kit", recovery_code: rec.code });
+        if (!exported?.cancelled && exported?.path) {
+          showToast(`Kit d'urgence PDF enregistré : ${exported.path}`);
+        }
+        await draw();
+      } catch (err) {
+        const msg = errorMessage(err);
+        if (!msg.includes("annul")) showToast(msg);
+      } finally {
+        genKitBtn.disabled = false;
+      }
+    });
+    kitActions.append(genKitBtn);
+
+    if (hasRec) {
+      const revokeBtn = el("button", "Révoquer la clé actuelle", "btn btn-danger btn-sm");
+      revokeBtn.type = "button";
+      revokeBtn.addEventListener("click", async () => {
+        revokeBtn.disabled = true;
+        try {
+          await api({ cmd: "revoke_recovery_code" });
+          showToast("Clé de récupération révoquée.");
+          await draw();
+        } catch (err) {
+          showToast(errorMessage(err));
+        } finally {
+          revokeBtn.disabled = false;
+        }
+      });
+      kitActions.append(revokeBtn);
+    }
+
+    kitCard.append(kitActions);
+    stack.append(profileCard, pwCard, kitCard);
+    pane.append(stack);
+    return;
+  }
+
   if (settingsTab === "general") {
     const grp = el("div", "", "setting-group general-check-stack");
 
@@ -9451,6 +9955,222 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 }
 
 /** @param {any} status */
+function drawSecurityOnboardingModal(status) {
+  const st = securityOnboardingState;
+  if (!st) return;
+
+  const backdrop = el("div", "", "modal-backdrop");
+  const modal = el("div", "", "recovery-modal security-onboarding-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const stepsBar = el("div", "", "onboarding-steps");
+  stepsBar.append(
+    el("span", "1. Compte ✓", "onboarding-step is-done"),
+    el("span", "2. Kit d'urgence", `onboarding-step${st.step === 2 ? " is-active" : " is-done"}`),
+    el("span", "3. Sauvegarde", `onboarding-step${st.step === 3 ? " is-active" : ""}`),
+  );
+  modal.append(stepsBar);
+
+  if (st.step === 2) {
+    modal.append(
+      el("h2", "Téléchargez votre Kit d'urgence PDF", "detail-title"),
+      el(
+        "p",
+        "Votre coffre est créé et chiffré. Voici votre clé de récupération 160 bits unique : imprimez le PDF ou rangez-le hors de cet ordinateur. Il permet de débloquer votre coffre si vous oubliez votre mot de passe maître, ou de restaurer vos données après le vol de votre Mac et de votre iPhone.",
+        "sec-note",
+      ),
+      el("div", st.recoveryCode, "recovery-code-box"),
+    );
+
+    const downloadRow = el("div", "", "actions-row");
+    const dlBtn = el(
+      "button",
+      st.kitDownloaded ? "Télécharger à nouveau (.pdf)" : "Télécharger mon Kit d'urgence (.pdf)",
+      "btn btn-primary",
+    );
+    dlBtn.type = "button";
+    dlBtn.addEventListener("click", async () => {
+      dlBtn.disabled = true;
+      try {
+        const res = await api({
+          cmd: "export_emergency_kit",
+          recovery_code: st.recoveryCode,
+        });
+        if (!res?.cancelled && res?.path) {
+          st.kitDownloaded = true;
+          st.kitPath = String(res.path);
+          st.confirmed = true;
+          showToast(`Kit d'urgence PDF enregistré : ${st.kitPath}`);
+          await draw();
+        }
+      } catch (err) {
+        const msg = errorMessage(err);
+        if (!msg.includes("annul")) showToast(msg);
+      } finally {
+        dlBtn.disabled = false;
+      }
+    });
+
+    const copyBtn = el("button", "Copier le code", "btn btn-secondary");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", async () => {
+      await api({ cmd: "copy", text: st.recoveryCode });
+      copiedToast("Clé de récupération");
+    });
+    downloadRow.append(dlBtn, copyBtn);
+    modal.append(downloadRow);
+
+    if (st.kitDownloaded && st.kitPath) {
+      modal.append(
+        el("p", `PDF enregistré : ${st.kitPath}`, "pwd-match-hint is-match"),
+      );
+    }
+
+    modal.append(
+      el(
+        "p",
+        "Conseil de sécurité : imprimez le document ou déplacez-le sur une clé USB ou un coffre physique, puis supprimez la copie du dossier Téléchargements.",
+        "field-hint",
+      ),
+    );
+
+    const confirmLabel = document.createElement("label");
+    confirmLabel.className = "sec-check onboarding-confirm-check";
+    const confirmInput = document.createElement("input");
+    confirmInput.type = "checkbox";
+    confirmInput.checked = st.confirmed;
+    const nextBtn = el("button", "Continuer vers la sauvegarde →", "btn btn-primary");
+    nextBtn.type = "button";
+    nextBtn.disabled = !st.confirmed;
+
+    confirmInput.addEventListener("change", () => {
+      st.confirmed = confirmInput.checked;
+      nextBtn.disabled = !st.confirmed;
+    });
+    confirmLabel.append(
+      confirmInput,
+      el("span", "J'ai téléchargé ou noté mon Kit d'urgence en lieu sûr"),
+    );
+    modal.append(confirmLabel);
+
+    const foot = el("div", "", "onboarding-foot");
+    const laterBtn = el("button", "Plus tard", "btn btn-ghost btn-sm");
+    laterBtn.type = "button";
+    laterBtn.addEventListener("click", () => {
+      st.step = 3;
+      draw().catch(() => {});
+    });
+    nextBtn.addEventListener("click", () => {
+      st.step = 3;
+      draw().catch(() => {});
+    });
+    foot.append(laterBtn, nextBtn);
+    modal.append(foot);
+  } else {
+    modal.append(
+      el("h2", "Protégez-vous en cas de vol total", "detail-title"),
+      el(
+        "p",
+        "Votre Kit d'urgence contient la clé de secours. Pour tout récupérer même si l'on vous vole votre Mac et votre iPhone le même jour, activez une sauvegarde automatique chiffrée (.lvbk) vers un dossier synchronisé (iCloud Drive, Google Drive, Dropbox) ou une clé USB.",
+        "sec-note",
+      ),
+    );
+
+    const folderList = el("div", "", "onboarding-folder-list");
+    const folderNote = el("p", "Recherche de vos dossiers synchronisés…", "field-hint");
+    folderList.append(folderNote);
+    modal.append(folderList);
+
+    const statusLine = el("p", "", "pwd-match-hint is-match");
+    statusLine.hidden = !st.backupFolder;
+    if (st.backupFolder) {
+      statusLine.textContent = `Sauvegarde chiffrée activée dans : ${st.backupFolder}`;
+    }
+    modal.append(statusLine);
+
+    /** @param {string} folderPath */
+    async function activateBackupFolder(folderPath) {
+      const clean = String(folderPath || "").trim();
+      if (!clean) return;
+      await api({ cmd: "set_sync_folder", path: clean });
+      await api({ cmd: "run_auto_backup" }).catch(() => {});
+      st.backupFolder = clean;
+      showToast("Sauvegarde chiffrée (.lvbk) activée !");
+      await draw();
+    }
+
+    api({ cmd: "detect_cloud_folders" })
+      .then((res) => {
+        const providers = Array.isArray(res?.providers) ? res.providers : [];
+        folderList.replaceChildren();
+        for (const prov of providers) {
+          const rootDir = String(prov?.root || prov?.path || "").trim();
+          const defaultPath = String(prov?.path || rootDir).trim();
+          if (!defaultPath || !prov?.label) continue;
+          const label = String(prov.label);
+          const btn = el(
+            "button",
+            `Activer dans ${label}`,
+            `btn ${st.backupFolder === defaultPath ? "btn-primary" : "btn-secondary"} btn-sm`,
+          );
+          btn.type = "button";
+          btn.addEventListener("click", () => {
+            btn.disabled = true;
+            activateBackupFolder(defaultPath).catch((err) => {
+              showToast(errorMessage(err));
+              btn.disabled = false;
+            });
+          });
+          folderList.append(btn);
+        }
+        const customBtn = el("button", "Choisir un autre dossier / clé USB…", "btn btn-ghost btn-sm");
+        customBtn.type = "button";
+        customBtn.addEventListener("click", async () => {
+          try {
+            const picked = await api({ cmd: "pick_sync_folder" });
+            if (picked?.path) {
+              await activateBackupFolder(String(picked.path));
+            }
+          } catch (err) {
+            const msg = errorMessage(err);
+            if (!msg.includes("annul")) showToast(msg);
+          }
+        });
+        folderList.append(customBtn);
+      })
+      .catch(() => {
+        folderList.replaceChildren(
+          el("p", "Vous pourrez activer la sauvegarde à tout moment dans Réglages > Sauvegarde.", "field-hint"),
+        );
+      });
+
+    const foot = el("div", "", "onboarding-foot");
+    const backBtn = el("button", "← Retour au Kit", "btn btn-ghost btn-sm");
+    backBtn.type = "button";
+    backBtn.addEventListener("click", () => {
+      st.step = 2;
+      draw().catch(() => {});
+    });
+    const finishBtn = el("button", "Ouvrir mon coffre", "btn btn-primary");
+    finishBtn.type = "button";
+    finishBtn.addEventListener("click", () => {
+      // Wipe recovery code from UI memory
+      securityOnboardingState = null;
+      const emailPresent = Boolean((status.settings || currentSettings || {}).profile_email);
+      if (!emailPresent) {
+        ownerOnboardingOpen = true;
+      }
+      draw().catch(() => {});
+    });
+    foot.append(backBtn, finishBtn);
+    modal.append(foot);
+  }
+
+  backdrop.append(modal);
+  app?.append(backdrop);
+}
+
+/** @param {any} status */
 function drawRecoveryModal(status) {
   const backdrop = el("div", "", "modal-backdrop");
   backdrop.addEventListener("click", (event) => {
@@ -9493,9 +10213,25 @@ function drawRecoveryModal(status) {
       await api({ cmd: "copy", text: freshRecoveryCode });
       copiedToast("Code de récupération");
     });
-    const printBtn = el("button", "Imprimer / PDF", "btn btn-secondary btn-sm");
+    const printBtn = el("button", "Télécharger le Kit d'urgence (.pdf)", "btn btn-secondary btn-sm");
     printBtn.type = "button";
-    printBtn.addEventListener("click", () => window.print());
+    printBtn.addEventListener("click", async () => {
+      printBtn.disabled = true;
+      try {
+        const res = await api({
+          cmd: "export_emergency_kit",
+          recovery_code: freshRecoveryCode,
+        });
+        if (!res?.cancelled && res?.path) {
+          showToast(`Kit d'urgence PDF enregistré : ${res.path}`);
+        }
+      } catch (err) {
+        const msg = errorMessage(err);
+        if (!msg.includes("annul")) showToast(msg);
+      } finally {
+        printBtn.disabled = false;
+      }
+    });
     const doneBtn = el("button", "J'ai enregistré ce code", "btn btn-ghost btn-sm");
     doneBtn.type = "button";
     doneBtn.addEventListener("click", () => {
