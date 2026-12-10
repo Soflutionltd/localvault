@@ -17,7 +17,9 @@ pub use import_1pux::{
     OnePuxImportMode, OnePuxImportReport, OnePuxPreview, OnePuxVaultPreview,
     preview_1password_1pux_bytes, preview_1password_1pux_file,
 };
-pub use import_cxf::{CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json};
+pub use import_cxf::{
+    CxfExportResult, CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json,
+};
 pub use kdf::KdfParams;
 pub use model::{
     ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind,

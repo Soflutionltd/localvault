@@ -29,6 +29,13 @@ pub struct CxfImportReport {
     pub total_items: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CxfExportResult {
+    pub json: String,
+    pub items_exported: u64,
+    pub passkeys_exported: u64,
+}
+
 pub(crate) struct ParsedCxf {
     pub exporter: String,
     pub collections: Vec<String>,
@@ -769,4 +776,377 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some(era * 146_097 + (doe as i64) - 719_468)
+}
+
+fn normalize_b64url_str(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(bytes) = crate::passkey::decode_b64_flexible(trimmed) {
+        crate::passkey::encode_b64url(&bytes)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+struct CxfTotpComponents {
+    secret: String,
+    period: u64,
+    digits: u64,
+    algorithm: String,
+    issuer: Option<String>,
+    account: Option<String>,
+}
+
+fn parse_totp_components_for_cxf(uri: &str) -> Option<CxfTotpComponents> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        let clean: String = trimmed
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        if clean.is_empty() {
+            return None;
+        }
+        return Some(CxfTotpComponents {
+            secret: clean,
+            period: 30,
+            digits: 6,
+            algorithm: "sha1".into(),
+            issuer: None,
+            account: None,
+        });
+    }
+
+    let safe_url = if let Some(q_pos) = trimmed.find('?') {
+        let (head, query) = trimmed.split_at(q_pos);
+        format!(
+            "{}{}",
+            head.replace(' ', "%20").replace('#', "%23"),
+            query.replace(' ', "%20")
+        )
+    } else {
+        trimmed.replace(' ', "%20").replace('#', "%23")
+    };
+
+    let mut secret: Option<String> = None;
+    let mut period: u64 = 30;
+    let mut digits: u64 = 6;
+    let mut algo = "sha1".to_string();
+    let mut issuer: Option<String> = None;
+    let mut account: Option<String> = None;
+
+    if let Ok(parsed) = url::Url::parse(&safe_url) {
+        let label = parsed.path().trim_start_matches('/');
+        if let Some((iss, acc)) = label.split_once(':') {
+            let iss_clean = iss.replace("%20", " ").replace("%40", "@").trim().to_string();
+            let acc_clean = acc.replace("%20", " ").replace("%40", "@").trim().to_string();
+            if !iss_clean.is_empty() {
+                issuer = Some(iss_clean);
+            }
+            if !acc_clean.is_empty() {
+                account = Some(acc_clean);
+            }
+        }
+        for (key, value) in parsed.query_pairs() {
+            match key.to_ascii_lowercase().as_str() {
+                "secret" => {
+                    let clean: String = value
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && *c != '-')
+                        .map(|c| c.to_ascii_uppercase())
+                        .collect();
+                    if !clean.is_empty() {
+                        secret = Some(clean);
+                    }
+                }
+                "period" => {
+                    if let Ok(p) = value.trim().parse::<u64>()
+                        && p > 0
+                    {
+                        period = p;
+                    }
+                }
+                "digits" => {
+                    if let Ok(d) = value.trim().parse::<u64>()
+                        && (4..=8).contains(&d)
+                    {
+                        digits = d;
+                    }
+                }
+                "algorithm" => {
+                    let norm = value.trim().to_ascii_lowercase().replace('-', "");
+                    if matches!(norm.as_str(), "sha1" | "sha256" | "sha512") {
+                        algo = norm;
+                    }
+                }
+                "issuer" => {
+                    let clean = value.trim().to_string();
+                    if !clean.is_empty() {
+                        issuer = Some(clean);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let secret = secret?;
+    Some(CxfTotpComponents {
+        secret,
+        period,
+        digits,
+        algorithm: algo,
+        issuer,
+        account,
+    })
+}
+
+fn cxf_editable_field(field_type: &str, value: &str, label: Option<&str>) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("fieldType".into(), Value::String(field_type.into()));
+    obj.insert("value".into(), Value::String(value.into()));
+    if let Some(lbl) = label
+        && !lbl.trim().is_empty()
+    {
+        obj.insert("label".into(), Value::String(lbl.trim().into()));
+    }
+    Value::Object(obj)
+}
+
+/// Serializes vaults and items (including full passkeys, passwords, 2FA, notes and custom fields)
+/// into a FIDO Credential Exchange Format (CXF v1.0 Proposed Standard) JSON document.
+pub(crate) fn build_cxf_export_json(
+    account_id_bytes: &[u8],
+    account_username: &str,
+    account_email: &str,
+    vaults: &[crate::model::VaultInfo],
+    items: &[crate::model::Item],
+) -> Result<CxfExportResult> {
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut items_by_vault: HashMap<uuid::Uuid, Vec<String>> = HashMap::new();
+    let mut cxf_items: Vec<Value> = Vec::with_capacity(items.len());
+    let mut passkeys_exported: u64 = 0;
+
+    for item in items {
+        if item.deleted {
+            continue;
+        }
+        let item_id_b64 = crate::passkey::encode_b64url(item.id.as_bytes());
+        items_by_vault
+            .entry(item.vault_id)
+            .or_default()
+            .push(item_id_b64.clone());
+
+        let mut credentials: Vec<Value> = Vec::new();
+
+        // 1. Basic auth (username / password)
+        if !item.username.is_empty() || !item.password.is_empty() {
+            let mut ba = serde_json::Map::new();
+            ba.insert("type".into(), Value::String("basic-auth".into()));
+            if !item.username.is_empty() {
+                ba.insert(
+                    "username".into(),
+                    cxf_editable_field("string", &item.username, None),
+                );
+            }
+            if !item.password.is_empty() {
+                ba.insert(
+                    "password".into(),
+                    cxf_editable_field("concealed-string", item.password.as_str(), None),
+                );
+            }
+            credentials.push(Value::Object(ba));
+        }
+
+        // 2. Passkeys (full WebAuthn key material)
+        for pk in &item.passkeys {
+            let cred_id = normalize_b64url_str(&pk.credential_id);
+            let user_handle = normalize_b64url_str(&pk.user_handle_b64);
+            let key_b64 = normalize_b64url_str(pk.private_key_pkcs8_b64.as_str());
+            if cred_id.is_empty() && pk.rp_id.is_empty() && key_b64.is_empty() {
+                continue;
+            }
+            let mut pk_obj = serde_json::Map::new();
+            pk_obj.insert("type".into(), Value::String("passkey".into()));
+            pk_obj.insert("credentialId".into(), Value::String(cred_id));
+            pk_obj.insert("rpId".into(), Value::String(pk.rp_id.clone()));
+            if !pk.rp_name.is_empty() {
+                pk_obj.insert("rpName".into(), Value::String(pk.rp_name.clone()));
+            }
+            pk_obj.insert("username".into(), Value::String(pk.user_name.clone()));
+            pk_obj.insert(
+                "userDisplayName".into(),
+                Value::String(if pk.user_display_name.is_empty() {
+                    pk.user_name.clone()
+                } else {
+                    pk.user_display_name.clone()
+                }),
+            );
+            pk_obj.insert("userHandle".into(), Value::String(user_handle));
+            pk_obj.insert("key".into(), Value::String(key_b64));
+            if let Some(ts) = pk.created_at_unix {
+                pk_obj.insert("creationAt".into(), Value::Number(ts.into()));
+            }
+            credentials.push(Value::Object(pk_obj));
+            passkeys_exported += 1;
+        }
+
+        // 3. TOTP 2FA
+        if let Some(raw_uri) = item.totp_uri.as_deref()
+            && let Some(totp) = parse_totp_components_for_cxf(raw_uri)
+        {
+            let mut totp_obj = serde_json::Map::new();
+            totp_obj.insert("type".into(), Value::String("totp".into()));
+            totp_obj.insert("secret".into(), Value::String(totp.secret));
+            totp_obj.insert("period".into(), Value::Number(totp.period.into()));
+            totp_obj.insert("digits".into(), Value::Number(totp.digits.into()));
+            totp_obj.insert("algorithm".into(), Value::String(totp.algorithm));
+            if let Some(iss) = totp.issuer {
+                totp_obj.insert("issuer".into(), Value::String(iss));
+            } else if !item.title.is_empty() {
+                totp_obj.insert("issuer".into(), Value::String(item.title.clone()));
+            }
+            if let Some(acc) = totp.account {
+                totp_obj.insert("username".into(), Value::String(acc));
+            } else if !item.username.is_empty() {
+                totp_obj.insert("username".into(), Value::String(item.username.clone()));
+            }
+            credentials.push(Value::Object(totp_obj));
+        }
+
+        // 4. Notes
+        if !item.notes.trim().is_empty() {
+            credentials.push(json!({
+                "type": "note",
+                "content": cxf_editable_field("string", item.notes.as_str(), None)
+            }));
+        }
+
+        // 5. Custom fields grouped by section
+        if !item.custom_fields.is_empty() {
+            let mut by_section: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            for cf in &item.custom_fields {
+                if cf.value.as_str().trim().is_empty() {
+                    continue;
+                }
+                let ftype = match cf.kind.as_str() {
+                    "password" => "concealed-string",
+                    "email" => "email",
+                    "url" => "url",
+                    "date" => "date",
+                    _ => "string",
+                };
+                by_section
+                    .entry(cf.section.clone())
+                    .or_default()
+                    .push(cxf_editable_field(ftype, cf.value.as_str(), Some(&cf.name)));
+            }
+            for (section, fields) in by_section {
+                if fields.is_empty() {
+                    continue;
+                }
+                let mut sec_obj = serde_json::Map::new();
+                sec_obj.insert("type".into(), Value::String("custom-fields".into()));
+                if !section.trim().is_empty() {
+                    sec_obj.insert("label".into(), Value::String(section));
+                }
+                sec_obj.insert("fields".into(), Value::Array(fields));
+                credentials.push(Value::Object(sec_obj));
+            }
+        }
+
+        if credentials.is_empty() {
+            continue;
+        }
+
+        let modified_unix = item.updated.ts / 1000;
+        let created_unix = item
+            .passkeys
+            .iter()
+            .filter_map(|pk| pk.created_at_unix)
+            .min()
+            .unwrap_or(modified_unix);
+
+        let mut item_obj = serde_json::Map::new();
+        item_obj.insert("id".into(), Value::String(item_id_b64));
+        if created_unix > 0 {
+            item_obj.insert("creationAt".into(), Value::Number(created_unix.into()));
+        }
+        if modified_unix > 0 {
+            item_obj.insert("modifiedAt".into(), Value::Number(modified_unix.into()));
+        }
+        item_obj.insert("title".into(), Value::String(item.title.clone()));
+        item_obj.insert("favorite".into(), Value::Bool(item.favorite));
+        if !item.urls.is_empty() {
+            item_obj.insert(
+                "scope".into(),
+                json!({
+                    "urls": item.urls,
+                    "androidApps": []
+                }),
+            );
+        }
+        if !item.tags.is_empty() {
+            item_obj.insert("tags".into(), json!(item.tags));
+        }
+        item_obj.insert("credentials".into(), Value::Array(credentials));
+        cxf_items.push(Value::Object(item_obj));
+    }
+
+    let mut collections: Vec<Value> = Vec::new();
+    for vault in vaults {
+        let Some(linked_ids) = items_by_vault.get(&vault.id) else {
+            continue;
+        };
+        if linked_ids.is_empty() {
+            continue;
+        }
+        let linked: Vec<Value> = linked_ids
+            .iter()
+            .map(|id| json!({ "item": id }))
+            .collect();
+        collections.push(json!({
+            "id": crate::passkey::encode_b64url(vault.id.as_bytes()),
+            "title": vault.name,
+            "items": linked
+        }));
+    }
+
+    let items_exported = cxf_items.len() as u64;
+    let payload = json!({
+        "version": { "major": 1, "minor": 0 },
+        "exporterRpId": "com.localvault.app",
+        "exporterDisplayName": "LocalVault",
+        "timestamp": now_unix,
+        "accounts": [{
+            "id": crate::passkey::encode_b64url(account_id_bytes),
+            "username": account_username,
+            "email": account_email,
+            "collections": collections,
+            "items": cxf_items
+        }]
+    });
+
+    let json = serde_json::to_string_pretty(&payload)
+        .map_err(|err| Error::Message(format!("sérialisation CXF impossible : {err}")))?;
+
+    Ok(CxfExportResult {
+        json,
+        items_exported,
+        passkeys_exported,
+    })
 }

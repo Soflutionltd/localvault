@@ -247,6 +247,58 @@ enum CredentialExchangeChannel {
                 lastError = nil
                 lock.unlock()
                 result(err)
+            case "canExport":
+                if #available(iOS 26.0, *) {
+                    result(true)
+                } else {
+                    result(false)
+                }
+            case "exportCxfPayload":
+                guard
+                    let args = call.arguments as? [String: Any],
+                    let cxfJson = args["json"] as? String,
+                    !cxfJson.isEmpty
+                else {
+                    result(FlutterError(code: "INVALID_ARGS", message: "Données CXF manquantes.", details: nil))
+                    return
+                }
+                if #available(iOS 26.0, *) {
+                    DispatchQueue.main.async {
+                        guard let window = activePresentationWindow() else {
+                            result(FlutterError(code: "NO_WINDOW", message: "Fenêtre iOS introuvable pour le transfert.", details: nil))
+                            return
+                        }
+                        Task { @MainActor in
+                            do {
+                                let manager = ASCredentialExportManager(presentationAnchor: window)
+                                let options = try await manager.requestExport()
+                                let payload = try buildExportedCredentialData(
+                                    fromCxfJson: cxfJson,
+                                    formatVersion: options.formatVersion
+                                )
+                                try await manager.exportCredentials(payload)
+                                result(true)
+                            } catch {
+                                let nsErr = error as NSError
+                                if nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSUserCancelledError {
+                                    result(false)
+                                } else {
+                                    result(FlutterError(
+                                        code: "EXPORT_FAILED",
+                                        message: error.localizedDescription,
+                                        details: nil
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    result(FlutterError(
+                        code: "UNSUPPORTED_OS",
+                        message: "Le transfert direct vers une autre app nécessite iOS 26 ou supérieur.",
+                        details: nil
+                    ))
+                }
             default:
                 result(FlutterMethodNotImplemented)
             }
@@ -475,5 +527,254 @@ enum CredentialExchangeChannel {
             output.append(alphabet[idx])
         }
         return output
+    }
+
+    @MainActor
+    private static func activePresentationWindow() -> UIWindow? {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if let key = windowScene.windows.first(where: { $0.isKeyWindow }) {
+                return key
+            }
+            if let first = windowScene.windows.first {
+                return first
+            }
+        }
+        return nil
+    }
+
+    private static func decodeBase64OrUrl(_ input: String) -> Data {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return Data() }
+        var normalized = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = normalized.count % 4
+        if rem > 0 {
+            normalized.append(String(repeating: "=", count: 4 - rem))
+        }
+        if let decoded = Data(base64Encoded: normalized) {
+            return decoded
+        }
+        return Data(trimmed.utf8)
+    }
+
+    @available(iOS 26.0, *)
+    private static func buildExportedCredentialData(
+        fromCxfJson cxfJson: String,
+        formatVersion: ASExportedCredentialData.FormatVersion
+    ) throws -> ASExportedCredentialData {
+        guard
+            let jsonData = cxfJson.data(using: .utf8),
+            let root = try JSONSerialization.jsonObject(with: jsonData, options: []) as? [String: Any]
+        else {
+            throw NSError(
+                domain: "LocalVault.CredentialExchange",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Format JSON CXF invalide."]
+            )
+        }
+
+        let rpId = (root["exporterRpId"] as? String) ?? "com.localvault.app"
+        let displayName = (root["exporterDisplayName"] as? String) ?? "LocalVault"
+        let tsSec = (root["timestamp"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970
+        let exportDate = Date(timeIntervalSince1970: tsSec)
+
+        let rawAccounts = (root["accounts"] as? [[String: Any]]) ?? []
+        let accounts: [ASImportableAccount] = rawAccounts.map { acc in
+            let accId = decodeBase64OrUrl((acc["id"] as? String) ?? UUID().uuidString)
+            let userName = (acc["username"] as? String)
+                ?? (acc["userName"] as? String)
+                ?? "LocalVault"
+            let email = (acc["email"] as? String) ?? ""
+            let fullName = acc["fullName"] as? String
+
+            let rawCollections = (acc["collections"] as? [[String: Any]]) ?? []
+            let collections: [ASImportableCollection] = rawCollections.map { col in
+                let colId = decodeBase64OrUrl((col["id"] as? String) ?? UUID().uuidString)
+                let colTitle = (col["title"] as? String) ?? "Coffre"
+                let linkedItems: [ASImportableLinkedItem] = ((col["items"] as? [[String: Any]]) ?? []).compactMap { ref in
+                    guard let rawItemId = ref["item"] as? String, !rawItemId.isEmpty else { return nil }
+                    return ASImportableLinkedItem(item: decodeBase64OrUrl(rawItemId))
+                }
+                return ASImportableCollection(
+                    id: colId,
+                    created: exportDate,
+                    lastModified: exportDate,
+                    title: colTitle,
+                    subtitle: col["subtitle"] as? String,
+                    items: linkedItems,
+                    subcollections: []
+                )
+            }
+
+            let rawItems = (acc["items"] as? [[String: Any]]) ?? []
+            let items: [ASImportableItem] = rawItems.map { item in
+                let itemId = decodeBase64OrUrl((item["id"] as? String) ?? UUID().uuidString)
+                let created = (item["creationAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? exportDate
+                let modified = (item["modifiedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? created
+                let title = (item["title"] as? String) ?? "Sans titre"
+                let subtitle = item["subtitle"] as? String
+                let favorite = (item["favorite"] as? Bool) ?? false
+                let tags = (item["tags"] as? [String]) ?? []
+
+                var scope: ASImportableCredentialScope?
+                if let scopeDict = item["scope"] as? [String: Any],
+                   let rawUrls = scopeDict["urls"] as? [String] {
+                    let parsedUrls = rawUrls.compactMap { raw -> URL? in
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty { return nil }
+                        if let u = URL(string: trimmed), u.scheme != nil {
+                            return u
+                        }
+                        return URL(string: "https://\(trimmed)")
+                    }
+                    if !parsedUrls.isEmpty {
+                        scope = ASImportableCredentialScope(urls: parsedUrls)
+                    }
+                }
+
+                let rawCreds = (item["credentials"] as? [[String: Any]]) ?? []
+                let credentials: [ASImportableCredential] = rawCreds.compactMap { buildCredential(from: $0) }
+
+                return ASImportableItem(
+                    id: itemId,
+                    created: created,
+                    lastModified: modified,
+                    title: title,
+                    subtitle: subtitle,
+                    favorite: favorite,
+                    scope: scope,
+                    credentials: credentials,
+                    tags: tags
+                )
+            }
+
+            return ASImportableAccount(
+                id: accId,
+                userName: userName,
+                email: email,
+                fullName: fullName,
+                collections: collections,
+                items: items
+            )
+        }
+
+        return ASExportedCredentialData(
+            accounts: accounts,
+            formatVersion: formatVersion,
+            exporterRelyingPartyIdentifier: rpId,
+            exporterDisplayName: displayName,
+            timestamp: exportDate
+        )
+    }
+
+    @available(iOS 26.0, *)
+    private static func buildCredential(from dict: [String: Any]) -> ASImportableCredential? {
+        guard let type = dict["type"] as? String else { return nil }
+        switch type {
+        case "basic-auth":
+            let userVal = ((dict["username"] as? [String: Any])?["value"] as? String)
+                ?? ((dict["userName"] as? [String: Any])?["value"] as? String)
+            let passVal = (dict["password"] as? [String: Any])?["value"] as? String
+            let userField = userVal.flatMap { v -> ASImportableEditableField? in
+                v.isEmpty ? nil : ASImportableEditableField(id: nil, fieldType: .string, value: v, label: nil)
+            }
+            let passField = passVal.flatMap { v -> ASImportableEditableField? in
+                v.isEmpty ? nil : ASImportableEditableField(id: nil, fieldType: .concealedString, value: v, label: nil)
+            }
+            if userField == nil && passField == nil { return nil }
+            return .basicAuthentication(
+                ASImportableCredential.BasicAuthentication(userName: userField, password: passField)
+            )
+
+        case "passkey":
+            guard
+                let credIdStr = dict["credentialId"] as? String,
+                let rpId = dict["rpId"] as? String,
+                let keyStr = dict["key"] as? String
+            else { return nil }
+            let credId = decodeBase64OrUrl(credIdStr)
+            let keyData = decodeBase64OrUrl(keyStr)
+            if credId.isEmpty || rpId.isEmpty || keyData.isEmpty { return nil }
+            let userName = (dict["username"] as? String)
+                ?? (dict["userName"] as? String)
+                ?? ""
+            let userDisplayName = (dict["userDisplayName"] as? String) ?? userName
+            let userHandle = decodeBase64OrUrl((dict["userHandle"] as? String) ?? "")
+            return .passkey(
+                ASImportableCredential.Passkey(
+                    credentialID: credId,
+                    relyingPartyIdentifier: rpId,
+                    userName: userName,
+                    userDisplayName: userDisplayName,
+                    userHandle: userHandle,
+                    key: keyData
+                )
+            )
+
+        case "totp":
+            guard let secretStr = dict["secret"] as? String, !secretStr.isEmpty else { return nil }
+            let period = UInt16((dict["period"] as? NSNumber)?.intValue ?? 30)
+            let digits = UInt16((dict["digits"] as? NSNumber)?.intValue ?? 6)
+            let algoStr = ((dict["algorithm"] as? String) ?? "sha1").lowercased()
+            let algo: ASImportableCredential.TOTP.Algorithm
+            switch algoStr {
+            case "sha256": algo = .sha256
+            case "sha512": algo = .sha512
+            default: algo = .sha1
+            }
+            let issuer = dict["issuer"] as? String
+            let userName = (dict["username"] as? String) ?? (dict["userName"] as? String)
+            return .totp(
+                ASImportableCredential.TOTP(
+                    secret: Data(secretStr.utf8),
+                    period: period,
+                    digits: digits,
+                    userName: userName,
+                    algorithm: algo,
+                    issuer: issuer
+                )
+            )
+
+        case "note":
+            guard let value = (dict["content"] as? [String: Any])?["value"] as? String, !value.isEmpty else {
+                return nil
+            }
+            return .note(
+                ASImportableCredential.Note(
+                    content: ASImportableEditableField(id: nil, fieldType: .string, value: value, label: nil)
+                )
+            )
+
+        case "custom-fields":
+            let rawFields = (dict["fields"] as? [[String: Any]]) ?? []
+            let fields: [ASImportableEditableField] = rawFields.compactMap { f in
+                guard let value = f["value"] as? String else { return nil }
+                let label = f["label"] as? String
+                let rawType = (f["fieldType"] as? String) ?? "string"
+                let fieldType: ASImportableEditableField.FieldType
+                switch rawType {
+                case "concealed-string", "concealedString":
+                    fieldType = .concealedString
+                case "year-month", "yearMonth":
+                    fieldType = .yearMonth
+                default:
+                    fieldType = ASImportableEditableField.FieldType(rawValue: rawType) ?? .string
+                }
+                return ASImportableEditableField(id: nil, fieldType: fieldType, value: value, label: label)
+            }
+            if fields.isEmpty { return nil }
+            return .customFields(
+                ASImportableCredential.CustomFields(
+                    id: nil,
+                    label: dict["label"] as? String,
+                    fields: fields
+                )
+            )
+
+        default:
+            return nil
+        }
     }
 }

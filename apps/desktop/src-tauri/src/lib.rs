@@ -972,6 +972,12 @@ enum Command {
         #[serde(default)]
         vault_id: Option<String>,
     },
+    ExportCxf {
+        #[serde(default)]
+        account_id: Option<String>,
+        #[serde(default)]
+        vault_id: Option<String>,
+    },
     RevealInFinder {
         path: String,
     },
@@ -2450,6 +2456,63 @@ async fn api(
             };
             write_private_file(&out_path, &csv_bytes)?;
             Ok(json!({ "path": out_path.display().to_string(), "count": count }))
+        }
+        Command::ExportCxf {
+            account_id,
+            vault_id,
+        } => {
+            let acc_id = resolve_account_id(&state, account_id.as_deref());
+            let target_vault = match vault_id.as_deref().filter(|s| !s.is_empty()) {
+                Some(raw) => Some(parse_uuid(raw)?),
+                None => None,
+            };
+            let account_label = state.settings.lock().ok().map(|s| {
+                if acc_id == PRIMARY_ACCOUNT_ID {
+                    s.profile_name.clone()
+                } else {
+                    s.accounts
+                        .iter()
+                        .find(|a| a.id == acc_id)
+                        .map(|a| a.name.clone())
+                        .unwrap_or_else(|| "LocalVault".into())
+                }
+            });
+            let exported = with_account_store(&state, &acc_id, |store| {
+                store
+                    .export_cxf_json(target_vault, account_label.as_deref())
+                    .map_err(|err| match err {
+                        vault_core::Error::AccessDenied => {
+                            "export refusé : un coffre sélectionné est en mode Remplissage seul"
+                                .to_string()
+                        }
+                        other => other.to_string(),
+                    })
+            })?;
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let default_name = format!("localvault-export-{stamp}.cxf");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Exporter en FIDO CXF avec clés d'accès (non chiffré)")
+                .set_file_name(&default_name)
+                .add_filter("Credential Exchange Format (FIDO CXF)", &["cxf", "json"])
+                .save_file(move |picked| {
+                    let path = picked.and_then(|file| file.into_path().ok());
+                    let _ = tx.send(path);
+                });
+            let Some(out_path) = rx.await.ok().flatten() else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            write_private_file(&out_path, exported.json.as_bytes())?;
+            Ok(json!({
+                "path": out_path.display().to_string(),
+                "count": exported.items_exported,
+                "passkeys_count": exported.passkeys_exported,
+            }))
         }
         Command::RevealInFinder { path } => {
             let p = PathBuf::from(&path);

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -2041,6 +2043,92 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     icon: const Icon(Icons.cloud_upload_outlined, size: 18),
                     label: const Text(
                       'Exporter une sauvegarde .lvbk',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (Platform.isIOS) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        try {
+                          final supported = await CredentialExchangeBridge.canExport();
+                          if (!supported) {
+                            _snack(
+                              'Le transfert direct nécessite iOS 26+. Utilisez l\'export .cxf ci-dessous.',
+                            );
+                            return;
+                          }
+                          final exported = await exportCxfJson();
+                          final ok = await CredentialExchangeBridge.exportCxfPayload(
+                            exported.json,
+                          );
+                          if (ok) {
+                            final pkNote = exported.passkeysExported > BigInt.zero
+                                ? ' (dont ${exported.passkeysExported} clé(s) d\'accès)'
+                                : '';
+                            _snack(
+                              '${exported.itemsExported} élément(s) transféré(s)$pkNote.',
+                            );
+                          }
+                        } catch (err) {
+                          _snack(err.toString());
+                        }
+                      },
+                      icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                      label: const Text(
+                        'Transférer vers 1Password / autre app',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final confirmed = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Exporter en FIDO CXF (.cxf) ?'),
+                          content: const Text(
+                            'Ce fichier portable contient vos mots de passe, codes 2FA et clés d\'accès (passkeys) en clair au format standard FIDO CXF v1.0. Supprimez-le juste après l\'import.',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                              child: const Text('Annuler'),
+                            ),
+                            FilledButton(
+                              onPressed: () => Navigator.of(ctx).pop(true),
+                              child: const Text('Exporter .cxf'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (confirmed != true) return;
+                      try {
+                        final exported = await exportCxfJson();
+                        final stamp = DateTime.now().millisecondsSinceEpoch;
+                        final saved = await FilePicker.saveFile(
+                          dialogTitle: 'Enregistrer l\'export FIDO CXF (.cxf)',
+                          fileName: 'localvault-$stamp.cxf',
+                          bytes: Uint8List.fromList(utf8.encode(exported.json)),
+                        );
+                        if (saved != null) {
+                          final pkNote = exported.passkeysExported > BigInt.zero
+                              ? ' dont ${exported.passkeysExported} clé(s) d\'accès'
+                              : '';
+                          _snack(
+                            'Export .cxf enregistré (${exported.itemsExported} élément(s)$pkNote).',
+                          );
+                        }
+                      } catch (err) {
+                        _snack(err.toString());
+                      }
+                    },
+                    icon: const Icon(Icons.key_outlined, size: 18),
+                    label: const Text(
+                      'Exporter FIDO CXF (.cxf) + clés d\'accès',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),

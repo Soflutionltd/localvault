@@ -278,6 +278,9 @@ Future<String> getIdentityCard() =>
 Future<Uint8List> exportAutoBackupBytes() =>
     RustLib.instance.api.crateApiVaultExportAutoBackupBytes();
 
+Future<MobileCxfExport> exportCxfJson() =>
+    RustLib.instance.api.crateApiVaultExportCxfJson();
+
 Future<MobileBackupInfo> inspectBackupBytes({required List<int> bytes}) =>
     RustLib.instance.api.crateApiVaultInspectBackupBytes(bytes: bytes);
 
@@ -699,6 +702,31 @@ class MobileCustomField {
           value == other.value &&
           kind == other.kind &&
           section == other.section;
+}
+
+class MobileCxfExport {
+  final String json;
+  final BigInt itemsExported;
+  final BigInt passkeysExported;
+
+  const MobileCxfExport({
+    required this.json,
+    required this.itemsExported,
+    required this.passkeysExported,
+  });
+
+  @override
+  int get hashCode =>
+      json.hashCode ^ itemsExported.hashCode ^ passkeysExported.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileCxfExport &&
+          runtimeType == other.runtimeType &&
+          json == other.json &&
+          itemsExported == other.itemsExported &&
+          passkeysExported == other.passkeysExported;
 }
 
 class MobileCxfReport {

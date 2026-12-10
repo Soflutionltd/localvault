@@ -1451,6 +1451,12 @@ pub struct MobileBackupInfo {
     pub size_bytes: u64,
 }
 
+pub struct MobileCxfExport {
+    pub json: String,
+    pub items_exported: u64,
+    pub passkeys_exported: u64,
+}
+
 pub struct MobileFolderBackupEntry {
     pub file_name: String,
     pub path: String,
@@ -1535,6 +1541,19 @@ pub fn get_identity_card() -> Result<String, String> {
 
 pub fn export_auto_backup_bytes() -> Result<Vec<u8>, String> {
     with_store(|store, _| store.export_auto_backup().map_err(|e| e.to_string()))
+}
+
+pub fn export_cxf_json() -> Result<MobileCxfExport, String> {
+    with_store(|store, _| {
+        let exported = store
+            .export_cxf_json(None, None)
+            .map_err(|e| e.to_string())?;
+        Ok(MobileCxfExport {
+            json: exported.json,
+            items_exported: exported.items_exported,
+            passkeys_exported: exported.passkeys_exported,
+        })
+    })
 }
 
 pub fn inspect_backup_bytes(bytes: Vec<u8>) -> Result<MobileBackupInfo, String> {

@@ -128,6 +128,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileCustomField dco_decode_mobile_custom_field(dynamic raw);
 
   @protected
+  MobileCxfExport dco_decode_mobile_cxf_export(dynamic raw);
+
+  @protected
   MobileCxfReport dco_decode_mobile_cxf_report(dynamic raw);
 
   @protected
@@ -323,6 +326,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileCustomField sse_decode_mobile_custom_field(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MobileCxfExport sse_decode_mobile_cxf_export(SseDeserializer deserializer);
 
   @protected
   MobileCxfReport sse_decode_mobile_cxf_report(SseDeserializer deserializer);
@@ -567,6 +573,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_custom_field(
     MobileCustomField self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_cxf_export(
+    MobileCxfExport self,
     SseSerializer serializer,
   );
 

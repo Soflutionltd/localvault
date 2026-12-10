@@ -17,7 +17,10 @@ use crate::import_1pux::{
     OnePuxImportMode, OnePuxImportReport, Parsed1Pux, parse_1pux_bytes, parse_1pux_file,
 };
 use crate::import_csv::parse_1password_csv;
-use crate::import_cxf::{CxfImportReport, ParsedCxf, parse_cxf_file, parse_cxf_json};
+use crate::import_cxf::{
+    CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
+    parse_cxf_json,
+};
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
     ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
@@ -1921,6 +1924,39 @@ impl Store {
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
         self.apply_parsed_cxf(parsed, target_vault_id)
+    }
+
+    pub fn export_cxf_json(
+        &self,
+        target_vault_id: Option<uuid::Uuid>,
+        account_label: Option<&str>,
+    ) -> Result<CxfExportResult> {
+        let vaults = self.list_vaults()?;
+        if vaults.iter().any(|v| {
+            target_vault_id.is_none_or(|tv| tv == v.id) && !v.role.can_reveal_secret()
+        }) {
+            return Err(Error::AccessDenied);
+        }
+        let selected_vaults: Vec<VaultInfo> = vaults
+            .into_iter()
+            .filter(|v| target_vault_id.is_none_or(|tv| tv == v.id))
+            .collect();
+        let items = match target_vault_id {
+            Some(vid) => self.list_items(vid)?,
+            None => self.list_all_items()?,
+        };
+        let identity = self.identity()?;
+        let label = account_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("LocalVault");
+        build_cxf_export_json(
+            &identity.ed25519,
+            label,
+            "",
+            &selected_vaults,
+            &items,
+        )
     }
 
     fn apply_parsed_cxf(

@@ -11403,12 +11403,13 @@ function openExportModal() {
 
   /** @type {"choose" | "progress" | "done"} */
   let step = "choose";
-  /** @type {"lvbk" | "csv"} */
+  /** @type {"lvbk" | "cxf" | "csv"} */
   let format = "lvbk";
   let passphrase = "";
   let errorText = "";
   let exportedPath = "";
   let exportedCount = 0;
+  let exportedPasskeys = 0;
 
   function renderStep() {
     modal.replaceChildren();
@@ -11438,11 +11439,33 @@ function openExportModal() {
         el("span", "Sauvegarde chiffrée LocalVault (.lvbk) · Recommandé", "export-format-title"),
         el(
           "span",
-          "Conserve tous vos coffres, pièces jointes, codes 2FA et champs personnalisés, chiffrés avec Argon2id + XChaCha20-Poly1305.",
+          "Conserve tous vos coffres, clés d'accès (passkeys), pièces jointes, codes 2FA et champs personnalisés, chiffrés avec Argon2id + XChaCha20-Poly1305.",
           "export-format-desc",
         ),
       );
       optLvbk.append(rLvbk, bLvbk);
+
+      const optCxf = document.createElement("label");
+      optCxf.className = `export-format-card${format === "cxf" ? " is-selected" : ""}`;
+      const rCxf = document.createElement("input");
+      rCxf.type = "radio";
+      rCxf.name = "export-format";
+      rCxf.checked = format === "cxf";
+      rCxf.addEventListener("change", () => {
+        format = "cxf";
+        errorText = "";
+        renderStep();
+      });
+      const bCxf = el("div", "", "export-format-body");
+      bCxf.append(
+        el("span", "Export portable FIDO CXF (.cxf) avec clés d'accès", "export-format-title"),
+        el(
+          "span",
+          "Format standard FIDO Credential Exchange v1.0 : inclut vos clés d'accès (passkeys), mots de passe, codes 2FA, notes et coffres.",
+          "export-format-desc",
+        ),
+      );
+      optCxf.append(rCxf, bCxf);
 
       const optCsv = document.createElement("label");
       optCsv.className = `export-format-card${format === "csv" ? " is-selected" : ""}`;
@@ -11460,12 +11483,12 @@ function openExportModal() {
         el("span", "Tableau CSV (.csv)", "export-format-title"),
         el(
           "span",
-          "Format lisible par les tableurs et autres gestionnaires de mots de passe (sans pièces jointes).",
+          "Format lisible par les tableurs et gestionnaires sans CXF (sans clés d'accès ni pièces jointes).",
           "export-format-desc",
         ),
       );
       optCsv.append(rCsv, bCsv);
-      list.append(optLvbk, optCsv);
+      list.append(optLvbk, optCxf, optCsv);
 
       modal.append(head, list);
 
@@ -11479,6 +11502,13 @@ function openExportModal() {
           passphrase = passInput.value;
         });
         modal.append(passInput);
+      } else if (format === "cxf") {
+        const warn = el(
+          "div",
+          "Attention : un fichier .cxf contient vos clés d'accès (clés privées), mots de passe et codes 2FA en clair, sans chiffrement. Stockez-le en lieu sûr et supprimez-le (Corbeille vidée) après transfert.",
+          "export-warn-box",
+        );
+        modal.append(warn);
       } else {
         const warn = el(
           "div",
@@ -11495,7 +11525,11 @@ function openExportModal() {
       const actions = el("div", "", "actions-row");
       const startBtn = el(
         "button",
-        format === "lvbk" ? "Exporter en .lvbk…" : "Exporter en .csv…",
+        format === "lvbk"
+          ? "Exporter en .lvbk…"
+          : format === "cxf"
+            ? "Exporter en .cxf…"
+            : "Exporter en .csv…",
         "btn btn-primary",
       );
       startBtn.type = "button";
@@ -11512,7 +11546,9 @@ function openExportModal() {
           const res =
             format === "lvbk"
               ? await api({ cmd: "export_backup", passphrase, choose_path: true })
-              : await api({ cmd: "export_csv" });
+              : format === "cxf"
+                ? await api({ cmd: "export_cxf" })
+                : await api({ cmd: "export_csv" });
           if (res?.cancelled) {
             step = "choose";
             renderStep();
@@ -11520,6 +11556,7 @@ function openExportModal() {
           }
           exportedPath = String(res?.path || "");
           exportedCount = Number(res?.count || 0);
+          exportedPasskeys = Number(res?.passkeys_count || 0);
           passphrase = "";
           step = "done";
           renderStep();
@@ -11546,7 +11583,9 @@ function openExportModal() {
           "p",
           format === "lvbk"
             ? "Chiffrement et écriture de votre sauvegarde locale en cours."
-            : "Préparation du fichier CSV local en cours.",
+            : format === "cxf"
+              ? "Préparation du fichier FIDO CXF (mots de passe, 2FA et clés d'accès) en cours."
+              : "Préparation du fichier CSV local en cours.",
           "sec-note",
         ),
       );
@@ -11558,9 +11597,11 @@ function openExportModal() {
     const badge = el("div", "", "export-done-badge");
     badge.append(icon(ICONS.check, 22));
     const subtitle =
-      format === "csv" && exportedCount > 0
-        ? `${exportedCount} élément(s) exporté(s) avec succès.`
-        : "Votre sauvegarde chiffrée a été enregistrée avec succès.";
+      format === "cxf"
+        ? `${exportedCount} élément(s) et ${exportedPasskeys} clé(s) d'accès exporté(s) au format FIDO CXF.`
+        : format === "csv" && exportedCount > 0
+          ? `${exportedCount} élément(s) exporté(s) avec succès.`
+          : "Votre sauvegarde chiffrée a été enregistrée avec succès.";
     doneBox.append(badge, el("h3", "Exportation finie"), el("p", subtitle, "sec-note"));
     if (exportedPath) {
       doneBox.append(el("div", exportedPath, "export-path-pill"));

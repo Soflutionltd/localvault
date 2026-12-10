@@ -128,6 +128,17 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Exporte les données et clés d'accès (passkeys) au format FIDO CXF (.cxf)
+    ExportCxf {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        vault: Option<String>,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Restaure une sauvegarde chiffrée
     ImportBackup {
         #[arg(long)]
@@ -289,6 +300,28 @@ fn run() -> vault_core::Result<()> {
             let bytes = store.export_backup(&passphrase)?;
             std::fs::write(&output, bytes).map_err(|err| vault_core::Error::Db(err.to_string()))?;
             println!("sauvegarde écrite");
+        }
+        Command::ExportCxf {
+            path,
+            password,
+            vault,
+            output,
+        } => {
+            let store = Store::open(&path, &master(password)?)?;
+            let target_vault = match vault {
+                Some(raw) => Some(
+                    uuid::Uuid::parse_str(&raw)
+                        .map_err(|err| vault_core::Error::Message(format!("UUID invalide : {err}")))?,
+                ),
+                None => None,
+            };
+            let exported = store.export_cxf_json(target_vault, None)?;
+            std::fs::write(&output, exported.json.as_bytes())
+                .map_err(|err| vault_core::Error::Db(err.to_string()))?;
+            println!(
+                "{} élément(s) et {} clé(s) d'accès exporté(s)",
+                exported.items_exported, exported.passkeys_exported
+            );
         }
         Command::ImportBackup {
             path,

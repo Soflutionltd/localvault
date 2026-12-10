@@ -1880,5 +1880,127 @@ fn import_1pux_deduplicates_and_backfills_missing_fields_without_merging_distinc
     assert_eq!(store.list_items(personal_id).unwrap().len(), 3);
 }
 
+#[test]
+fn export_cxf_roundtrip_preserves_passkeys_passwords_totp_vaults_and_lvbk_backup() {
+    let (_d1, mut store1) = fresh("export-cxf-src.db");
+    let personal = store1.ensure_personal_vault().unwrap();
+    let team = store1.create_vault("Équipe", VaultKind::Shared).unwrap();
+
+    // Create a login with password, TOTP, custom field, note, and a real generated WebAuthn passkey
+    let (generated_pk, _reg) = crate::generate_passkey(&crate::PasskeyCreateRequest {
+        rp_id: "monapp.example".into(),
+        rp_name: "MonApp".into(),
+        user_name: "alice@example.com".into(),
+        user_display_name: "Alice".into(),
+        user_handle_b64: crate::encode_b64url(b"alice-handle-01"),
+        challenge_b64: crate::encode_b64url(b"test-challenge"),
+        origin: "https://monapp.example".into(),
+        client_data_hash_b64: None,
+        exclude_credential_ids: Vec::new(),
+    })
+    .unwrap();
+
+    store1
+        .put_item(
+            personal,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title: "MonApp Passkey".into(),
+                urls: vec!["https://monapp.example".into()],
+                username: "alice@example.com".into(),
+                password: Zeroizing::new("super-secret-pw".into()),
+                totp_uri: Some(Zeroizing::new(
+                    "otpauth://totp/MonApp:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MonApp"
+                        .into(),
+                )),
+                notes: Zeroizing::new("Note importante".into()),
+                custom_fields: vec![crate::CustomField {
+                    name: "Code client".into(),
+                    value: Zeroizing::new("CLI-42".into()),
+                    kind: "text".into(),
+                    section: "Détails".into(),
+                }],
+                tags: vec!["prod".into()],
+                favorite: true,
+                attachments: Vec::new(),
+                passkeys: vec![generated_pk.clone()],
+            },
+        )
+        .unwrap();
+    store1
+        .put_item(team, login("Serveur Équipe", "https://srv.example", "pw-srv"))
+        .unwrap();
+
+    // 1. Export full FIDO CXF v1.0 JSON
+    let exported = store1.export_cxf_json(None, Some("MonCompte")).unwrap();
+    assert_eq!(exported.items_exported, 2);
+    assert_eq!(exported.passkeys_exported, 1);
+    let parsed_json: serde_json::Value = serde_json::from_str(&exported.json).unwrap();
+    assert_eq!(parsed_json["version"]["major"], 1);
+    assert_eq!(parsed_json["version"]["minor"], 0);
+    assert_eq!(parsed_json["exporterDisplayName"], "LocalVault");
+
+    // 2. Import that CXF into a fresh store and verify lossless passkey + 2FA + password + vault roundtrip
+    let (_d2, mut store2) = fresh("export-cxf-dst.db");
+    let _ = store2.ensure_personal_vault().unwrap();
+    let imp = store2.import_cxf_json(&exported.json, None).unwrap();
+    assert_eq!(imp.items_created, 2);
+    assert_eq!(imp.passkeys_imported, 1);
+
+    let imported_all = store2.list_all_items().unwrap();
+    let roundtripped = imported_all
+        .iter()
+        .find(|it| it.title == "MonApp Passkey")
+        .unwrap();
+    assert_eq!(roundtripped.username, "alice@example.com");
+    assert_eq!(roundtripped.password.as_str(), "super-secret-pw");
+    assert_eq!(roundtripped.notes.as_str(), "Note importante");
+    assert!(roundtripped.favorite);
+    assert_eq!(roundtripped.passkeys.len(), 1);
+    assert_eq!(
+        roundtripped.passkeys[0].credential_id,
+        generated_pk.credential_id
+    );
+    assert_eq!(
+        roundtripped.passkeys[0].private_key_pkcs8_b64.as_str(),
+        generated_pk.private_key_pkcs8_b64.as_str()
+    );
+    assert_eq!(
+        crate::totp_now(roundtripped.totp_uri.as_deref().unwrap())
+            .unwrap()
+            .code
+            .len(),
+        6
+    );
+
+    // 3. Also verify LVBK encrypted backup preserves passkeys
+    let lvbk = store1.export_backup("backup-pass-123").unwrap();
+    let d3 = tempfile::tempdir().unwrap();
+    let restored_path = d3.path().join("restored.db");
+    Store::restore_backup(&restored_path, "backup-pass-123", &lvbk).unwrap();
+    let store3 = Store::open(&restored_path, "correct-horse").unwrap();
+    let restored_pk = store3
+        .list_all_items()
+        .unwrap()
+        .into_iter()
+        .find(|it| it.title == "MonApp Passkey")
+        .unwrap();
+    assert_eq!(restored_pk.passkeys.len(), 1);
+    assert_eq!(
+        restored_pk.passkeys[0].credential_id,
+        generated_pk.credential_id
+    );
+
+    // 4. Verify Role::Autofill cannot export secrets via CXF
+    let (_d4, mut autofill_store) = fresh("export-cxf-autofill.db");
+    let autofill_id = autofill_store.identity().unwrap();
+    store1.invite(team, &autofill_id, Role::Autofill).unwrap();
+    sync(&mut store1, &mut autofill_store);
+    let err = autofill_store.export_cxf_json(Some(team), None);
+    assert!(matches!(err, Err(Error::AccessDenied)));
+}
+
+
 
 

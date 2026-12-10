@@ -473,4 +473,28 @@ class CredentialExchangeBridge {
       return null;
     }
   }
+
+  static Future<bool> canExport() async {
+    if (!Platform.isIOS) return false;
+    try {
+      final supported = await _channel.invokeMethod<bool>('canExport');
+      return supported ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> exportCxfPayload(String cxfJson) async {
+    if (!Platform.isIOS) {
+      throw PlatformException(
+        code: 'UNSUPPORTED_OS',
+        message: 'Le transfert direct entre apps est disponible sur iOS 26+.',
+      );
+    }
+    final res = await _channel.invokeMethod<bool>(
+      'exportCxfPayload',
+      {'json': cxfJson},
+    );
+    return res ?? false;
+  }
 }
