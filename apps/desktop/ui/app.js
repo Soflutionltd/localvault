@@ -116,23 +116,60 @@ function scoreItemForSearch(item, query) {
 }
 
 /**
- * Filter and rank items by relevance (1Password-style).
+ * Normalize a title for alphabetical grouping (strips protocol, leading www.,
+ * and bare root TLD so "Instagram" and "www.instagram.com" sort together).
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizedAlphaTitle(raw) {
+  const cleaned = stripUrlPrefix(normalizeSearchText(raw || ""));
+  const rootDomainMatch = cleaned.match(/^([a-z0-9-]+)\.[a-z]{2,}$/);
+  return rootDomainMatch ? rootDomainMatch[1] : cleaned;
+}
+
+/**
+ * Alphabetical ascending comparator for search results (service -> username -> raw title -> URL).
+ * @param {any} a
+ * @param {any} b
+ * @returns {number}
+ */
+function compareItemsAlphabetically(a, b) {
+  const titleCmp = normalizedAlphaTitle(a?.title).localeCompare(
+    normalizedAlphaTitle(b?.title),
+    "fr",
+    { sensitivity: "base", numeric: true },
+  );
+  if (titleCmp !== 0) return titleCmp;
+  const userCmp = String(a?.username || "").localeCompare(
+    String(b?.username || ""),
+    "fr",
+    { sensitivity: "base", numeric: true },
+  );
+  if (userCmp !== 0) return userCmp;
+  const rawTitleCmp = String(a?.title || "").localeCompare(
+    String(b?.title || ""),
+    "fr",
+    { sensitivity: "base", numeric: true },
+  );
+  if (rawTitleCmp !== 0) return rawTitleCmp;
+  const urlA = Array.isArray(a?.urls) && a.urls[0] ? String(a.urls[0]) : "";
+  const urlB = Array.isArray(b?.urls) && b.urls[0] ? String(b.urls[0]) : "";
+  return urlA.localeCompare(urlB, "fr", { sensitivity: "base", numeric: true });
+}
+
+/**
+ * Filter matching items and sort them alphabetically (ascending).
  * @param {any[]} items
  * @param {string} query
  * @returns {any[]}
  */
 function rankItemsForSearch(items, query) {
-  /** @type {Array<{ score: number, item: any }>} */
-  const scored = [];
+  const matched = [];
   for (const item of items) {
-    const score = scoreItemForSearch(item, query);
-    if (score > 0) scored.push({ score, item });
+    if (scoreItemForSearch(item, query) > 0) matched.push(item);
   }
-  scored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return (a.item.title || "").localeCompare(b.item.title || "", "fr", { sensitivity: "base" });
-  });
-  return scored.map((entry) => entry.item);
+  matched.sort(compareItemsAlphabetically);
+  return matched;
 }
 
 function closeSearchPopover() {
@@ -195,6 +232,8 @@ let secretsForceRevealed = false;
 let secretRowUpdaters = [];
 /** @type {string} */
 let searchQuery = "";
+/** @type {string} */
+let appliedSearchQuery = "";
 /** @type {string} */
 let categoryFilter = "all";
 /** @type {"updated_desc" | "updated_asc" | "created_desc" | "created_asc" | "title_asc" | "title_desc" | "favorites_first"} */
@@ -1908,6 +1947,7 @@ async function drawShell(status) {
       scopedItems.length,
       () => {
         navSection = "all";
+        appliedSearchQuery = "";
         activeView = "item";
         draw().catch(() => {});
       },
@@ -1920,6 +1960,7 @@ async function drawShell(status) {
       favoriteCount,
       () => {
         navSection = "favorites";
+        appliedSearchQuery = "";
         activeView = "item";
         draw().catch(() => {});
       },
@@ -1988,6 +2029,7 @@ async function drawShell(status) {
       navSection = "vault";
       selectedVault = vault.id;
       selectedItem = "";
+      appliedSearchQuery = "";
       activeView = "item";
       draw().catch(() => {});
     });
@@ -2095,6 +2137,7 @@ async function drawShell(status) {
               navSection = "tag";
               selectedTag = tag;
               selectedItem = "";
+              appliedSearchQuery = "";
               activeView = "item";
               draw().catch(() => {});
             },
@@ -2116,6 +2159,7 @@ async function drawShell(status) {
       () => {
         navSection = "archived";
         selectedItem = "";
+        appliedSearchQuery = "";
         activeView = "item";
         draw().catch(() => {});
       },
@@ -2129,6 +2173,7 @@ async function drawShell(status) {
       () => {
         navSection = "trash";
         selectedItem = "";
+        appliedSearchQuery = "";
         activeView = "item";
         draw().catch(() => {});
       },
@@ -2199,11 +2244,12 @@ async function drawShell(status) {
 
   function showAllMatchesFromSearch() {
     closeSearchPopover();
+    appliedSearchQuery = queryInput.value.trim();
     if (isSinglePane) {
       navSection = "all";
       activeView = "item";
-      draw().catch(() => {});
     }
+    draw().catch(() => {});
   }
 
   function renderSearchPopover() {
@@ -2303,12 +2349,17 @@ async function drawShell(status) {
   }
 
   clearSearchBtn.addEventListener("click", () => {
+    const hadApplied = Boolean(appliedSearchQuery);
     queryInput.value = "";
     searchQuery = "";
+    appliedSearchQuery = "";
     clearSearchBtn.hidden = true;
     closeSearchPopover();
-    queryInput.dispatchEvent(new Event("input"));
-    queryInput.focus();
+    if (hadApplied) {
+      draw().catch(() => {});
+    } else {
+      queryInput.focus();
+    }
   });
 
   queryInput.addEventListener("focus", () => {
@@ -2324,12 +2375,14 @@ async function drawShell(status) {
       if (pop) {
         event.preventDefault();
         closeSearchPopover();
-      } else if (queryInput.value) {
+      } else if (queryInput.value || appliedSearchQuery) {
         event.preventDefault();
+        const hadApplied = Boolean(appliedSearchQuery);
         queryInput.value = "";
         searchQuery = "";
+        appliedSearchQuery = "";
         clearSearchBtn.hidden = true;
-        queryInput.dispatchEvent(new Event("input"));
+        if (hadApplied) draw().catch(() => {});
       }
       return;
     }
@@ -2357,6 +2410,10 @@ async function drawShell(status) {
     searchQuery = queryInput.value;
     popActiveIdx = 0;
     renderSearchPopover();
+    if (!queryInput.value.trim() && appliedSearchQuery) {
+      appliedSearchQuery = "";
+      draw().catch(() => {});
+    }
   });
 
   const newBtn = el("button", "", "btn btn-primary");
@@ -2394,7 +2451,7 @@ async function drawShell(status) {
     const detailInner = el("div", "", "detail-inner");
     detailCol.append(detailInner);
 
-    await drawItemsColumn(itemsCol, queryInput, scopedItems, archivedItems, deletedItems, allowedVaultSet);
+    await drawItemsColumn(itemsCol, scopedItems, archivedItems, deletedItems, allowedVaultSet);
     await drawItemView(detailInner, vaults, vaultMap);
 
     split.append(itemsCol, detailCol);
@@ -3984,7 +4041,6 @@ function drawPairDeviceModal() {
 
 /**
  * @param {HTMLElement} container
- * @param {HTMLInputElement} queryInput
  * @param {any[]} allItems
  * @param {any[]} archivedItems
  * @param {any[]} deletedItems
@@ -4059,7 +4115,7 @@ function closeColumnPopover() {
   }
 }
 
-async function drawItemsColumn(container, queryInput, allItems, archivedItems, deletedItems, allowedVaultSet = null) {
+async function drawItemsColumn(container, allItems, archivedItems, deletedItems, allowedVaultSet = null) {
   closeColumnPopover();
 
   const bar = el("div", "", "items-bar");
@@ -4300,7 +4356,7 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
 
   async function renderList() {
     const seq = ++searchSeq;
-    const q = queryInput.value.trim();
+    const q = appliedSearchQuery.trim();
     let items;
     if (navSection === "archived") {
       items = q ? rankItemsForSearch(archivedItems, q) : [...archivedItems];
@@ -4335,11 +4391,7 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
     }
 
     if (q) {
-      items.sort((/** @type {any} */ a, /** @type {any} */ b) => {
-        const diff = scoreItemForSearch(b, q) - scoreItemForSearch(a, q);
-        if (diff !== 0) return diff;
-        return compareDesktopItems(a, b, sortMode);
-      });
+      items.sort(compareItemsAlphabetically);
     } else {
       items.sort((/** @type {any} */ a, /** @type {any} */ b) => compareDesktopItems(a, b, sortMode));
     }
@@ -4414,11 +4466,6 @@ async function drawItemsColumn(container, queryInput, allItems, archivedItems, d
       list.append(row);
     }
   }
-
-  queryInput.addEventListener("input", () => {
-    searchQuery = queryInput.value;
-    renderList().catch(() => {});
-  });
 
   container.append(bar, inlineFilterRow);
   if (navSection === "trash" && deletedItems.length > 0) container.append(trashBanner);
