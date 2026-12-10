@@ -556,12 +556,15 @@ test("classifyDetailedField detects French & English 2FA confirmation inputs and
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Code postal" }), "postal-code");
 
   assert.equal(detect.isTotpConfirmLabel("Suivant"), true);
+  assert.equal(detect.isTotpConfirmLabel("Connexion"), true);
+  assert.equal(detect.isTotpConfirmLabel("Se connecter"), true);
   assert.equal(detect.isTotpConfirmLabel("Valider"), true);
   assert.equal(detect.isTotpConfirmLabel("Confirmer"), true);
   assert.equal(detect.isTotpConfirmLabel("Vérifier le code"), true);
   assert.equal(detect.isTotpConfirmLabel("Activer"), true);
   assert.equal(detect.isTotpConfirmLabel("Next"), true);
   assert.equal(detect.isTotpConfirmLabel("Verify"), true);
+  assert.equal(detect.isTotpConfirmLabel("Code de secours"), false);
   assert.equal(detect.isTotpConfirmLabel("Annuler"), false);
   assert.equal(detect.isTotpConfirmLabel("Précédent"), false);
   assert.equal(detect.isTotpConfirmLabel("Renvoyer le code"), false);

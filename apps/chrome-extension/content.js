@@ -884,7 +884,10 @@ function isForeignFrame() {
         lastLinkedItemId && Date.now() - lastLinkedAt < 5 * 60 * 1000 ? lastLinkedItemId : null;
       const pending = recentLinked || detect.readRemembered(remembered, Date.now());
       if (pending) {
-        revealAndFillLogin(pending, target, true);
+        const wasEmpty = target instanceof HTMLInputElement && !target.value;
+        revealAndFillLogin(pending, target, true, {
+          respectAutosubmitOnTotp: wasEmpty,
+        });
         return;
       }
     }
@@ -1678,6 +1681,7 @@ function isForeignFrame() {
     }
     revealAndFillLogin(entry.id, currentField, currentGroup === "totp", {
       startFlow: currentGroup !== "totp",
+      respectAutosubmitOnTotp: currentGroup === "totp",
     });
   }
 
@@ -4550,12 +4554,13 @@ function isForeignFrame() {
             revealAndFillLogin(flow.itemId, totpEl, true, {
               forceSubmit: false,
               fromFlow: true,
-              autoAdvanceTotp: Boolean(flow.autoSubmitTotp),
+              autoAdvanceTotp: Boolean(flow.autoSubmitTotp || flow.autoSubmit),
+              respectAutosubmitOnTotp: true,
             });
           }
         }
       });
-    }, 320);
+    }, 140);
   }
 
   // Event listeners
@@ -4842,6 +4847,7 @@ function isForeignFrame() {
       const detailed = detect.classifyDetailedField(describeElement(target));
       const isTotp = detailed === "totp" || detailed === "totp-digit";
       revealAndFillLogin(message.itemId, target, isTotp, {
+        startFlow: !isTotp,
         respectAutosubmitOnTotp: isTotp,
       });
       sendResponse({ ok: true });
@@ -4946,7 +4952,11 @@ function isForeignFrame() {
         const list = response && Array.isArray(response.matches) ? response.matches : [];
         if (list.length === 1) {
           const detailed = detect.classifyDetailedField(describeElement(target));
-          revealAndFillLogin(list[0].id, target, detailed === "totp" || detailed === "totp-digit");
+          const isTotp = detailed === "totp" || detailed === "totp-digit";
+          revealAndFillLogin(list[0].id, target, isTotp, {
+            startFlow: !isTotp,
+            respectAutosubmitOnTotp: isTotp,
+          });
         } else if (list.length > 1) {
           suggestions = list.map((item) => ({ ...item, _type: "login" }));
           currentGroup = "login";

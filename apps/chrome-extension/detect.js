@@ -1140,7 +1140,7 @@
     const cleaned = norm(text).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
     if (!cleaned || cleaned.length > 42) return false;
     if (
-      /(^|\b)(annuler|cancel|fermer|close|retour|back|precedent|previous|ignorer|skip|renvoyer|resend|reessayer|try again|autre|other|aide|help)(\b|$)/.test(
+      /(^|\b)(annuler|cancel|fermer|close|retour|back|precedent|previous|ignorer|skip|renvoyer|resend|reessayer|try again|autre|other|aide|help|secours|recovery|backup)(\b|$)/.test(
         cleaned,
       )
     ) {
