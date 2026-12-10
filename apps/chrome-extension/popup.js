@@ -1,6 +1,10 @@
 const ext = globalThis.browser || globalThis.chrome;
 const detect = globalThis.LocalVaultDetect;
 const root = document.querySelector("#app");
+const popupUrlParams = new URLSearchParams(location.search);
+const IS_DETACHED_POPUP = popupUrlParams.get("popupWindow") === "1";
+const SOURCE_TAB_ID = Number(popupUrlParams.get("tabId")) || null;
+const popupOpenedAt = Date.now();
 
 let statusState = {
   ok: false,
@@ -511,7 +515,25 @@ function deriveProfilesFromAllItems(items) {
 }
 
 async function resolveActiveTabInfo() {
-  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  let tab = null;
+  if (SOURCE_TAB_ID) {
+    try {
+      tab = await ext.tabs.get(SOURCE_TAB_ID);
+    } catch {
+      tab = null;
+    }
+  }
+  if (!tab) {
+    const queryOpts = IS_DETACHED_POPUP
+      ? { active: true, windowType: "normal", lastFocusedWindow: true }
+      : { active: true, currentWindow: true };
+    const [queried] = await ext.tabs.query(queryOpts);
+    tab = queried || null;
+    if (!tab && IS_DETACHED_POPUP) {
+      const normalTabs = await ext.tabs.query({ active: true, windowType: "normal" });
+      tab = normalTabs[0] || null;
+    }
+  }
   activeTabId = tab?.id || null;
   if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
     const parsed = new URL(tab.url);
@@ -1458,7 +1480,7 @@ function renderGeneratorPane(right) {
   fillBtn.type = "button";
   fillBtn.style.marginLeft = "auto";
   fillBtn.addEventListener("click", async () => {
-    const res = await send({ cmd: "fill-tab", passwordOverride: generatedPassword });
+    const res = await send({ cmd: "fill-tab", tabId: activeTabId, passwordOverride: generatedPassword });
     if (res && res.ok === false) showToast(res.error || "Aucun champ détecté");
     else {
       showToast("Mot de passe inséré");
@@ -1735,7 +1757,7 @@ function renderDetailPane(right) {
     fillBtn.type = "button";
     fillBtn.style.flex = "1";
     fillBtn.addEventListener("click", async () => {
-      const res = await send({ cmd: "fill-tab", itemId: item.id, kind: item.kind || "login" });
+      const res = await send({ cmd: "fill-tab", tabId: activeTabId, itemId: item.id, kind: item.kind || "login" });
       if (res && res.ok === false) showToast(res.error || "Remplissage impossible");
       else window.close();
     });
@@ -1947,7 +1969,7 @@ function appendPasskeyRow(card, pk) {
       const fillCode = el("button", "Remplir", "btn btn-sm");
       fillCode.type = "button";
       fillCode.addEventListener("click", async () => {
-        const res = await send({ cmd: "fill-totp-tab", code: item.totp, itemId: item.id });
+        const res = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: item.totp, itemId: item.id });
         if (res && res.filled) {
           window.close();
         } else {
@@ -2079,7 +2101,7 @@ async function saveTotpForItem(item, rawValue) {
   }
   let filled = false;
   if (res.totp && pageInfo.url) {
-    const fillRes = await send({ cmd: "fill-totp-tab", code: res.totp });
+    const fillRes = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
     filled = Boolean(fillRes && fillRes.filled);
   }
   showTotpSetup = false;
@@ -2130,7 +2152,7 @@ function buildItemActionsMenu(item) {
     addDivider();
     if (pageInfo.url) {
       addMenuItem("⊞", "Scanner le code QR de l'authentification à deux facteurs", async () => {
-        const scanRes = await send({ cmd: "scan-qr-tab" });
+        const scanRes = await send({ cmd: "scan-qr-tab", tabId: activeTabId });
         if (!scanRes || !scanRes.ok || !scanRes.otp?.uri) {
           showToast(scanRes?.error || "Aucun QR code 2FA détecté");
           renderPanesOnly();
@@ -2152,7 +2174,7 @@ function buildItemActionsMenu(item) {
 
     addMenuItem("🛡", pageInfo.url ? "Capturer / ajouter des codes de secours 2FA" : "Ajouter des codes de secours 2FA", async () => {
       if (pageInfo.url) {
-        const scanRes = await send({ cmd: "scan-recovery-tab" });
+        const scanRes = await send({ cmd: "scan-recovery-tab", tabId: activeTabId });
         if (scanRes && scanRes.ok && Array.isArray(scanRes.codes) && scanRes.codes.length) {
           const saveRes = await send({
             cmd: "save",
@@ -2278,7 +2300,7 @@ function renderRecoveryCodesCard(right, item, entries) {
       const scanBtn = el("button", "Capturer les codes affichés sur cette page", "btn btn-secondary btn-sm");
       scanBtn.type = "button";
       scanBtn.addEventListener("click", async () => {
-        const res = await send({ cmd: "scan-recovery-tab" });
+        const res = await send({ cmd: "scan-recovery-tab", tabId: activeTabId });
         if (res && res.ok && Array.isArray(res.codes) && res.codes.length) {
           area.value = res.codes.map((c) => c.code).join("\n");
           showToast(`${res.codes.length} codes détectés`);
@@ -2541,7 +2563,7 @@ function renderTotpSetupSection(right, item) {
     scanBtn.type = "button";
     scanBtn.addEventListener("click", async () => {
       scanBtn.disabled = true;
-      const scanRes = await send({ cmd: "scan-qr-tab" });
+      const scanRes = await send({ cmd: "scan-qr-tab", tabId: activeTabId });
       scanBtn.disabled = false;
       if (scanRes && scanRes.ok && scanRes.otp?.uri) {
         secretInput.value = scanRes.otp.uri;
@@ -2673,7 +2695,7 @@ function renderCreatePane(right) {
       scanCreateBtn.type = "button";
       scanCreateBtn.addEventListener("click", async () => {
         scanCreateBtn.disabled = true;
-        const scanRes = await send({ cmd: "scan-qr-tab" });
+        const scanRes = await send({ cmd: "scan-qr-tab", tabId: activeTabId });
         scanCreateBtn.disabled = false;
         if (scanRes && scanRes.ok && scanRes.otp?.uri) {
           inputs.totp.value = scanRes.otp.uri;
@@ -2791,7 +2813,7 @@ function renderCreatePane(right) {
     if (res && res.ok !== false) {
       clearCreateDraft();
       if (res.totp && pageInfo.url) {
-        await send({ cmd: "fill-totp-tab", code: res.totp });
+        await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
       }
       showToast("Enregistré dans LocalVault");
       rightMode = "detail";
@@ -3544,6 +3566,39 @@ document.addEventListener("keydown", (event) => {
     } else if (showMenu) {
       showMenu = false;
       renderPanesOnly();
+    } else if (IS_DETACHED_POPUP && !isUserEditingRightPane()) {
+      window.close();
     }
   }
 });
+
+function shouldKeepDetachedPopupOpen() {
+  return (
+    unlockBusy ||
+    isUserEditingRightPane() ||
+    showTotpSetup ||
+    showRecoverySetup ||
+    rightMode === "generator"
+  );
+}
+
+if (IS_DETACHED_POPUP) {
+  let blurCloseTimer = null;
+  window.addEventListener("blur", () => {
+    if (Date.now() - popupOpenedAt < 400) return;
+    if (shouldKeepDetachedPopupOpen()) return;
+    if (blurCloseTimer) clearTimeout(blurCloseTimer);
+    blurCloseTimer = setTimeout(() => {
+      blurCloseTimer = null;
+      if (!document.hasFocus() && !shouldKeepDetachedPopupOpen()) {
+        window.close();
+      }
+    }, 140);
+  });
+  window.addEventListener("focus", () => {
+    if (blurCloseTimer) {
+      clearTimeout(blurCloseTimer);
+      blurCloseTimer = null;
+    }
+  });
+}

@@ -241,7 +241,6 @@ async function getPrefs() {
 }
 
 let nativePort = null;
-let nativeIdleTimer = null;
 let nextNativeReqId = 1;
 /** @type {Array<{ id: number, command: any, resolve: (val: any) => void, timeoutMs: number, timer: any }>} */
 const nativeQueue = [];
@@ -261,21 +260,6 @@ function nativeErrorFromMessage(msg) {
     offline: true,
     error: "LocalVault n'est pas ouvert sur votre ordinateur.",
   };
-}
-
-function resetNativeIdleTimer() {
-  if (nativeIdleTimer) clearTimeout(nativeIdleTimer);
-  if (!nativePort) return;
-  nativeIdleTimer = setTimeout(() => {
-    if (!nativeInFlight && nativeQueue.length === 0 && nativePort) {
-      try {
-        nativePort.disconnect();
-      } catch {
-        // Ignore disconnect error
-      }
-      nativePort = null;
-    }
-  }, 180_000);
 }
 
 function failNativeQueue(errPayload) {
@@ -319,19 +303,13 @@ function ensureNativePort() {
       current.resolve(response || { ok: false, error: "Réponse vide de LocalVault." });
     }
     pumpNativeQueue();
-    resetNativeIdleTimer();
   });
   port.onDisconnect.addListener(() => {
     const errMsg = chrome.runtime.lastError?.message || "";
     if (nativePort !== port) return;
     nativePort = null;
-    if (nativeIdleTimer) {
-      clearTimeout(nativeIdleTimer);
-      nativeIdleTimer = null;
-    }
     failNativeQueue(nativeErrorFromMessage(errMsg));
   });
-  resetNativeIdleTimer();
   return port;
 }
 
@@ -446,6 +424,123 @@ function setupContextMenus() {
   });
 }
 
+const POPUP_WINDOW_WIDTH = 600;
+const POPUP_WINDOW_HEIGHT = 492;
+let popupWindowId = null;
+let lastNormalWindowId = null;
+let lastNormalTabId = null;
+
+function isExtensionPopupTab(tab) {
+  if (!tab || typeof tab.url !== "string") return false;
+  return tab.url.startsWith(chrome.runtime.getURL("popup.html"));
+}
+
+async function resolveTargetTab(explicitTabId = null) {
+  const wantedId = Number(explicitTabId);
+  if (Number.isInteger(wantedId) && wantedId > 0) {
+    try {
+      const tab = await chrome.tabs.get(wantedId);
+      if (tab && !isExtensionPopupTab(tab)) return tab;
+    } catch {
+      // Tab closed or invalid
+    }
+  }
+  if (lastNormalTabId) {
+    try {
+      const tab = await chrome.tabs.get(lastNormalTabId);
+      if (tab && tab.active && !isExtensionPopupTab(tab)) return tab;
+    } catch {
+      lastNormalTabId = null;
+    }
+  }
+  if (lastNormalWindowId) {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: lastNormalWindowId });
+      if (tab && !isExtensionPopupTab(tab)) return tab;
+    } catch {
+      lastNormalWindowId = null;
+    }
+  }
+  const [focusedTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (focusedTab && !isExtensionPopupTab(focusedTab)) return focusedTab;
+  const normalTabs = await chrome.tabs.query({ active: true, windowType: "normal" });
+  return normalTabs.find((tab) => tab && !isExtensionPopupTab(tab)) || null;
+}
+
+async function openOrTogglePopupWindow(sourceTab = null, { createKind = null } = {}) {
+  if (popupWindowId !== null) {
+    try {
+      const existing = await chrome.windows.get(popupWindowId);
+      if (existing) {
+        if (!createKind) {
+          if (existing.focused) {
+            await chrome.windows.remove(popupWindowId).catch(() => {});
+            popupWindowId = null;
+          } else {
+            await chrome.windows.update(popupWindowId, { focused: true }).catch(() => {});
+          }
+          return;
+        }
+        await chrome.windows.remove(popupWindowId).catch(() => {});
+        popupWindowId = null;
+      }
+    } catch {
+      popupWindowId = null;
+    }
+  }
+
+  const targetTab =
+    sourceTab && !isExtensionPopupTab(sourceTab) ? sourceTab : await resolveTargetTab();
+  if (targetTab?.id) lastNormalTabId = targetTab.id;
+  if (targetTab?.windowId) lastNormalWindowId = targetTab.windowId;
+
+  const params = new URLSearchParams({ popupWindow: "1" });
+  if (targetTab?.id) params.set("tabId", String(targetTab.id));
+  if (createKind) params.set("create", createKind);
+
+  const createOptions = {
+    url: chrome.runtime.getURL(`popup.html?${params.toString()}`),
+    type: "popup",
+    width: POPUP_WINDOW_WIDTH,
+    height: POPUP_WINDOW_HEIGHT,
+    focused: true,
+  };
+
+  const anchorWindowId = targetTab?.windowId || lastNormalWindowId;
+  if (anchorWindowId) {
+    try {
+      const anchorWin = await chrome.windows.get(anchorWindowId);
+      if (
+        anchorWin &&
+        anchorWin.state !== "fullscreen" &&
+        typeof anchorWin.left === "number" &&
+        typeof anchorWin.top === "number" &&
+        typeof anchorWin.width === "number"
+      ) {
+        createOptions.left = Math.max(
+          0,
+          Math.round(anchorWin.left + Math.max(0, anchorWin.width - POPUP_WINDOW_WIDTH - 14)),
+        );
+        createOptions.top = Math.max(0, Math.round(anchorWin.top + 82));
+      }
+    } catch {
+      // Ignore anchor window lookup errors
+    }
+  }
+
+  const created = await chrome.windows.create(createOptions);
+  popupWindowId = created?.id ?? null;
+}
+
+chrome.windows?.onRemoved?.addListener((windowId) => {
+  if (windowId === popupWindowId) popupWindowId = null;
+  if (windowId === lastNormalWindowId) lastNormalWindowId = null;
+});
+
+chrome.action?.onClicked?.addListener((tab) => {
+  openOrTogglePopupWindow(tab).catch(() => {});
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   setupContextMenus();
   syncBrowserDefaultManager().catch(() => {});
@@ -453,9 +548,14 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   setupContextMenus();
   syncBrowserDefaultManager().catch(() => {});
+  resolveTargetTab()
+    .then((tab) => {
+      if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+    })
+    .catch(() => {});
 });
 
-chrome.contextMenus?.onClicked.addListener(async (info) => {
+chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "lv-settings") {
     chrome.runtime.openOptionsPage();
     return;
@@ -463,8 +563,8 @@ chrome.contextMenus?.onClicked.addListener(async (info) => {
   if (info.menuItemId === "lv-lock") {
     await sendNative({ id: Date.now(), cmd: "lock" });
     const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (tab.id) chrome.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => {});
+    for (const t of tabs) {
+      if (t.id) chrome.action.setBadgeText({ tabId: t.id, text: "" }).catch(() => {});
     }
     return;
   }
@@ -480,13 +580,9 @@ chrome.contextMenus?.onClicked.addListener(async (info) => {
           ? "identity"
           : "login";
     await chrome.storage.session.set({ openCreateKind: kind });
-    if (chrome.action.openPopup) {
-      chrome.action.openPopup().catch(() => {
-        chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?create=${kind}`) });
-      });
-    } else {
+    await openOrTogglePopupWindow(tab || null, { createKind: kind }).catch(() => {
       chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?create=${kind}`) });
-    }
+    });
     return;
   }
   if (info.menuItemId === "lv-help") {
@@ -542,9 +638,13 @@ async function updateBadgeForTab(tabId, url) {
   chrome.action.setBadgeText({ tabId, text: count > 9 ? "9+" : String(count) }).catch(() => {});
 }
 
-chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   try {
     const tab = await chrome.tabs.get(tabId);
+    if (tab && !isExtensionPopupTab(tab)) {
+      lastNormalTabId = tabId;
+      if (windowId && windowId !== popupWindowId) lastNormalWindowId = windowId;
+    }
     await updateBadgeForTab(tabId, tab.url);
   } catch {
     /* Tab closed */
@@ -552,21 +652,28 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === "complete" && tab.url) {
+  if (changeInfo.status === "complete" && tab.url && !isExtensionPopupTab(tab)) {
     updateBadgeForTab(tabId, tab.url).catch(() => {});
   }
 });
 
 chrome.windows?.onFocusChanged?.addListener((windowId) => {
-  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
-  chrome.tabs.query({ active: true, windowId }, ([tab]) => {
-    if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+  if (windowId === chrome.windows.WINDOW_ID_NONE || windowId === popupWindowId) return;
+  chrome.windows.get(windowId, (win) => {
+    if (chrome.runtime.lastError || !win || win.type !== "normal") return;
+    lastNormalWindowId = windowId;
+    chrome.tabs.query({ active: true, windowId }, ([tab]) => {
+      if (tab?.id && !isExtensionPopupTab(tab)) {
+        lastNormalTabId = tab.id;
+        if (tab.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+      }
+    });
   });
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== "autofill-current") return;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = await resolveTargetTab();
   if (!tab || !tab.id) return;
   chrome.tabs.sendMessage(tab.id, { cmd: "shortcut-autofill" }).catch(() => {});
 });
@@ -592,9 +699,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (next.showBadgeCount === false || !next.desktopIntegration) {
         clearAllTabBadges();
       } else {
-        chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
-        });
+        const tab = await resolveTargetTab();
+        if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
       }
       sendResponse({ ok: true, prefs: next, browserOverride });
     });
@@ -698,7 +804,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Remplissage dans les iframes de paiement désactivé." });
         return;
       }
-      const tabId = sender.tab?.id || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+      const targetTab = sender.tab && !isExtensionPopupTab(sender.tab)
+        ? sender.tab
+        : await resolveTargetTab(message.tabId);
+      const tabId = targetTab?.id || null;
       if (!tabId) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -736,7 +845,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "scan-qr-tab") {
-    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+    resolveTargetTab(message.tabId).then((tab) => {
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -753,7 +862,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "scan-recovery-tab") {
-    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+    resolveTargetTab(message.tabId).then((tab) => {
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -838,10 +947,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée." });
         return;
       }
-      let tabId = sender.tab?.id || message.tabId || null;
-      let tabUrl = sender.tab?.url || "";
+      let tabId = (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.id : null) || message.tabId || null;
+      let tabUrl = (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.url : "") || "";
       if (!tabUrl || !tabId) {
-        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeTab = await resolveTargetTab(tabId);
         if (!tabUrl) tabUrl = activeTab?.url || "";
         if (!tabId) tabId = activeTab?.id || null;
       }
@@ -861,7 +970,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "fill-totp-tab") {
-    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+    resolveTargetTab(message.tabId).then((tab) => {
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -896,7 +1005,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "fill-tab") {
-    chrome.tabs.query({ active: true, currentWindow: true }, async ([tab]) => {
+    resolveTargetTab(message.tabId).then(async (tab) => {
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -1058,9 +1167,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           ];
         }
       }
-      let tabId = sender.tab?.id || message.tabId || null;
+      let tabId = (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.id : null) || message.tabId || null;
       if (!tabId) {
-        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeTab = await resolveTargetTab();
         tabId = activeTab?.id || null;
       }
       response.matches = await annotateAndSortMatches(
@@ -1076,8 +1185,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       (response.item_id || message.itemId)
     ) {
       const savedId = response.item_id || message.itemId;
-      const savedUrl = message.url || sender.tab?.url || "";
-      const savedTabId = sender.tab?.id || message.tabId || null;
+      const savedUrl = message.url || (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.url : "") || "";
+      const savedTabId = (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.id : null) || message.tabId || null;
       recordItemUsage(savedId, savedUrl, savedTabId).catch(() => {});
     }
     if (
@@ -1085,12 +1194,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       response &&
       response.ok !== false
     ) {
-      if (sender.tab?.id && sender.tab?.url) {
+      if (sender.tab?.id && sender.tab?.url && !isExtensionPopupTab(sender.tab)) {
         updateBadgeForTab(sender.tab.id, sender.tab.url).catch(() => {});
       } else {
-        chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
-        });
+        const tab = await resolveTargetTab(message.tabId);
+        if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
       }
     }
     sendResponse(response);
