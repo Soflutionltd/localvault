@@ -486,6 +486,14 @@ chrome.contextMenus?.onClicked.addListener(async (info) => {
   }
 });
 
+function clearAllTabBadges() {
+  chrome.tabs.query({}, (tabs) => {
+    for (const tab of tabs || []) {
+      if (tab.id) chrome.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => {});
+    }
+  });
+}
+
 async function updateBadgeForTab(tabId, url) {
   if (!tabId || !url || !/^https?:\/\//i.test(url)) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
@@ -507,10 +515,13 @@ async function updateBadgeForTab(tabId, url) {
     url,
     vault_ids: prefs.enabledVaultIds,
   });
+  if (response && response.browser_show_badge === false) {
+    clearAllTabBadges();
+    return;
+  }
   if (
     !response ||
     response.ok === false ||
-    response.browser_show_badge === false ||
     !Array.isArray(response.matches) ||
     !response.matches.length
   ) {
@@ -536,6 +547,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab.url) {
     updateBadgeForTab(tabId, tab.url).catch(() => {});
   }
+});
+
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+  chrome.tabs.query({ active: true, windowId }, ([tab]) => {
+    if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+  });
 });
 
 chrome.commands.onCommand.addListener(async (command) => {
@@ -564,11 +582,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         next.defaultPasswordManager !== false,
       );
       if (next.showBadgeCount === false || !next.desktopIntegration) {
-        chrome.tabs.query({}, (tabs) => {
-          for (const tab of tabs || []) {
-            if (tab.id) chrome.action.setBadgeText({ tabId: tab.id, text: "" }).catch(() => {});
-          }
-        });
+        clearAllTabBadges();
       } else {
         chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
           if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
