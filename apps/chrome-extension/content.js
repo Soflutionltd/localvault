@@ -173,6 +173,7 @@ function isForeignFrame() {
               prefs.desktopIntegration &&
               prefs.suppressBrowserPasskeyAutofill !== false,
           ),
+          intercept: Boolean(!pageExcluded && prefs.desktopIntegration),
         },
       }),
     );
@@ -4364,4 +4365,520 @@ function isForeignFrame() {
   if (document.body) {
     domObserver.observe(document.body, { childList: true, subtree: true });
   }
+
+  // --- WebAuthn Passkey Modal & Bridge (create + get) ---
+  let activePasskeyOverlay = null;
+  let activePasskeyReqId = null;
+
+  function sendRuntimeMessageAsync(payload) {
+    return new Promise((resolve) => {
+      if (!isRuntimeAlive()) {
+        resolve({ ok: false, offline: true });
+        return;
+      }
+      sendRuntimeMessage(payload, (res) => resolve(res || { ok: false }));
+    });
+  }
+
+  function closePasskeyOverlay() {
+    if (activePasskeyOverlay) {
+      activePasskeyOverlay.remove();
+      activePasskeyOverlay = null;
+    }
+    activePasskeyReqId = null;
+  }
+
+  function replyPasskey(reqId, detail) {
+    if (activePasskeyReqId === reqId) {
+      closePasskeyOverlay();
+    }
+    window.dispatchEvent(
+      new CustomEvent("lv-passkey-response", {
+        detail: { ...detail, reqId },
+      }),
+    );
+  }
+
+  window.addEventListener("lv-passkey-cancel", (event) => {
+    const reqId = event?.detail?.reqId;
+    if (reqId && reqId === activePasskeyReqId) {
+      closePasskeyOverlay();
+    }
+  });
+
+  function mountPasskeyModal(reqId, onCancel) {
+    closePasskeyOverlay();
+    activePasskeyReqId = reqId;
+    const host = document.createElement("div");
+    host.setAttribute("data-lv-passkey-modal", "1");
+    host.style.cssText =
+      "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:flex-start;justify-content:flex-end;padding:18px;pointer-events:auto;background:rgba(15,23,42,0.18);backdrop-filter:blur(2px);";
+    const shadow = host.attachShadow({ mode: "closed" });
+    const style = document.createElement("style");
+    style.textContent = `
+      :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
+      * { box-sizing: border-box; }
+      .card {
+        width: 368px; max-width: calc(100vw - 32px);
+        background: #ffffff; color: #0f172a;
+        border: 1px solid rgba(15, 23, 42, 0.12);
+        border-radius: 16px;
+        box-shadow: 0 22px 54px rgba(15, 23, 42, 0.24), 0 4px 14px rgba(15, 23, 42, 0.1);
+        overflow: hidden;
+        animation: lvPkIn 140ms ease-out;
+      }
+      @keyframes lvPkIn {
+        from { opacity: 0; transform: translateY(-8px) scale(0.985); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      .head {
+        display: flex; align-items: center; gap: 10px;
+        padding: 14px 16px 12px;
+        border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+      }
+      .logo {
+        width: 28px; height: 28px; border-radius: 8px;
+        background: linear-gradient(135deg, #2563eb, #1d4ed8);
+        color: #fff; display: grid; place-items: center; flex: 0 0 auto;
+      }
+      .head-text { flex: 1; min-width: 0; }
+      .title { font-size: 14px; font-weight: 700; line-height: 1.25; margin: 0; color: #0f172a; }
+      .sub { font-size: 12px; color: #64748b; margin: 2px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .close-btn {
+        width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent;
+        color: #64748b; cursor: pointer; font-size: 18px; line-height: 1; display: grid; place-items: center;
+      }
+      .close-btn:hover { background: rgba(15, 23, 42, 0.06); color: #0f172a; }
+      .body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+      .info-box {
+        display: flex; align-items: center; gap: 10px;
+        padding: 10px 12px; border-radius: 12px;
+        background: #f8fafc; border: 1px solid rgba(15, 23, 42, 0.08);
+      }
+      .key-badge {
+        width: 34px; height: 34px; border-radius: 10px;
+        background: rgba(37, 99, 235, 0.1); color: #2563eb;
+        display: grid; place-items: center; flex: 0 0 auto;
+      }
+      .info-meta { min-width: 0; flex: 1; }
+      .info-primary { font-size: 13.5px; font-weight: 600; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .info-secondary { font-size: 12px; color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .field-label { font-size: 11.5px; font-weight: 600; color: #475569; margin-bottom: 4px; display: block; }
+      select {
+        width: 100%; height: 36px; border-radius: 10px;
+        border: 1px solid rgba(15, 23, 42, 0.16); background: #fff; color: #0f172a;
+        padding: 0 10px; font-size: 13px; outline: none;
+      }
+      select:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15); }
+      .pk-list { display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto; }
+      .pk-item {
+        width: 100%; text-align: left; cursor: pointer;
+        display: flex; align-items: center; gap: 10px;
+        padding: 10px 12px; border-radius: 11px;
+        border: 1px solid rgba(15, 23, 42, 0.12); background: #ffffff; color: #0f172a;
+        transition: background 120ms, border-color 120ms;
+      }
+      .pk-item:hover { background: #eff6ff; border-color: #2563eb; }
+      .pk-item:disabled { opacity: 0.6; cursor: wait; }
+      .dot { width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; }
+      .err { font-size: 12px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 9px; padding: 8px 10px; }
+      .actions { display: flex; flex-direction: column; gap: 8px; padding: 0 16px 16px; }
+      .btn {
+        width: 100%; height: 38px; border-radius: 10px; border: 0;
+        font-size: 13.5px; font-weight: 600; cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      }
+      .btn:disabled { opacity: 0.6; cursor: wait; }
+      .btn-primary { background: #2563eb; color: #ffffff; }
+      .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
+      .btn-secondary { background: #f1f5f9; color: #0f172a; border: 1px solid rgba(15, 23, 42, 0.1); }
+      .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+      .note { font-size: 11.5px; color: #64748b; text-align: center; line-height: 1.4; }
+    `;
+    const card = document.createElement("div");
+    card.className = "card";
+    shadow.append(style, card);
+
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        document.removeEventListener("keydown", onKeyDown, true);
+        onCancel();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    host.addEventListener("click", (e) => {
+      if (e.target === host) {
+        document.removeEventListener("keydown", onKeyDown, true);
+        onCancel();
+      }
+    });
+
+    (document.documentElement || document.body).appendChild(host);
+    activePasskeyOverlay = host;
+    return {
+      card,
+      cleanupKey: () => document.removeEventListener("keydown", onKeyDown, true),
+    };
+  }
+
+  function createPasskeyIconSvg(size = 16) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    const circle = document.createElementNS(ns, "circle");
+    circle.setAttribute("cx", "7.5");
+    circle.setAttribute("cy", "15.5");
+    circle.setAttribute("r", "5.5");
+    const p1 = document.createElementNS(ns, "path");
+    p1.setAttribute("d", "m21 2-9.6 9.6");
+    const p2 = document.createElementNS(ns, "path");
+    p2.setAttribute("d", "m15.5 7.5 3 3L22 7l-3-3");
+    svg.append(circle, p1, p2);
+    return svg;
+  }
+
+  async function handlePasskeyCreateRequest(detail) {
+    const reqId = detail.reqId;
+    if (pageExcluded || !prefs.desktopIntegration) {
+      replyPasskey(reqId, { action: "fallback" });
+      return;
+    }
+    const st = await sendRuntimeMessageAsync({ cmd: "status" });
+    if (!st || st.offline || st.hostMissing || !st.exists || st.browser_autofill_only) {
+      replyPasskey(reqId, { action: "fallback" });
+      return;
+    }
+
+    const { card, cleanupKey } = mountPasskeyModal(reqId, () => {
+      replyPasskey(reqId, { action: "cancel" });
+    });
+
+    const renderCreateView = async (currentStatus) => {
+      card.textContent = "";
+      const head = document.createElement("div");
+      head.className = "head";
+      const logo = document.createElement("div");
+      logo.className = "logo";
+      logo.append(createPasskeyIconSvg(16));
+      const headText = document.createElement("div");
+      headText.className = "head-text";
+      const title = document.createElement("div");
+      title.className = "title";
+      title.textContent = "Enregistrer une clé d'accès ?";
+      const sub = document.createElement("div");
+      sub.className = "sub";
+      sub.textContent = `LocalVault · ${detail.rpId || location.hostname}`;
+      headText.append(title, sub);
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "close-btn";
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", () => {
+        cleanupKey();
+        replyPasskey(reqId, { action: "cancel" });
+      });
+      head.append(logo, headText, closeBtn);
+
+      const body = document.createElement("div");
+      body.className = "body";
+
+      const infoBox = document.createElement("div");
+      infoBox.className = "info-box";
+      const keyBadge = document.createElement("div");
+      keyBadge.className = "key-badge";
+      keyBadge.append(createPasskeyIconSvg(18));
+      const infoMeta = document.createElement("div");
+      infoMeta.className = "info-meta";
+      const infoPrimary = document.createElement("div");
+      infoPrimary.className = "info-primary";
+      infoPrimary.textContent = detail.userName || detail.userDisplayName || detail.rpName || detail.rpId;
+      const infoSecondary = document.createElement("div");
+      infoSecondary.className = "info-secondary";
+      infoSecondary.textContent = detail.rpId || location.hostname;
+      infoMeta.append(infoPrimary, infoSecondary);
+      infoBox.append(keyBadge, infoMeta);
+      body.append(infoBox);
+
+      const errBox = document.createElement("div");
+      errBox.className = "err";
+      errBox.hidden = true;
+      body.append(errBox);
+
+      const actions = document.createElement("div");
+      actions.className = "actions";
+
+      if (!currentStatus.unlocked) {
+        const unlockBtn = document.createElement("button");
+        unlockBtn.type = "button";
+        unlockBtn.className = "btn btn-primary";
+        unlockBtn.textContent = currentStatus.touchIdAvailable
+          ? "Déverrouiller LocalVault (Touch ID)"
+          : "Ouvrir LocalVault pour déverrouiller";
+        unlockBtn.addEventListener("click", async () => {
+          unlockBtn.disabled = true;
+          errBox.hidden = true;
+          if (currentStatus.touchIdAvailable) {
+            const res = await sendRuntimeMessageAsync({ cmd: "unlock_touch_id" });
+            if (res && res.ok !== false && res.unlocked) {
+              const refreshed = await sendRuntimeMessageAsync({ cmd: "status" });
+              await renderCreateView(refreshed);
+              return;
+            }
+            errBox.textContent = res?.error || "Impossible de déverrouiller LocalVault.";
+            errBox.hidden = false;
+            unlockBtn.disabled = false;
+          } else {
+            await sendRuntimeMessageAsync({ cmd: "focus_desktop" });
+            errBox.textContent = "Déverrouillez LocalVault puis recliquez ici.";
+            errBox.hidden = false;
+            unlockBtn.disabled = false;
+          }
+        });
+        actions.append(unlockBtn);
+      } else {
+        const vaultsRes = await sendRuntimeMessageAsync({ cmd: "vaults" });
+        const writableVaults = Array.isArray(vaultsRes?.vaults)
+          ? vaultsRes.vaults.filter((v) => v.role === "owner" || v.role === "editor" || !v.role)
+          : [];
+        let selectedVaultId = writableVaults[0]?.id || undefined;
+        let selectedAccountId = writableVaults[0]?.account_id || undefined;
+
+        if (writableVaults.length > 1) {
+          const wrap = document.createElement("div");
+          const lbl = document.createElement("label");
+          lbl.className = "field-label";
+          lbl.textContent = "Enregistrer dans le coffre";
+          const sel = document.createElement("select");
+          for (const v of writableVaults) {
+            const opt = document.createElement("option");
+            opt.value = `${v.account_id || ""}::${v.id}`;
+            opt.textContent = v.account_name ? `${v.name} (${v.account_name})` : v.name;
+            sel.append(opt);
+          }
+          sel.addEventListener("change", () => {
+            const [accId, vid] = sel.value.split("::");
+            selectedAccountId = accId || undefined;
+            selectedVaultId = vid || undefined;
+          });
+          wrap.append(lbl, sel);
+          body.insertBefore(wrap, errBox);
+        }
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "btn btn-primary";
+        saveBtn.textContent = "Enregistrer dans LocalVault";
+        saveBtn.addEventListener("click", async () => {
+          saveBtn.disabled = true;
+          errBox.hidden = true;
+          const res = await sendRuntimeMessageAsync({
+            cmd: "passkey_create",
+            rpId: detail.rpId,
+            rpName: detail.rpName,
+            userName: detail.userName,
+            userDisplayName: detail.userDisplayName,
+            userHandleB64: detail.userHandleB64,
+            challengeB64: detail.challengeB64,
+            excludeCredentialIds: detail.excludeCredentialIds || [],
+            vaultId: selectedVaultId,
+            accountId: selectedAccountId,
+          });
+          if (res && res.ok !== false && res.credential_id_b64) {
+            cleanupKey();
+            replyPasskey(reqId, { action: "ok", data: res });
+            return;
+          }
+          const msg = res?.error || "Échec de la création de la clé d'accès.";
+          if (/existe déjà/i.test(msg)) {
+            cleanupKey();
+            replyPasskey(reqId, { action: "duplicate", error: msg });
+            return;
+          }
+          errBox.textContent = msg;
+          errBox.hidden = false;
+          saveBtn.disabled = false;
+        });
+        actions.append(saveBtn);
+      }
+
+      const fallbackBtn = document.createElement("button");
+      fallbackBtn.type = "button";
+      fallbackBtn.className = "btn btn-secondary";
+      fallbackBtn.textContent = "Utiliser la clé de l'appareil / système";
+      fallbackBtn.addEventListener("click", () => {
+        cleanupKey();
+        replyPasskey(reqId, { action: "fallback" });
+      });
+      actions.append(fallbackBtn);
+
+      const note = document.createElement("div");
+      note.className = "note";
+      note.textContent = "Clé chiffrée localement dans LocalVault, synchronisée uniquement avec vos appareils.";
+      actions.append(note);
+
+      card.append(head, body, actions);
+    };
+
+    await renderCreateView(st);
+  }
+
+  async function handlePasskeyGetRequest(detail) {
+    const reqId = detail.reqId;
+    if (pageExcluded || !prefs.desktopIntegration) {
+      replyPasskey(reqId, { action: "fallback" });
+      return;
+    }
+    const st = await sendRuntimeMessageAsync({ cmd: "status" });
+    if (!st || st.offline || st.hostMissing || !st.exists) {
+      replyPasskey(reqId, { action: "fallback" });
+      return;
+    }
+
+    let passkeys = [];
+    if (st.unlocked) {
+      const listRes = await sendRuntimeMessageAsync({
+        cmd: "passkey_list",
+        rpId: detail.rpId,
+        allowCredentialIds: detail.allowCredentialIds || [],
+      });
+      passkeys = Array.isArray(listRes?.passkeys) ? listRes.passkeys : [];
+      if (passkeys.length === 0) {
+        // No matching passkey in LocalVault -> seamlessly let the OS / hardware key handle it
+        replyPasskey(reqId, { action: "fallback" });
+        return;
+      }
+    } else {
+      // Vault locked: fall back cleanly unless the user unlocks via extension popup
+      replyPasskey(reqId, { action: "fallback" });
+      return;
+    }
+
+    const { card, cleanupKey } = mountPasskeyModal(reqId, () => {
+      replyPasskey(reqId, { action: "cancel" });
+    });
+
+    const head = document.createElement("div");
+    head.className = "head";
+    const logo = document.createElement("div");
+    logo.className = "logo";
+    logo.append(createPasskeyIconSvg(16));
+    const headText = document.createElement("div");
+    headText.className = "head-text";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = "Se connecter avec LocalVault";
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    sub.textContent = `Clé d'accès · ${detail.rpId || location.hostname}`;
+    headText.append(title, sub);
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "close-btn";
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => {
+      cleanupKey();
+      replyPasskey(reqId, { action: "cancel" });
+    });
+    head.append(logo, headText, closeBtn);
+
+    const body = document.createElement("div");
+    body.className = "body";
+    const listWrap = document.createElement("div");
+    listWrap.className = "pk-list";
+    const errBox = document.createElement("div");
+    errBox.className = "err";
+    errBox.hidden = true;
+
+    const triggerAssert = async (pk, btn) => {
+      const allBtns = listWrap.querySelectorAll("button");
+      allBtns.forEach((b) => {
+        b.disabled = true;
+      });
+      errBox.hidden = true;
+      const res = await sendRuntimeMessageAsync({
+        cmd: "passkey_assert",
+        itemId: pk.item_id,
+        credentialId: pk.credential_id,
+        rpId: detail.rpId,
+        challengeB64: detail.challengeB64,
+      });
+      if (res && res.ok !== false && res.signature_b64) {
+        cleanupKey();
+        replyPasskey(reqId, { action: "ok", data: res });
+        return;
+      }
+      errBox.textContent = res?.error || "Échec de la signature de la clé d'accès.";
+      errBox.hidden = false;
+      allBtns.forEach((b) => {
+        b.disabled = false;
+      });
+      if (btn) btn.focus();
+    };
+
+    for (const pk of passkeys) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "pk-item";
+      const badge = document.createElement("div");
+      badge.className = "key-badge";
+      badge.append(createPasskeyIconSvg(17));
+      const meta = document.createElement("div");
+      meta.className = "info-meta";
+      const primary = document.createElement("div");
+      primary.className = "info-primary";
+      primary.textContent = pk.user_name || pk.user_display_name || pk.title || pk.rp_id;
+      const secondary = document.createElement("div");
+      secondary.className = "info-secondary";
+      secondary.textContent = pk.account_name ? `${pk.title} · ${pk.account_name}` : pk.title || pk.rp_id;
+      meta.append(primary, secondary);
+      row.append(badge, meta);
+      row.addEventListener("click", () => triggerAssert(pk, row));
+      listWrap.append(row);
+    }
+
+    body.append(listWrap, errBox);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    if (passkeys.length === 1) {
+      const primaryBtn = document.createElement("button");
+      primaryBtn.type = "button";
+      primaryBtn.className = "btn btn-primary";
+      primaryBtn.textContent = `Continuer en tant que ${passkeys[0].user_name || passkeys[0].title}`;
+      primaryBtn.addEventListener("click", () => triggerAssert(passkeys[0], primaryBtn));
+      actions.append(primaryBtn);
+    }
+    const fallbackBtn = document.createElement("button");
+    fallbackBtn.type = "button";
+    fallbackBtn.className = "btn btn-secondary";
+    fallbackBtn.textContent = "Utiliser la clé de l'appareil / système";
+    fallbackBtn.addEventListener("click", () => {
+      cleanupKey();
+      replyPasskey(reqId, { action: "fallback" });
+    });
+    actions.append(fallbackBtn);
+
+    card.append(head, body, actions);
+  }
+
+  window.addEventListener("lv-passkey-request", (event) => {
+    const detail = event && event.detail;
+    if (!detail || !detail.reqId) return;
+    if (detail.kind === "create") {
+      handlePasskeyCreateRequest(detail).catch(() => {
+        replyPasskey(detail.reqId, { action: "fallback" });
+      });
+    } else if (detail.kind === "get") {
+      handlePasskeyGetRequest(detail).catch(() => {
+        replyPasskey(detail.reqId, { action: "fallback" });
+      });
+    }
+  });
 })();

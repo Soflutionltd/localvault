@@ -931,6 +931,64 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (
+    message.cmd === "passkey_list" ||
+    message.cmd === "passkey_create" ||
+    message.cmd === "passkey_assert"
+  ) {
+    (async () => {
+      const prefs = await getPrefs();
+      if (!prefs.desktopIntegration) {
+        sendResponse({ ok: false, fallback: true, error: "Intégration desktop désactivée." });
+        return;
+      }
+      let trustedOrigin = "";
+      if (typeof sender.origin === "string" && sender.origin && sender.origin !== "null") {
+        trustedOrigin = sender.origin;
+      } else if (sender.tab?.url) {
+        try {
+          trustedOrigin = new URL(sender.tab.url).origin;
+        } catch {
+          trustedOrigin = "";
+        }
+      }
+      if (!trustedOrigin) {
+        sendResponse({ ok: false, fallback: true, error: "Origine introuvable." });
+        return;
+      }
+      const command = {
+        id: Date.now(),
+        cmd: message.cmd,
+        vault_ids: prefs.enabledVaultIds,
+        origin: trustedOrigin,
+        rp_id: message.rpId || "",
+        rp_name: message.rpName || "",
+        user_name: message.userName || "",
+        user_display_name: message.userDisplayName || "",
+        user_handle_b64: message.userHandleB64 || "",
+        challenge_b64: message.challengeB64 || "",
+        exclude_credential_ids: Array.isArray(message.excludeCredentialIds)
+          ? message.excludeCredentialIds
+          : [],
+        allow_credential_ids: Array.isArray(message.allowCredentialIds)
+          ? message.allowCredentialIds
+          : [],
+        item_id: message.itemId,
+        vault_id: message.vaultId,
+        account_id: message.accountId,
+        credential_id: message.credentialId || "",
+      };
+      const response = await sendNative(command);
+      if (message.cmd === "passkey_create" && response && response.ok !== false) {
+        if (sender.tab?.id && sender.tab?.url) {
+          updateBadgeForTab(sender.tab.id, sender.tab.url).catch(() => {});
+        }
+      }
+      sendResponse(response);
+    })();
+    return true;
+  }
+
   (async () => {
     const prefs = await getPrefs();
     if (!prefs.desktopIntegration && message.cmd !== "status") {
