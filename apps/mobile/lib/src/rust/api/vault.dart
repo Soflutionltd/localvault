@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activate_session`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `restore_mobile_backup_bytes`, `session_lock`, `to_summary`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveSession`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<bool> vaultExists({required String path}) =>
     RustLib.instance.api.crateApiVaultVaultExists(path: path);
@@ -142,6 +142,30 @@ Future<Mobile1PuxReport> import1Pux({
   path: path,
   preserveVaults: preserveVaults,
   targetVaultId: targetVaultId,
+);
+
+Future<MobileCxfReport> importCxfJson({
+  required String jsonPayload,
+  String? targetVaultId,
+}) => RustLib.instance.api.crateApiVaultImportCxfJson(
+  jsonPayload: jsonPayload,
+  targetVaultId: targetVaultId,
+);
+
+Future<MobileCxfReport> importCxfFile({
+  required String path,
+  String? targetVaultId,
+}) => RustLib.instance.api.crateApiVaultImportCxfFile(
+  path: path,
+  targetVaultId: targetVaultId,
+);
+
+Future<void> removePasskey({
+  required String itemId,
+  required String credentialId,
+}) => RustLib.instance.api.crateApiVaultRemovePasskey(
+  itemId: itemId,
+  credentialId: credentialId,
 );
 
 Future<String> getPairingPayload() =>
@@ -499,6 +523,45 @@ class MobileCustomField {
           section == other.section;
 }
 
+class MobileCxfReport {
+  final String exporter;
+  final BigInt itemsCreated;
+  final BigInt itemsUpdated;
+  final BigInt passkeysImported;
+  final BigInt passkeysSkipped;
+  final BigInt totalItems;
+
+  const MobileCxfReport({
+    required this.exporter,
+    required this.itemsCreated,
+    required this.itemsUpdated,
+    required this.passkeysImported,
+    required this.passkeysSkipped,
+    required this.totalItems,
+  });
+
+  @override
+  int get hashCode =>
+      exporter.hashCode ^
+      itemsCreated.hashCode ^
+      itemsUpdated.hashCode ^
+      passkeysImported.hashCode ^
+      passkeysSkipped.hashCode ^
+      totalItems.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileCxfReport &&
+          runtimeType == other.runtimeType &&
+          exporter == other.exporter &&
+          itemsCreated == other.itemsCreated &&
+          itemsUpdated == other.itemsUpdated &&
+          passkeysImported == other.passkeysImported &&
+          passkeysSkipped == other.passkeysSkipped &&
+          totalItems == other.totalItems;
+}
+
 class MobileFolderBackupEntry {
   final String fileName;
   final String path;
@@ -610,6 +673,7 @@ class MobileItemDetail {
   final List<String> urls;
   final String notes;
   final List<MobileCustomField> customFields;
+  final List<MobilePasskey> passkeys;
   final List<String> tags;
   final bool favorite;
   final bool archived;
@@ -629,6 +693,7 @@ class MobileItemDetail {
     required this.urls,
     required this.notes,
     required this.customFields,
+    required this.passkeys,
     required this.tags,
     required this.favorite,
     required this.archived,
@@ -650,6 +715,7 @@ class MobileItemDetail {
       urls.hashCode ^
       notes.hashCode ^
       customFields.hashCode ^
+      passkeys.hashCode ^
       tags.hashCode ^
       favorite.hashCode ^
       archived.hashCode ^
@@ -673,6 +739,7 @@ class MobileItemDetail {
           urls == other.urls &&
           notes == other.notes &&
           customFields == other.customFields &&
+          passkeys == other.passkeys &&
           tags == other.tags &&
           favorite == other.favorite &&
           archived == other.archived &&
@@ -755,6 +822,7 @@ class MobileItemSummary {
   final bool deleted;
   final bool hasPassword;
   final bool hasTotp;
+  final bool hasPasskey;
   final BigInt updatedMs;
 
   const MobileItemSummary({
@@ -770,6 +838,7 @@ class MobileItemSummary {
     required this.deleted,
     required this.hasPassword,
     required this.hasTotp,
+    required this.hasPasskey,
     required this.updatedMs,
   });
 
@@ -787,6 +856,7 @@ class MobileItemSummary {
       deleted.hashCode ^
       hasPassword.hashCode ^
       hasTotp.hashCode ^
+      hasPasskey.hashCode ^
       updatedMs.hashCode;
 
   @override
@@ -806,6 +876,7 @@ class MobileItemSummary {
           deleted == other.deleted &&
           hasPassword == other.hasPassword &&
           hasTotp == other.hasTotp &&
+          hasPasskey == other.hasPasskey &&
           updatedMs == other.updatedMs;
 }
 
@@ -838,6 +909,45 @@ class MobilePairingPreview {
           endpointId == other.endpointId &&
           expiresUnix == other.expiresUnix &&
           hasDirectAddrs == other.hasDirectAddrs;
+}
+
+class MobilePasskey {
+  final String credentialId;
+  final String rpId;
+  final String rpName;
+  final String userName;
+  final String userDisplayName;
+  final BigInt? createdAtUnix;
+
+  const MobilePasskey({
+    required this.credentialId,
+    required this.rpId,
+    required this.rpName,
+    required this.userName,
+    required this.userDisplayName,
+    this.createdAtUnix,
+  });
+
+  @override
+  int get hashCode =>
+      credentialId.hashCode ^
+      rpId.hashCode ^
+      rpName.hashCode ^
+      userName.hashCode ^
+      userDisplayName.hashCode ^
+      createdAtUnix.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobilePasskey &&
+          runtimeType == other.runtimeType &&
+          credentialId == other.credentialId &&
+          rpId == other.rpId &&
+          rpName == other.rpName &&
+          userName == other.userName &&
+          userDisplayName == other.userDisplayName &&
+          createdAtUnix == other.createdAtUnix;
 }
 
 class MobilePeer {

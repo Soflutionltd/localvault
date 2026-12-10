@@ -68,17 +68,66 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    CredentialExchangeBridge.setHandlers(
+      onReady: _drainCredentialExchange,
+      onError: (msg) {
+        if (mounted) _snack(msg);
+      },
+    );
     _refreshAll();
     _regenPassword();
     _startSyncWatch();
+    unawaited(_drainCredentialExchange());
   }
 
   @override
   void dispose() {
+    CredentialExchangeBridge.clearHandlers();
     _syncWatchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _pairInputCtrl.dispose();
     super.dispose();
+  }
+
+  bool _credentialExchangeBusy = false;
+
+  Future<void> _drainCredentialExchange() async {
+    if (!mounted || _credentialExchangeBusy) return;
+    _credentialExchangeBusy = true;
+    try {
+      final err = await CredentialExchangeBridge.consumeLastError();
+      if (err != null && err.isNotEmpty && mounted) {
+        _snack(err);
+      }
+      while (true) {
+        final payload = await CredentialExchangeBridge.peekPendingPayload();
+        if (payload == null || payload.isEmpty) break;
+        final report = await importCxfJson(jsonPayload: payload);
+        await CredentialExchangeBridge.ackPendingPayload();
+        if (!mounted) return;
+        await _refreshAll(silent: true);
+        unawaited(syncNow().catchError((_) => 0));
+        final parts = <String>[
+          if (report.passkeysImported > BigInt.zero)
+            '${report.passkeysImported} passkey(s) importée(s)',
+          if (report.itemsUpdated > BigInt.zero)
+            '${report.itemsUpdated} fiche(s) enrichie(s)',
+          if (report.itemsCreated > BigInt.zero)
+            '${report.itemsCreated} nouvelle(s) fiche(s)',
+          if (report.passkeysSkipped > BigInt.zero)
+            '${report.passkeysSkipped} déjà présente(s)',
+        ];
+        _snack(
+          parts.isEmpty
+              ? 'Transfert depuis ${report.exporter} terminé (aucune nouveauté).'
+              : '${report.exporter} : ${parts.join(' · ')}.',
+        );
+      }
+    } catch (err) {
+      if (mounted) _snack('Import des passkeys impossible : $err');
+    } finally {
+      _credentialExchangeBusy = false;
+    }
   }
 
   void _startSyncWatch() {
@@ -117,6 +166,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _lockNow();
       } else {
         _refreshAutofillState();
+        unawaited(_drainCredentialExchange());
         unawaited(
           syncNow()
               .then((_) => _refreshAll(silent: true))
@@ -538,6 +588,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _importPasskeysCxf() async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Importer vos passkeys'),
+        content: const Text(
+          'Depuis 1Password sur iOS 26+ : ouvrez 1Password > Réglages > Avancé > Exporter > choisissez LocalVault. '
+          'Toutes vos passkeys et leurs dates de création seront fusionnées automatiquement sur vos fiches existantes.\n\n'
+          'Vous pouvez aussi importer un fichier FIDO CXF (.cxf / .json).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('close'),
+            child: const Text('Fermer'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop('file'),
+            child: const Text('Choisir un fichier .cxf'),
+          ),
+        ],
+      ),
+    );
+    if (action != 'file') return;
+    final picked = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['cxf', 'json'],
+    );
+    final filePath = picked.firstOrNull?.path;
+    if (filePath == null) return;
+    try {
+      final report = await importCxfFile(path: filePath);
+      await _refreshAll();
+      unawaited(syncNow().catchError((_) => 0));
+      _snack(
+        '${report.passkeysImported} passkey(s) importée(s) · ${report.itemsUpdated} fiche(s) enrichie(s).',
+      );
+    } catch (err) {
+      _snack('Import CXF impossible : $err');
+    }
+  }
+
   Future<void> _showRecoveryDialog() async {
     try {
       final code = await createRecoveryCode();
@@ -873,6 +964,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 title: const Text('Importer 1Password (.1pux)', style: TextStyle(fontWeight: FontWeight.w600)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _import1Pux,
+              ),
+              Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+              ListTile(
+                leading: const Icon(Icons.key_rounded, color: Color(0xFF6852D6)),
+                title: const Text('Importer des passkeys (1Password iOS / CXF)', style: TextStyle(fontWeight: FontWeight.w600)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _importPasskeysCxf,
               ),
             ],
           ),

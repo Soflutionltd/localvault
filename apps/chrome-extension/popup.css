@@ -755,6 +755,51 @@ body {
   border-bottom: 0;
 }
 
+.field-row.passkey-row {
+  background: linear-gradient(
+    90deg,
+    rgba(104, 82, 214, 0.04) 0%,
+    rgba(104, 82, 214, 0.14) 100%
+  );
+  border-bottom-color: rgba(104, 82, 214, 0.14);
+}
+
+.field-row.passkey-row .passkey-row-label {
+  color: #6852d6;
+  text-transform: lowercase;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.field-row.passkey-row .passkey-row-date {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.passkey-row-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #5b46c4;
+  flex-shrink: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .field-row.passkey-row {
+    background: linear-gradient(
+      90deg,
+      rgba(139, 92, 246, 0.10) 0%,
+      rgba(139, 92, 246, 0.24) 100%
+    );
+    border-bottom-color: rgba(167, 139, 250, 0.22);
+  }
+
+  .field-row.passkey-row .passkey-row-label,
+  .passkey-row-glyph {
+    color: #b4a5ff;
+  }
+}
+
 .field-info {
   min-width: 0;
   flex: 1;

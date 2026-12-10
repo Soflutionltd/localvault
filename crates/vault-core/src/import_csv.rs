@@ -58,6 +58,7 @@ pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
             tags: Vec::new(),
             favorite: false,
             attachments: Vec::new(),
+            passkeys: Vec::new(),
         });
     }
     Ok(items)

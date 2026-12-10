@@ -46,6 +46,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         tags: Vec::new(),
         favorite: false,
         attachments: Vec::new(),
+        passkeys: Vec::new(),
     }
 }
 
@@ -431,6 +432,7 @@ fn rich_categories_custom_fields_and_tags_roundtrip() {
                 tags: vec!["Banque".into(), " banque ".into(), "Perso".into()],
                 favorite: true,
                 attachments: Vec::new(),
+                passkeys: Vec::new(),
             },
         )
         .unwrap();
@@ -1193,3 +1195,146 @@ fn strict_host_match_limits_domain_lookup_to_exact_subdomain() {
     let exact = store.search_by_domain("https://admin.interne.example/login").unwrap();
     assert_eq!(exact.len(), 2);
 }
+
+#[test]
+fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
+    let (_d, mut store) = fresh("cxf-passkeys.db");
+    let personal = store.ensure_personal_vault().unwrap();
+
+    // Existing login imported earlier (e.g. from .1pux) without passkey
+    let existing = store
+        .put_item(
+            personal,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title: "MonApp".into(),
+                urls: vec!["https://login.monapp.example".into()],
+                username: "alice@example.com".into(),
+                password: Zeroizing::new("mot-de-passe-robuste-123".into()),
+                totp_uri: None,
+                notes: Zeroizing::new(String::new()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    let cxf = r#"{
+        "version": { "major": 1, "minor": 0 },
+        "exporter": "1Password",
+        "accounts": [{
+            "id": "acc-1",
+            "collections": [{ "id": "col-1", "title": "Personnel", "items": [{ "item": "item-1" }, { "item": "item-2" }] }],
+            "items": [
+                {
+                    "id": "item-1",
+                    "creationAt": "2026-08-31T14:42:40Z",
+                    "title": "monapp.example",
+                    "scope": { "urls": ["https://monapp.example"] },
+                    "credentials": [
+                        {
+                            "type": "basic-auth",
+                            "userName": { "value": "alice@example.com" },
+                            "password": { "value": "autre-mot-de-passe" }
+                        },
+                        {
+                            "type": "passkey",
+                            "credentialId": "cred-monapp-001",
+                            "rpId": "monapp.example",
+                            "rpName": "MonApp",
+                            "userName": "alice@example.com",
+                            "userDisplayName": "Alice Example",
+                            "userHandle": "dXNlci1oYW5kbGUtMQ",
+                            "key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg"
+                        }
+                    ]
+                },
+                {
+                    "id": "item-2",
+                    "creationAt": 1788187360,
+                    "title": "ServiceB",
+                    "scope": { "urls": ["https://serviceb.example"] },
+                    "credentials": [
+                        {
+                            "type": "passkey",
+                            "credentialId": "cred-serviceb-002",
+                            "rpId": "serviceb.example",
+                            "userName": "bob@example.com",
+                            "userHandle": "dXNlci1oYW5kbGUtMg",
+                            "key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQh"
+                        }
+                    ]
+                }
+            ]
+        }]
+    }"#;
+
+    let preview = crate::preview_cxf_json(cxf).unwrap();
+    assert_eq!(preview.exporter, "1Password");
+    assert_eq!(preview.total_items, 2);
+    assert_eq!(preview.passkeys_count, 2);
+
+    let report = store.import_cxf_json(cxf, None).unwrap();
+    assert_eq!(report.items_updated, 1);
+    assert_eq!(report.items_created, 1);
+    assert_eq!(report.passkeys_imported, 2);
+    assert_eq!(report.passkeys_skipped, 0);
+
+    // Existing MonApp item now has the passkey with exact creation timestamp, without overwriting password
+    let reloaded = store.get_item(existing.id).unwrap();
+    assert_eq!(reloaded.password.as_str(), "mot-de-passe-robuste-123");
+    assert_eq!(reloaded.passkeys.len(), 1);
+    assert_eq!(reloaded.passkeys[0].credential_id, "cred-monapp-001");
+    assert_eq!(reloaded.passkeys[0].rp_id, "monapp.example");
+    assert_eq!(reloaded.passkeys[0].created_at_unix, Some(1_788_187_360));
+    assert_eq!(
+        reloaded.passkeys[0].private_key_pkcs8_b64.as_str(),
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg"
+    );
+
+    // Re-importing the exact same CXF skips duplicates cleanly
+    let second = store.import_cxf_json(cxf, None).unwrap();
+    assert_eq!(second.items_created, 0);
+    assert_eq!(second.items_updated, 0);
+    assert_eq!(second.passkeys_imported, 0);
+    assert_eq!(second.passkeys_skipped, 2);
+
+    // Updating the item with empty draft.passkeys preserves existing passkeys
+    let edited = store
+        .put_item(
+            personal,
+            ItemDraft {
+                id: Some(existing.id),
+                kind: ItemKind::Login,
+                title: "MonApp Pro".into(),
+                urls: reloaded.urls.clone(),
+                username: reloaded.username.clone(),
+                password: reloaded.password.clone(),
+                totp_uri: None,
+                notes: Zeroizing::new("note ajoutée".into()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: true,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(edited.passkeys.len(), 1);
+    assert_eq!(edited.passkeys[0].credential_id, "cred-monapp-001");
+
+    // Removing the passkey works cleanly
+    let removed = store.remove_passkey(existing.id, "cred-monapp-001").unwrap();
+    assert!(removed.passkeys.is_empty());
+
+    // Legacy Item JSON without `passkeys` field still deserializes cleanly
+    let mut legacy_val = serde_json::to_value(&removed).unwrap();
+    legacy_val.as_object_mut().unwrap().remove("passkeys");
+    let legacy_item: crate::Item = serde_json::from_value(legacy_val).unwrap();
+    assert!(legacy_item.passkeys.is_empty());
+}
+

@@ -18,7 +18,7 @@ use uuid::Uuid;
 use vault_core::{
     Attachment, CustomField, Item, ItemDraft, ItemKind, KdfParams, MAX_ATTACHMENT_BYTES,
     OnePuxImportMode, PasswordOptions, Role, Store, VaultKind, encode_public_key,
-    generate_password, preview_1password_1pux_file, totp_now,
+    generate_password, preview_1password_1pux_file, preview_cxf_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
@@ -904,6 +904,22 @@ enum Command {
         #[serde(default)]
         delete_source: bool,
     },
+    PickCxfFile,
+    PreviewCxf {
+        path: String,
+    },
+    ImportCxf {
+        #[serde(default)]
+        account_id: Option<String>,
+        path: String,
+        vault_id: Option<String>,
+        #[serde(default)]
+        delete_source: bool,
+    },
+    RemovePasskey {
+        item_id: String,
+        credential_id: String,
+    },
     PickAttachment {
         item_id: String,
     },
@@ -1642,6 +1658,7 @@ async fn api(
                     tags: source_item.tags.clone(),
                     favorite: source_item.favorite,
                     attachments: source_item.attachments.clone(),
+                    passkeys: source_item.passkeys.clone(),
                 };
                 let (acc_id, saved) = with_vault_store_mut_tagged(&state, vid, |acc_id, store| {
                     let saved = ui(store.put_item(vid, draft))?;
@@ -1912,6 +1929,95 @@ async fn api(
                 obj.insert("delete_error".into(), json!(delete_error));
             }
             Ok(report)
+        }
+        Command::PickCxfFile => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Choisir un export FIDO CXF (passkeys)")
+                .add_filter("Credential Exchange (CXF / JSON)", &["cxf", "json"])
+                .pick_file(move |file| {
+                    let chosen = file
+                        .and_then(|f| f.into_path().ok())
+                        .map(|p| p.display().to_string());
+                    let _ = tx.send(chosen);
+                });
+            let selected = rx.await.ok().flatten();
+            Ok(json!({ "path": selected }))
+        }
+        Command::PreviewCxf { path } => {
+            if state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty()
+            {
+                return Err("coffre verrouillé".into());
+            }
+            let file_path = PathBuf::from(&path);
+            let preview = tokio::task::spawn_blocking(move || preview_cxf_file(&file_path))
+                .await
+                .map_err(|err| err.to_string())?;
+            let preview = ui(preview)?;
+            Ok(json!(preview))
+        }
+        Command::ImportCxf {
+            account_id,
+            path,
+            vault_id,
+            delete_source,
+        } => {
+            let file_path = PathBuf::from(&path);
+            let target_vid = vault_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(parse_uuid)
+                .transpose()?;
+            let mut report = if let Some(vid) = target_vid {
+                with_vault_store_mut(&state, vid, |store| {
+                    let rep = ui(store.import_cxf_file(&file_path, Some(vid)))?;
+                    Ok(json!(rep))
+                })?
+            } else {
+                let acc_id = resolve_account_id(&state, account_id.as_deref());
+                with_account_store_mut(&state, &acc_id, |store| {
+                    let rep = ui(store.import_cxf_file(&file_path, None))?;
+                    Ok(json!(rep))
+                })?
+            };
+            let mut source_deleted = false;
+            let mut delete_error: Option<String> = None;
+            if delete_source
+                && file_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("cxf") || ext.eq_ignore_ascii_case("json")
+                    })
+            {
+                match std::fs::remove_file(&file_path) {
+                    Ok(()) => source_deleted = true,
+                    Err(err) => delete_error = Some(err.to_string()),
+                }
+            }
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("source_deleted".into(), json!(source_deleted));
+                obj.insert("delete_error".into(), json!(delete_error));
+            }
+            Ok(report)
+        }
+        Command::RemovePasskey {
+            item_id,
+            credential_id,
+        } => {
+            let id = parse_uuid(&item_id)?;
+            let (acc_id, saved) = with_item_store_mut_tagged(&state, id, |acc_id, store| {
+                let saved = ui(store.remove_passkey(id, &credential_id))?;
+                Ok((acc_id.to_string(), saved))
+            })?;
+            let (acc_name, acc_color) = account_meta(&state, &acc_id);
+            item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
         }
         Command::PickAttachment { item_id } => {
             let id = parse_uuid(&item_id)?;
@@ -3469,6 +3575,10 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         .as_ref()
                         .map(|item| item.attachments.clone())
                         .unwrap_or_default(),
+                    passkeys: existing
+                        .as_ref()
+                        .map(|item| item.passkeys.clone())
+                        .unwrap_or_default(),
                 };
                 let saved = ui(store.put_item(vault_id, draft))?;
                 let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
@@ -4275,7 +4385,8 @@ fn items_public_for_with_dates(
                 "updated_at": updated_at,
                 "created_at": created_at,
                 "has_password": !item.password.is_empty(),
-                "has_totp": item.totp_uri.is_some()
+                "has_totp": item.totp_uri.is_some(),
+                "has_passkey": !item.passkeys.is_empty()
             })
         })
         .collect()
@@ -4318,6 +4429,20 @@ fn item_secret_for(
             })
         })
         .collect();
+    let passkeys: Vec<Value> = item
+        .passkeys
+        .iter()
+        .map(|pk| {
+            json!({
+                "credential_id": pk.credential_id,
+                "rp_id": pk.rp_id,
+                "rp_name": pk.rp_name,
+                "user_name": pk.user_name,
+                "user_display_name": pk.user_display_name,
+                "created_at_unix": pk.created_at_unix,
+            })
+        })
+        .collect();
     Ok(json!({
         "id": item.id,
         "item_id": item.id,
@@ -4334,6 +4459,8 @@ fn item_secret_for(
         "custom_fields": custom_fields,
         "attachments": attachments,
         "attachment_count": item.attachments.len(),
+        "passkeys": passkeys,
+        "has_passkey": !item.passkeys.is_empty(),
         "tags": item.tags,
         "favorite": item.favorite,
         "archived": item.archived,
@@ -4538,6 +4665,20 @@ fn item_redacted_for(
             })
         })
         .collect();
+    let passkeys: Vec<Value> = item
+        .passkeys
+        .iter()
+        .map(|pk| {
+            json!({
+                "credential_id": pk.credential_id,
+                "rp_id": pk.rp_id,
+                "rp_name": pk.rp_name,
+                "user_name": pk.user_name,
+                "user_display_name": pk.user_display_name,
+                "created_at_unix": pk.created_at_unix,
+            })
+        })
+        .collect();
     Ok(json!({
         "id": item.id,
         "item_id": item.id,
@@ -4555,6 +4696,8 @@ fn item_redacted_for(
         "custom_fields": custom_fields,
         "attachments": [],
         "attachment_count": item.attachments.len(),
+        "passkeys": passkeys,
+        "has_passkey": !item.passkeys.is_empty(),
         "tags": item.tags,
         "favorite": item.favorite,
         "archived": item.archived,
@@ -5659,6 +5802,7 @@ mod tests {
                     tags: Vec::new(),
                     favorite: true,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();
@@ -5697,6 +5841,7 @@ mod tests {
                     tags: Vec::new(),
                     favorite: false,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();
@@ -5878,6 +6023,7 @@ mod tests {
                     tags: vec!["dev".into()],
                     favorite: true,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();
@@ -5952,6 +6098,7 @@ mod tests {
                 tags: source_item.tags.clone(),
                 favorite: source_item.favorite,
                 attachments: source_item.attachments.clone(),
+                passkeys: source_item.passkeys.clone(),
             };
             with_vault_store_mut(&state, target_vid, |s| {
                 ui(s.put_item(target_vid, draft))
@@ -6018,6 +6165,7 @@ mod tests {
                     tags: Vec::new(),
                     favorite: false,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();
@@ -6038,6 +6186,7 @@ mod tests {
                     tags: Vec::new(),
                     favorite: false,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();
@@ -6267,6 +6416,7 @@ mod tests {
                 }]
             },
             attachments: Vec::new(),
+            passkeys: Vec::new(),
             tags: Vec::new(),
             favorite: false,
         };
@@ -6349,6 +6499,7 @@ mod tests {
                     notes: Zeroizing::new(String::new()),
                     custom_fields: Vec::new(),
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                     tags: Vec::new(),
                     favorite: false,
                 },
@@ -6368,6 +6519,7 @@ mod tests {
                     notes: Zeroizing::new(String::new()),
                     custom_fields: Vec::new(),
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                     tags: Vec::new(),
                     favorite: false,
                 },
@@ -6435,6 +6587,7 @@ mod tests {
                         size: 8,
                         data_b64: Zeroizing::new("JVBERi0xLjQ=".into()),
                     }],
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();

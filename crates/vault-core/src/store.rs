@@ -17,12 +17,13 @@ use crate::import_1pux::{
     OnePuxImportMode, OnePuxImportReport, Parsed1Pux, parse_1pux_bytes, parse_1pux_file,
 };
 use crate::import_csv::parse_1password_csv;
+use crate::import_cxf::{CxfImportReport, ParsedCxf, parse_cxf_file, parse_cxf_json};
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
     ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, MAX_ATTACHMENT_BYTES,
-    MemberInfo, MemberLabel, MemberRecord, Role, SignedOp, SyncBundle, VaultInfo, VaultKind,
-    VaultRecord, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict, label_message,
-    member_message, op_message, vault_message, wrap_message,
+    MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp, SyncBundle, VaultInfo,
+    VaultKind, VaultRecord, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict,
+    label_message, member_message, op_message, vault_message, wrap_message,
 };
 
 const SCHEMA: &str = "
@@ -988,19 +989,19 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
-        let (existing_archived, existing_attachments) =
+        let (existing_archived, existing_attachments, existing_passkeys) =
             if let Some(existing) = self.find_item_row(id)? {
                 if existing.vault_id != vault_id {
                     return Err(Error::Message("entrée rattachée à un autre coffre".into()));
                 }
                 if existing.deleted {
-                    (false, Vec::new())
+                    (false, Vec::new(), Vec::new())
                 } else {
                     let prev = self.decrypt_row(&existing)?;
-                    (prev.archived, prev.attachments)
+                    (prev.archived, prev.attachments, prev.passkeys)
                 }
             } else {
-                (false, Vec::new())
+                (false, Vec::new(), Vec::new())
             };
         let attachments = if draft.attachments.is_empty() {
             existing_attachments
@@ -1014,6 +1015,11 @@ impl Store {
                 }
             }
             draft.attachments
+        };
+        let passkeys = if draft.passkeys.is_empty() {
+            existing_passkeys
+        } else {
+            draft.passkeys
         };
         let version = self.vault_version(vault_id)?;
         let mut ts = self.hlc_ts;
@@ -1041,12 +1047,55 @@ impl Store {
             favorite: draft.favorite,
             archived: existing_archived,
             attachments,
+            passkeys,
             deleted: false,
             deleted_at: None,
             purged: false,
             updated,
             key_version: version,
         };
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn add_passkey(&mut self, item_id: uuid::Uuid, passkey: Passkey) -> Result<Item> {
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let duplicate = item.passkeys.iter().any(|existing| {
+            (!passkey.credential_id.is_empty() && existing.credential_id == passkey.credential_id)
+                || (!passkey.rp_id.is_empty()
+                    && existing.rp_id.eq_ignore_ascii_case(&passkey.rp_id)
+                    && existing.user_name.eq_ignore_ascii_case(&passkey.user_name)
+                    && existing.credential_id.is_empty() == passkey.credential_id.is_empty())
+        });
+        if duplicate {
+            return Ok(item);
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.passkeys.push(passkey);
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
+    pub fn remove_passkey(&mut self, item_id: uuid::Uuid, credential_id: &str) -> Result<Item> {
+        let mut item = self.get_item(item_id)?;
+        let role = self.role_of(item.vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let before = item.passkeys.len();
+        item.passkeys.retain(|pk| pk.credential_id != credential_id);
+        if item.passkeys.len() == before {
+            return Err(Error::Message("passkey introuvable".into()));
+        }
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         self.commit_item(&item, ts, counter)?;
         Ok(item)
     }
@@ -1368,6 +1417,7 @@ impl Store {
         let mut items_updated = 0u64;
         let mut archived = 0u64;
         let mut attachments_imported = 0u64;
+        let mut passkeys_imported = 0u64;
         let mut vaults_created = Vec::new();
 
         if matches!(mode, OnePuxImportMode::AttachOnly) {
@@ -1442,6 +1492,7 @@ impl Store {
                             )?,
                         };
                         let att_count = entry.draft.attachments.len() as u64;
+                        let pk_count = entry.draft.passkeys.len() as u64;
                         let item = self.put_item(vid, entry.draft)?;
                         if entry.archived {
                             self.archive_item(item.id, true)?;
@@ -1449,6 +1500,7 @@ impl Store {
                         }
                         imported += 1;
                         attachments_imported += att_count;
+                        passkeys_imported += pk_count;
                     }
                 }
             }
@@ -1461,6 +1513,7 @@ impl Store {
                 vaults_created,
                 skipped_trashed: parsed.skipped_trashed,
                 attachments_imported,
+                passkeys_imported,
                 attachments_skipped: parsed.attachments_skipped,
             });
         }
@@ -1478,6 +1531,7 @@ impl Store {
             };
             for entry in vault.items {
                 let att_count = entry.draft.attachments.len() as u64;
+                let pk_count = entry.draft.passkeys.len() as u64;
                 let item = self.put_item(target_vault_id, entry.draft)?;
                 if entry.archived {
                     self.archive_item(item.id, true)?;
@@ -1485,6 +1539,7 @@ impl Store {
                 }
                 imported += 1;
                 attachments_imported += att_count;
+                passkeys_imported += pk_count;
             }
         }
 
@@ -1496,7 +1551,202 @@ impl Store {
             vaults_created,
             skipped_trashed: parsed.skipped_trashed,
             attachments_imported,
+            passkeys_imported,
             attachments_skipped: parsed.attachments_skipped,
+        })
+    }
+
+    pub fn import_cxf_file(
+        &mut self,
+        path: &Path,
+        target_vault_id: Option<uuid::Uuid>,
+    ) -> Result<CxfImportReport> {
+        let parsed = parse_cxf_file(path)?;
+        self.apply_parsed_cxf(parsed, target_vault_id)
+    }
+
+    pub fn import_cxf_json(
+        &mut self,
+        json_str: &str,
+        target_vault_id: Option<uuid::Uuid>,
+    ) -> Result<CxfImportReport> {
+        let parsed = parse_cxf_json(json_str)?;
+        self.apply_parsed_cxf(parsed, target_vault_id)
+    }
+
+    fn apply_parsed_cxf(
+        &mut self,
+        parsed: ParsedCxf,
+        target_vault_id: Option<uuid::Uuid>,
+    ) -> Result<CxfImportReport> {
+        let default_vault_id = match target_vault_id {
+            Some(vid) => vid,
+            None => self.ensure_personal_vault()?,
+        };
+        let writable_vaults: HashSet<uuid::Uuid> = self
+            .list_vaults()?
+            .into_iter()
+            .filter(|v| v.role.can_write())
+            .map(|v| v.id)
+            .collect();
+        let mut vaults_created = Vec::new();
+        let mut all_existing: Vec<Item> = self
+            .list_all_items()?
+            .into_iter()
+            .filter(|item| writable_vaults.contains(&item.vault_id))
+            .collect();
+        let mut items_created = 0u64;
+        let mut items_updated = 0u64;
+        let mut passkeys_imported = 0u64;
+        let mut passkeys_skipped = 0u64;
+        let total_items = parsed.items.len() as u64;
+
+        for entry in parsed.items {
+            let draft = entry.draft;
+            let resolved_vault_id = if let Some(vid) = target_vault_id {
+                vid
+            } else if let Some(coll) = entry.collection_name.as_deref() {
+                self.resolve_1pux_target_vault(coll, "", &mut vaults_created)?
+            } else {
+                default_vault_id
+            };
+
+            // 1. Check if any incoming passkey already exists by credential_id
+            let mut matched_idx: Option<usize> = None;
+            for pk in &draft.passkeys {
+                if !pk.credential_id.is_empty()
+                    && let Some(idx) = all_existing.iter().position(|existing| {
+                        existing
+                            .passkeys
+                            .iter()
+                            .any(|epk| epk.credential_id == pk.credential_id)
+                    })
+                {
+                    matched_idx = Some(idx);
+                    break;
+                }
+            }
+
+            // 2. Otherwise match existing item in writable vault by (host + username) or (title + username)
+            if matched_idx.is_none() {
+                let candidate_hosts: Vec<String> = draft
+                    .urls
+                    .iter()
+                    .cloned()
+                    .chain(
+                        draft
+                            .passkeys
+                            .iter()
+                            .filter(|pk| !pk.rp_id.is_empty())
+                            .map(|pk| format!("https://{}", pk.rp_id)),
+                    )
+                    .collect();
+                let draft_user = draft.username.trim().to_ascii_lowercase();
+                let draft_title = draft.title.trim().to_ascii_lowercase();
+
+                matched_idx = all_existing.iter().position(|existing| {
+                    if existing.kind != draft.kind {
+                        return false;
+                    }
+                    let existing_user = existing.username.trim().to_ascii_lowercase();
+                    let user_matches = if !draft_user.is_empty() && !existing_user.is_empty() {
+                        draft_user == existing_user
+                    } else if !draft.passkeys.is_empty() {
+                        draft.passkeys.iter().any(|pk| {
+                            !pk.user_name.is_empty()
+                                && pk.user_name.trim().eq_ignore_ascii_case(&existing_user)
+                        }) || (draft_user.is_empty() && existing_user.is_empty())
+                    } else {
+                        draft_user == existing_user
+                    };
+                    if !user_matches {
+                        return false;
+                    }
+                    let host_matches = !candidate_hosts.is_empty()
+                        && existing.urls.iter().any(|u| {
+                            candidate_hosts.iter().any(|ch| hosts_match(u, ch))
+                        });
+                    let title_matches =
+                        !draft_title.is_empty() && existing.title.trim().to_ascii_lowercase() == draft_title;
+                    host_matches || title_matches
+                });
+            }
+
+            if let Some(idx) = matched_idx {
+                let mut existing = all_existing[idx].clone();
+                let mut changed = false;
+
+                for pk in draft.passkeys {
+                    let already_present = existing.passkeys.iter().any(|epk| {
+                        (!pk.credential_id.is_empty() && epk.credential_id == pk.credential_id)
+                            || (!pk.rp_id.is_empty()
+                                && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
+                                && epk.user_name.eq_ignore_ascii_case(&pk.user_name)
+                                && epk.credential_id.is_empty() == pk.credential_id.is_empty())
+                    });
+                    if already_present {
+                        passkeys_skipped += 1;
+                    } else {
+                        existing.passkeys.push(pk);
+                        passkeys_imported += 1;
+                        changed = true;
+                    }
+                }
+
+                // Backfill missing fields without overwriting existing user data
+                if existing.username.trim().is_empty() && !draft.username.trim().is_empty() {
+                    existing.username = draft.username;
+                    changed = true;
+                }
+                if existing.password.is_empty() && !draft.password.is_empty() {
+                    existing.password = draft.password;
+                    changed = true;
+                }
+                if existing.totp_uri.is_none() && draft.totp_uri.is_some() {
+                    existing.totp_uri = draft.totp_uri;
+                    changed = true;
+                }
+                if existing.urls.is_empty() && !draft.urls.is_empty() {
+                    existing.urls = draft.urls;
+                    changed = true;
+                }
+
+                if changed {
+                    let updated_draft = ItemDraft {
+                        id: Some(existing.id),
+                        kind: existing.kind,
+                        title: existing.title.clone(),
+                        urls: existing.urls.clone(),
+                        username: existing.username.clone(),
+                        password: existing.password.clone(),
+                        totp_uri: existing.totp_uri.clone(),
+                        notes: existing.notes.clone(),
+                        custom_fields: existing.custom_fields.clone(),
+                        tags: existing.tags.clone(),
+                        favorite: existing.favorite,
+                        attachments: existing.attachments.clone(),
+                        passkeys: existing.passkeys.clone(),
+                    };
+                    let saved = self.put_item(existing.vault_id, updated_draft)?;
+                    all_existing[idx] = saved;
+                    items_updated += 1;
+                }
+            } else {
+                let pk_count = draft.passkeys.len() as u64;
+                let saved = self.put_item(resolved_vault_id, draft)?;
+                all_existing.push(saved);
+                items_created += 1;
+                passkeys_imported += pk_count;
+            }
+        }
+
+        Ok(CxfImportReport {
+            exporter: parsed.exporter,
+            items_created,
+            items_updated,
+            passkeys_imported,
+            passkeys_skipped,
+            total_items,
         })
     }
 

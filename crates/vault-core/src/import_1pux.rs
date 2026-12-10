@@ -10,7 +10,8 @@ use zeroize::Zeroizing;
 use zip::ZipArchive;
 
 use crate::error::{Error, Result};
-use crate::model::{Attachment, CustomField, ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES};
+use crate::import_cxf::{parse_cxf_passkey, parse_timestamp_field};
+use crate::model::{Attachment, CustomField, ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES, Passkey};
 
 const MAX_ATTRIBUTES_BYTES: u64 = 1024 * 1024;
 const MAX_EXPORT_DATA_BYTES: u64 = 128 * 1024 * 1024;
@@ -40,6 +41,8 @@ pub struct OnePuxPreview {
     pub skipped_trashed: u64,
     #[serde(default)]
     pub attachments_count: u64,
+    #[serde(default)]
+    pub passkeys_count: u64,
     pub attachments_skipped: Vec<String>,
 }
 
@@ -55,6 +58,8 @@ pub struct OnePuxImportReport {
     pub skipped_trashed: u64,
     #[serde(default)]
     pub attachments_imported: u64,
+    #[serde(default)]
+    pub passkeys_imported: u64,
     pub attachments_skipped: Vec<String>,
 }
 
@@ -129,6 +134,8 @@ struct ItemEntry {
     category_uuid: Option<String>,
     #[serde(default, rename = "favIndex")]
     fav_index: i64,
+    #[serde(default, rename = "createdAt")]
+    created_at: Option<Value>,
     overview: Option<Overview>,
     details: Option<Details>,
 }
@@ -211,11 +218,17 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
     let mut vaults = Vec::with_capacity(parsed.vaults.len());
     let mut total_items = 0u64;
     let mut total_archived = 0u64;
+    let mut passkeys_count = 0u64;
     for vault in &parsed.vaults {
         let archived_count = vault.items.iter().filter(|item| item.archived).count() as u64;
         let active_count = (vault.items.len() as u64).saturating_sub(archived_count);
         total_items += vault.items.len() as u64;
         total_archived += archived_count;
+        passkeys_count += vault
+            .items
+            .iter()
+            .map(|item| item.draft.passkeys.len() as u64)
+            .sum::<u64>();
         vaults.push(OnePuxVaultPreview {
             name: vault.name.clone(),
             vault_type: vault.vault_type.clone(),
@@ -230,6 +243,7 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
         total_archived,
         skipped_trashed: parsed.skipped_trashed,
         attachments_count: parsed.attachments_count,
+        passkeys_count,
         attachments_skipped: parsed.attachments_skipped.clone(),
     }
 }
@@ -493,6 +507,8 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
     let category = entry.category_uuid.as_deref().unwrap_or("001");
     let kind = map_category(category);
     let favorite = entry.fav_index > 0;
+    let item_created_unix = parse_timestamp_field(entry.created_at.as_ref());
+    let mut passkeys: Vec<Passkey> = Vec::new();
 
     let overview = entry.overview.unwrap_or(Overview {
         title: None,
@@ -641,6 +657,15 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
                 continue;
             }
 
+            if type_key == "passkey" {
+                if let Some(obj) = raw_value.as_object()
+                    && let Some(pk) = parse_cxf_passkey(obj, item_created_unix)
+                {
+                    passkeys.push(pk);
+                }
+                continue;
+            }
+
             if type_key == "totp" {
                 if let Some(raw_totp) = value_as_nonempty_string(&raw_value) {
                     let normalized = normalize_totp(&raw_totp, &title, &username);
@@ -705,6 +730,7 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
         tags,
         favorite,
         attachments: Vec::new(),
+        passkeys,
     };
 
     (draft, pending_files)

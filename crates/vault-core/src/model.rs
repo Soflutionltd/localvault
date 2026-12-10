@@ -203,6 +203,26 @@ pub struct CustomField {
     pub section: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Passkey {
+    pub credential_id: String,
+    pub rp_id: String,
+    #[serde(default)]
+    pub rp_name: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub user_display_name: String,
+    #[serde(default)]
+    pub user_handle_b64: String,
+    #[serde(default, serialize_with = "ser_secret", deserialize_with = "de_secret")]
+    pub private_key_pkcs8_b64: Zeroizing<String>,
+    #[serde(default)]
+    pub created_at_unix: Option<u64>,
+    #[serde(default)]
+    pub sign_count: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityPublic {
     pub ed25519: [u8; 32],
@@ -229,6 +249,8 @@ pub struct ItemDraft {
     pub favorite: bool,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub passkeys: Vec<Passkey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +276,8 @@ pub struct Item {
     pub archived: bool,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub passkeys: Vec<Passkey>,
     pub deleted: bool,
     #[serde(default)]
     pub deleted_at: Option<u64>,

@@ -401,10 +401,128 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     );
   }
 
+  static const List<String> _frenchMonths = [
+    'janvier',
+    'février',
+    'mars',
+    'avril',
+    'mai',
+    'juin',
+    'juillet',
+    'août',
+    'septembre',
+    'octobre',
+    'novembre',
+    'décembre',
+  ];
+
+  String _formatPasskeyCreated(BigInt? createdAtUnix) {
+    if (createdAtUnix == null || createdAtUnix <= BigInt.zero) {
+      return "Clé d'accès enregistrée";
+    }
+    final raw = createdAtUnix.toInt();
+    final ms = raw > 100000000000 ? raw : raw * 1000;
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: false);
+    final monthName = _frenchMonths[(dt.month - 1).clamp(0, 11)];
+    return 'créé le ${dt.day} $monthName ${dt.year}';
+  }
+
+  Widget _buildPasskeyRow(MobileItemDetail item, MobilePasskey pk) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = isDark ? const Color(0xFFB4A5FF) : const Color(0xFF6852D6);
+    final glyphColor = isDark ? const Color(0xFFB4A5FF) : const Color(0xFF5B46C4);
+    final gradStart = isDark
+        ? const Color(0xFF8B5CF6).withValues(alpha: 0.10)
+        : const Color(0xFF6852D6).withValues(alpha: 0.04);
+    final gradEnd = isDark
+        ? const Color(0xFF8B5CF6).withValues(alpha: 0.24)
+        : const Color(0xFF6852D6).withValues(alpha: 0.14);
+    final subColor = Theme.of(context).colorScheme.onSurfaceVariant;
+
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [gradStart, gradEnd],
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'passkey',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _formatPasskeyCreated(pk.createdAtUnix),
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: subColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!item.deleted && !item.archived && pk.credentialId.isNotEmpty)
+            IconButton(
+              icon: Icon(Icons.delete_outline_rounded, size: 18, color: subColor),
+              tooltip: 'Supprimer cette passkey',
+              visualDensity: VisualDensity.compact,
+              onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Supprimer cette passkey ?'),
+                    content: Text(
+                      "La clé d'accès${pk.rpId.isNotEmpty ? ' pour ${pk.rpId}' : ''} sera retirée de cette fiche.",
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('Annuler'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('Supprimer'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await removePasskey(itemId: item.id, credentialId: pk.credentialId);
+                  await _load();
+                }
+              },
+            ),
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: CustomPaint(
+              painter: _PasskeyGlyphPainter(glyphColor),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPrimaryFieldsCard(MobileItemDetail item) {
     final rows = <Widget>[];
     if (item.username.isNotEmpty) {
       rows.add(_detailRow('Identifiant', item.username));
+    }
+    for (final pk in item.passkeys) {
+      rows.add(_buildPasskeyRow(item, pk));
     }
     if (item.password.isNotEmpty) {
       rows.add(
@@ -423,6 +541,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     }
     if (rows.isEmpty) return const SizedBox.shrink();
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           for (var i = 0; i < rows.length; i++) ...[
@@ -778,4 +897,45 @@ class _LargeCharCell extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PasskeyGlyphPainter extends CustomPainter {
+  final Color color;
+
+  const _PasskeyGlyphPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    final sx = size.width / 24.0;
+    final sy = size.height / 24.0;
+
+    // Person head
+    canvas.drawCircle(Offset(9.0 * sx, 7.5 * sy), 3.6 * sx, paint);
+
+    // Person shoulders
+    final body = Path()
+      ..moveTo(2.75 * sx, 18.8 * sy)
+      ..cubicTo(2.75 * sx, 15.2 * sy, 5.5 * sx, 13.25 * sy, 9.0 * sx, 13.25 * sy)
+      ..cubicTo(11.3 * sx, 13.25 * sy, 13.1 * sx, 14.1 * sy, 13.8 * sx, 15.6 * sy)
+      ..lineTo(12.2 * sx, 18.8 * sy)
+      ..close();
+    canvas.drawPath(body, paint);
+
+    // Key ring + blade
+    final keyStroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0 * sx
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.drawCircle(Offset(17.1 * sx, 14.3 * sy), 2.5 * sx, keyStroke);
+    canvas.drawLine(Offset(19.0 * sx, 16.2 * sy), Offset(21.6 * sx, 18.8 * sy), keyStroke);
+    canvas.drawLine(Offset(20.5 * sx, 17.7 * sy), Offset(19.6 * sx, 18.6 * sy), keyStroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PasskeyGlyphPainter oldDelegate) => oldDelegate.color != color;
 }

@@ -1576,8 +1576,78 @@ function renderDetailPane(right) {
     right.append(delBox);
   }
 
+/** @param {number | null | undefined} createdAtUnix */
+function formatPasskeyCreatedLabel(createdAtUnix) {
+  const ts = Number(createdAtUnix || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return "Clé d'accès enregistrée";
+  const ms = ts > 100_000_000_000 ? ts : ts * 1000;
+  try {
+    const formatted = new Intl.DateTimeFormat("fr-FR", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(new Date(ms));
+    return `créé le ${formatted}`;
+  } catch {
+    return "Clé d'accès enregistrée";
+  }
+}
+
+/** @param {number} [size] */
+function createPasskeyGlyphSvg(size = 19) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+
+  const head = document.createElementNS(svgNS, "circle");
+  head.setAttribute("cx", "9");
+  head.setAttribute("cy", "7.5");
+  head.setAttribute("r", "3.6");
+
+  const body = document.createElementNS(svgNS, "path");
+  body.setAttribute(
+    "d",
+    "M2.75 18.8c0-3.25 2.75-5.55 6.25-5.55 1.55 0 2.95.44 4.02 1.2a4.6 4.6 0 0 0-1.15 4.35H2.75Z",
+  );
+
+  const key = document.createElementNS(svgNS, "path");
+  key.setAttribute(
+    "d",
+    "M17.2 11.4a3.3 3.3 0 1 0 2.02 5.9l1.03 1.03a.85.85 0 0 0 1.2 0l.75-.75a.85.85 0 0 0 0-1.2l-.38-.38.35-.35a.85.85 0 0 0 0-1.2l-.72-.72a3.3 3.3 0 0 0-4.25-2.33Zm.1 4.4a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z",
+  );
+
+  svg.append(head, body, key);
+  return svg;
+}
+
+function appendPasskeyRow(card, pk) {
+  const row = el("div", "", "field-row passkey-row");
+  const info = el("div", "", "field-info");
+  info.append(
+    el("span", "passkey", "field-label passkey-row-label"),
+    el("div", formatPasskeyCreatedLabel(pk?.created_at_unix), "field-value passkey-row-date"),
+  );
+  const detailsParts = [pk?.rp_id, pk?.user_name].filter(Boolean);
+  if (detailsParts.length) {
+    row.title = `Passkey · ${detailsParts.join(" · ")}`;
+  }
+  const glyph = el("span", "", "passkey-row-glyph");
+  glyph.append(createPasskeyGlyphSvg(19));
+  row.append(info, glyph);
+  card.append(row);
+}
+
   const card = el("div", "", "field-card");
   if (item.username) appendFieldRow(card, "Nom d'utilisateur", item.username);
+  if (Array.isArray(item.passkeys) && item.passkeys.length > 0) {
+    for (const pk of item.passkeys) {
+      appendPasskeyRow(card, pk);
+    }
+  }
   if (isAutofillOnly && (item.has_password || item.kind === "login")) {
     const row = el("div", "", "field-row");
     const info = el("div", "", "field-info");

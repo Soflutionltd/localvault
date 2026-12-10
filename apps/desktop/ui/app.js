@@ -818,11 +818,62 @@ function dismissPasskeyForItem(itemId) {
   }
 }
 
+/** @param {number | null | undefined} createdAtUnix */
+function formatPasskeyCreatedLabel(createdAtUnix) {
+  const ts = Number(createdAtUnix || 0);
+  if (!Number.isFinite(ts) || ts <= 0) {
+    return "Clé d'accès enregistrée";
+  }
+  const ms = ts > 100_000_000_000 ? ts : ts * 1000;
+  try {
+    const formatted = new Intl.DateTimeFormat("fr-FR", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(new Date(ms));
+    return `créé le ${formatted}`;
+  } catch {
+    return "Clé d'accès enregistrée";
+  }
+}
+
+/** @param {number} [size] */
+function createPasskeyGlyphSvg(size = 20) {
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("aria-hidden", "true");
+
+  const head = document.createElementNS(svgNS, "circle");
+  head.setAttribute("cx", "9");
+  head.setAttribute("cy", "7.5");
+  head.setAttribute("r", "3.6");
+
+  const body = document.createElementNS(svgNS, "path");
+  body.setAttribute(
+    "d",
+    "M2.75 18.8c0-3.25 2.75-5.55 6.25-5.55 1.55 0 2.95.44 4.02 1.2a4.6 4.6 0 0 0-1.15 4.35H2.75Z",
+  );
+
+  const key = document.createElementNS(svgNS, "path");
+  key.setAttribute(
+    "d",
+    "M17.2 11.4a3.3 3.3 0 1 0 2.02 5.9l1.03 1.03a.85.85 0 0 0 1.2 0l.75-.75a.85.85 0 0 0 0-1.2l-.38-.38.35-.35a.85.85 0 0 0 0-1.2l-.72-.72a3.3 3.3 0 0 0-4.25-2.33Zm.1 4.4a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z",
+  );
+
+  svg.append(head, body, key);
+  return svg;
+}
+
 /** @param {any} item */
 function findPasskeyRecommendation(item) {
   if (!item || item.kind !== "login" || item.deleted || item.archived || item.autofill_only) {
     return null;
   }
+  if (Array.isArray(item.passkeys) && item.passkeys.length > 0) return null;
   if (readDismissedPasskeys().has(String(item.id))) return null;
   const tags = Array.isArray(item.tags) ? item.tags : [];
   const fields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
@@ -5038,6 +5089,56 @@ async function drawItemView(inner, vaults, vaultMap) {
     mainCard.append(makeDetailRow("Nom d'utilisateur", item.username || ""));
   }
 
+  if (Array.isArray(item.passkeys) && item.passkeys.length > 0) {
+    for (const pk of item.passkeys) {
+      const pkRow = el("div", "", "group-row passkey-row");
+      const pkCopy = el("div", "", "group-copy");
+      const pkLabel = el("span", "passkey", "group-label passkey-row-label");
+      const createdText = formatPasskeyCreatedLabel(pk.created_at_unix);
+      const pkVal = el("span", createdText, "group-value passkey-row-date");
+      const detailsParts = [pk.rp_id, pk.user_name].filter(Boolean);
+      if (detailsParts.length) {
+        pkRow.title = `Passkey · ${detailsParts.join(" · ")}`;
+      }
+      pkCopy.append(pkLabel, pkVal);
+
+      const pkRight = el("div", "", "passkey-row-right");
+      if (!item.deleted && !item.archived && !item.autofill_only && pk.credential_id) {
+        const delPkBtn = el("button", "", "btn-icon passkey-delete-btn");
+        delPkBtn.type = "button";
+        delPkBtn.title = "Supprimer cette passkey";
+        delPkBtn.append(icon(ICONS.trash, 14));
+        delPkBtn.addEventListener("click", async () => {
+          const confirmed = await openConfirmModal({
+            title: "Supprimer cette passkey ?",
+            message: `La clé d'accès${pk.rp_id ? ` pour ${pk.rp_id}` : ""} sera retirée de cette fiche.`,
+            confirmLabel: "Supprimer",
+            danger: true,
+          });
+          if (!confirmed) return;
+          try {
+            await api({
+              cmd: "remove_passkey",
+              item_id: item.id,
+              credential_id: pk.credential_id,
+            });
+            showToast("Passkey supprimée.");
+            await draw();
+          } catch (error) {
+            showToast(errorMessage(error));
+          }
+        });
+        pkRight.append(delPkBtn);
+      }
+      const pkGlyph = el("span", "", "passkey-row-glyph");
+      pkGlyph.append(createPasskeyGlyphSvg(21));
+      pkRight.append(pkGlyph);
+
+      pkRow.append(pkCopy, pkRight);
+      mainCard.append(pkRow);
+    }
+  }
+
   if (item.autofill_only && (item.has_password || item.kind === "login")) {
     const row = el("div", "", "group-row");
     const copyCol = el("div", "", "group-copy");
@@ -7043,6 +7144,24 @@ async function handleImportFileSelected(path) {
     return;
   }
 
+  if (lower.endsWith(".cxf") || lower.endsWith(".json")) {
+    importState.tab = "cxf";
+    importState.filePath = path;
+    importState.preview = null;
+    importState.loading = true;
+    await draw();
+    try {
+      importState.preview = await api({ cmd: "preview_cxf", path });
+    } catch (error) {
+      importState.error = errorMessage(error);
+      importState.preview = null;
+    } finally {
+      importState.loading = false;
+      await draw();
+    }
+    return;
+  }
+
   if (lower.endsWith(".csv")) {
     importState.tab = "csv";
     importState.filePath = path;
@@ -7051,7 +7170,8 @@ async function handleImportFileSelected(path) {
     return;
   }
 
-  importState.error = "Format non reconnu. Sélectionnez un fichier .1pux ou .csv exporté depuis 1Password.";
+  importState.error =
+    "Format non reconnu. Sélectionnez un fichier .1pux, .cxf / .json (passkeys) ou .csv.";
   await draw();
 }
 
@@ -7086,6 +7206,20 @@ function drawImportView(inner, vaults) {
     importState.error = "";
     draw().catch(() => {});
   });
+  const tabCxf = el(
+    "button",
+    "Passkeys (CXF)",
+    `import-tab${importState.tab === "cxf" ? " active" : ""}`,
+  );
+  tabCxf.type = "button";
+  tabCxf.addEventListener("click", () => {
+    importState.tab = "cxf";
+    importState.error = "";
+    importState.preview = null;
+    importState.report = null;
+    importState.filePath = "";
+    draw().catch(() => {});
+  });
   const tabCsv = el(
     "button",
     "Fichier ou texte CSV (.csv)",
@@ -7097,7 +7231,7 @@ function drawImportView(inner, vaults) {
     importState.error = "";
     draw().catch(() => {});
   });
-  tabsRow.append(tab1pux, tabCsv);
+  tabsRow.append(tab1pux, tabCxf, tabCsv);
 
   const card = el("div", "", "section-card import-card");
 
@@ -7434,6 +7568,162 @@ function drawImportView(inner, vaults) {
         draw().catch(() => {});
       });
 
+      const row = el("div", "", "actions-row");
+      row.append(runBtn, cancelBtn);
+      card.append(row);
+    }
+  } else if (importState.tab === "cxf") {
+    const guide = el("div", "", "import-guide");
+    guide.append(
+      el("strong", "Importer vos passkeys (1Password iOS 26+ ou fichier FIDO CXF) :"),
+      el(
+        "p",
+        "1Password Desktop n'inclut pas les passkeys dans les fichiers .1pux. Pour transférer vos passkeys 1Password : sur votre iPhone (iOS 26+), ouvrez 1Password > Réglages > Avancé > Exporter > choisissez LocalVault. Vos passkeys et leurs dates de création sont fusionnées sur vos fiches existantes puis synchronisées automatiquement vers ce Mac. Vous pouvez aussi importer ici un fichier FIDO CXF (.cxf / .json).",
+      ),
+    );
+    card.append(guide);
+
+    if (importState.report) {
+      const rep = importState.report;
+      const done = el("div", "", "import-report");
+      const titleRow = el("div", "", "import-report-head");
+      titleRow.append(icon(ICONS.check, 18), el("strong", "Import des passkeys terminé"));
+      done.append(titleRow);
+      const summary = [
+        rep.passkeys_imported > 0 ? `${rep.passkeys_imported} passkey(s) importée(s)` : "",
+        rep.items_updated > 0 ? `${rep.items_updated} fiche(s) enrichie(s)` : "",
+        rep.items_created > 0 ? `${rep.items_created} nouvelle(s) fiche(s)` : "",
+        rep.passkeys_skipped > 0 ? `${rep.passkeys_skipped} déjà présente(s)` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      done.append(el("p", summary || "Aucune nouvelle passkey à importer.", "sec-note"));
+      const doneActions = el("div", "", "actions-row");
+      const viewBtn = el("button", "Voir mes éléments", "btn btn-primary");
+      viewBtn.type = "button";
+      viewBtn.addEventListener("click", () => {
+        importState = createInitialImportState();
+        navSection = "all";
+        activeView = "item";
+        draw().catch(() => {});
+      });
+      doneActions.append(viewBtn);
+      done.append(doneActions);
+      card.append(done);
+    } else if (!importState.filePath || (!importState.preview && !importState.loading)) {
+      const dropzone = el(
+        "button",
+        "",
+        `import-dropzone${importState.dragActive ? " drag-active" : ""}`,
+      );
+      dropzone.type = "button";
+      dropzone.append(
+        createPasskeyGlyphSvg(26),
+        el("strong", "Choisir un fichier .cxf / .json ou le déposer ici"),
+        el("span", "Les passkeys sont fusionnées sur vos fiches existantes (même domaine + identifiant).", "sec-note"),
+      );
+      dropzone.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_cxf_file" });
+          if (picked?.path) {
+            await handleImportFileSelected(picked.path);
+          }
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      card.append(dropzone);
+    } else if (importState.loading) {
+      const loadingBox = el("div", "", "import-loading");
+      loadingBox.append(el("p", `Analyse de ${fileBaseName(importState.filePath)}…`, "sec-note"));
+      card.append(loadingBox);
+    } else if (importState.preview) {
+      const prev = importState.preview;
+      const fileHead = el("div", "", "import-file-head");
+      const fileMeta = el("div", "", "import-file-meta");
+      fileMeta.append(
+        el("strong", fileBaseName(importState.filePath)),
+        el(
+          "span",
+          [
+            prev.exporter ? `Source : ${prev.exporter}` : "",
+            `${prev.passkeys_count || 0} passkey(s)`,
+            `${prev.total_items || 0} élément(s)`,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          "sec-note",
+        ),
+      );
+      const changeBtn = el("button", "Changer de fichier", "btn btn-secondary btn-sm");
+      changeBtn.type = "button";
+      changeBtn.disabled = importState.importing;
+      changeBtn.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_cxf_file" });
+          if (picked?.path) await handleImportFileSelected(picked.path);
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      fileHead.append(fileMeta, changeBtn);
+      card.append(fileHead);
+
+      const deleteLabel = document.createElement("label");
+      deleteLabel.className = "import-radio import-delete-opt";
+      const deleteCheck = document.createElement("input");
+      deleteCheck.type = "checkbox";
+      deleteCheck.checked = importState.deleteSource;
+      deleteCheck.disabled = importState.importing;
+      deleteCheck.addEventListener("change", () => {
+        importState.deleteSource = deleteCheck.checked;
+      });
+      deleteLabel.append(
+        deleteCheck,
+        el("span", "Supprimer le fichier CXF du disque après l'import (contient des clés en clair)"),
+      );
+      card.append(deleteLabel);
+
+      const runBtn = el(
+        "button",
+        importState.importing
+          ? "Import et fusion en cours…"
+          : `Importer ${prev.passkeys_count || prev.total_items} passkey(s) / élément(s)`,
+        "btn btn-primary",
+      );
+      runBtn.type = "button";
+      runBtn.disabled = importState.importing || Number(prev.total_items || 0) === 0;
+      runBtn.addEventListener("click", async () => {
+        importState.error = "";
+        importState.importing = true;
+        await draw();
+        try {
+          const result = await api({
+            cmd: "import_cxf",
+            path: importState.filePath,
+            vault_id: null,
+            delete_source: importState.deleteSource,
+          });
+          importState.report = result;
+          importState.preview = null;
+          showToast(`${result.passkeys_imported || 0} passkey(s) importée(s).`);
+        } catch (error) {
+          importState.error = errorMessage(error);
+        } finally {
+          importState.importing = false;
+          await draw();
+        }
+      });
+      const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+      cancelBtn.type = "button";
+      cancelBtn.disabled = importState.importing;
+      cancelBtn.addEventListener("click", () => {
+        importState = createInitialImportState();
+        importState.tab = "cxf";
+        draw().catch(() => {});
+      });
       const row = el("div", "", "actions-row");
       row.append(runBtn, cancelBtn);
       card.append(row);

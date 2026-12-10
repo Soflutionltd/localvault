@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1552476490;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2090876553;
 
 // Section: executor
 
@@ -777,6 +777,76 @@ fn wire__crate__api__vault__import_1pux_impl(
         },
     )
 }
+fn wire__crate__api__vault__import_cxf_file_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "import_cxf_file",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_path = <String>::sse_decode(&mut deserializer);
+            let api_target_vault_id = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::vault::import_cxf_file(api_path, api_target_vault_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__vault__import_cxf_json_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "import_cxf_json",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_json_payload = <String>::sse_decode(&mut deserializer);
+            let api_target_vault_id = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::vault::import_cxf_json(api_json_payload, api_target_vault_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__vault__init_app_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1373,6 +1443,41 @@ fn wire__crate__api__vault__recover_with_code_impl(
                         api_new_password,
                         api_device_name,
                     )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__vault__remove_passkey_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "remove_passkey",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_item_id = <String>::sse_decode(&mut deserializer);
+            let api_credential_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::vault::remove_passkey(api_item_id, api_credential_id)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2047,6 +2152,18 @@ impl SseDecode for Vec<crate::api::vault::MobileItemSummary> {
     }
 }
 
+impl SseDecode for Vec<crate::api::vault::MobilePasskey> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::vault::MobilePasskey>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::vault::MobilePeer> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2211,6 +2328,26 @@ impl SseDecode for crate::api::vault::MobileCustomField {
     }
 }
 
+impl SseDecode for crate::api::vault::MobileCxfReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_exporter = <String>::sse_decode(deserializer);
+        let mut var_itemsCreated = <u64>::sse_decode(deserializer);
+        let mut var_itemsUpdated = <u64>::sse_decode(deserializer);
+        let mut var_passkeysImported = <u64>::sse_decode(deserializer);
+        let mut var_passkeysSkipped = <u64>::sse_decode(deserializer);
+        let mut var_totalItems = <u64>::sse_decode(deserializer);
+        return crate::api::vault::MobileCxfReport {
+            exporter: var_exporter,
+            items_created: var_itemsCreated,
+            items_updated: var_itemsUpdated,
+            passkeys_imported: var_passkeysImported,
+            passkeys_skipped: var_passkeysSkipped,
+            total_items: var_totalItems,
+        };
+    }
+}
+
 impl SseDecode for crate::api::vault::MobileFolderBackupEntry {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2276,6 +2413,7 @@ impl SseDecode for crate::api::vault::MobileItemDetail {
         let mut var_notes = <String>::sse_decode(deserializer);
         let mut var_customFields =
             <Vec<crate::api::vault::MobileCustomField>>::sse_decode(deserializer);
+        let mut var_passkeys = <Vec<crate::api::vault::MobilePasskey>>::sse_decode(deserializer);
         let mut var_tags = <Vec<String>>::sse_decode(deserializer);
         let mut var_favorite = <bool>::sse_decode(deserializer);
         let mut var_archived = <bool>::sse_decode(deserializer);
@@ -2294,6 +2432,7 @@ impl SseDecode for crate::api::vault::MobileItemDetail {
             urls: var_urls,
             notes: var_notes,
             custom_fields: var_customFields,
+            passkeys: var_passkeys,
             tags: var_tags,
             favorite: var_favorite,
             archived: var_archived,
@@ -2352,6 +2491,7 @@ impl SseDecode for crate::api::vault::MobileItemSummary {
         let mut var_deleted = <bool>::sse_decode(deserializer);
         let mut var_hasPassword = <bool>::sse_decode(deserializer);
         let mut var_hasTotp = <bool>::sse_decode(deserializer);
+        let mut var_hasPasskey = <bool>::sse_decode(deserializer);
         let mut var_updatedMs = <u64>::sse_decode(deserializer);
         return crate::api::vault::MobileItemSummary {
             id: var_id,
@@ -2366,6 +2506,7 @@ impl SseDecode for crate::api::vault::MobileItemSummary {
             deleted: var_deleted,
             has_password: var_hasPassword,
             has_totp: var_hasTotp,
+            has_passkey: var_hasPasskey,
             updated_ms: var_updatedMs,
         };
     }
@@ -2383,6 +2524,26 @@ impl SseDecode for crate::api::vault::MobilePairingPreview {
             endpoint_id: var_endpointId,
             expires_unix: var_expiresUnix,
             has_direct_addrs: var_hasDirectAddrs,
+        };
+    }
+}
+
+impl SseDecode for crate::api::vault::MobilePasskey {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_credentialId = <String>::sse_decode(deserializer);
+        let mut var_rpId = <String>::sse_decode(deserializer);
+        let mut var_rpName = <String>::sse_decode(deserializer);
+        let mut var_userName = <String>::sse_decode(deserializer);
+        let mut var_userDisplayName = <String>::sse_decode(deserializer);
+        let mut var_createdAtUnix = <Option<u64>>::sse_decode(deserializer);
+        return crate::api::vault::MobilePasskey {
+            credential_id: var_credentialId,
+            rp_id: var_rpId,
+            rp_name: var_rpName,
+            user_name: var_userName,
+            user_display_name: var_userDisplayName,
+            created_at_unix: var_createdAtUnix,
         };
     }
 }
@@ -2590,55 +2751,58 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         22 => wire__crate__api__vault__import_1pux_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__vault__init_app_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__vault__inspect_backup_bytes_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__vault__is_unlocked_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__vault__link_device_from_qr_impl(port, ptr, rust_vec_len, data_len),
-        27 => {
+        23 => wire__crate__api__vault__import_cxf_file_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__vault__import_cxf_json_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__vault__init_app_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__vault__inspect_backup_bytes_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__vault__is_unlocked_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__vault__link_device_from_qr_impl(port, ptr, rust_vec_len, data_len),
+        29 => {
             wire__crate__api__vault__list_autofill_entries_impl(port, ptr, rust_vec_len, data_len)
         }
-        28 => {
+        30 => {
             wire__crate__api__vault__list_autofill_profiles_impl(port, ptr, rust_vec_len, data_len)
         }
-        29 => wire__crate__api__vault__list_folder_backups_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__vault__list_guarded_vaults_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__vault__list_guardians_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__vault__list_items_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__vault__list_peers_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__vault__list_vaults_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__vault__lock_vault_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__vault__preview_1pux_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__vault__preview_pairing_qr_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__vault__purge_item_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__vault__push_to_guardians_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__vault__recover_with_code_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__vault__restore_item_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__vault__restore_vault_from_backup_bytes_impl(
+        31 => wire__crate__api__vault__list_folder_backups_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__vault__list_guarded_vaults_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__vault__list_guardians_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__vault__list_items_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__vault__list_peers_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__vault__list_vaults_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__vault__lock_vault_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__vault__preview_1pux_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__vault__preview_pairing_qr_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__vault__purge_item_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__vault__push_to_guardians_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__vault__recover_with_code_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__vault__remove_passkey_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__vault__restore_item_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__vault__restore_vault_from_backup_bytes_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        43 => wire__crate__api__vault__restore_vault_from_guardian_qr_impl(
+        46 => wire__crate__api__vault__restore_vault_from_guardian_qr_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        44 => wire__crate__api__vault__revoke_guardian_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__vault__revoke_peer_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__vault__save_item_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__vault__search_items_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__vault__security_audit_impl(port, ptr, rust_vec_len, data_len),
-        49 => {
+        47 => wire__crate__api__vault__revoke_guardian_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__vault__revoke_peer_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__vault__save_item_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__vault__search_items_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__vault__security_audit_impl(port, ptr, rust_vec_len, data_len),
+        52 => {
             wire__crate__api__vault__set_auto_backup_enabled_impl(port, ptr, rust_vec_len, data_len)
         }
-        50 => wire__crate__api__vault__set_sync_folder_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__vault__sync_now_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__vault__sync_revision_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__vault__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__vault__unlock_or_create_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__vault__vault_exists_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__vault__set_sync_folder_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__vault__sync_now_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__vault__sync_revision_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__vault__toggle_favorite_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__vault__unlock_or_create_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__vault__vault_exists_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2826,6 +2990,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileCustomField>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileCxfReport {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.exporter.into_into_dart().into_dart(),
+            self.items_created.into_into_dart().into_dart(),
+            self.items_updated.into_into_dart().into_dart(),
+            self.passkeys_imported.into_into_dart().into_dart(),
+            self.passkeys_skipped.into_into_dart().into_dart(),
+            self.total_items.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::vault::MobileCxfReport
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileCxfReport>
+    for crate::api::vault::MobileCxfReport
+{
+    fn into_into_dart(self) -> crate::api::vault::MobileCxfReport {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileFolderBackupEntry {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2909,6 +3098,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileItemDetail {
             self.urls.into_into_dart().into_dart(),
             self.notes.into_into_dart().into_dart(),
             self.custom_fields.into_into_dart().into_dart(),
+            self.passkeys.into_into_dart().into_dart(),
             self.tags.into_into_dart().into_dart(),
             self.favorite.into_into_dart().into_dart(),
             self.archived.into_into_dart().into_dart(),
@@ -2978,6 +3168,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileItemSummary {
             self.deleted.into_into_dart().into_dart(),
             self.has_password.into_into_dart().into_dart(),
             self.has_totp.into_into_dart().into_dart(),
+            self.has_passkey.into_into_dart().into_dart(),
             self.updated_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -3014,6 +3205,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobilePairingPreview>
     for crate::api::vault::MobilePairingPreview
 {
     fn into_into_dart(self) -> crate::api::vault::MobilePairingPreview {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::vault::MobilePasskey {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.credential_id.into_into_dart().into_dart(),
+            self.rp_id.into_into_dart().into_dart(),
+            self.rp_name.into_into_dart().into_dart(),
+            self.user_name.into_into_dart().into_dart(),
+            self.user_display_name.into_into_dart().into_dart(),
+            self.created_at_unix.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::vault::MobilePasskey
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobilePasskey>
+    for crate::api::vault::MobilePasskey
+{
+    fn into_into_dart(self) -> crate::api::vault::MobilePasskey {
         self
     }
 }
@@ -3231,6 +3447,16 @@ impl SseEncode for Vec<crate::api::vault::MobileItemSummary> {
     }
 }
 
+impl SseEncode for Vec<crate::api::vault::MobilePasskey> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::vault::MobilePasskey>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::vault::MobilePeer> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3338,6 +3564,18 @@ impl SseEncode for crate::api::vault::MobileCustomField {
     }
 }
 
+impl SseEncode for crate::api::vault::MobileCxfReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.exporter, serializer);
+        <u64>::sse_encode(self.items_created, serializer);
+        <u64>::sse_encode(self.items_updated, serializer);
+        <u64>::sse_encode(self.passkeys_imported, serializer);
+        <u64>::sse_encode(self.passkeys_skipped, serializer);
+        <u64>::sse_encode(self.total_items, serializer);
+    }
+}
+
 impl SseEncode for crate::api::vault::MobileFolderBackupEntry {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3382,6 +3620,7 @@ impl SseEncode for crate::api::vault::MobileItemDetail {
         <Vec<String>>::sse_encode(self.urls, serializer);
         <String>::sse_encode(self.notes, serializer);
         <Vec<crate::api::vault::MobileCustomField>>::sse_encode(self.custom_fields, serializer);
+        <Vec<crate::api::vault::MobilePasskey>>::sse_encode(self.passkeys, serializer);
         <Vec<String>>::sse_encode(self.tags, serializer);
         <bool>::sse_encode(self.favorite, serializer);
         <bool>::sse_encode(self.archived, serializer);
@@ -3425,6 +3664,7 @@ impl SseEncode for crate::api::vault::MobileItemSummary {
         <bool>::sse_encode(self.deleted, serializer);
         <bool>::sse_encode(self.has_password, serializer);
         <bool>::sse_encode(self.has_totp, serializer);
+        <bool>::sse_encode(self.has_passkey, serializer);
         <u64>::sse_encode(self.updated_ms, serializer);
     }
 }
@@ -3436,6 +3676,18 @@ impl SseEncode for crate::api::vault::MobilePairingPreview {
         <String>::sse_encode(self.endpoint_id, serializer);
         <u64>::sse_encode(self.expires_unix, serializer);
         <bool>::sse_encode(self.has_direct_addrs, serializer);
+    }
+}
+
+impl SseEncode for crate::api::vault::MobilePasskey {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.credential_id, serializer);
+        <String>::sse_encode(self.rp_id, serializer);
+        <String>::sse_encode(self.rp_name, serializer);
+        <String>::sse_encode(self.user_name, serializer);
+        <String>::sse_encode(self.user_display_name, serializer);
+        <Option<u64>>::sse_encode(self.created_at_unix, serializer);
     }
 }
 

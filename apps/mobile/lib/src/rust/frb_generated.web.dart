@@ -78,6 +78,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobileItemSummary> dco_decode_list_mobile_item_summary(dynamic raw);
 
   @protected
+  List<MobilePasskey> dco_decode_list_mobile_passkey(dynamic raw);
+
+  @protected
   List<MobilePeer> dco_decode_list_mobile_peer(dynamic raw);
 
   @protected
@@ -111,6 +114,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileCustomField dco_decode_mobile_custom_field(dynamic raw);
 
   @protected
+  MobileCxfReport dco_decode_mobile_cxf_report(dynamic raw);
+
+  @protected
   MobileFolderBackupEntry dco_decode_mobile_folder_backup_entry(dynamic raw);
 
   @protected
@@ -132,6 +138,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobilePairingPreview dco_decode_mobile_pairing_preview(dynamic raw);
+
+  @protected
+  MobilePasskey dco_decode_mobile_passkey(dynamic raw);
 
   @protected
   MobilePeer dco_decode_mobile_peer(dynamic raw);
@@ -236,6 +245,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MobilePasskey> sse_decode_list_mobile_passkey(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobilePeer> sse_decode_list_mobile_peer(SseDeserializer deserializer);
 
   @protected
@@ -279,6 +293,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobileCxfReport sse_decode_mobile_cxf_report(SseDeserializer deserializer);
+
+  @protected
   MobileFolderBackupEntry sse_decode_mobile_folder_backup_entry(
     SseDeserializer deserializer,
   );
@@ -308,6 +325,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobilePairingPreview sse_decode_mobile_pairing_preview(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MobilePasskey sse_decode_mobile_passkey(SseDeserializer deserializer);
 
   @protected
   MobilePeer sse_decode_mobile_peer(SseDeserializer deserializer);
@@ -429,6 +449,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_passkey(
+    List<MobilePasskey> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_peer(
     List<MobilePeer> self,
     SseSerializer serializer,
@@ -492,6 +518,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mobile_cxf_report(
+    MobileCxfReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_folder_backup_entry(
     MobileFolderBackupEntry self,
     SseSerializer serializer,
@@ -532,6 +564,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     MobilePairingPreview self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_mobile_passkey(MobilePasskey self, SseSerializer serializer);
 
   @protected
   void sse_encode_mobile_peer(MobilePeer self, SseSerializer serializer);

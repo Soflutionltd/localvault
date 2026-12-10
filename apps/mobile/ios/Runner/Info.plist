@@ -28,6 +28,10 @@
 	<array>
 		<string>_iroh._udp</string>
 	</array>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>ASCredentialExchangeActivity</string>
+	</array>
 	<key>NSUbiquitousContainers</key>
 	<dict>
 		<key>iCloud.com.soflution.localvault</key>

@@ -53,6 +53,26 @@ pub struct MobileCustomField {
 }
 
 #[derive(Debug, Clone)]
+pub struct MobilePasskey {
+    pub credential_id: String,
+    pub rp_id: String,
+    pub rp_name: String,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub created_at_unix: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileCxfReport {
+    pub exporter: String,
+    pub items_created: u64,
+    pub items_updated: u64,
+    pub passkeys_imported: u64,
+    pub passkeys_skipped: u64,
+    pub total_items: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct MobileItemSummary {
     pub id: String,
     pub vault_id: String,
@@ -66,6 +86,7 @@ pub struct MobileItemSummary {
     pub deleted: bool,
     pub has_password: bool,
     pub has_totp: bool,
+    pub has_passkey: bool,
     pub updated_ms: u64,
 }
 
@@ -99,6 +120,7 @@ pub struct MobileItemDetail {
     pub urls: Vec<String>,
     pub notes: String,
     pub custom_fields: Vec<MobileCustomField>,
+    pub passkeys: Vec<MobilePasskey>,
     pub tags: Vec<String>,
     pub favorite: bool,
     pub archived: bool,
@@ -537,6 +559,18 @@ pub fn get_item(item_id: String) -> Result<MobileItemDetail, String> {
                     section: f.section,
                 })
                 .collect(),
+            passkeys: item
+                .passkeys
+                .into_iter()
+                .map(|pk| MobilePasskey {
+                    credential_id: pk.credential_id,
+                    rp_id: pk.rp_id,
+                    rp_name: pk.rp_name,
+                    user_name: pk.user_name,
+                    user_display_name: pk.user_display_name,
+                    created_at_unix: pk.created_at_unix,
+                })
+                .collect(),
             tags: item.tags,
             favorite: item.favorite,
             archived: item.archived,
@@ -601,6 +635,7 @@ pub fn save_item(vault_id: String, draft: MobileItemDraft) -> Result<String, Str
             .collect(),
         favorite: draft.favorite,
         attachments: Vec::new(),
+        passkeys: Vec::new(),
     };
 
     with_store_mut(|store| {
@@ -726,6 +761,62 @@ pub fn import_1pux(
             skipped_trashed: report.skipped_trashed,
             attachments_skipped: report.attachments_skipped,
         })
+    })
+}
+
+pub fn import_cxf_json(
+    json_payload: String,
+    target_vault_id: Option<String>,
+) -> Result<MobileCxfReport, String> {
+    let target_vid = match target_vault_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(raw) => Some(parse_uuid(raw)?),
+        None => None,
+    };
+    with_store_mut(|store| {
+        let report = store
+            .import_cxf_json(&json_payload, target_vid)
+            .map_err(|e| e.to_string())?;
+        Ok(MobileCxfReport {
+            exporter: report.exporter,
+            items_created: report.items_created,
+            items_updated: report.items_updated,
+            passkeys_imported: report.passkeys_imported,
+            passkeys_skipped: report.passkeys_skipped,
+            total_items: report.total_items,
+        })
+    })
+}
+
+pub fn import_cxf_file(
+    path: String,
+    target_vault_id: Option<String>,
+) -> Result<MobileCxfReport, String> {
+    let target_vid = match target_vault_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(raw) => Some(parse_uuid(raw)?),
+        None => None,
+    };
+    with_store_mut(|store| {
+        let report = store
+            .import_cxf_file(Path::new(&path), target_vid)
+            .map_err(|e| e.to_string())?;
+        Ok(MobileCxfReport {
+            exporter: report.exporter,
+            items_created: report.items_created,
+            items_updated: report.items_updated,
+            passkeys_imported: report.passkeys_imported,
+            passkeys_skipped: report.passkeys_skipped,
+            total_items: report.total_items,
+        })
+    })
+}
+
+pub fn remove_passkey(item_id: String, credential_id: String) -> Result<(), String> {
+    let id = parse_uuid(&item_id)?;
+    with_store_mut(|store| {
+        store
+            .remove_passkey(id, &credential_id)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     })
 }
 
@@ -1422,6 +1513,7 @@ fn to_summary(item: &Item) -> MobileItemSummary {
         deleted: item.deleted,
         has_password: !item.password.is_empty(),
         has_totp: item.totp_uri.is_some(),
+        has_passkey: !item.passkeys.is_empty(),
         updated_ms: item.updated.ts,
     }
 }
@@ -1504,6 +1596,7 @@ mod tests {
                     tags: vec![],
                     favorite: true,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )
             .unwrap();

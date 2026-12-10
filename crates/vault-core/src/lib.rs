@@ -4,6 +4,7 @@ mod error;
 mod hlc;
 mod import_1pux;
 mod import_csv;
+mod import_cxf;
 mod kdf;
 mod model;
 mod password;
@@ -15,10 +16,11 @@ pub use import_1pux::{
     OnePuxImportMode, OnePuxImportReport, OnePuxPreview, OnePuxVaultPreview,
     preview_1password_1pux_bytes, preview_1password_1pux_file,
 };
+pub use import_cxf::{CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json};
 pub use kdf::KdfParams;
 pub use model::{
     ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind,
-    MAX_ATTACHMENT_BYTES, MemberInfo, Role, SyncBundle, VaultInfo, VaultKind, Watermark,
+    MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SyncBundle, VaultInfo, VaultKind, Watermark,
     clean_login_url, guess_mime_from_name, member_email, normalize_host,
 };
 pub use password::{PasswordOptions, generate_password};

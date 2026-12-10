@@ -198,3 +198,53 @@ class AutofillBridge {
     } catch (_) {}
   }
 }
+
+class CredentialExchangeBridge {
+  static const MethodChannel _channel =
+      MethodChannel('com.soflution.localvault/credential_exchange');
+
+  static void setHandlers({
+    required Future<void> Function() onReady,
+    required void Function(String message) onError,
+  }) {
+    if (!Platform.isIOS) return;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onCredentialExchangeReady') {
+        await onReady();
+      } else if (call.method == 'onCredentialExchangeError') {
+        final msg = (call.arguments as String?) ?? 'Erreur Credential Exchange';
+        onError(msg);
+      }
+    });
+  }
+
+  static void clearHandlers() {
+    if (!Platform.isIOS) return;
+    _channel.setMethodCallHandler(null);
+  }
+
+  static Future<String?> peekPendingPayload() async {
+    if (!Platform.isIOS) return null;
+    try {
+      return await _channel.invokeMethod<String>('peekPendingPayload');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> ackPendingPayload() async {
+    if (!Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<void>('ackPendingPayload');
+    } catch (_) {}
+  }
+
+  static Future<String?> consumeLastError() async {
+    if (!Platform.isIOS) return null;
+    try {
+      return await _channel.invokeMethod<String>('consumeLastError');
+    } catch (_) {
+      return null;
+    }
+  }
+}

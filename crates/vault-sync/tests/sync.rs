@@ -539,6 +539,7 @@ fn login(title: &str, url: &str, password: &str) -> ItemDraft {
         tags: Vec::new(),
         favorite: false,
         attachments: Vec::new(),
+        passkeys: Vec::new(),
     }
 }
 
@@ -569,6 +570,7 @@ fn draft_of(item: &Item) -> ItemDraft {
         tags: item.tags.clone(),
         favorite: item.favorite,
         attachments: item.attachments.clone(),
+        passkeys: item.passkeys.clone(),
     }
 }
 

@@ -221,6 +221,7 @@ fn run() -> vault_core::Result<()> {
                     tags: Vec::new(),
                     favorite: false,
                     attachments: Vec::new(),
+                    passkeys: Vec::new(),
                 },
             )?;
             println!("{}", item.id);
