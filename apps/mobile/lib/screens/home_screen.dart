@@ -43,6 +43,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _hasRecovery = false;
   bool _autofillEnabled = false;
   bool _autofillSupported = false;
+  bool _biometricSupported = false;
+  bool _biometricEnabled = false;
+  String _biometricLabel = 'Face ID';
   LockPolicy _lockPolicy = LockPolicy.balanced;
 
   bool _showFavorites = true;
@@ -262,6 +265,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final guardedVaults = await listGuardedVaults();
       final audit = await securityAudit();
       final policy = await BiometricStore.readLockPolicy();
+      final bioSupported = await BiometricStore.canUseBiometrics();
+      final bioLabel = bioSupported ? await BiometricStore.biometricLabel() : 'Face ID';
+      final bioPref = await BiometricStore.readBiometricPreference();
+      final bioEnabled =
+          bioSupported && bioPref != false && await BiometricStore.hasSavedSecret();
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
       final icloudPath = await _syncIcloudAutoBackupState();
@@ -286,6 +294,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _audit = audit;
         _hasRecovery = status.hasRecoveryCode;
         _lockPolicy = policy;
+        _biometricSupported = bioSupported;
+        _biometricLabel = bioLabel;
+        _biometricEnabled = bioEnabled;
         _autofillSupported = supported;
         _autofillEnabled = enabled;
         _loading = false;
@@ -329,6 +340,113 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await lockVault();
     } catch (_) {}
     if (mounted) widget.onLocked();
+  }
+
+  Future<void> _toggleBiometricUnlock(bool enable) async {
+    if (!enable) {
+      await BiometricStore.clearSecret(disablePreference: true);
+      if (mounted) {
+        setState(() => _biometricEnabled = false);
+        _snack('Déverrouillage par $_biometricLabel désactivé.');
+      }
+      return;
+    }
+
+    if (await BiometricStore.hasSavedSecret()) {
+      await BiometricStore.saveBiometricPreference(true);
+      if (mounted) {
+        setState(() => _biometricEnabled = true);
+        _snack('Déverrouillage par $_biometricLabel activé.');
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final passCtrl = TextEditingController();
+    String? dialogError;
+    var verifying = false;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Activer $_biometricLabel'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Saisissez une dernière fois votre mot de passe maître pour autoriser le déverrouillage rapide par $_biometricLabel.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: passCtrl,
+                obscureText: true,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Mot de passe maître',
+                ),
+              ),
+              if (dialogError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  dialogError!,
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 13),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: verifying ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('Annuler'),
+            ),
+            FilledButton(
+              onPressed: verifying
+                  ? null
+                  : () async {
+                      final pw = passCtrl.text;
+                      if (pw.isEmpty) {
+                        setDialogState(() => dialogError = 'Entrez votre mot de passe maître.');
+                        return;
+                      }
+                      setDialogState(() {
+                        verifying = true;
+                        dialogError = null;
+                      });
+                      try {
+                        final path = await BiometricStore.defaultVaultPath();
+                        await unlockOrCreate(
+                          path: path,
+                          password: pw,
+                          deviceName: BiometricStore.deviceDisplayName(),
+                          create: false,
+                        );
+                        await BiometricStore.saveSecret(pw);
+                        if (ctx.mounted) Navigator.of(ctx).pop(true);
+                      } catch (_) {
+                        setDialogState(() {
+                          verifying = false;
+                          dialogError = 'Mot de passe maître incorrect.';
+                        });
+                      }
+                    },
+              child: verifying
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Activer'),
+            ),
+          ],
+        ),
+      ),
+    );
+    passCtrl.dispose();
+    if (saved == true && mounted) {
+      setState(() => _biometricEnabled = true);
+      _snack('Déverrouillage par $_biometricLabel activé.');
+    }
   }
 
   void _snack(String message) {
@@ -1685,6 +1803,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       );
                       await _refreshAutofillState();
                     },
+                  ),
+                  const Divider(height: 1),
+                ],
+                if (_biometricSupported) ...[
+                  SwitchListTile.adaptive(
+                    secondary: const Icon(Icons.face_rounded),
+                    title: Text('Déverrouillage par $_biometricLabel'),
+                    subtitle: Text(
+                      _biometricEnabled
+                          ? 'Activé dès que LocalVault se verrouille'
+                          : 'Mot de passe maître demandé à chaque ouverture',
+                    ),
+                    value: _biometricEnabled,
+                    onChanged: _toggleBiometricUnlock,
                   ),
                   const Divider(height: 1),
                 ],

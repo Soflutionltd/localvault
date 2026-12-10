@@ -13,10 +13,13 @@ enum LockPolicy {
 
 class BiometricStore {
   static const _masterKey = 'localvault_master_secret_v1';
+  static const _biometricEnabledKey = 'localvault_biometric_enabled_v1';
   static const _lockPolicyKey = 'localvault_lock_policy_v1';
   static const _setupDoneKey = 'localvault_post_setup_done_v1';
   static const _icloudAutoBackupKey = 'localvault_icloud_auto_backup_v1';
-  static const _storage = FlutterSecureStorage();
+  static const _storage = FlutterSecureStorage(
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
+  );
   static final _auth = LocalAuthentication();
 
   static Future<String> defaultVaultPath() async {
@@ -32,12 +35,36 @@ class BiometricStore {
 
   static Future<bool> canUseBiometrics() async {
     try {
-      final supported = await _auth.isDeviceSupported();
-      final canCheck = await _auth.canCheckBiometrics;
-      return supported && canCheck;
+      return await _auth.isDeviceSupported();
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<String> biometricLabel() async {
+    if (!Platform.isIOS) return 'Biométrie';
+    try {
+      final types = await _auth.getAvailableBiometrics();
+      if (types.contains(BiometricType.face)) return 'Face ID';
+      if (types.contains(BiometricType.fingerprint)) return 'Touch ID';
+    } catch (_) {}
+    return 'Face ID';
+  }
+
+  /// Returns `null` when the user has not explicitly opted out (default = enabled on supported devices).
+  static Future<bool?> readBiometricPreference() async {
+    try {
+      final raw = await _storage.read(key: _biometricEnabledKey);
+      if (raw == '1') return true;
+      if (raw == '0') return false;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveBiometricPreference(bool enabled) async {
+    await _storage.write(key: _biometricEnabledKey, value: enabled ? '1' : '0');
   }
 
   static Future<bool> hasSavedSecret() async {
@@ -51,20 +78,30 @@ class BiometricStore {
 
   static Future<void> saveSecret(String password) async {
     await _storage.write(key: _masterKey, value: password);
+    await _storage.write(key: _biometricEnabledKey, value: '1');
   }
 
-  static Future<void> clearSecret() async {
+  static Future<void> clearSecret({bool disablePreference = false}) async {
     await _storage.delete(key: _masterKey);
+    if (disablePreference) {
+      await _storage.write(key: _biometricEnabledKey, value: '0');
+    }
   }
 
   static Future<String?> authenticateAndReadSecret() async {
-    final authenticated = await _auth.authenticate(
-      localizedReason: 'Déverrouillez votre coffre LocalVault',
-      biometricOnly: false,
-      persistAcrossBackgrounding: true,
-    );
-    if (!authenticated) return null;
-    return _storage.read(key: _masterKey);
+    try {
+      final authenticated = await _auth.authenticate(
+        localizedReason: 'Déverrouillez votre coffre LocalVault',
+        biometricOnly: false,
+        persistAcrossBackgrounding: true,
+      );
+      if (!authenticated) return null;
+      return await _storage.read(key: _masterKey);
+    } on LocalAuthException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
   }
 
   static Future<LockPolicy> readLockPolicy() async {

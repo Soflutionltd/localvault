@@ -218,7 +218,7 @@ class _BiometricSetupScreenState extends State<BiometricSetupScreen> {
     if (_enabled) {
       await BiometricStore.saveSecret(widget.masterPassword);
     } else {
-      await BiometricStore.clearSecret();
+      await BiometricStore.clearSecret(disablePreference: true);
     }
     if (mounted) widget.onContinue();
   }

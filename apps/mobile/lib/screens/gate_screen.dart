@@ -25,7 +25,7 @@ class GateScreen extends StatefulWidget {
   State<GateScreen> createState() => _GateScreenState();
 }
 
-class _GateScreenState extends State<GateScreen> {
+class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   final _pageCtrl = PageController();
   final _passwordCtrl = TextEditingController();
   final _confirmCtrl = TextEditingController();
@@ -36,6 +36,7 @@ class _GateScreenState extends State<GateScreen> {
   bool _hasRecovery = false;
   bool _biometricAvailable = false;
   bool _biometricSaved = false;
+  String _biometricLabel = 'Face ID';
   bool _obscure = true;
   int _slideIndex = 0;
   String? _error;
@@ -47,20 +48,47 @@ class _GateScreenState extends State<GateScreen> {
   String _freshMasterPassword = '';
   LockPolicy _lockPolicy = LockPolicy.balanced;
   bool _autoPromptedBio = false;
+  AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appLifecycleState = WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
     _bootstrap();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pageCtrl.dispose();
     _passwordCtrl.dispose();
     _confirmCtrl.dispose();
     _recoveryCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appLifecycleState = state;
+    if (state == AppLifecycleState.paused) {
+      // Allow Face ID to trigger automatically again the next time the user returns to the app.
+      _autoPromptedBio = false;
+    } else if (state == AppLifecycleState.resumed) {
+      _maybeAutoPromptBiometric();
+    }
+  }
+
+  void _maybeAutoPromptBiometric() {
+    if (_loading || _busy || _flow != _GateFlow.unlock) return;
+    if (!_biometricSaved || _autoPromptedBio) return;
+    if (_appLifecycleState != AppLifecycleState.resumed) return;
+    _autoPromptedBio = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_busy && _appLifecycleState == AppLifecycleState.resumed) {
+        _unlockBiometric();
+      }
+    });
   }
 
   Future<void> _bootstrap() async {
@@ -70,23 +98,23 @@ class _GateScreenState extends State<GateScreen> {
     }
     final hasRec = exists ? await hasRecoveryCodeOnDisk(path: widget.vaultPath) : false;
     final bioAvail = await BiometricStore.canUseBiometrics();
-    final bioSaved = exists && bioAvail ? await BiometricStore.hasSavedSecret() : false;
+    final bioLabel = bioAvail ? await BiometricStore.biometricLabel() : 'Face ID';
+    final bioPref = await BiometricStore.readBiometricPreference();
+    final bioSaved = exists && bioAvail && bioPref != false
+        ? await BiometricStore.hasSavedSecret()
+        : false;
     final policy = await BiometricStore.readLockPolicy();
     if (!mounted) return;
     setState(() {
       _hasRecovery = hasRec;
       _biometricAvailable = bioAvail;
+      _biometricLabel = bioLabel;
       _biometricSaved = bioSaved;
       _lockPolicy = policy;
       _flow = exists ? _GateFlow.unlock : _GateFlow.welcome;
       _loading = false;
     });
-    if (exists && bioSaved && !_autoPromptedBio) {
-      _autoPromptedBio = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_busy) _unlockBiometric();
-      });
-    }
+    _maybeAutoPromptBiometric();
   }
 
   Future<void> _handleSignInTap() async {
@@ -188,7 +216,11 @@ class _GateScreenState extends State<GateScreen> {
     final done = await BiometricStore.isPostSetupDone();
     if (!mounted) return;
     if (done) {
-      widget.onUnlocked();
+      final bioPref = await BiometricStore.readBiometricPreference();
+      if (_biometricAvailable && bioPref != false) {
+        await BiometricStore.saveSecret(password);
+      }
+      if (mounted) widget.onUnlocked();
       return;
     }
     if (_biometricAvailable) {
@@ -511,6 +543,10 @@ class _GateScreenState extends State<GateScreen> {
         deviceName: BiometricStore.deviceDisplayName(),
         create: false,
       );
+      final bioPref = await BiometricStore.readBiometricPreference();
+      if (_biometricAvailable && bioPref != false) {
+        await BiometricStore.saveSecret(password);
+      }
       await AutofillBridge.syncFromVault();
       _passwordCtrl.clear();
       if (mounted) widget.onUnlocked();
@@ -571,7 +607,8 @@ class _GateScreenState extends State<GateScreen> {
         newPassword: newPw,
         deviceName: BiometricStore.deviceDisplayName(),
       );
-      if (_biometricSaved) {
+      final bioPref = await BiometricStore.readBiometricPreference();
+      if (_biometricSaved || (_biometricAvailable && bioPref != false)) {
         await BiometricStore.saveSecret(newPw);
       }
       await AutofillBridge.syncFromVault();
@@ -914,7 +951,7 @@ class _GateScreenState extends State<GateScreen> {
                                 )
                               : _biometricSaved
                                   ? IconButton(
-                                      tooltip: 'Déverrouiller avec Face ID',
+                                      tooltip: 'Déverrouiller avec $_biometricLabel',
                                       icon: Icon(Icons.face_rounded, color: scheme.primary, size: 26),
                                       onPressed: _unlockBiometric,
                                     )
@@ -926,6 +963,18 @@ class _GateScreenState extends State<GateScreen> {
                                     ),
                     ),
                   ),
+                  if (_biometricSaved) ...[
+                    const SizedBox(height: 14),
+                    FilledButton.tonalIcon(
+                      onPressed: _busy ? null : _unlockBiometric,
+                      icon: const Icon(Icons.face_rounded, size: 22),
+                      label: Text('Déverrouiller avec $_biometricLabel'),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   if (_error != null)
                     Text(
