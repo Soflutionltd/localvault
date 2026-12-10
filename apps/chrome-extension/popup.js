@@ -48,9 +48,17 @@ let enabledVaultIds = [];
 let activeAccountScopeId = null;
 let activeVaultScopeId = null;
 let hydratedFromSnapshot = false;
+let snapshotRevision = null;
+let snapshotAllItemsComplete = false;
+let snapshotVaultFilterKey = "";
+let siteMatchesByDomain = {};
+let selectSeq = 0;
+let loadSeq = 0;
 
 const POPUP_SNAPSHOT_KEY = "lv_popup_snapshot";
-const POPUP_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
+const POPUP_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+const POPUP_SNAPSHOT_MAX_ITEMS = 1500;
+const POPUP_SNAPSHOT_MAX_DOMAINS = 20;
 
 let showAccountsDrawer = false;
 let editingVaultFilter = false;
@@ -421,6 +429,51 @@ async function send(message) {
   return first;
 }
 
+function deriveProfilesFromAllItems(items) {
+  const list = Array.isArray(items) ? items : [];
+  const nextIdentities = [];
+  const nextCards = [];
+  for (const item of list) {
+    if (!item || !item.id) continue;
+    if (item.kind === "identity") {
+      nextIdentities.push({
+        id: item.id,
+        kind: "identity",
+        title: item.title,
+        subtitle: item.username || "Identité",
+        favorite: Boolean(item.favorite),
+        vault_id: item.vault_id,
+      });
+    } else if (item.kind === "card") {
+      nextCards.push({
+        id: item.id,
+        kind: "card",
+        title: item.title,
+        subtitle: item.username || "Carte",
+        favorite: Boolean(item.favorite),
+        vault_id: item.vault_id,
+      });
+    }
+  }
+  identities = nextIdentities.sort(compareExtensionItemsAlpha);
+  cards = nextCards.sort(compareExtensionItemsAlpha);
+}
+
+async function resolveActiveTabInfo() {
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  activeTabId = tab?.id || null;
+  if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
+    const parsed = new URL(tab.url);
+    pageInfo = {
+      url: tab.url,
+      domain: parsed.hostname.replace(/^www\./, ""),
+      title: tab.title || parsed.hostname,
+    };
+  } else {
+    pageInfo = { url: "", domain: "", title: "" };
+  }
+}
+
 async function hydratePopupSnapshot() {
   if (!ext.storage?.session) return false;
   try {
@@ -440,13 +493,26 @@ async function hydratePopupSnapshot() {
     allVaults = Array.isArray(snap.allVaults) ? snap.allVaults : [];
     enabledVaultIds = Array.isArray(snap.enabledVaultIds) ? snap.enabledVaultIds : [];
     allItems = Array.isArray(snap.allItems) ? snap.allItems : [];
+    deriveProfilesFromAllItems(allItems);
+    snapshotRevision = typeof snap.revision === "number" ? snap.revision : null;
+    snapshotAllItemsComplete = Boolean(snap.allItemsComplete);
+    snapshotVaultFilterKey = typeof snap.vaultFilterKey === "string" ? snap.vaultFilterKey : "";
+    siteMatchesByDomain =
+      snap.siteMatchesByDomain && typeof snap.siteMatchesByDomain === "object"
+        ? { ...snap.siteMatchesByDomain }
+        : {};
+    if (pageInfo.domain && Array.isArray(siteMatchesByDomain[pageInfo.domain])) {
+      siteMatches = siteMatchesByDomain[pageInfo.domain];
+    }
     if (snap.activeAccountScopeId && allAccounts.some((a) => a.id === snap.activeAccountScopeId)) {
       activeAccountScopeId = snap.activeAccountScopeId;
     }
     if (snap.activeVaultScopeId && allVaults.some((v) => v.id === snap.activeVaultScopeId)) {
       activeVaultScopeId = snap.activeVaultScopeId;
     }
-    if (typeof snap.listFilter === "string" && snap.listFilter) {
+    if (siteMatches.some(matchesVaultScope)) {
+      listFilter = "suggestions";
+    } else if (typeof snap.listFilter === "string" && snap.listFilter) {
       listFilter = snap.listFilter;
     }
     if (!generatedPassword) regenPassword();
@@ -464,7 +530,7 @@ function persistPopupSnapshot() {
     return;
   }
   // Only non-secret list metadata is cached in memory-only session storage for instant open.
-  const lightweightItems = allItems.slice(0, 400).map((item) => ({
+  const lightweightItems = allItems.slice(0, POPUP_SNAPSHOT_MAX_ITEMS).map((item) => ({
     id: item.id,
     kind: item.kind,
     title: item.title,
@@ -473,17 +539,39 @@ function persistPopupSnapshot() {
     vault_id: item.vault_id,
     urls: Array.isArray(item.urls) ? item.urls.slice(0, 2) : [],
   }));
+  if (pageInfo.domain) {
+    siteMatchesByDomain[pageInfo.domain] = siteMatches.slice(0, 30).map((m) => ({
+      id: m.id,
+      kind: m.kind || "login",
+      title: m.title,
+      username: m.username,
+      favorite: Boolean(m.favorite),
+      vault_id: m.vault_id,
+      has_totp: Boolean(m.has_totp),
+      _recentScore: Number(m._recentScore) || 0,
+    }));
+    const domainKeys = Object.keys(siteMatchesByDomain);
+    if (domainKeys.length > POPUP_SNAPSHOT_MAX_DOMAINS) {
+      for (const oldKey of domainKeys.slice(0, domainKeys.length - POPUP_SNAPSHOT_MAX_DOMAINS)) {
+        delete siteMatchesByDomain[oldKey];
+      }
+    }
+  }
   ext.storage.session
     .set({
       [POPUP_SNAPSHOT_KEY]: {
         savedAt: Date.now(),
         unlocked: true,
+        revision: snapshotRevision,
+        allItemsComplete: allItems.length <= POPUP_SNAPSHOT_MAX_ITEMS && snapshotAllItemsComplete,
+        vaultFilterKey: enabledVaultIds.join(","),
         browserRestricted: Boolean(statusState.browserRestricted),
         browserAutofillOnly: Boolean(statusState.browserAutofillOnly),
         allAccounts,
         allVaults,
         enabledVaultIds,
         allItems: lightweightItems,
+        siteMatchesByDomain,
         activeAccountScopeId,
         activeVaultScopeId,
         listFilter,
@@ -543,21 +631,80 @@ function buildColoredPasswordNode(password) {
   return box;
 }
 
-async function loadState() {
-  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
-  activeTabId = tab?.id || null;
-  if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
-    const parsed = new URL(tab.url);
-    pageInfo = {
-      url: tab.url,
-      domain: parsed.hostname.replace(/^www\./, ""),
-      title: tab.title || parsed.hostname,
-    };
+async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKey) {
+  const [vaultsRes, itemsRes] = await Promise.all([
+    send({ cmd: "vaults", ignoreVaultFilter: true }),
+    statusState.browserAutofillOnly ? Promise.resolve({ items: [] }) : send({ cmd: "list_items" }),
+  ]);
+  if (currentLoadSeq !== loadSeq || !statusState.unlocked) return;
+
+  allVaults = vaultsRes && Array.isArray(vaultsRes.vaults) ? vaultsRes.vaults : [];
+  if (vaultsRes && Array.isArray(vaultsRes.accounts) && vaultsRes.accounts.length > 0) {
+    allAccounts = vaultsRes.accounts;
   } else {
-    pageInfo = { url: "", domain: "", title: "" };
+    const accMap = new Map();
+    for (const v of allVaults) {
+      const accId = v.account_id || "primary";
+      if (!accMap.has(accId)) {
+        accMap.set(accId, {
+          id: accId,
+          name: v.account_name || "Compte personnel",
+          color: v.account_color || "blue",
+          unlocked: true,
+        });
+      }
+    }
+    allAccounts = [...accMap.values()];
+  }
+  if (activeAccountScopeId && !allAccounts.some((a) => a.id === activeAccountScopeId && a.unlocked !== false)) {
+    activeAccountScopeId = null;
+  }
+  if (activeVaultScopeId && (!allVaults.some((v) => v.id === activeVaultScopeId) || !isVaultEnabled(activeVaultScopeId))) {
+    activeVaultScopeId = null;
+  }
+  allItems =
+    itemsRes && Array.isArray(itemsRes.items)
+      ? itemsRes.items.slice().sort(compareExtensionItemsAlpha)
+      : [];
+  deriveProfilesFromAllItems(allItems);
+  snapshotRevision = typeof targetRevision === "number" ? targetRevision : snapshotRevision;
+  snapshotAllItemsComplete = !statusState.browserAutofillOnly;
+  snapshotVaultFilterKey = vaultFilterKey;
+  hydratedFromSnapshot = false;
+  persistPopupSnapshot();
+
+  if (!statusState.browserAutofillOnly && !listFilterManuallyChosen) {
+    const hasScopedMatches = siteMatches.some(matchesVaultScope);
+    const hasFavorites = allItems.some((item) => item.favorite && matchesVaultScope(item));
+    if (hasScopedMatches) {
+      listFilter = "suggestions";
+    } else if (hasFavorites) {
+      listFilter = "favorites";
+    } else if (allItems.length > 0) {
+      listFilter = "all";
+    } else {
+      listFilter = "favorites";
+    }
   }
 
-  const session = ext.storage.session ? await ext.storage.session.get(["pendingSave", "openCreateKind"]) : {};
+  if (rightMode === "detail" && !selectedId) {
+    const visible = getVisibleList();
+    if (visible[0]) {
+      await selectItem(visible[0].id, true);
+      return;
+    }
+  }
+  draw();
+}
+
+async function loadState() {
+  const currentLoadSeq = ++loadSeq;
+  const [, session] = await Promise.all([
+    resolveActiveTabInfo(),
+    ext.storage.session
+      ? ext.storage.session.get(["pendingSave", "openCreateKind"])
+      : Promise.resolve({}),
+  ]);
   pendingSave = session.pendingSave || null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
@@ -583,13 +730,19 @@ async function loadState() {
   }, 900);
 
   let status = null;
+  let prefsRes = null;
   try {
-    status = await send({ cmd: "status" });
+    [status, prefsRes] = await Promise.all([send({ cmd: "status" }), send({ cmd: "get-prefs" })]);
   } catch (err) {
     status = { ok: false, offline: true, error: String(err && err.message ? err.message : err) };
   } finally {
     clearTimeout(approvalHintTimer);
   }
+  if (currentLoadSeq !== loadSeq) return;
+
+  enabledVaultIds =
+    prefsRes && Array.isArray(prefsRes.enabledVaultIds) ? prefsRes.enabledVaultIds : [];
+
   statusState = {
     ok: Boolean(status && status.ok !== false && status.unlocked),
     unlocked: Boolean(status && status.unlocked),
@@ -627,78 +780,46 @@ async function loadState() {
     pendingSave = null;
   }
 
-  if (statusState.unlocked) {
-    const [prefsRes, vaultsRes, matchRes, itemsRes, profilesRes] = await Promise.all([
-      send({ cmd: "get-prefs" }),
-      send({ cmd: "vaults", ignoreVaultFilter: true }),
-      pageInfo.url
-        ? send({ cmd: "matches", url: pageInfo.url, tabId: activeTabId })
-        : Promise.resolve({ matches: [] }),
-      statusState.browserAutofillOnly ? Promise.resolve({ items: [] }) : send({ cmd: "list_items" }),
-      statusState.browserAutofillOnly
-        ? Promise.resolve({ identities: [], cards: [] })
-        : send({ cmd: "autofill_profiles" }),
-    ]);
-    enabledVaultIds =
-      prefsRes && Array.isArray(prefsRes.enabledVaultIds) ? prefsRes.enabledVaultIds : [];
-    allVaults = vaultsRes && Array.isArray(vaultsRes.vaults) ? vaultsRes.vaults : [];
-    if (vaultsRes && Array.isArray(vaultsRes.accounts) && vaultsRes.accounts.length > 0) {
-      allAccounts = vaultsRes.accounts;
-    } else {
-      const accMap = new Map();
-      for (const v of allVaults) {
-        const accId = v.account_id || "primary";
-        if (!accMap.has(accId)) {
-          accMap.set(accId, {
-            id: accId,
-            name: v.account_name || "Compte personnel",
-            color: v.account_color || "blue",
-            unlocked: true,
-          });
-        }
-      }
-      allAccounts = [...accMap.values()];
-    }
-    if (activeAccountScopeId && !allAccounts.some((a) => a.id === activeAccountScopeId && a.unlocked !== false)) {
-      activeAccountScopeId = null;
-    }
-    if (activeVaultScopeId && (!allVaults.some((v) => v.id === activeVaultScopeId) || !isVaultEnabled(activeVaultScopeId))) {
-      activeVaultScopeId = null;
-    }
-    siteMatches =
-      matchRes && Array.isArray(matchRes.matches)
-        ? detect.rankLoginMatchesForQuery(matchRes.matches, "")
-        : [];
-    allItems =
-      itemsRes && Array.isArray(itemsRes.items)
-        ? itemsRes.items.slice().sort(compareExtensionItemsAlpha)
-        : [];
-    identities =
-      profilesRes && Array.isArray(profilesRes.identities)
-        ? profilesRes.identities.slice().sort(compareExtensionItemsAlpha)
-        : [];
-    cards =
-      profilesRes && Array.isArray(profilesRes.cards)
-        ? profilesRes.cards.slice().sort(compareExtensionItemsAlpha)
-        : [];
-    hydratedFromSnapshot = false;
-    persistPopupSnapshot();
-  } else {
+  if (!generatedPassword) regenPassword();
+
+  if (!statusState.unlocked) {
     allVaults = [];
     allAccounts = [];
     activeAccountScopeId = null;
     activeVaultScopeId = null;
     siteMatches = [];
+    siteMatchesByDomain = {};
     allItems = [];
     identities = [];
     cards = [];
+    selectedId = null;
+    selectedDetail = null;
+    revealedFields = new Set();
+    if (totpInterval) {
+      clearInterval(totpInterval);
+      totpInterval = null;
+    }
+    snapshotRevision = null;
+    snapshotAllItemsComplete = false;
+    snapshotVaultFilterKey = "";
     hydratedFromSnapshot = false;
     clearPopupSnapshot();
+    return;
   }
 
-  if (!generatedPassword) regenPassword();
+  // Priority 1 fast path: fetch ONLY current-site matches first so the 2FA code
+  // appears immediately without waiting behind full-vault list_items decryption.
+  const matchRes = pageInfo.url
+    ? await send({ cmd: "matches", url: pageInfo.url, tabId: activeTabId })
+    : { matches: [] };
+  if (currentLoadSeq !== loadSeq) return;
 
-  if (statusState.unlocked && !statusState.browserAutofillOnly && !listFilterManuallyChosen) {
+  siteMatches =
+    matchRes && Array.isArray(matchRes.matches)
+      ? detect.rankLoginMatchesForQuery(matchRes.matches, "")
+      : [];
+
+  if (!statusState.browserAutofillOnly && !listFilterManuallyChosen) {
     const hasScopedMatches = siteMatches.some(matchesVaultScope);
     const hasFavorites = allItems.some((item) => item.favorite && matchesVaultScope(item));
     if (hasScopedMatches) {
@@ -712,7 +833,8 @@ async function loadState() {
     }
   }
 
-  if (rightMode === "detail" && statusState.unlocked) {
+  let revealedOnFastPath = false;
+  if (rightMode === "detail") {
     const visible = getVisibleList();
     const topIsRecent =
       listFilter === "suggestions" &&
@@ -723,15 +845,44 @@ async function loadState() {
     const keepSelected = !topIsRecent && selectedId && visible.some((item) => item.id === selectedId);
     const first = keepSelected ? { id: selectedId } : visible[0];
     if (first) {
-      await selectItem(first.id, false);
+      selectedId = first.id;
+      draw();
+      await selectItem(first.id, true);
+      revealedOnFastPath = true;
     } else {
       selectedId = null;
       selectedDetail = null;
     }
   }
+
+  if (currentLoadSeq !== loadSeq) return;
+
+  // Priority 2: reuse cached vault catalog when revision & vault filter are unchanged;
+  // otherwise refresh in the background so the already-displayed 2FA stays instant.
+  const vaultFilterKey = enabledVaultIds.join(",");
+  const catalogCacheValid =
+    typeof status.revision === "number" &&
+    snapshotRevision !== null &&
+    status.revision === snapshotRevision &&
+    snapshotVaultFilterKey === vaultFilterKey &&
+    allVaults.length > 0 &&
+    (statusState.browserAutofillOnly || snapshotAllItemsComplete);
+
+  if (catalogCacheValid) {
+    hydratedFromSnapshot = false;
+    persistPopupSnapshot();
+    return;
+  }
+
+  if (revealedOnFastPath) {
+    refreshVaultCatalog(currentLoadSeq, status.revision, vaultFilterKey).catch(() => {});
+  } else {
+    await refreshVaultCatalog(currentLoadSeq, status.revision, vaultFilterKey);
+  }
 }
 
 async function selectItem(itemId, redraw = true) {
+  const reqSeq = ++selectSeq;
   selectedId = itemId;
   rightMode = "detail";
   revealedFields = new Set();
@@ -746,7 +897,11 @@ async function selectItem(itemId, redraw = true) {
     clearInterval(totpInterval);
     totpInterval = null;
   }
-  const detail = await send({ cmd: "reveal", itemId });
+  const [detail, autosubmitRes] = await Promise.all([
+    send({ cmd: "reveal", itemId }),
+    pageInfo.domain ? send({ cmd: "autosubmit", domain: pageInfo.domain }) : Promise.resolve(false),
+  ]);
+  if (reqSeq !== selectSeq) return;
   selectedDetail =
     detail && detail.ok !== false
       ? {
@@ -758,7 +913,7 @@ async function selectItem(itemId, redraw = true) {
         }
       : null;
   if (pageInfo.domain) {
-    currentAutosubmit = Boolean(await send({ cmd: "autosubmit", domain: pageInfo.domain }));
+    currentAutosubmit = Boolean(autosubmitRes);
   }
   if (redraw) renderPanesOnly();
 }
@@ -3163,7 +3318,8 @@ function draw() {
   }
 }
 
-hydratePopupSnapshot()
+resolveActiveTabInfo()
+  .then(() => hydratePopupSnapshot())
   .then((hydrated) => {
     draw();
     if (hydrated) {

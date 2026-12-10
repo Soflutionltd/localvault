@@ -275,7 +275,7 @@ function resetNativeIdleTimer() {
       }
       nativePort = null;
     }
-  }, 45_000);
+  }, 180_000);
 }
 
 function failNativeQueue(errPayload) {
