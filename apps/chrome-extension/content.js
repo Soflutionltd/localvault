@@ -1,18 +1,28 @@
 const detect = globalThis.LocalVaultDetect;
 const ext = globalThis.browser || globalThis.chrome;
 
-function isForeignFrame() {
+function isForeignFrame(rulesText = "") {
   if (window.top === window) return false;
+  const ancestors =
+    window.location && window.location.ancestorOrigins
+      ? Array.from(window.location.ancestorOrigins)
+      : [];
   try {
-    return detect.inCrossOriginFrame(false, window.location.origin, window.parent.location.origin);
+    return detect.isForeignLoginFrame(
+      false,
+      window.location.origin,
+      window.parent.location.origin,
+      ancestors,
+      rulesText,
+    );
   } catch {
-    return detect.inCrossOriginFrame(true, window.location.origin, "");
+    return detect.isForeignLoginFrame(true, window.location.origin, "", ancestors, rulesText);
   }
 }
 
 (function initLocalVaultContent() {
   if (!ext || !ext.runtime || !ext.runtime.id) return;
-  const foreign = isForeignFrame();
+  let foreign = isForeignFrame("");
   const ACCENT = "#1A6DFF";
   const ICON_URL = typeof ext.runtime.getURL === "function" ? ext.runtime.getURL("icons/icon-32.png") : "";
 
@@ -178,19 +188,7 @@ function isForeignFrame() {
       }),
     );
     if (!pageExcluded && prefs.desktopIntegration) {
-      if (!foreign) {
-        sendRuntimeMessage({ cmd: "status" }, (st) => {
-          if (st && typeof st === "object") {
-            hostStatus = {
-              browser_autofill_only: Boolean(st.browser_autofill_only),
-              browser_hide_page_eye: Boolean(st.browser_hide_page_eye),
-            };
-            if (st.unlocked && prefs.showSaveBanner && !hostStatus.browser_autofill_only) {
-              checkPendingSaveForTab();
-            }
-          }
-        });
-      }
+      syncHostStatusAndPendingSave();
       scheduleScan();
       scheduleQrScan();
       scheduleRecoveryScan();
@@ -198,6 +196,21 @@ function isForeignFrame() {
       scheduleLoginFlowCheck();
     }
   });
+
+  function syncHostStatusAndPendingSave() {
+    if (foreign || pageExcluded || !prefs.desktopIntegration) return;
+    sendRuntimeMessage({ cmd: "status" }, (st) => {
+      if (st && typeof st === "object") {
+        hostStatus = {
+          browser_autofill_only: Boolean(st.browser_autofill_only),
+          browser_hide_page_eye: Boolean(st.browser_hide_page_eye),
+        };
+        if (st.unlocked && prefs.showSaveBanner && !hostStatus.browser_autofill_only) {
+          checkPendingSaveForTab();
+        }
+      }
+    });
+  }
 
   if (ext?.storage?.onChanged) {
     ext.storage.onChanged.addListener((changes, areaName) => {
@@ -211,11 +224,25 @@ function isForeignFrame() {
     });
   }
 
-  if (!foreign && typeof ext.runtime?.getURL === "function") {
+  if (typeof ext.runtime?.getURL === "function") {
     fetch(ext.runtime.getURL("public_suffix_list.dat"))
       .then((response) => response.text())
       .then((text) => {
         rules = text;
+        const nextForeign = isForeignFrame(rules);
+        if (nextForeign !== foreign) {
+          foreign = nextForeign;
+          if (!foreign && !pageExcluded && prefs.desktopIntegration) {
+            syncHostStatusAndPendingSave();
+            scheduleScan();
+            scheduleQrScan();
+            scheduleRecoveryScan();
+            scheduleLoginFlowCheck();
+          } else if (foreign) {
+            clearBadges();
+            closePopup();
+          }
+        }
       })
       .catch(() => {
         rules = "";
@@ -805,10 +832,25 @@ function isForeignFrame() {
     }
     const compact = rect.width < 126;
     const pillWidth = compact ? 24 : 42;
-    const rightOffset = inputEl.type === "password" ? 32 : 6;
-    const left = Math.max(rect.left + 4, rect.right - pillWidth - rightOffset);
+    const baseRightOffset = inputEl.type === "password" ? 32 : 6;
+    const candidateOffsets = [baseRightOffset];
+    if (rect.width >= 160) {
+      for (const extra of [44, 68]) {
+        if (extra > baseRightOffset && rect.right - pillWidth - extra >= rect.left + 36) {
+          candidateOffsets.push(extra);
+        }
+      }
+    }
     const top = rect.top + (rect.height - 24) / 2;
-    if (isBadgeOccluded(inputEl, left, top, pillWidth)) {
+    let left = null;
+    for (const offset of candidateOffsets) {
+      const candidateLeft = Math.max(rect.left + 4, rect.right - pillWidth - offset);
+      if (!isBadgeOccluded(inputEl, candidateLeft, top, pillWidth)) {
+        left = candidateLeft;
+        break;
+      }
+    }
+    if (left === null) {
       btn.style.display = "none";
       return;
     }
@@ -4482,6 +4524,7 @@ function isForeignFrame() {
   function scheduleQuickSignInCheck() {
     if (
       foreign ||
+      window !== window.top ||
       pageExcluded ||
       !prefs.desktopIntegration ||
       prefs.showQuickSignInBanner === false
@@ -4628,12 +4671,13 @@ function isForeignFrame() {
   document.addEventListener("focusout", scheduleRepositionBadges, true);
   document.addEventListener("keydown", scheduleRepositionBadges, true);
 
-  if (!foreign) {
+  {
     /** @type {{ title: string, username: string, password: string, url: string, capturedAt: number } | null} */
     let lastTypedSaveCandidate = null;
     let samePagePromptTimer = null;
 
     function captureCurrentCredentials(scope) {
+      if (foreign) return null;
       const root = scope || document;
       const passwords = [...root.querySelectorAll('input[type="password"]')].filter(
         (el) => el instanceof HTMLInputElement && el.value.length > 0,
@@ -4656,7 +4700,7 @@ function isForeignFrame() {
     }
 
     function commitSaveCandidate(candidate, promptIfNoRedirect) {
-      if (!candidate || !candidate.password || hostStatus.browser_autofill_only) return;
+      if (foreign || !candidate || !candidate.password || hostStatus.browser_autofill_only) return;
       if (Date.now() - filledAt < 1800) return;
       sendRuntimeMessage({ cmd: "save-candidate", ...candidate }, (res) => {
         const finalCandidate = (res && res.candidate) || candidate;
@@ -4678,6 +4722,7 @@ function isForeignFrame() {
     document.addEventListener(
       "input",
       (event) => {
+        if (foreign) return;
         const target = event.target;
         if (!(target instanceof HTMLInputElement)) return;
         const { detailedKind } = getFieldContext(target);
@@ -4700,6 +4745,7 @@ function isForeignFrame() {
     document.addEventListener(
       "submit",
       (event) => {
+        if (foreign) return;
         const form = event.target;
         if (!(form instanceof HTMLFormElement)) return;
         const usernameOnly = extractUsernameFromScope(form);
@@ -4721,6 +4767,7 @@ function isForeignFrame() {
     document.addEventListener(
       "click",
       (event) => {
+        if (foreign) return;
         const target = event.target;
         if (!(target instanceof HTMLElement)) return;
         const btn = target.closest('button, input[type="submit"], [role="button"]');
@@ -4755,6 +4802,7 @@ function isForeignFrame() {
     document.addEventListener(
       "keydown",
       (event) => {
+        if (foreign) return;
         if (event.key !== "Enter") return;
         const target = event.target;
         if (!(target instanceof HTMLInputElement)) return;
@@ -4770,6 +4818,7 @@ function isForeignFrame() {
     );
 
     window.addEventListener("pagehide", () => {
+      if (foreign) return;
       if (lastTypedSaveCandidate && Date.now() - lastTypedSaveCandidate.capturedAt < 60_000) {
         commitSaveCandidate(lastTypedSaveCandidate, false);
       }
@@ -4829,8 +4878,10 @@ function isForeignFrame() {
     if (foreign) return false;
 
     if (message.cmd === "fill-item") {
+      if (message.subFrameOnly && window === window.top) return false;
       const target = findPreferredField(message.kind);
       if (!target) {
+        if (message.subFrameOnly) return false;
         sendResponse({ ok: false, error: "Aucun champ compatible détecté sur cette page." });
         return false;
       }

@@ -925,22 +925,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (message.itemId && tab.url) {
         recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
       }
-      chrome.tabs.sendMessage(
-        tab.id,
-        {
-          cmd: "fill-item",
-          itemId: message.itemId,
-          kind: message.kind || "login",
-          passwordOverride: message.passwordOverride,
-        },
-        (reply) => {
-          if (chrome.runtime.lastError) {
-            sendResponse({ ok: false, error: "Rechargez cette page pour activer le remplissage." });
-            return;
-          }
-          sendResponse(reply || { ok: true });
-        },
-      );
+      const fillPayload = {
+        cmd: "fill-item",
+        itemId: message.itemId,
+        kind: message.kind || "login",
+        passwordOverride: message.passwordOverride,
+      };
+      chrome.tabs.sendMessage(tab.id, fillPayload, { frameId: 0 }, (reply) => {
+        if (!chrome.runtime.lastError && reply && reply.ok !== false) {
+          sendResponse(reply);
+          return;
+        }
+        chrome.tabs.sendMessage(
+          tab.id,
+          { ...fillPayload, subFrameOnly: true },
+          (subReply) => {
+            if (!chrome.runtime.lastError && subReply && subReply.ok !== false) {
+              sendResponse(subReply);
+              return;
+            }
+            if (chrome.runtime.lastError && !reply) {
+              sendResponse({
+                ok: false,
+                error: "Rechargez cette page pour activer le remplissage.",
+              });
+              return;
+            }
+            sendResponse(reply || { ok: false, error: "Aucun champ compatible détecté sur cette page." });
+          },
+        );
+      });
     });
     return true;
   }
@@ -1031,14 +1045,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     };
     const response = await sendNative(command);
     if (message.cmd === "matches" && response && Array.isArray(response.matches)) {
+      let merged = response.matches;
+      const frameUrl = message.url || "";
+      const tabUrl = sender.tab?.url || "";
+      if (tabUrl && frameUrl && baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
+        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl });
+        if (tabRes && Array.isArray(tabRes.matches) && tabRes.matches.length > 0) {
+          const seenIds = new Set(merged.map((m) => m && m.id).filter(Boolean));
+          merged = [
+            ...merged,
+            ...tabRes.matches.filter((m) => m && m.id && !seenIds.has(m.id)),
+          ];
+        }
+      }
       let tabId = sender.tab?.id || message.tabId || null;
       if (!tabId) {
         const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
         tabId = activeTab?.id || null;
       }
       response.matches = await annotateAndSortMatches(
-        response.matches,
-        message.url || sender.tab?.url || "",
+        merged,
+        tabUrl || frameUrl,
         tabId,
       );
     }

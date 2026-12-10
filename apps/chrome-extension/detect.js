@@ -1179,10 +1179,57 @@
     return true;
   }
 
+  const TRUSTED_AUTH_GROUPS = [
+    new Set(["apple.com", "icloud.com", "me.com", "mac.com"]),
+    new Set([
+      "microsoft.com",
+      "microsoftonline.com",
+      "live.com",
+      "outlook.com",
+      "office.com",
+      "office365.com",
+      "xbox.com",
+    ]),
+    new Set(["google.com", "youtube.com", "gmail.com"]),
+  ];
+
+  function areSameSiteOrTrustedAuth(hostA, hostB, rulesText) {
+    if (!rulesText || !String(rulesText).trim()) return false;
+    const siteA = registrableDomain(hostA, rulesText);
+    const siteB = registrableDomain(hostB, rulesText);
+    if (!siteA || !siteB || !siteA.includes(".") || !siteB.includes(".")) return false;
+    if (siteA === siteB) return true;
+    return TRUSTED_AUTH_GROUPS.some((group) => group.has(siteA) && group.has(siteB));
+  }
+
   function inCrossOriginFrame(accessThrew, pageOrigin, parentOrigin) {
     if (accessThrew) return true;
     if (!parentOrigin) return false;
     return pageOrigin !== parentOrigin;
+  }
+
+  function isForeignLoginFrame(accessThrew, pageOrigin, parentOrigin, ancestorOrigins, rulesText) {
+    if (!inCrossOriginFrame(accessThrew, pageOrigin, parentOrigin)) {
+      return false;
+    }
+    const ancestors = Array.isArray(ancestorOrigins)
+      ? ancestorOrigins.filter((o) => typeof o === "string" && o.length > 0)
+      : [];
+    if (!ancestors.length || !pageOrigin) return true;
+    try {
+      const frameUrl = new URL(pageOrigin);
+      if (frameUrl.protocol !== "https:") return true;
+      for (const anc of ancestors) {
+        const ancUrl = new URL(anc);
+        if (ancUrl.protocol !== "https:") return true;
+        if (!areSameSiteOrTrustedAuth(frameUrl.hostname, ancUrl.hostname, rulesText)) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   function remember(itemId, now) {
@@ -1634,6 +1681,7 @@
     isTotpConfirmLabel,
     shouldAutoSubmit,
     inCrossOriginFrame,
+    isForeignLoginFrame,
     remember,
     readRemembered,
   };

@@ -196,6 +196,80 @@ test("cross-origin frames are refused and the remembered item expires", () => {
   assert.equal(detect.inCrossOriginFrame(true, "https://a.test", null), true);
   assert.equal(detect.inCrossOriginFrame(false, "https://a.test", "https://a.test"), false);
   assert.equal(detect.inCrossOriginFrame(false, "https://a.test", "https://b.test"), true);
+
+  // Same-site subdomain auth iframes (e.g. idmsa.apple.com inside secure9.store.apple.com) are allowed
+  assert.equal(
+    detect.isForeignLoginFrame(
+      true,
+      "https://idmsa.apple.com",
+      "",
+      ["https://secure9.store.apple.com"],
+      RULES,
+    ),
+    false,
+  );
+  assert.equal(
+    detect.isForeignLoginFrame(
+      true,
+      "https://idmsa.apple.com",
+      "",
+      ["https://www.icloud.com"],
+      RULES,
+    ),
+    false,
+  );
+  // Any untrusted ancestor or HTTP downgrade is strictly refused
+  assert.equal(
+    detect.isForeignLoginFrame(
+      true,
+      "https://idmsa.apple.com",
+      "",
+      ["https://secure9.store.apple.com", "https://evil.example"],
+      RULES,
+    ),
+    true,
+  );
+  assert.equal(
+    detect.isForeignLoginFrame(
+      true,
+      "https://idmsa.apple.com",
+      "",
+      ["http://store.apple.com"],
+      RULES,
+    ),
+    true,
+  );
+  assert.equal(
+    detect.isForeignLoginFrame(
+      true,
+      "https://tracker.example",
+      "",
+      ["https://bank.example"],
+      RULES,
+    ),
+    true,
+  );
+  assert.equal(detect.isForeignLoginFrame(true, "https://idmsa.apple.com", "", [], RULES), true);
+  // Multi-label public suffix (co.uk) must never match across unrelated domains, nor before PSL loads
+  assert.equal(
+    detect.isForeignLoginFrame(true, "https://bank.co.uk", "", ["https://evil.co.uk"], RULES),
+    true,
+  );
+  assert.equal(
+    detect.isForeignLoginFrame(true, "https://bank.co.uk", "", ["https://evil.co.uk"], ""),
+    true,
+  );
+  assert.equal(
+    detect.isForeignLoginFrame(
+      true,
+      "https://idmsa.apple.com",
+      "",
+      ["https://secure9.store.apple.com"],
+      "",
+    ),
+    true,
+  );
+
   const pending = detect.remember("item-1", 1_000);
   assert.equal(detect.readRemembered(pending, 1_000 + detect.PENDING_MS), "item-1");
   assert.equal(detect.readRemembered(pending, 1_001 + detect.PENDING_MS), null);
