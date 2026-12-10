@@ -1227,14 +1227,33 @@
     return clean;
   }
 
+  function normalizedAlphaTitle(raw) {
+    const cleaned = String(raw || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .replace(/^www\./i, "")
+      .replace(/\/+$/, "");
+    const rootDomainMatch = cleaned.match(/^([a-z0-9-]+)\.[a-z]{2,}$/);
+    return rootDomainMatch ? rootDomainMatch[1] : cleaned;
+  }
+
   function compareItemsAlphabetically(a, b) {
-    const titleA = String(a?.title || "").trim();
-    const titleB = String(b?.title || "").trim();
-    const titleCmp = titleA.localeCompare(titleB, "fr", { sensitivity: "base" });
+    const titleCmp = normalizedAlphaTitle(a?.title).localeCompare(
+      normalizedAlphaTitle(b?.title),
+      "fr",
+      { sensitivity: "base", numeric: true },
+    );
     if (titleCmp !== 0) return titleCmp;
-    const userA = String(a?.username || "").trim();
-    const userB = String(b?.username || "").trim();
-    return userA.localeCompare(userB, "fr", { sensitivity: "base" });
+    const userA = String(a?.username || a?.subtitle || "").trim();
+    const userB = String(b?.username || b?.subtitle || "").trim();
+    const userCmp = userA.localeCompare(userB, "fr", { sensitivity: "base", numeric: true });
+    if (userCmp !== 0) return userCmp;
+    const rawA = String(a?.title || "").trim();
+    const rawB = String(b?.title || "").trim();
+    return rawA.localeCompare(rawB, "fr", { sensitivity: "base", numeric: true });
   }
 
   function compareFavoritesFirstAlphabetically(a, b) {
@@ -1268,6 +1287,7 @@
 
   return {
     PENDING_MS,
+    normalizedAlphaTitle,
     compareItemsAlphabetically,
     compareFavoritesFirstAlphabetically,
     classifyField,

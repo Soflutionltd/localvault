@@ -329,3 +329,20 @@ test("split birth date parsing, field classification and select matching work fo
     "1992",
   );
 });
+
+test("compareItemsAlphabetically groups domain variants and sorts usernames ascending A-Z", () => {
+  const entries = [
+    { id: "1", title: "Example", username: "zoe@example.com" },
+    { id: "2", title: "www.example.com", username: "claire@example.com" },
+    { id: "3", title: "example.com", username: "alex@example.com" },
+    { id: "4", title: "https://www.example.com/", username: "bruno@example.com" },
+  ];
+  assert.deepEqual(
+    entries.slice().sort(detect.compareItemsAlphabetically).map((e) => e.id),
+    ["3", "4", "2", "1"],
+  );
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(entries, "").map((e) => e.id),
+    ["3", "4", "2", "1"],
+  );
+});

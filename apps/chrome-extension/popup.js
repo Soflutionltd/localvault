@@ -33,13 +33,7 @@ let cards = [];
 let searchResults = [];
 let pendingSave = null;
 function compareExtensionItemsAlpha(a, b) {
-  const titleCmp = String(a?.title || "")
-    .trim()
-    .localeCompare(String(b?.title || "").trim(), "fr", { sensitivity: "base" });
-  if (titleCmp !== 0) return titleCmp;
-  return String(a?.username || "")
-    .trim()
-    .localeCompare(String(b?.username || "").trim(), "fr", { sensitivity: "base" });
+  return detect.compareItemsAlphabetically(a, b);
 }
 
 function compareFavThenAlpha(a, b) {
@@ -766,13 +760,17 @@ function matchesVaultScope(item) {
 
 function getVisibleList() {
   if (searchQuery.trim()) {
-    return searchResults.filter(matchesVaultScope).map((item) => ({
-      id: item.id,
-      kind: item.kind || "login",
-      title: item.title,
-      subtitle: item.username || item.kind || "",
-      favorite: Boolean(item.favorite),
-    }));
+    return searchResults
+      .filter(matchesVaultScope)
+      .slice()
+      .sort(compareExtensionItemsAlpha)
+      .map((item) => ({
+        id: item.id,
+        kind: item.kind || "login",
+        title: item.title,
+        subtitle: item.username || item.kind || "",
+        favorite: Boolean(item.favorite),
+      }));
   }
   if (listFilter === "identities" || listFilter === "identity") {
     return identities.filter(matchesVaultScope).sort(compareFavThenAlpha);
