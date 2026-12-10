@@ -119,7 +119,10 @@ export function renderBackupSettingsPane({
 
   const pickBtn = createButton("Choisir un dossier / clé USB…", "btn btn-secondary btn-sm", async () => {
     try {
-      const picked = await api({ cmd: "pick_sync_folder" });
+      const picked = await api({
+        cmd: "pick_sync_folder",
+        initial_dir: currentFolder || undefined,
+      });
       if (picked?.path) {
         await applyBackupFolder(String(picked.path), "dossier personnalisé");
       }
@@ -298,18 +301,44 @@ export function renderBackupSettingsPane({
   pane.append(kitGrp);
 
   /* Detect cloud providers */
+  /** @param {string} folder @param {string} root */
+  const isFolderInsideRoot = (folder, root) => {
+    const cleanFolder = String(folder || "").replace(/\/+$/, "");
+    const cleanRoot = String(root || "").replace(/\/+$/, "");
+    if (!cleanFolder || !cleanRoot) return false;
+    return cleanFolder === cleanRoot || cleanFolder.startsWith(`${cleanRoot}/`);
+  };
+
   api({ cmd: "detect_cloud_folders" })
     .then((res) => {
       const list = Array.isArray(res?.providers) ? res.providers : [];
       for (const prov of list) {
-        if (!prov?.path || !prov?.label) continue;
-        const isCurrent = currentFolder === prov.path;
+        const rootDir = String(prov?.root || prov?.path || "").trim();
+        if (!rootDir || !prov?.label) continue;
+        const label = String(prov.label);
+        const isCurrent =
+          isFolderInsideRoot(currentFolder, rootDir) || currentFolder === String(prov.path || "");
         const btn = createButton(
-          isCurrent ? `✓ ${prov.label}` : prov.label,
+          isCurrent ? `✓ ${label}…` : `${label}…`,
           isCurrent ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
-          () => applyBackupFolder(String(prov.path), String(prov.label)),
+          async () => {
+            try {
+              const picked = await api({
+                cmd: "pick_sync_folder",
+                initial_dir: isCurrent ? currentFolder : rootDir,
+                title: `Choisir un dossier sur ${label}`,
+              });
+              if (picked?.path) {
+                await applyBackupFolder(String(picked.path), label);
+              }
+            } catch (err) {
+              showToast(errorMessage(err));
+            }
+          },
         );
-        btn.disabled = isCurrent;
+        btn.title = isCurrent
+          ? `Changer de dossier sur ${label}`
+          : `Choisir un dossier sur ${label}`;
         providerRow.insertBefore(btn, pickBtn);
       }
     })

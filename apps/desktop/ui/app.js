@@ -8904,7 +8904,10 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     pickBtn.type = "button";
     pickBtn.addEventListener("click", async () => {
       try {
-        const picked = await api({ cmd: "pick_sync_folder" });
+        const picked = await api({
+          cmd: "pick_sync_folder",
+          initial_dir: currentFolder || undefined,
+        });
         if (picked?.path) {
           await applySyncFolder(String(picked.path), "dossier personnalisé");
         }
@@ -8940,21 +8943,45 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       providerRow.append(syncNowBtn, disableBtn);
     }
 
+    /** @param {string} folder @param {string} root */
+    const isFolderInsideRoot = (folder, root) => {
+      const cleanFolder = String(folder || "").replace(/\/+$/, "");
+      const cleanRoot = String(root || "").replace(/\/+$/, "");
+      if (!cleanFolder || !cleanRoot) return false;
+      return cleanFolder === cleanRoot || cleanFolder.startsWith(`${cleanRoot}/`);
+    };
+
     api({ cmd: "detect_cloud_folders" })
       .then((res) => {
         const list = Array.isArray(res?.providers) ? res.providers : [];
         for (const prov of list) {
-          if (!prov?.path || !prov?.label) continue;
-          const isCurrent = currentFolder === prov.path;
+          const rootDir = String(prov?.root || prov?.path || "").trim();
+          if (!rootDir || !prov?.label) continue;
+          const label = String(prov.label);
+          const isCurrent =
+            isFolderInsideRoot(currentFolder, rootDir) || currentFolder === String(prov.path || "");
           const btn = el(
             "button",
-            isCurrent ? `✓ ${prov.label}` : prov.label,
+            isCurrent ? `✓ ${label}…` : `${label}…`,
             isCurrent ? "btn btn-primary" : "btn btn-secondary",
           );
           btn.type = "button";
-          btn.disabled = isCurrent;
-          btn.addEventListener("click", () => {
-            void applySyncFolder(String(prov.path), String(prov.label));
+          btn.title = isCurrent
+            ? `Changer de dossier sur ${label}`
+            : `Choisir un dossier sur ${label}`;
+          btn.addEventListener("click", async () => {
+            try {
+              const picked = await api({
+                cmd: "pick_sync_folder",
+                initial_dir: isCurrent ? currentFolder : rootDir,
+                title: `Choisir un dossier sur ${label}`,
+              });
+              if (picked?.path) {
+                await applySyncFolder(String(picked.path), label);
+              }
+            } catch (err) {
+              showToast(errorMessage(err));
+            }
           });
           providerRow.insertBefore(btn, pickBtn);
         }

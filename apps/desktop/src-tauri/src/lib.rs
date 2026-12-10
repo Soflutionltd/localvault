@@ -992,7 +992,12 @@ enum Command {
         account_id: Option<String>,
     },
     DetectCloudFolders,
-    PickSyncFolder,
+    PickSyncFolder {
+        #[serde(default)]
+        initial_dir: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+    },
     SetSyncFolder {
         path: String,
     },
@@ -2347,18 +2352,37 @@ async fn api(
                 "providers": detect_cloud_sync_folders(),
             }))
         }
-        Command::PickSyncFolder => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            app_handle
+        Command::PickSyncFolder { initial_dir, title } => {
+            let dialog_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Choisir le dossier de synchronisation et sauvegarde LocalVault")
+                .to_string();
+            let mut dialog = app_handle
                 .dialog()
                 .file()
-                .set_title("Choisir le dossier de synchronisation et sauvegarde LocalVault")
-                .pick_folder(move |picked| {
-                    let path = picked
-                        .and_then(|folder| folder.into_path().ok())
-                        .map(|path| path.display().to_string());
-                    let _ = tx.send(path);
-                });
+                .set_title(&dialog_title)
+                .set_can_create_directories(true);
+            if let Some(dir) = initial_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+            {
+                if dir.is_dir() {
+                    dialog = dialog.set_directory(&dir);
+                } else if let Some(parent) = dir.parent().filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(parent);
+                }
+            }
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            dialog.pick_folder(move |picked| {
+                let path = picked
+                    .and_then(|folder| folder.into_path().ok())
+                    .map(|path| path.display().to_string());
+                let _ = tx.send(path);
+            });
             let selected = rx.await.ok().flatten();
             Ok(json!({ "path": selected }))
         }
@@ -5254,27 +5278,33 @@ fn suggested_binary_path(name: &str) -> String {
 }
 
 fn detect_cloud_sync_folders() -> Vec<Value> {
-    let mut providers = Vec::new();
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return providers;
+        return Vec::new();
     };
+    detect_cloud_sync_folders_in(&home)
+}
+
+fn detect_cloud_sync_folders_in(home: &Path) -> Vec<Value> {
+    let mut providers = Vec::new();
 
     let icloud_root = home.join("Library/Mobile Documents/com~apple~CloudDocs");
     if icloud_root.is_dir() {
         providers.push(json!({
             "id": "icloud",
             "label": "iCloud Drive",
+            "root": icloud_root.display().to_string(),
             "path": icloud_root.join("LocalVault/Sync").display().to_string(),
         }));
     }
+
+    let mut gdrive_roots: Vec<(String, PathBuf)> = Vec::new();
+    let mut dropbox_roots: Vec<(String, PathBuf)> = Vec::new();
+    let mut onedrive_roots: Vec<(String, PathBuf)> = Vec::new();
 
     let cloud_storage = home.join("Library/CloudStorage");
     if let Ok(entries) = std::fs::read_dir(&cloud_storage) {
         let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         names.sort();
-        let mut has_gdrive = false;
-        let mut has_dropbox = false;
-        let mut has_onedrive = false;
         for entry_path in names {
             if !entry_path.is_dir() {
                 continue;
@@ -5282,50 +5312,67 @@ fn detect_cloud_sync_folders() -> Vec<Value> {
             let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !has_gdrive && name.starts_with("GoogleDrive-") {
-                let target = if entry_path.join("My Drive").is_dir() {
-                    entry_path.join("My Drive/LocalVault/Sync")
+            if let Some(suffix) = name.strip_prefix("GoogleDrive-") {
+                let root = if entry_path.join("My Drive").is_dir() {
+                    entry_path.join("My Drive")
                 } else if entry_path.join("Mon Drive").is_dir() {
-                    entry_path.join("Mon Drive/LocalVault/Sync")
+                    entry_path.join("Mon Drive")
                 } else {
-                    entry_path.join("LocalVault/Sync")
+                    entry_path.clone()
                 };
-                providers.push(json!({
-                    "id": "google_drive",
-                    "label": "Google Drive",
-                    "path": target.display().to_string(),
-                }));
-                has_gdrive = true;
-            } else if !has_dropbox && name.starts_with("Dropbox") {
-                providers.push(json!({
-                    "id": "dropbox",
-                    "label": "Dropbox",
-                    "path": entry_path.join("LocalVault/Sync").display().to_string(),
-                }));
-                has_dropbox = true;
-            } else if !has_onedrive && name.starts_with("OneDrive") {
-                providers.push(json!({
-                    "id": "onedrive",
-                    "label": "OneDrive",
-                    "path": entry_path.join("LocalVault/Sync").display().to_string(),
-                }));
-                has_onedrive = true;
+                gdrive_roots.push((suffix.trim().to_string(), root));
+            } else if name.starts_with("Dropbox") {
+                let suffix = name
+                    .strip_prefix("Dropbox-")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                dropbox_roots.push((suffix, entry_path));
+            } else if name.starts_with("OneDrive") {
+                let suffix = name
+                    .strip_prefix("OneDrive-")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                onedrive_roots.push((suffix, entry_path));
             }
         }
-        if !has_dropbox && home.join("Dropbox").is_dir() {
-            providers.push(json!({
-                "id": "dropbox",
-                "label": "Dropbox",
-                "path": home.join("Dropbox/LocalVault/Sync").display().to_string(),
+    }
+
+    if dropbox_roots.is_empty() && home.join("Dropbox").is_dir() {
+        dropbox_roots.push((String::new(), home.join("Dropbox")));
+    }
+
+    let push_group = |out: &mut Vec<Value>,
+                      id_prefix: &str,
+                      base_label: &str,
+                      items: Vec<(String, PathBuf)>| {
+        let multiple = items.len() > 1;
+        for (idx, (suffix, root)) in items.into_iter().enumerate() {
+            let label = if multiple && !suffix.is_empty() {
+                format!("{base_label} ({suffix})")
+            } else if multiple {
+                format!("{base_label} ({})", idx + 1)
+            } else {
+                base_label.to_string()
+            };
+            let id = if idx == 0 {
+                id_prefix.to_string()
+            } else {
+                format!("{id_prefix}_{}", idx + 1)
+            };
+            out.push(json!({
+                "id": id,
+                "label": label,
+                "root": root.display().to_string(),
+                "path": root.join("LocalVault/Sync").display().to_string(),
             }));
         }
-    } else if home.join("Dropbox").is_dir() {
-        providers.push(json!({
-            "id": "dropbox",
-            "label": "Dropbox",
-            "path": home.join("Dropbox/LocalVault/Sync").display().to_string(),
-        }));
-    }
+    };
+
+    push_group(&mut providers, "google_drive", "Google Drive", gdrive_roots);
+    push_group(&mut providers, "dropbox", "Dropbox", dropbox_roots);
+    push_group(&mut providers, "onedrive", "OneDrive", onedrive_roots);
 
     providers
 }
@@ -6416,6 +6463,55 @@ mod tests {
                 "https://auth.monapp.example".to_string(),
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_cloud_sync_folders_lists_all_accounts_and_roots() {
+        let dir = std::env::temp_dir().join(format!("lv-cloud-{}", uuid::Uuid::new_v4()));
+        let icloud = dir.join("Library/Mobile Documents/com~apple~CloudDocs");
+        let gd1 = dir.join("Library/CloudStorage/GoogleDrive-perso@example.com/Mon Drive");
+        let gd2 = dir.join("Library/CloudStorage/GoogleDrive-work@example.com/My Drive");
+        let dropbox = dir.join("Library/CloudStorage/Dropbox");
+        std::fs::create_dir_all(&icloud).unwrap();
+        std::fs::create_dir_all(&gd1).unwrap();
+        std::fs::create_dir_all(&gd2).unwrap();
+        std::fs::create_dir_all(&dropbox).unwrap();
+
+        let providers = detect_cloud_sync_folders_in(&dir);
+        assert_eq!(providers.len(), 4);
+        assert_eq!(providers[0]["label"], "iCloud Drive");
+        assert_eq!(providers[0]["root"], icloud.display().to_string());
+        assert_eq!(providers[1]["label"], "Google Drive (perso@example.com)");
+        assert_eq!(providers[1]["root"], gd1.display().to_string());
+        assert_eq!(providers[2]["label"], "Google Drive (work@example.com)");
+        assert_eq!(providers[2]["root"], gd2.display().to_string());
+        assert_eq!(providers[3]["label"], "Dropbox");
+        assert_eq!(providers[3]["root"], dropbox.display().to_string());
+
+        let cmd_bare: Command = serde_json::from_value(json!({ "cmd": "pick_sync_folder" }))
+            .expect("bare pick_sync_folder should deserialize");
+        assert!(matches!(
+            cmd_bare,
+            Command::PickSyncFolder {
+                initial_dir: None,
+                title: None
+            }
+        ));
+        let cmd_scoped: Command = serde_json::from_value(json!({
+            "cmd": "pick_sync_folder",
+            "initial_dir": gd1.display().to_string(),
+            "title": "Choisir un dossier sur Google Drive"
+        }))
+        .expect("scoped pick_sync_folder should deserialize");
+        assert!(matches!(
+            cmd_scoped,
+            Command::PickSyncFolder {
+                initial_dir: Some(_),
+                title: Some(_)
+            }
+        ));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
