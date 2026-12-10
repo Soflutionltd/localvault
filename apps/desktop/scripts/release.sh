@@ -182,13 +182,20 @@ _Les fichiers \`LocalVault.app.tar.gz\`, \`.sig\` et \`latest.json\` servent aux
 
 ${NOTES}"
 
+# Le hub Lobby Suite installe depuis ce nom et vérifie SHA256SUMS.txt
+LAUNCHER_DMG="${BUNDLE_DIR}/dmg/localvault-${VERSION}-macos-universal.dmg"
+cp "$DMG_FILE" "$LAUNCHER_DMG"
+SUMS_FILE="${BUNDLE_DIR}/dmg/SHA256SUMS.txt"
+DMG_HASH="$(shasum -a 256 "$LAUNCHER_DMG" | awk '{print $1}')"
+printf '%s  localvault-%s-macos-universal.dmg\n' "$DMG_HASH" "$VERSION" >"$SUMS_FILE"
+
 echo "▶ Publication de la release ${TAG} sur ${REPO}…"
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" "$TAR_FILE" "$SIG_FILE" "$MANIFEST" "$DMG_FILE" \
+  gh release upload "$TAG" "$TAR_FILE" "$SIG_FILE" "$MANIFEST" "$DMG_FILE" "$LAUNCHER_DMG" "$SUMS_FILE" \
     --repo "$REPO" --clobber
 else
   TARGET_SHA="$(gh api "repos/${REPO}/commits/main" --jq .sha)"
-  gh release create "$TAG" "$TAR_FILE" "$SIG_FILE" "$MANIFEST" "$DMG_FILE" \
+  gh release create "$TAG" "$TAR_FILE" "$SIG_FILE" "$MANIFEST" "$DMG_FILE" "$LAUNCHER_DMG" "$SUMS_FILE" \
     --repo "$REPO" --title "LocalVault ${VERSION}" --notes "$RELEASE_NOTES" --latest \
     --target "$TARGET_SHA"
 fi
