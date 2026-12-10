@@ -53,6 +53,8 @@ pub struct OnePuxImportReport {
     pub imported: u64,
     #[serde(default)]
     pub items_updated: u64,
+    #[serde(default)]
+    pub items_skipped: u64,
     pub archived: u64,
     pub vaults_created: Vec<String>,
     pub skipped_trashed: u64,

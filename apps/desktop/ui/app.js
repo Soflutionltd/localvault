@@ -7850,8 +7850,9 @@ function drawImportView(inner, vaults) {
       done.append(titleRow);
 
       const summary = [
-        rep.imported > 0 ? `${rep.imported} élément(s) importé(s)` : "",
-        rep.items_updated > 0 ? `${rep.items_updated} fiche(s) mise(s) à jour` : "",
+        rep.imported > 0 ? `${rep.imported} nouveau(x) élément(s)` : "",
+        rep.items_updated > 0 ? `${rep.items_updated} fiche(s) complétée(s)` : "",
+        rep.items_skipped > 0 ? `${rep.items_skipped} doublon(s) ignoré(s)` : "",
         rep.attachments_imported > 0 ? `${rep.attachments_imported} pièce(s) jointe(s) chiffrée(s)` : "",
         rep.archived > 0 ? `${rep.archived} archivé(s)` : "",
         Array.isArray(rep.vaults_created) && rep.vaults_created.length
@@ -8040,7 +8041,10 @@ function drawImportView(inner, vaults) {
       });
       modePreserve.append(
         radioPreserve,
-        el("span", "Conserver les coffres de 1Password (recommandé : recrée vos coffres à l'identique)"),
+        el(
+          "span",
+          "Conserver les coffres de 1Password (recommandé : ignore les doublons et complète les 2FA / mots de passe manquants)",
+        ),
       );
 
       const modeSingle = document.createElement("label");
@@ -8054,7 +8058,7 @@ function drawImportView(inner, vaults) {
         importState.mode = "single";
         draw().catch(() => {});
       });
-      modeSingle.append(radioSingle, el("span", "Tout importer dans un seul coffre :"));
+      modeSingle.append(radioSingle, el("span", "Tout fusionner dans un seul coffre (sans doublons) :"));
 
       const modeAttachOnly = document.createElement("label");
       modeAttachOnly.className = "import-radio";
@@ -8071,9 +8075,7 @@ function drawImportView(inner, vaults) {
         radioAttachOnly,
         el(
           "span",
-          attCount > 0
-            ? `Rattacher uniquement les ${attCount} pièce(s) jointe(s) aux fiches déjà importées (sans doublons)`
-            : "Rattacher uniquement les pièces jointes aux fiches déjà importées (sans doublons)",
+          "Compléter uniquement les fiches déjà importées (2FA, mots de passe, pièces jointes, sans créer de nouveaux éléments)",
         ),
       );
 
@@ -8119,16 +8121,14 @@ function drawImportView(inner, vaults) {
       const runBtn = el(
         "button",
         importState.importing
-          ? "Chiffrement et import en cours…"
+          ? "Chiffrement et fusion en cours…"
           : importState.mode === "attach_only"
-            ? `Rattacher ${attCount} pièce(s) jointe(s)`
-            : `Importer ${prev.total_items} élément(s)`,
+            ? `Compléter depuis ${prev.total_items} élément(s)`
+            : `Importer et fusionner (${prev.total_items} élément(s))`,
         "btn btn-primary",
       );
       runBtn.type = "button";
-      runBtn.disabled =
-        importState.importing ||
-        (importState.mode === "attach_only" ? attCount === 0 : Number(prev.total_items || 0) === 0);
+      runBtn.disabled = importState.importing || Number(prev.total_items || 0) === 0;
       runBtn.addEventListener("click", async () => {
         importState.error = "";
         importState.importing = true;
@@ -8144,9 +8144,13 @@ function drawImportView(inner, vaults) {
           importState.report = result;
           importState.preview = null;
           if (importState.mode === "attach_only") {
-            showToast(`${result.attachments_imported || 0} pièce(s) jointe(s) rattachée(s).`);
+            showToast(
+              `${result.items_updated || 0} fiche(s) complétée(s) · ${result.items_skipped || 0} déjà à jour.`,
+            );
           } else {
-            showToast(`${result.imported} élément(s) importé(s) depuis 1Password.`);
+            showToast(
+              `${result.imported || 0} nouveau(x) · ${result.items_updated || 0} complétée(s) · ${result.items_skipped || 0} doublon(s) ignoré(s).`,
+            );
           }
         } catch (error) {
           importState.error = errorMessage(error);

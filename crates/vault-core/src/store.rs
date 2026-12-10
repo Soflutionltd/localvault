@@ -1647,6 +1647,7 @@ impl Store {
     ) -> Result<OnePuxImportReport> {
         let mut imported = 0u64;
         let mut items_updated = 0u64;
+        let mut items_skipped = 0u64;
         let mut archived = 0u64;
         let mut attachments_imported = 0u64;
         let mut passkeys_imported = 0u64;
@@ -1679,92 +1680,20 @@ impl Store {
                     .map(|v| v.id);
 
                 for entry in vault.items {
-                    let has_backfill_payload = !entry.draft.attachments.is_empty()
-                        || entry.draft.totp_uri.is_some()
-                        || !entry.draft.passkeys.is_empty();
-                    if !has_backfill_payload {
-                        continue;
-                    }
-                    let title_lower = entry.draft.title.trim().to_lowercase();
-                    let user_lower = entry.draft.username.trim().to_lowercase();
-                    let found = all_existing
-                        .iter()
-                        .find(|existing| {
-                            existing.title.trim().to_lowercase() == title_lower
-                                && (!user_lower.is_empty()
-                                    && existing.username.trim().to_lowercase() == user_lower)
-                                && target_vault_id
-                                    .is_none_or(|vid| existing.vault_id == vid)
-                        })
-                        .or_else(|| {
-                            all_existing.iter().find(|existing| {
-                                existing.title.trim().to_lowercase() == title_lower
-                                    && target_vault_id
-                                        .is_none_or(|vid| existing.vault_id == vid)
-                            })
-                        })
-                        .or_else(|| {
-                            all_existing.iter().find(|existing| {
-                                existing.title.trim().to_lowercase() == title_lower
-                            })
-                        })
-                        .cloned();
-
-                    if let Some(existing_item) = found {
-                        let mut added_for_item = 0u64;
-                        let mut updated_meta = false;
-                        let mut current = self.get_item(existing_item.id)?;
-                        for att in entry.draft.attachments {
-                            let duplicate = current
-                                .attachments
-                                .iter()
-                                .any(|a| a.name == att.name && a.size == att.size);
-                            if !duplicate {
-                                current = self.add_attachment(current.id, att)?;
-                                added_for_item += 1;
-                            }
-                        }
-                        if current.totp_uri.is_none()
-                            && let Some(new_totp) = entry.draft.totp_uri
-                        {
-                            current.totp_uri = Some(new_totp);
-                            updated_meta = true;
-                        }
-                        for pk in entry.draft.passkeys {
-                            let dup = current.passkeys.iter().any(|epk| {
-                                (!pk.credential_id.is_empty()
-                                    && epk.credential_id == pk.credential_id)
-                                    || (!pk.rp_id.is_empty()
-                                        && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                                        && epk.user_name.eq_ignore_ascii_case(&pk.user_name))
-                            });
-                            if !dup {
-                                current.passkeys.push(pk);
-                                passkeys_imported += 1;
-                                updated_meta = true;
-                            }
-                        }
-                        if updated_meta {
-                            let updated_draft = ItemDraft {
-                                id: Some(current.id),
-                                kind: current.kind,
-                                title: current.title.clone(),
-                                urls: current.urls.clone(),
-                                username: current.username.clone(),
-                                password: current.password.clone(),
-                                totp_uri: current.totp_uri.clone(),
-                                notes: current.notes.clone(),
-                                custom_fields: current.custom_fields.clone(),
-                                tags: current.tags.clone(),
-                                favorite: current.favorite,
-                                attachments: current.attachments.clone(),
-                                passkeys: current.passkeys.clone(),
-                            };
-                            self.put_item(current.vault_id, updated_draft)?;
-                        }
-                        if added_for_item > 0 || updated_meta {
+                    if let Some(match_idx) =
+                        find_matching_1pux_item_index(&all_existing, &entry.draft, target_vault_id, true)
+                    {
+                        let existing_id = all_existing[match_idx].id;
+                        let current = self.get_item(existing_id)?;
+                        let (updated_item, changed, added_atts, added_pks) =
+                            self.merge_missing_1pux_fields(current, entry.draft)?;
+                        all_existing[match_idx] = updated_item;
+                        if changed {
                             items_updated += 1;
-                            attachments_imported += added_for_item;
+                            attachments_imported += added_atts;
+                            passkeys_imported += added_pks;
+                        } else {
+                            items_skipped += 1;
                         }
                     } else if !entry.draft.attachments.is_empty() {
                         let vid = match target_vault_id {
@@ -1782,9 +1711,12 @@ impl Store {
                             self.archive_item(item.id, true)?;
                             archived += 1;
                         }
+                        all_existing.push(item);
                         imported += 1;
                         attachments_imported += att_count;
                         passkeys_imported += pk_count;
+                    } else {
+                        items_skipped += 1;
                     }
                 }
             }
@@ -1793,6 +1725,7 @@ impl Store {
                 account_name: parsed.account_name,
                 imported,
                 items_updated,
+                items_skipped,
                 archived,
                 vaults_created,
                 skipped_trashed: parsed.skipped_trashed,
@@ -1802,6 +1735,7 @@ impl Store {
             });
         }
 
+        let archived_all = self.list_archived_items()?;
         for vault in parsed.vaults {
             if vault.items.is_empty() {
                 continue;
@@ -1813,7 +1747,38 @@ impl Store {
                 }
                 OnePuxImportMode::AttachOnly => unreachable!(),
             };
+
+            let mut existing_in_vault = self.list_items(target_vault_id)?;
+            for arch in &archived_all {
+                if arch.vault_id == target_vault_id
+                    && !existing_in_vault.iter().any(|it| it.id == arch.id)
+                {
+                    existing_in_vault.push(arch.clone());
+                }
+            }
+
             for entry in vault.items {
+                if let Some(match_idx) = find_matching_1pux_item_index(
+                    &existing_in_vault,
+                    &entry.draft,
+                    Some(target_vault_id),
+                    false,
+                ) {
+                    let existing_id = existing_in_vault[match_idx].id;
+                    let current = self.get_item(existing_id)?;
+                    let (updated_item, changed, added_atts, added_pks) =
+                        self.merge_missing_1pux_fields(current, entry.draft)?;
+                    existing_in_vault[match_idx] = updated_item;
+                    if changed {
+                        items_updated += 1;
+                        attachments_imported += added_atts;
+                        passkeys_imported += added_pks;
+                    } else {
+                        items_skipped += 1;
+                    }
+                    continue;
+                }
+
                 let att_count = entry.draft.attachments.len() as u64;
                 let pk_count = entry.draft.passkeys.len() as u64;
                 let item = self.put_item(target_vault_id, entry.draft)?;
@@ -1821,6 +1786,7 @@ impl Store {
                     self.archive_item(item.id, true)?;
                     archived += 1;
                 }
+                existing_in_vault.push(item);
                 imported += 1;
                 attachments_imported += att_count;
                 passkeys_imported += pk_count;
@@ -1831,6 +1797,7 @@ impl Store {
             account_name: parsed.account_name,
             imported,
             items_updated,
+            items_skipped,
             archived,
             vaults_created,
             skipped_trashed: parsed.skipped_trashed,
@@ -1838,6 +1805,104 @@ impl Store {
             passkeys_imported,
             attachments_skipped: parsed.attachments_skipped,
         })
+    }
+
+    fn merge_missing_1pux_fields(
+        &mut self,
+        mut current: Item,
+        draft: ItemDraft,
+    ) -> Result<(Item, bool, u64, u64)> {
+        let mut added_atts = 0u64;
+        let mut added_pks = 0u64;
+        let mut updated_meta = false;
+
+        for att in draft.attachments {
+            let duplicate = current
+                .attachments
+                .iter()
+                .any(|a| a.name == att.name && a.size == att.size);
+            if !duplicate {
+                current = self.add_attachment(current.id, att)?;
+                added_atts += 1;
+            }
+        }
+
+        if current.username.trim().is_empty() && !draft.username.trim().is_empty() {
+            current.username = draft.username;
+            updated_meta = true;
+        }
+        if current.password.is_empty() && !draft.password.is_empty() {
+            current.password = draft.password;
+            updated_meta = true;
+        }
+        if current.totp_uri.is_none()
+            && let Some(new_totp) = draft.totp_uri
+        {
+            current.totp_uri = Some(new_totp);
+            updated_meta = true;
+        }
+        for url in draft.urls {
+            let trimmed = url.trim();
+            if !trimmed.is_empty()
+                && !current
+                    .urls
+                    .iter()
+                    .any(|u| u.trim().eq_ignore_ascii_case(trimmed))
+            {
+                current.urls.push(trimmed.to_string());
+                updated_meta = true;
+            }
+        }
+        if current.notes.trim().is_empty() && !draft.notes.trim().is_empty() {
+            current.notes = draft.notes;
+            updated_meta = true;
+        }
+        for tag in draft.tags {
+            let trimmed = tag.trim();
+            if !trimmed.is_empty()
+                && !current
+                    .tags
+                    .iter()
+                    .any(|t| t.trim().eq_ignore_ascii_case(trimmed))
+            {
+                current.tags.push(trimmed.to_string());
+                updated_meta = true;
+            }
+        }
+        for pk in draft.passkeys {
+            let dup = current.passkeys.iter().any(|epk| {
+                (!pk.credential_id.is_empty() && epk.credential_id == pk.credential_id)
+                    || (!pk.rp_id.is_empty()
+                        && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
+                        && epk.user_name.eq_ignore_ascii_case(&pk.user_name))
+            });
+            if !dup {
+                current.passkeys.push(pk);
+                added_pks += 1;
+                updated_meta = true;
+            }
+        }
+
+        if updated_meta {
+            let updated_draft = ItemDraft {
+                id: Some(current.id),
+                kind: current.kind,
+                title: current.title.clone(),
+                urls: current.urls.clone(),
+                username: current.username.clone(),
+                password: current.password.clone(),
+                totp_uri: current.totp_uri.clone(),
+                notes: current.notes.clone(),
+                custom_fields: current.custom_fields.clone(),
+                tags: current.tags.clone(),
+                favorite: current.favorite,
+                attachments: current.attachments.clone(),
+                passkeys: current.passkeys.clone(),
+            };
+            current = self.put_item(current.vault_id, updated_draft)?;
+        }
+
+        Ok((current, added_atts > 0 || updated_meta, added_atts, added_pks))
     }
 
     pub fn import_cxf_file(
@@ -3668,3 +3733,87 @@ fn sql_i64(value: u64) -> i64 {
 fn sql_err(err: Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(err))
 }
+
+fn find_matching_1pux_item_index(
+    existing: &[Item],
+    draft: &ItemDraft,
+    preferred_vault_id: Option<uuid::Uuid>,
+    allow_cross_vault: bool,
+) -> Option<usize> {
+    let title_lower = draft.title.trim().to_lowercase();
+    let user_lower = draft.username.trim().to_lowercase();
+    let draft_hosts: Vec<String> = draft
+        .urls
+        .iter()
+        .filter_map(|u| crate::model::normalize_host(u))
+        .collect();
+
+    let kind_ok = |it: &Item| allow_cross_vault || it.kind == draft.kind;
+    let hosts_compatible = |it: &Item| {
+        if draft_hosts.is_empty() || it.urls.is_empty() {
+            return true;
+        }
+        it.urls
+            .iter()
+            .filter_map(|u| crate::model::normalize_host(u))
+            .any(|h| draft_hosts.iter().any(|dh| dh == &h))
+    };
+
+    // 1. Exact title + username match inside preferred vault
+    if !user_lower.is_empty() {
+        if let Some(idx) = existing.iter().position(|it| {
+            kind_ok(it)
+                && preferred_vault_id.is_none_or(|vid| it.vault_id == vid)
+                && it.title.trim().to_lowercase() == title_lower
+                && it.username.trim().to_lowercase() == user_lower
+        }) {
+            return Some(idx);
+        }
+        if allow_cross_vault
+            && let Some(idx) = existing.iter().position(|it| {
+                kind_ok(it)
+                    && it.title.trim().to_lowercase() == title_lower
+                    && it.username.trim().to_lowercase() == user_lower
+            })
+        {
+            return Some(idx);
+        }
+    }
+
+    // 2. Title match when at least one side has an empty username (backfilling missing username,
+    //    notes, attachments, or cards/documents without usernames). Never collide two items with
+    //    two different non-empty usernames.
+    let partial_match = |it: &Item| {
+        if !kind_ok(it) || it.title.trim().to_lowercase() != title_lower || !hosts_compatible(it) {
+            return false;
+        }
+        let ex_user = it.username.trim().to_lowercase();
+        ex_user.is_empty() || user_lower.is_empty()
+    };
+
+    if let Some(idx) = existing
+        .iter()
+        .position(|it| preferred_vault_id.is_none_or(|vid| it.vault_id == vid) && partial_match(it))
+    {
+        return Some(idx);
+    }
+
+    if allow_cross_vault {
+        if let Some(idx) = existing.iter().position(partial_match) {
+            return Some(idx);
+        }
+        // In AttachOnly mode, if there is a single unambiguous item with the exact same title
+        // (e.g. local item has a slightly different username than the 1Password export), match it;
+        // never guess when multiple accounts share the same title.
+        let mut title_matches = existing
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.title.trim().to_lowercase() == title_lower);
+        if let (Some((only_idx, _)), None) = (title_matches.next(), title_matches.next()) {
+            return Some(only_idx);
+        }
+    }
+
+    None
+}
+

@@ -1749,4 +1749,136 @@ fn import_1password_totp_edge_cases_1pux_cxf_csv_and_backfill() {
     }
 }
 
+#[test]
+fn import_1pux_deduplicates_and_backfills_missing_fields_without_merging_distinct_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("dedup-1pux.db");
+    let mut store = Store::create(&db_path, "master-pass", &KdfParams::testing()).unwrap();
+    let personal_id = store.ensure_personal_vault().unwrap();
+
+    // Seed an existing partial item (missing password and 2FA) + an already-complete item
+    let partial = store
+        .put_item(
+            personal_id,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title: "Instagram".into(),
+                urls: vec!["https://instagram.com".into()],
+                username: "compte-a@example.com".into(),
+                password: Zeroizing::new(String::new()),
+                totp_uri: None,
+                notes: Zeroizing::new(String::new()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        )
+        .unwrap();
+    let complete = store
+        .put_item(
+            personal_id,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title: "MonApp Complet".into(),
+                urls: vec!["https://monapp.example".into()],
+                username: "alice@example.com".into(),
+                password: Zeroizing::new("existing-pw".into()),
+                totp_uri: Some(Zeroizing::new(
+                    "otpauth://totp/MonApp:alice@example.com?secret=JBSWY3DPEHPK3PXP".into(),
+                )),
+                notes: Zeroizing::new("note locale".into()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    // Re-import a 1PUX containing:
+    // 1. Same Instagram compte-a WITH password & 2FA -> must backfill without duplicating
+    // 2. Different Instagram compte-b (same title, different username) -> must be created as new
+    // 3. Same MonApp Complet with different password -> must be skipped without overwriting
+    let data = r#"{
+      "accounts": [{
+        "vaults": [{
+          "attrs": { "name": "Personal", "type": "P" },
+          "items": [
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "Instagram", "url": "https://instagram.com" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "compte-a@example.com" },
+                  { "designation": "password", "value": "recovered-pw-a" }
+                ],
+                "sections": [{
+                  "title": "",
+                  "fields": [{ "id": "TOTP_a", "title": "2FA", "value": { "totp": "JBSWY3DPEHPK3PXP" } }]
+                }]
+              }
+            },
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "Instagram", "url": "https://instagram.com" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "compte-b@example.com" },
+                  { "designation": "password", "value": "pw-b" }
+                ]
+              }
+            },
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "MonApp Complet", "url": "https://monapp.example" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "alice@example.com" },
+                  { "designation": "password", "value": "other-pw-must-not-overwrite" }
+                ]
+              }
+            }
+          ]
+        }]
+      }]
+    }"#;
+    let bytes = make_test_1pux(r#"{"version": 3}"#, data);
+    let rep = store
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
+        .unwrap();
+    assert_eq!(rep.imported, 1);
+    assert_eq!(rep.items_updated, 1);
+    assert_eq!(rep.items_skipped, 1);
+
+    let all = store.list_items(personal_id).unwrap();
+    assert_eq!(all.len(), 3);
+
+    // compte-a got its missing password & 2FA backfilled
+    let updated_a = store.get_item(partial.id).unwrap();
+    assert_eq!(updated_a.password.as_str(), "recovered-pw-a");
+    assert!(updated_a.totp_uri.is_some());
+
+    // MonApp Complet kept its existing password untouched
+    let untouched = store.get_item(complete.id).unwrap();
+    assert_eq!(untouched.password.as_str(), "existing-pw");
+
+    // Re-importing the exact same 1PUX a second time is 100% idempotent (0 imported, 0 updated, 3 skipped)
+    let rep2 = store
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
+        .unwrap();
+    assert_eq!(rep2.imported, 0);
+    assert_eq!(rep2.items_updated, 0);
+    assert_eq!(rep2.items_skipped, 3);
+    assert_eq!(store.list_items(personal_id).unwrap().len(), 3);
+}
+
+
 
