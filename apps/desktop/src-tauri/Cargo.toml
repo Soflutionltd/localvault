@@ -33,12 +33,17 @@ vault-native-host = { path = "../../../crates/vault-native-host" }
 vault-sync = { path = "../../../crates/vault-sync" }
 zeroize = { version = "1", features = ["derive"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+robius-authentication = "0.3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSPasteboardItem"] }
 objc2-core-graphics = { version = "0.3", features = ["CGEventSource", "CGEventTypes", "CGSession"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString"] }
-robius-authentication = "0.3"
 security-framework = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = "4.2"
 
 [lints]
 workspace = true

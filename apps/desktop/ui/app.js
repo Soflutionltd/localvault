@@ -280,6 +280,14 @@ let profileModalOpen = false;
 let ownerOnboardingOpen = false;
 /** @type {{ step: 2 | 3, accountId: string, accountName: string, recoveryCode: string, kitDownloaded: boolean, kitPath: string, confirmed: boolean, backupFolder: string } | null} */
 let securityOnboardingState = null;
+/** @type {"create" | "join"} */
+let gateOnboardingTab = "create";
+/** @type {{ accountName: string, stepIndex: number } | null} */
+let welcomeTourState = null;
+/** @type {(() => void) | null} */
+let welcomeTourCleanup = null;
+/** @type {any} */
+let currentStatus = null;
 /** @type {boolean} */
 let accountsModalOpen = false;
 /** @type {boolean} */
@@ -972,7 +980,22 @@ function createPasswordInputWithEye({ placeholder, autocomplete, ariaLabel }) {
 /**
  * Live master password strength bar + criteria chips.
  */
-function createMasterPasswordStrengthBlock() {
+/**
+ * @param {any} [status]
+ * @returns {{ supported: boolean, longLabel: string, shortLabel: string }}
+ */
+function getBiometricUi(status = currentStatus) {
+  const supported = status?.biometric_supported !== undefined ? Boolean(status.biometric_supported) : true;
+  const longLabel = String(status?.biometric_label || "Touch ID sur ce Mac");
+  const shortLabel = String(status?.biometric_short_label || "Touch ID");
+  return { supported, longLabel, shortLabel };
+}
+
+/**
+ * @param {{ showMatch?: boolean }} [opts]
+ */
+function createMasterPasswordStrengthBlock(opts = {}) {
+  const showMatch = Boolean(opts.showMatch);
   const wrap = el("div", "", "pwd-meter-wrap");
   const topRow = el("div", "", "pwd-meter-top");
   const track = el("div", "", "pwd-meter-track");
@@ -987,17 +1010,33 @@ function createMasterPasswordStrengthBlock() {
   const critNum = el("span", "Chiffre", "pwd-crit");
   const critSym = el("span", "Symbole", "pwd-crit");
   criteriaRow.append(critLen, critCase, critNum, critSym);
+  /** @type {HTMLElement | null} */
+  let critMatch = null;
+  if (showMatch) {
+    critMatch = el("span", "Identique", "pwd-crit is-mismatch");
+    criteriaRow.append(critMatch);
+  }
 
   wrap.append(topRow, criteriaRow);
 
-  /** @param {string} pw */
-  function update(pw) {
+  /**
+   * @param {string} pw
+   * @param {string} [confirmPw]
+   */
+  function update(pw, confirmPw = "") {
     const value = String(pw || "");
+    const confirmValue = String(confirmPw || "");
     const strength = evaluatePasswordStrength(value);
     critLen.classList.toggle("is-met", value.length >= 12);
     critCase.classList.toggle("is-met", /[a-z]/.test(value) && /[A-Z]/.test(value));
     critNum.classList.toggle("is-met", /\d/.test(value));
     critSym.classList.toggle("is-met", /[^a-zA-Z0-9]/.test(value));
+    if (critMatch) {
+      const matches = value.length > 0 && value === confirmValue;
+      critMatch.classList.toggle("is-met", matches);
+      critMatch.classList.toggle("is-mismatch", !matches);
+      critMatch.textContent = matches ? "Identique ✓" : "Identique";
+    }
 
     bar.className = "pwd-meter-bar";
     labelEl.className = "pwd-meter-label";
@@ -1014,7 +1053,7 @@ function createMasterPasswordStrengthBlock() {
       : `${strength.label} (renforcez-le)`;
   }
 
-  update("");
+  update("", "");
   return { wrap, update };
 }
 
@@ -1502,6 +1541,11 @@ async function draw() {
   closeSearchPopover();
   const status = await api({ cmd: "status" });
   if (gen !== drawGeneration) return;
+  currentStatus = status;
+  if (welcomeTourCleanup) {
+    welcomeTourCleanup();
+    welcomeTourCleanup = null;
+  }
   applyVisualSettings(status.settings);
   syncPendingHostBanner(status.pending_host);
   if (!status.unlocked) {
@@ -1532,7 +1576,9 @@ function drawGate(status) {
         ? "Saisissez votre code de récupération pour définir un nouveau mot de passe maître."
         : status.exists
           ? "Votre coffre-fort universel local."
-          : "Votre coffre-fort universel local. Choisissez un mot de passe maître.",
+          : gateOnboardingTab === "join"
+            ? "Collez le code d'appairage reçu pour rejoindre un compte partagé."
+            : "Votre coffre-fort universel local. Choisissez un mot de passe maître.",
       "gate-subtitle",
     ),
   );
@@ -1574,12 +1620,17 @@ function drawGate(status) {
     confirmPass.placeholder = "Confirmer";
     confirmField.append(confirmPass);
 
+    const recBioUi = getBiometricUi(status);
     const touchSwitch = createSwitchRow(
-      "Déverrouiller avec Touch ID",
-      "Met à jour le Trousseau local avec le nouveau mot de passe.",
-      Boolean(status.touch_id),
+      recBioUi.supported ? `Déverrouiller avec ${recBioUi.shortLabel}` : "Déverrouillage biométrique",
+      "Met à jour le gestionnaire d'identifiants local avec le nouveau mot de passe.",
+      recBioUi.supported && Boolean(status.touch_id),
       { iconPath: ICONS.touch },
     );
+    if (!recBioUi.supported) {
+      touchSwitch.row.hidden = true;
+      touchSwitch.input.checked = false;
+    }
 
     const submit = el("button", "Réinitialiser et ouvrir", "btn btn-primary btn-lg");
     submit.type = "submit";
@@ -1663,30 +1714,54 @@ function drawGate(status) {
     password.focus();
   });
 
-  // First-run onboarding fields (email + confirm password with eye + strength meter)
+  const bioUi = getBiometricUi(status);
+  const isFirstJoin = !status.exists && gateOnboardingTab === "join";
+  if (isFirstJoin) {
+    password.placeholder = "Mot de passe maître local (8+ caractères)";
+  }
+
+  // First-run onboarding fields (name/pairing/email + confirm password with eye + strength meter)
+  const joinNameInput = document.createElement("input");
+  joinNameInput.type = "text";
+  joinNameInput.className = "input";
+  joinNameInput.placeholder = "Ex. Poste accueil, Mon compte…";
+  joinNameInput.setAttribute("aria-label", "Nom du compte");
+
+  const joinPayloadArea = document.createElement("textarea");
+  joinPayloadArea.className = "input input-mono";
+  joinPayloadArea.rows = 3;
+  joinPayloadArea.placeholder = "Collez ici le code d'appairage envoyé par votre administrateur…";
+  joinPayloadArea.setAttribute("aria-label", "Code d'appairage");
+
   const emailInput = document.createElement("input");
   emailInput.type = "email";
   emailInput.className = "input";
   emailInput.autocomplete = "email";
   emailInput.placeholder = "prenom@exemple.fr";
   emailInput.setAttribute("aria-label", "Adresse e-mail");
-  const emailFeedback = el("p", "Utilisée localement (et sur votre Kit d'urgence PDF). Aucun e-mail n'est envoyé ; modifiable dans Réglages > Mon compte.", "field-hint");
+  const emailFeedback = el(
+    "p",
+    "Utilisée localement (et sur votre Kit d'urgence PDF). Aucun e-mail n'est envoyé ; modifiable dans Réglages > Mon compte.",
+    "field-hint",
+  );
 
   const confirmPass = createPasswordInputWithEye({
     placeholder: "Répéter le mot de passe maître",
     autocomplete: "new-password",
     ariaLabel: "Confirmer le mot de passe maître",
   });
-  const strengthBlock = createMasterPasswordStrengthBlock();
-  const matchHint = el("p", "", "pwd-match-hint");
-  matchHint.hidden = true;
+  const strengthBlock = createMasterPasswordStrengthBlock({ showMatch: true });
 
   const touchSwitch = createSwitchRow(
-    "Déverrouiller avec Touch ID",
+    bioUi.supported ? `Déverrouiller avec ${bioUi.shortLabel}` : "Déverrouillage biométrique",
     "Le mot de passe reste toujours utilisable en secours.",
-    status.exists ? Boolean(status.touch_id) : true,
+    status.exists ? Boolean(status.touch_id) : bioUi.supported,
     { iconPath: ICONS.touch },
   );
+  if (!bioUi.supported) {
+    touchSwitch.row.hidden = true;
+    touchSwitch.input.checked = false;
+  }
 
   /** @type {HTMLButtonElement} */
   let submit;
@@ -1700,7 +1775,11 @@ function drawGate(status) {
     submit.title = "Déverrouiller (Entrée)";
     submit.append(icon(ICONS.arrowRight, 16));
   } else {
-    submit = el("button", "Créer mon coffre", "btn btn-primary btn-lg");
+    submit = el(
+      "button",
+      isFirstJoin ? "Rejoindre et synchroniser" : "Créer mon coffre",
+      "btn btn-primary btn-lg",
+    );
     submit.type = "submit";
   }
 
@@ -1714,6 +1793,20 @@ function drawGate(status) {
       } else {
         hint.hidden = true;
       }
+      return;
+    }
+
+    const confirmVal = confirmPass.input.value;
+    const matches = password.value.length > 0 && password.value === confirmVal;
+    strengthBlock.update(password.value, confirmVal);
+
+    if (isFirstJoin) {
+      const hasPayload = joinPayloadArea.value.trim().length > 0;
+      const pwLenOk = password.value.length >= 8;
+      submit.disabled = !hasPayload || !pwLenOk || !matches;
+      hint.textContent =
+        "Connexion directe chiffrée de bout en bout via le relais P2P. Choisissez un mot de passe maître local pour ce poste.";
+      hint.hidden = false;
       return;
     }
 
@@ -1731,26 +1824,11 @@ function drawGate(status) {
       emailFeedback.className = "field-hint";
     }
 
-    strengthBlock.update(password.value);
     const pwSolid = isSolidMasterPassword(password.value);
-    const confirmVal = confirmPass.input.value;
-    const matches = password.value.length > 0 && password.value === confirmVal;
-
-    if (confirmVal.length === 0) {
-      matchHint.hidden = true;
-    } else if (matches) {
-      matchHint.hidden = false;
-      matchHint.className = "pwd-match-hint is-match";
-      matchHint.textContent = "Les deux mots de passe sont identiques ✓";
-    } else {
-      matchHint.hidden = false;
-      matchHint.className = "pwd-match-hint is-mismatch";
-      matchHint.textContent = "Les deux mots de passe ne correspondent pas.";
-    }
 
     submit.disabled = !emailOk || !pwSolid || !matches;
     hint.textContent =
-      "Votre mot de passe maître ne quitte jamais votre Mac. À l'étape suivante, vous téléchargerez votre Kit d'urgence PDF.";
+      "Votre mot de passe maître ne quitte jamais votre appareil. À l'étape suivante, vous téléchargerez votre Kit d'urgence PDF.";
     hint.hidden = false;
   }
   updateGateControls();
@@ -1762,6 +1840,7 @@ function drawGate(status) {
     updateGateControls();
   });
   emailInput.addEventListener("input", updateGateControls);
+  joinPayloadArea.addEventListener("input", updateGateControls);
   confirmPass.input.addEventListener("input", updateGateControls);
   touchSwitch.input.addEventListener("change", updateGateControls);
 
@@ -1806,8 +1885,11 @@ function drawGate(status) {
   if (canDeviceUnlock) {
     touchUnlockBtn = el("button", "", "gate-touch-btn");
     touchUnlockBtn.type = "button";
-    touchUnlockBtn.setAttribute("aria-label", "Déverrouiller avec Touch ID");
-    touchUnlockBtn.title = "Déverrouiller avec Touch ID";
+    const unlockLabel = bioUi.supported
+      ? `Déverrouiller avec ${bioUi.shortLabel}`
+      : "Déverrouiller avec l'appareil";
+    touchUnlockBtn.setAttribute("aria-label", unlockLabel);
+    touchUnlockBtn.title = unlockLabel;
     touchUnlockBtn.append(icon(ICONS.touch, 21));
     touchUnlockBtn.addEventListener("click", () => {
       triggerTouchUnlock().catch(() => {});
@@ -1819,9 +1901,28 @@ function drawGate(status) {
     if (busy) return;
     errorBox.hidden = true;
 
-    const createdNewVault = !status.exists;
+    const createdNewVault = !status.exists && !isFirstJoin;
 
-    if (createdNewVault) {
+    if (isFirstJoin) {
+      if (!joinPayloadArea.value.trim()) {
+        errorBox.textContent = "Collez le code d'appairage envoyé par votre administrateur.";
+        errorBox.hidden = false;
+        joinPayloadArea.focus();
+        return;
+      }
+      if (password.value.length < 8) {
+        errorBox.textContent = "Choisissez un mot de passe maître local d'au moins 8 caractères.";
+        errorBox.hidden = false;
+        password.focus();
+        return;
+      }
+      if (password.value !== confirmPass.input.value) {
+        errorBox.textContent = "Les deux mots de passe maîtres doivent être identiques.";
+        errorBox.hidden = false;
+        confirmPass.input.focus();
+        return;
+      }
+    } else if (createdNewVault) {
       const cleanEmail = emailInput.value.trim();
       if (!isValidLocalEmail(cleanEmail)) {
         errorBox.textContent = "Saisissez une adresse e-mail valide.";
@@ -1859,43 +1960,66 @@ function drawGate(status) {
     if (status.exists) {
       submit.classList.add("is-busy");
     } else {
-      submit.textContent = "Création du coffre…";
+      submit.textContent = isFirstJoin ? "Connexion et synchronisation…" : "Création du coffre…";
     }
 
     try {
-      await api({
-        cmd: "unlock",
-        path: pathInput.value,
-        password: password.value,
-        create: createdNewVault,
-        remember_touch_id: canDeviceUnlock ? true : touchSwitch.input.checked,
-      });
-      const enteredEmail = emailInput.value.trim();
-      password.value = "";
-      confirmPass.input.value = "";
-      autoTouchAttempted = false;
-      if (createdNewVault) {
-        if (enteredEmail) {
-          try {
-            await updateSettings({ profile_email: enteredEmail });
-          } catch (_) {
-            // Non-blocking: user can still edit email in Settings > Mon compte
+      if (isFirstJoin) {
+        const joinedName = joinNameInput.value.trim() || "Compte partagé";
+        const res = await api({
+          cmd: "join_initial_account",
+          name: joinedName,
+          email: emailInput.value.trim(),
+          password: password.value,
+          payload: joinPayloadArea.value.trim(),
+          remember_touch_id: bioUi.supported && touchSwitch.input.checked,
+        });
+        password.value = "";
+        confirmPass.input.value = "";
+        autoTouchAttempted = false;
+        navSection = "all";
+        selectedVault = "";
+        selectedItem = "";
+        activeView = "item";
+        welcomeTourState = { accountName: joinedName, stepIndex: 0 };
+        showToast(
+          `Compte rejoint (${res?.applied_ops || 0} opération(s) synchronisée(s)).`,
+        );
+      } else {
+        await api({
+          cmd: "unlock",
+          path: pathInput.value,
+          password: password.value,
+          create: createdNewVault,
+          remember_touch_id: canDeviceUnlock ? true : bioUi.supported && touchSwitch.input.checked,
+        });
+        const enteredEmail = emailInput.value.trim();
+        password.value = "";
+        confirmPass.input.value = "";
+        autoTouchAttempted = false;
+        if (createdNewVault) {
+          if (enteredEmail) {
+            try {
+              await updateSettings({ profile_email: enteredEmail });
+            } catch (_) {
+              // Non-blocking: user can still edit email in Settings > Mon compte
+            }
           }
-        }
-        try {
-          const rec = await api({ cmd: "create_recovery_code" });
-          securityOnboardingState = {
-            step: 2,
-            accountId: "",
-            accountName: "",
-            recoveryCode: String(rec?.code || ""),
-            kitDownloaded: false,
-            kitPath: "",
-            confirmed: false,
-            backupFolder: "",
-          };
-        } catch (_) {
-          ownerOnboardingOpen = true;
+          try {
+            const rec = await api({ cmd: "create_recovery_code" });
+            securityOnboardingState = {
+              step: 2,
+              accountId: "",
+              accountName: "",
+              recoveryCode: String(rec?.code || ""),
+              kitDownloaded: false,
+              kitPath: "",
+              confirmed: false,
+              backupFolder: "",
+            };
+          } catch (_) {
+            ownerOnboardingOpen = true;
+          }
         }
       }
       await draw();
@@ -1911,7 +2035,7 @@ function drawGate(status) {
       if (status.exists) {
         submit.classList.remove("is-busy");
       } else {
-        submit.textContent = "Créer mon coffre";
+        submit.textContent = isFirstJoin ? "Rejoindre et synchroniser" : "Créer mon coffre";
         updateGateControls();
       }
     }
@@ -1926,46 +2050,96 @@ function drawGate(status) {
       unlockRow.append(touchUnlockBtn);
     }
     card.append(head, unlockRow);
-    if (!canDeviceUnlock && !status.touch_id) {
+    if (bioUi.supported && !canDeviceUnlock && !status.touch_id) {
       card.append(touchSwitch.row);
     }
     card.append(hint, errorBox);
   } else {
     card.classList.add("gate-card-onboarding");
-    const stepsBar = el("div", "", "onboarding-steps");
-    stepsBar.append(
-      el("span", "1. Compte", "onboarding-step is-active"),
-      el("span", "2. Kit d'urgence", "onboarding-step"),
-      el("span", "3. Sauvegarde", "onboarding-step"),
-    );
+    const modeSeg = el("div", "", "segmented");
+    const createTabBtn = el("button", "Créer mon coffre", !isFirstJoin ? "active" : "");
+    createTabBtn.type = "button";
+    createTabBtn.addEventListener("click", () => {
+      if (gateOnboardingTab === "create") return;
+      gateOnboardingTab = "create";
+      draw().catch(() => {});
+    });
+    const joinTabBtn = el("button", "Rejoindre un compte partagé", isFirstJoin ? "active" : "");
+    joinTabBtn.type = "button";
+    joinTabBtn.addEventListener("click", () => {
+      if (gateOnboardingTab === "join") return;
+      gateOnboardingTab = "join";
+      draw().catch(() => {});
+    });
+    modeSeg.append(createTabBtn, joinTabBtn);
 
-    const emailField = el("div", "", "field");
-    emailField.append(el("label", "Adresse e-mail", "field-label"), emailInput, emailFeedback);
+    if (isFirstJoin) {
+      const payloadField = el("div", "", "field");
+      payloadField.append(el("label", "Code d'appairage", "field-label"), joinPayloadArea);
 
-    const passField = el("div", "", "field");
-    passField.append(el("label", "Mot de passe maître", "field-label"));
-    const passBox = el("div", "", "password-box");
-    passBox.append(password, eyeBtn);
-    passField.append(passBox, strengthBlock.wrap);
+      const nameField = el("div", "", "field");
+      nameField.append(el("label", "Nom du compte (optionnel)", "field-label"), joinNameInput);
 
-    const confirmField = el("div", "", "field");
-    confirmField.append(
-      el("label", "Confirmer le mot de passe maître", "field-label"),
-      confirmPass.box,
-      matchHint,
-    );
+      const passField = el("div", "", "field");
+      passField.append(el("label", "Mot de passe maître local", "field-label"));
+      const passBox = el("div", "", "password-box");
+      passBox.append(password, eyeBtn);
+      passField.append(passBox, strengthBlock.wrap);
 
-    card.append(
-      head,
-      stepsBar,
-      emailField,
-      passField,
-      confirmField,
-      touchSwitch.row,
-      submit,
-      hint,
-      errorBox,
-    );
+      const confirmField = el("div", "", "field");
+      confirmField.append(
+        el("label", "Confirmer le mot de passe maître", "field-label"),
+        confirmPass.box,
+      );
+
+      card.append(
+        head,
+        modeSeg,
+        payloadField,
+        nameField,
+        passField,
+        confirmField,
+        touchSwitch.row,
+        submit,
+        hint,
+        errorBox,
+      );
+    } else {
+      const stepsBar = el("div", "", "onboarding-steps");
+      stepsBar.append(
+        el("span", "1. Compte", "onboarding-step is-active"),
+        el("span", "2. Kit d'urgence", "onboarding-step"),
+        el("span", "3. Sauvegarde", "onboarding-step"),
+      );
+
+      const emailField = el("div", "", "field");
+      emailField.append(el("label", "Adresse e-mail", "field-label"), emailInput, emailFeedback);
+
+      const passField = el("div", "", "field");
+      passField.append(el("label", "Mot de passe maître", "field-label"));
+      const passBox = el("div", "", "password-box");
+      passBox.append(password, eyeBtn);
+      passField.append(passBox, strengthBlock.wrap);
+
+      const confirmField = el("div", "", "field");
+      confirmField.append(
+        el("label", "Confirmer le mot de passe maître", "field-label"),
+        confirmPass.box,
+      );
+
+      card.append(
+        head,
+        modeSeg,
+        stepsBar,
+        emailField,
+        passField,
+        confirmField,
+        touchSwitch.row,
+        submit,
+        hint,
+        errorBox,
+      );
+    }
   }
 
   if (status.exists && status.has_recovery_code) {
@@ -1998,6 +2172,8 @@ function drawGate(status) {
   app?.append(screen);
   if (status.exists) {
     password.focus();
+  } else if (isFirstJoin) {
+    joinPayloadArea.focus();
   } else {
     emailInput.focus();
   }
@@ -2100,6 +2276,7 @@ async function drawShell(status, gen = drawGeneration) {
 
   const accountBtn = el("button", "", "account-trigger");
   accountBtn.type = "button";
+  accountBtn.dataset.tour = "account";
   if (accountMenuOpen) accountBtn.classList.add("open");
   const accountLeft = el("span", "", "account-left");
   if (currentCol) {
@@ -2199,6 +2376,7 @@ async function drawShell(status, gen = drawGeneration) {
 
   /* Vaults section */
   const vaultSection = el("div", "", "nav-section");
+  vaultSection.dataset.tour = "vaults";
   const vaultHead = el("div", "", "nav-heading");
   vaultHead.append(el("span", currentCol ? `Coffres · ${currentCol.name}` : "Coffres"));
   const addVaultBtn = el("button", "", "btn-icon");
@@ -2399,6 +2577,7 @@ async function drawShell(status, gen = drawGeneration) {
   sidebarFooter.append(el("span", lockInfo, "sidebar-status"));
   const settingsBtn = el("button", "", "btn-icon");
   settingsBtn.type = "button";
+  settingsBtn.dataset.tour = "settings";
   settingsBtn.title = "Réglages (⌘,)";
   settingsBtn.setAttribute("aria-label", "Réglages");
   settingsBtn.append(icon(ICONS.gear, 15));
@@ -2418,6 +2597,7 @@ async function drawShell(status, gen = drawGeneration) {
   const topbar = el("header", "", "topbar");
 
   const searchWrap = el("div", "", "topbar-search");
+  searchWrap.dataset.tour = "search";
   const searchIc = el("span", "", "search-icon");
   searchIc.append(icon(ICONS.search, 14));
   const queryInput = document.createElement("input");
@@ -2631,6 +2811,7 @@ async function drawShell(status, gen = drawGeneration) {
 
   const newBtn = el("button", "", "btn btn-primary");
   newBtn.type = "button";
+  newBtn.dataset.tour = "new-item";
   newBtn.append(icon(ICONS.plus, 14), document.createTextNode("Nouvel élément"));
   newBtn.addEventListener("click", () => {
     openNewItemPicker();
@@ -2735,6 +2916,22 @@ async function drawShell(status, gen = drawGeneration) {
   }
   if (largeTypeState) {
     drawLargeTypeOverlay();
+  }
+  const hasBlockingModal =
+    Boolean(securityOnboardingState) ||
+    ownerOnboardingOpen ||
+    addAccountModalOpen ||
+    Boolean(unlockAccountId) ||
+    settingsOpen ||
+    recoveryModalOpen ||
+    pairDeviceModalOpen ||
+    accountsModalOpen ||
+    collectionsModalOpen ||
+    profileModalOpen ||
+    itemModalMode !== "closed" ||
+    Boolean(largeTypeState);
+  if (welcomeTourState && !hasBlockingModal) {
+    renderWelcomeTourOverlay();
   }
 }
 
@@ -3803,15 +4000,17 @@ function drawAddAccountModal() {
     autocomplete: "new-password",
     ariaLabel: "Confirmer le mot de passe maître",
   });
-  const strengthBlock = createMasterPasswordStrengthBlock();
-  const matchHint = el("p", "", "pwd-match-hint");
-  matchHint.hidden = true;
+  const strengthBlock = createMasterPasswordStrengthBlock({ showMatch: true });
+  const bioUi = getBiometricUi();
 
   const touchLabel = el("label", "", "check-inline");
   const touchCheck = document.createElement("input");
   touchCheck.type = "checkbox";
-  touchCheck.checked = true;
-  touchLabel.append(touchCheck, el("span", "Mémoriser avec Touch ID sur ce Mac"));
+  touchCheck.checked = bioUi.supported;
+  touchLabel.append(touchCheck, el("span", `Mémoriser avec ${bioUi.longLabel}`));
+  if (!bioUi.supported) {
+    touchLabel.hidden = true;
+  }
 
   const errNode = el("p", "", "gate-error");
   errNode.hidden = true;
@@ -3848,21 +4047,10 @@ function drawAddAccountModal() {
       emailHint.className = "field-hint";
     }
 
-    strengthBlock.update(passCtrl.input.value);
-    const pwSolid = isSolidMasterPassword(passCtrl.input.value);
     const confirmVal = confirmCtrl.input.value;
+    strengthBlock.update(passCtrl.input.value, confirmVal);
+    const pwSolid = isSolidMasterPassword(passCtrl.input.value);
     const matches = passCtrl.input.value.length > 0 && passCtrl.input.value === confirmVal;
-    if (confirmVal.length === 0) {
-      matchHint.hidden = true;
-    } else if (matches) {
-      matchHint.hidden = false;
-      matchHint.className = "pwd-match-hint is-match";
-      matchHint.textContent = "Les deux mots de passe sont identiques ✓";
-    } else {
-      matchHint.hidden = false;
-      matchHint.className = "pwd-match-hint is-mismatch";
-      matchHint.textContent = "Les deux mots de passe ne correspondent pas.";
-    }
     submitBtn.disabled = !nameOk || !emailOk || !pwSolid || !matches;
   }
 
@@ -3918,12 +4106,16 @@ function drawAddAccountModal() {
           email: trimmedEmail,
           color: chosenColor,
           password: passCtrl.input.value,
-          remember_touch_id: touchCheck.checked,
+          remember_touch_id: bioUi.supported && touchCheck.checked,
         });
         const createdId = String(res?.created_account_id || "");
         passCtrl.input.value = "";
         confirmCtrl.input.value = "";
         addAccountModalOpen = false;
+        navSection = "all";
+        selectedVault = "";
+        selectedItem = "";
+        activeView = "item";
         if (createdId) {
           try {
             const rec = await api({ cmd: "create_recovery_code", account_id: createdId });
@@ -3938,10 +4130,12 @@ function drawAddAccountModal() {
               backupFolder: "",
             };
           } catch (_) {
-            showToast(`Compte « ${trimmedName} » créé et déverrouillé.`);
+            welcomeTourState = { accountName: trimmedName, stepIndex: 0 };
+            showToast(`Compte « ${trimmedName} » créé et ouvert.`);
           }
         } else {
-          showToast(`Compte « ${trimmedName} » créé et déverrouillé.`);
+          welcomeTourState = { accountName: trimmedName, stepIndex: 0 };
+          showToast(`Compte « ${trimmedName} » créé et ouvert.`);
         }
       } else {
         const res = await api({
@@ -3951,9 +4145,14 @@ function drawAddAccountModal() {
           color: chosenColor,
           password: passCtrl.input.value,
           payload: payloadArea?.value.trim() || "",
-          remember_touch_id: touchCheck.checked,
+          remember_touch_id: bioUi.supported && touchCheck.checked,
         });
         addAccountModalOpen = false;
+        navSection = "all";
+        selectedVault = "";
+        selectedItem = "";
+        activeView = "item";
+        welcomeTourState = { accountName: trimmedName, stepIndex: 0 };
         showToast(
           `Compte « ${trimmedName} » rejoint (${res.applied_ops || 0} opération(s) synchronisée(s)).`,
         );
@@ -4005,7 +4204,6 @@ function drawAddAccountModal() {
       strengthBlock.wrap,
       el("label", "Confirmer le mot de passe maître", "field-label"),
       confirmCtrl.box,
-      matchHint,
     );
   }
   body.append(touchLabel, errNode);
@@ -4049,8 +4247,9 @@ function drawUnlockAccountModal(acc) {
   const errNode = el("p", "", "gate-error");
   errNode.hidden = true;
 
-  if (acc.touch_id && acc.can_device_unlock) {
-    const touchBtn = el("button", "Déverrouiller avec Touch ID", "btn btn-primary");
+  const bioUi = getBiometricUi();
+  if (bioUi.supported && acc.touch_id && acc.can_device_unlock) {
+    const touchBtn = el("button", `Déverrouiller avec ${bioUi.shortLabel}`, "btn btn-primary");
     touchBtn.type = "button";
     touchBtn.addEventListener("click", async () => {
       errNode.hidden = true;
@@ -4079,8 +4278,11 @@ function drawUnlockAccountModal(acc) {
   const rememberLabel = el("label", "", "check-inline");
   const rememberCheck = document.createElement("input");
   rememberCheck.type = "checkbox";
-  rememberCheck.checked = Boolean(acc.touch_id);
-  rememberLabel.append(rememberCheck, el("span", "Mémoriser avec Touch ID"));
+  rememberCheck.checked = bioUi.supported && Boolean(acc.touch_id);
+  rememberLabel.append(rememberCheck, el("span", `Mémoriser avec ${bioUi.shortLabel}`));
+  if (!bioUi.supported) {
+    rememberLabel.hidden = true;
+  }
 
   body.append(el("label", "Mot de passe maître", "field-label"), passInput, rememberLabel, errNode);
 
@@ -8475,12 +8677,13 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     profileCard.append(profileHead, gridFields, emailStatusHint, swatches, profileActions);
 
     // 2. Changer le mot de passe maître
+    const bioUiAccount = getBiometricUi(status);
     const pwCard = el("form", "", "setting-group account-section-card");
     pwCard.append(
       el("h3", "Mot de passe maître"),
       el(
         "p",
-        "Modifie immédiatement la clé de déverrouillage de votre coffre (et met à jour Touch ID si activé). Votre Kit d'urgence reste valide.",
+        `Modifie immédiatement la clé de déverrouillage de votre coffre (et met à jour ${bioUiAccount.shortLabel} si activé). Votre Kit d'urgence reste valide.`,
         "sec-note",
       ),
     );
@@ -8500,9 +8703,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       autocomplete: "new-password",
       ariaLabel: "Confirmer le nouveau mot de passe maître",
     });
-    const pwMeter = createMasterPasswordStrengthBlock();
-    const pwMatchHint = el("p", "", "pwd-match-hint");
-    pwMatchHint.hidden = true;
+    const pwMeter = createMasterPasswordStrengthBlock({ showMatch: true });
     const pwErrorBox = el("p", "", "gate-error");
     pwErrorBox.hidden = true;
 
@@ -8511,22 +8712,11 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     savePwBtn.disabled = true;
 
     function updatePwFormState() {
-      pwMeter.update(newPass.input.value);
+      const confirmVal = confirmNewPass.input.value;
+      pwMeter.update(newPass.input.value, confirmVal);
       const curOk = curPass.input.value.length > 0;
       const newSolid = isSolidMasterPassword(newPass.input.value);
-      const confirmVal = confirmNewPass.input.value;
       const matches = newPass.input.value.length > 0 && newPass.input.value === confirmVal;
-      if (confirmVal.length === 0) {
-        pwMatchHint.hidden = true;
-      } else if (matches) {
-        pwMatchHint.hidden = false;
-        pwMatchHint.className = "pwd-match-hint is-match";
-        pwMatchHint.textContent = "Les deux nouveaux mots de passe sont identiques ✓";
-      } else {
-        pwMatchHint.hidden = false;
-        pwMatchHint.className = "pwd-match-hint is-mismatch";
-        pwMatchHint.textContent = "Les deux nouveaux mots de passe ne correspondent pas.";
-      }
       savePwBtn.disabled = !curOk || !newSolid || !matches;
     }
     curPass.input.addEventListener("input", updatePwFormState);
@@ -8538,7 +8728,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const newField = el("div", "", "field-group");
     newField.append(el("span", "Nouveau mot de passe maître", "field-label"), newPass.box, pwMeter.wrap);
     const confField = el("div", "", "field-group");
-    confField.append(el("span", "Confirmer le nouveau mot de passe", "field-label"), confirmNewPass.box, pwMatchHint);
+    confField.append(el("span", "Confirmer le nouveau mot de passe", "field-label"), confirmNewPass.box);
 
     pwCard.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -9115,68 +9305,83 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     presetGrp.append(presetHead);
 
     /* 2. Déverrouiller */
+    const bioUiSec = getBiometricUi(status);
     const unlockGrp = el("div", "", "setting-group");
     unlockGrp.append(el("h3", "Déverrouiller"));
 
-    const touchChecked = Boolean(status.touch_id && settings.unlock_with_touch_id !== false);
-    const touchChk = makeCheckbox("Déverrouiller avec Touch ID", touchChecked, async (next) => {
-      if (!next) {
-        touchConfirmOpen = false;
-        await api({ cmd: "disable_touch_id" });
-        showToast("Touch ID désactivé.");
-        await draw();
-      } else if (status.touch_id) {
-        await updateSettings({ unlock_with_touch_id: true });
-        showToast("Touch ID activé.");
-        await draw();
-      } else {
-        touchConfirmOpen = true;
-        await draw();
-      }
-    });
-    unlockGrp.append(touchChk.row);
+    if (bioUiSec.supported) {
+      const touchChecked = Boolean(status.touch_id && settings.unlock_with_touch_id !== false);
+      const touchChk = makeCheckbox(
+        `Déverrouiller avec ${bioUiSec.shortLabel}`,
+        touchChecked,
+        async (next) => {
+          if (!next) {
+            touchConfirmOpen = false;
+            await api({ cmd: "disable_touch_id" });
+            showToast(`${bioUiSec.shortLabel} désactivé.`);
+            await draw();
+          } else if (status.touch_id) {
+            await updateSettings({ unlock_with_touch_id: true });
+            showToast(`${bioUiSec.shortLabel} activé.`);
+            await draw();
+          } else {
+            touchConfirmOpen = true;
+            await draw();
+          }
+        },
+      );
+      unlockGrp.append(touchChk.row);
 
-    if (touchConfirmOpen && !status.touch_id) {
-      const confirmBox = el("form", "", "touch-confirm-box");
-      confirmBox.append(
+      if (touchConfirmOpen && !status.touch_id) {
+        const confirmBox = el("form", "", "touch-confirm-box");
+        confirmBox.append(
+          el(
+            "span",
+            "Confirmez votre mot de passe maître pour l'enregistrer dans le gestionnaire d'identifiants local :",
+            "sec-note",
+          ),
+        );
+        const pwInput = document.createElement("input");
+        pwInput.type = "password";
+        pwInput.className = "input";
+        pwInput.placeholder = "Mot de passe maître";
+        const errNode = el("p", "", "gate-error");
+        errNode.hidden = true;
+        const actRow = el("div", "", "actions-row");
+        const okBtn = el("button", `Activer ${bioUiSec.shortLabel}`, "btn btn-primary btn-sm");
+        okBtn.type = "submit";
+        const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => {
+          touchConfirmOpen = false;
+          draw().catch(() => {});
+        });
+        actRow.append(okBtn, cancelBtn);
+        confirmBox.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          errNode.hidden = true;
+          try {
+            await api({ cmd: "enable_touch_id", password: pwInput.value });
+            touchConfirmOpen = false;
+            showToast(`${bioUiSec.longLabel} activé.`);
+            await draw();
+          } catch (error) {
+            errNode.textContent = errorMessage(error);
+            errNode.hidden = false;
+          }
+        });
+        confirmBox.append(pwInput, errNode, actRow);
+        unlockGrp.append(confirmBox);
+        window.setTimeout(() => pwInput.focus(), 0);
+      }
+    } else {
+      unlockGrp.append(
         el(
-          "span",
-          "Confirmez votre mot de passe maître pour l'enregistrer dans le Trousseau local :",
+          "p",
+          "Déverrouillage biométrique indisponible sur cet appareil. Le mot de passe maître reste requis.",
           "sec-note",
         ),
       );
-      const pwInput = document.createElement("input");
-      pwInput.type = "password";
-      pwInput.className = "input";
-      pwInput.placeholder = "Mot de passe maître";
-      const errNode = el("p", "", "gate-error");
-      errNode.hidden = true;
-      const actRow = el("div", "", "actions-row");
-      const okBtn = el("button", "Activer Touch ID", "btn btn-primary btn-sm");
-      okBtn.type = "submit";
-      const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
-      cancelBtn.type = "button";
-      cancelBtn.addEventListener("click", () => {
-        touchConfirmOpen = false;
-        draw().catch(() => {});
-      });
-      actRow.append(okBtn, cancelBtn);
-      confirmBox.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        errNode.hidden = true;
-        try {
-          await api({ cmd: "enable_touch_id", password: pwInput.value });
-          touchConfirmOpen = false;
-          showToast("Touch ID activé sur ce Mac.");
-          await draw();
-        } catch (error) {
-          errNode.textContent = errorMessage(error);
-          errNode.hidden = false;
-        }
-      });
-      confirmBox.append(pwInput, errNode, actRow);
-      unlockGrp.append(confirmBox);
-      window.setTimeout(() => pwInput.focus(), 0);
     }
 
     const macPassChk = makeCheckbox(
@@ -10400,8 +10605,17 @@ function drawSecurityOnboardingModal(status) {
     finishBtn.type = "button";
     finishBtn.addEventListener("click", () => {
       const createdSecondary = Boolean(st.accountId);
+      const tourAccountName =
+        st.accountName ||
+        (status.settings || currentSettings || {}).profile_name ||
+        "LocalVault";
       // Wipe recovery code from UI memory
       securityOnboardingState = null;
+      navSection = "all";
+      selectedVault = "";
+      selectedItem = "";
+      activeView = "item";
+      welcomeTourState = { accountName: tourAccountName, stepIndex: 0 };
       if (!createdSecondary) {
         const emailPresent = Boolean((status.settings || currentSettings || {}).profile_email);
         if (!emailPresent) {
@@ -10416,6 +10630,185 @@ function drawSecurityOnboardingModal(status) {
 
   backdrop.append(modal);
   app?.append(backdrop);
+}
+
+/**
+ * Mini visite guidée post-création ou post-rejoindre (5 étapes, éclairage doux).
+ */
+function renderWelcomeTourOverlay() {
+  if (!welcomeTourState || !app) return;
+  if (welcomeTourCleanup) {
+    welcomeTourCleanup();
+    welcomeTourCleanup = null;
+  }
+
+  const accountLabel = welcomeTourState.accountName || "votre compte";
+  const allSteps = [
+    {
+      selector: '[data-tour="account"]',
+      iconPath: ICONS.users,
+      title: `Bienvenue dans ${accountLabel}`,
+      body: "Basculez entre vos comptes, créez un nouveau profil ou rejoignez un compte partagé depuis ce menu en haut à gauche.",
+    },
+    {
+      selector: '[data-tour="search"]',
+      iconPath: ICONS.search,
+      title: "Recherche instantanée",
+      body: "Retrouvez n'importe quel identifiant, code 2FA ou note en un instant (raccourci Ctrl/⌘+K).",
+    },
+    {
+      selector: '[data-tour="new-item"]',
+      iconPath: ICONS.plus,
+      title: "Ajouter un élément",
+      body: "Enregistrez un mot de passe, une carte bancaire, une note sécurisée ou un code 2FA en quelques secondes.",
+    },
+    {
+      selector: '[data-tour="vaults"]',
+      iconPath: ICONS.vault,
+      title: "Organiser par coffres",
+      body: "Classez vos accès par équipe, client ou usage dans des coffres distincts. Chaque compte garde ses propres coffres et corbeilles.",
+    },
+    {
+      selector: '[data-tour="settings"]',
+      iconPath: ICONS.gear,
+      title: "Réglages, synchronisation et sauvegardes",
+      body: "Associez un téléphone ou un poste Windows/Mac, gérez la sécurité et configurez vos sauvegardes automatiques.",
+    },
+  ];
+
+  const steps = allSteps.filter((step) => Boolean(document.querySelector(step.selector)));
+  if (steps.length === 0) {
+    welcomeTourState = null;
+    return;
+  }
+
+  const idx = Math.max(0, Math.min(welcomeTourState.stepIndex || 0, steps.length - 1));
+  welcomeTourState.stepIndex = idx;
+  const step = steps[idx];
+  const isLast = idx === steps.length - 1;
+
+  const layer = el("div", "", "tour-layer");
+  layer.setAttribute("role", "dialog");
+  layer.setAttribute("aria-modal", "true");
+  layer.setAttribute("aria-label", `Visite guidée : ${step.title}`);
+
+  const spotlight = el("div", "", "tour-spotlight");
+  const bubble = el("div", "", "tour-bubble");
+
+  const topRow = el("div", "", "tour-bubble-top");
+  const iconBadge = el("span", "", "tour-bubble-icon");
+  iconBadge.append(icon(step.iconPath, 16));
+  const stepCounter = el("span", `${idx + 1} / ${steps.length}`, "tour-step-counter");
+  topRow.append(iconBadge, stepCounter);
+
+  const titleEl = el("h3", step.title, "tour-bubble-title");
+  const bodyEl = el("p", step.body, "tour-bubble-body");
+
+  const dotsRow = el("div", "", "tour-dots");
+  for (let i = 0; i < steps.length; i += 1) {
+    dotsRow.append(el("span", "", `tour-dot${i === idx ? " is-active" : i < idx ? " is-done" : ""}`));
+  }
+
+  const foot = el("div", "", "tour-bubble-foot");
+  const skipBtn = el("button", "Ignorer", "btn btn-ghost btn-sm");
+  skipBtn.type = "button";
+  const nextBtn = el("button", isLast ? "Terminer" : "Continuer", "btn btn-primary btn-sm");
+  nextBtn.type = "button";
+  foot.append(skipBtn, nextBtn);
+
+  bubble.append(topRow, titleEl, bodyEl, dotsRow, foot);
+  layer.append(spotlight, bubble);
+  app.append(layer);
+
+  function closeTour() {
+    if (welcomeTourCleanup) {
+      welcomeTourCleanup();
+      welcomeTourCleanup = null;
+    }
+    welcomeTourState = null;
+    layer.remove();
+  }
+
+  function advanceTour() {
+    if (isLast) {
+      closeTour();
+      return;
+    }
+    if (welcomeTourState) {
+      welcomeTourState.stepIndex = idx + 1;
+    }
+    layer.remove();
+    renderWelcomeTourOverlay();
+  }
+
+  skipBtn.addEventListener("click", closeTour);
+  nextBtn.addEventListener("click", advanceTour);
+  layer.addEventListener("click", (event) => {
+    if (event.target === layer) {
+      closeTour();
+    }
+  });
+
+  function positionElements() {
+    const target = document.querySelector(step.selector);
+    if (!target) {
+      closeTour();
+      return;
+    }
+    const rect = target.getBoundingClientRect();
+    const pad = 6;
+    const spotLeft = Math.max(4, rect.left - pad);
+    const spotTop = Math.max(4, rect.top - pad);
+    const spotW = Math.min(window.innerWidth - 8, rect.width + pad * 2);
+    const spotH = Math.min(window.innerHeight - 8, rect.height + pad * 2);
+
+    spotlight.style.left = `${Math.round(spotLeft)}px`;
+    spotlight.style.top = `${Math.round(spotTop)}px`;
+    spotlight.style.width = `${Math.round(spotW)}px`;
+    spotlight.style.height = `${Math.round(spotH)}px`;
+
+    const bubbleRect = bubble.getBoundingClientRect();
+    const bw = bubbleRect.width || 320;
+    const bh = bubbleRect.height || 190;
+    const margin = 16;
+
+    // Prefer right side for left-sidebar targets, below for topbar targets, above for bottom targets.
+    let bx = spotLeft;
+    let by = spotTop + spotH + 14;
+    if (rect.left < 260 && spotLeft + spotW + 14 + bw <= window.innerWidth - margin) {
+      bx = spotLeft + spotW + 14;
+      by = Math.max(margin, Math.min(spotTop, window.innerHeight - bh - margin));
+    } else if (by + bh > window.innerHeight - margin) {
+      by = Math.max(margin, spotTop - bh - 14);
+    }
+    bx = Math.max(margin, Math.min(bx, window.innerWidth - bw - margin));
+
+    bubble.style.left = `${Math.round(bx)}px`;
+    bubble.style.top = `${Math.round(by)}px`;
+  }
+
+  function onKeyDown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeTour();
+    } else if (event.key === "Enter" || event.key === "ArrowRight") {
+      event.preventDefault();
+      advanceTour();
+    }
+  }
+
+  window.addEventListener("resize", positionElements);
+  window.addEventListener("keydown", onKeyDown);
+  welcomeTourCleanup = () => {
+    window.removeEventListener("resize", positionElements);
+    window.removeEventListener("keydown", onKeyDown);
+    layer.remove();
+  };
+
+  window.requestAnimationFrame(() => {
+    positionElements();
+    nextBtn.focus();
+  });
 }
 
 /** @param {any} status */

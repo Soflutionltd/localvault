@@ -175,7 +175,150 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use keyring::Entry;
+    use robius_authentication::{
+        AndroidText, BiometricStrength, Context, Error as AuthError, Policy, PolicyBuilder, Text,
+        WindowsText,
+    };
+    use tokio::sync::oneshot;
+    use vault_native_host::localvault_dir;
+    use zeroize::Zeroizing;
+
+    const SERVICE: &str = "com.localvault.desktop";
+    const ACCOUNT: &str = "master-password";
+
+    fn keyring_account(account_id: &str) -> String {
+        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+            ACCOUNT.to_string()
+        } else {
+            format!("{ACCOUNT}-{account_id}")
+        }
+    }
+
+    fn marker_path_for(account_id: &str) -> PathBuf {
+        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+            localvault_dir().join("touchid.enabled")
+        } else {
+            localvault_dir().join(format!("touchid.{account_id}.enabled"))
+        }
+    }
+
+    pub fn is_enabled_for(account_id: &str) -> bool {
+        marker_path_for(account_id).exists()
+    }
+
+    pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String> {
+        let key = keyring_account(account_id);
+        let entry = Entry::new(SERVICE, &key).map_err(|err| err.to_string())?;
+        entry.set_password(password).map_err(|err| err.to_string())?;
+        let marker = marker_path_for(account_id);
+        if let Some(parent) = marker.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(marker, b"1");
+        Ok(())
+    }
+
+    pub fn clear_password_for(account_id: &str) {
+        let key = keyring_account(account_id);
+        if let Ok(entry) = Entry::new(SERVICE, &key) {
+            let _ = entry.delete_credential();
+        }
+        let _ = std::fs::remove_file(marker_path_for(account_id));
+    }
+
+    fn format_auth_error(err: AuthError) -> String {
+        match err {
+            AuthError::UserCanceled | AuthError::AppCanceled | AuthError::SystemCanceled => {
+                "Windows Hello annulé. Saisissez votre mot de passe maître.".to_string()
+            }
+            AuthError::UserFallback => "Saisissez votre mot de passe maître.".to_string(),
+            AuthError::Authentication => {
+                "Vérification Windows Hello refusée. Réessayez ou saisissez votre mot de passe maître."
+                    .to_string()
+            }
+            AuthError::Exhausted => {
+                "Windows Hello est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
+                    .to_string()
+            }
+            AuthError::NotEnrolled | AuthError::NotConfigured => {
+                "Windows Hello n'est pas configuré sur ce PC (Paramètres Windows > Comptes > Options de connexion)."
+                    .to_string()
+            }
+            AuthError::Unavailable | AuthError::BiometryDisconnected | AuthError::NotPaired => {
+                "Windows Hello est indisponible sur ce PC. Saisissez votre mot de passe maître."
+                    .to_string()
+            }
+            other => format!("Échec Windows Hello : {other}."),
+        }
+    }
+
+    async fn authenticate() -> Result<(), String> {
+        // On Windows, robius-authentication requires both biometrics and password fallback enabled
+        // because Windows Hello always allows PIN / Windows credentials fallback.
+        let policy: Policy = PolicyBuilder::new()
+            .biometrics(Some(BiometricStrength::Strong))
+            .password(true)
+            .build()
+            .ok_or_else(|| "Windows Hello indisponible.".to_string())?;
+        let text = Text {
+            android: AndroidText {
+                title: "LocalVault",
+                subtitle: None,
+                description: None,
+            },
+            apple: "déverrouiller LocalVault",
+            windows: WindowsText::new_truncated("LocalVault", "Déverrouiller votre coffre"),
+        };
+        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        let sender = Arc::new(Mutex::new(Some(tx)));
+        Context::new(())
+            .authenticate(text, &policy, move |result| {
+                let outcome = result.map_err(format_auth_error);
+                if let Ok(mut slot) = sender.lock()
+                    && let Some(tx) = slot.take()
+                {
+                    let _ = tx.send(outcome);
+                }
+            })
+            .map_err(format_auth_error)?;
+        rx.await
+            .map_err(|_| "Authentification Windows Hello interrompue.".to_string())?
+    }
+
+    pub async fn load_password_for(
+        account_id: &str,
+        allow_biometrics: bool,
+        allow_device_password: bool,
+    ) -> Result<Zeroizing<String>, String> {
+        if !allow_biometrics && !allow_device_password {
+            return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
+        }
+        authenticate().await?;
+        let key = keyring_account(account_id);
+        let entry = Entry::new(SERVICE, &key).map_err(|err| err.to_string())?;
+        match entry.get_password() {
+            Ok(secret) => Ok(Zeroizing::new(secret)),
+            Err(keyring::Error::NoEntry) => {
+                let _ = std::fs::remove_file(marker_path_for(account_id));
+                Err(
+                    "Aucun mot de passe enregistré pour Windows Hello. Déverrouillez une fois avec votre mot de passe maître."
+                        .to_string(),
+                )
+            }
+            Err(err) => Err(format!(
+                "Impossible de lire le Gestionnaire d'informations d'identification Windows : {err}."
+            )),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
     use zeroize::Zeroizing;
 
@@ -184,7 +327,7 @@ mod imp {
     }
 
     pub fn store_password_for(_account_id: &str, _password: &str) -> Result<(), String> {
-        Err("Le déverrouillage biométrique système est actuellement pris en charge sur macOS.".to_string())
+        Err("Le déverrouillage biométrique système est pris en charge sur macOS et Windows.".to_string())
     }
 
     pub fn clear_password_for(_account_id: &str) {}
@@ -196,6 +339,34 @@ mod imp {
     ) -> Result<Zeroizing<String>, String> {
         Err("Utilisez votre mot de passe maître pour déverrouiller LocalVault sur cet appareil.".to_string())
     }
+}
+
+pub fn is_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+pub fn platform_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Touch ID sur ce Mac"
+    } else if cfg!(target_os = "windows") {
+        "Windows Hello sur ce PC"
+    } else {
+        ""
+    }
+}
+
+pub fn short_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Touch ID"
+    } else if cfg!(target_os = "windows") {
+        "Windows Hello"
+    } else {
+        ""
+    }
+}
+
+pub fn os_name() -> &'static str {
+    std::env::consts::OS
 }
 
 pub fn is_enabled_for(account_id: &str) -> bool {

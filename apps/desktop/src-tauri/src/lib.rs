@@ -772,6 +772,16 @@ enum Command {
         #[serde(default)]
         remember_touch_id: bool,
     },
+    JoinInitialAccount {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        email: String,
+        password: String,
+        payload: String,
+        #[serde(default)]
+        remember_touch_id: bool,
+    },
     RemoveAccount {
         account_id: String,
     },
@@ -1219,6 +1229,8 @@ async fn api(
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.accounts.push(record);
+                current.active_account_id = account_id.clone();
+                current.active_collection_id.clear();
                 *current = current.clone().normalized();
                 current.save()?;
             }
@@ -1283,6 +1295,8 @@ async fn api(
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.accounts.push(record);
+                current.active_account_id = account_id.clone();
+                current.active_collection_id.clear();
                 *current = current.clone().normalized();
                 current.save()?;
             }
@@ -1292,6 +1306,94 @@ async fn api(
             let mut reply = status(&state);
             if let Some(obj) = reply.as_object_mut() {
                 obj.insert("joined_account_id".into(), json!(account_id));
+                obj.insert("applied_ops".into(), json!(report.applied_ops));
+            }
+            Ok(reply)
+        }
+        Command::JoinInitialAccount {
+            name,
+            email,
+            password,
+            payload,
+            remember_touch_id,
+        } => {
+            let trimmed_payload = payload.trim().to_string();
+            if trimmed_payload.is_empty() {
+                return Err("collez le code d'appairage du compte à rejoindre".into());
+            }
+            if password.len() < 8 {
+                return Err(
+                    "le mot de passe maître local doit contenir au moins 8 caractères".into(),
+                );
+            }
+            let db_path = primary_db_path();
+            if db_path.exists() {
+                return Err(
+                    "un coffre principal existe déjà sur cet appareil ; utilisez « Ajouter un compte » après déverrouillage"
+                        .into(),
+                );
+            }
+            let password = Zeroizing::new(password);
+            open_account_vault(
+                &state,
+                PRIMARY_ACCOUNT_ID,
+                &db_path,
+                &password,
+                true,
+                true,
+                false,
+            )
+            .await?;
+            let node = node_for_account(&state, Some(PRIMARY_ACCOUNT_ID))?;
+            let report = match node.connect_with_pairing(&trimmed_payload).await {
+                Ok(report) => report,
+                Err(err) => {
+                    lock_account(&state, Some(PRIMARY_ACCOUNT_ID)).await;
+                    let _ = std::fs::remove_file(&db_path);
+                    let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
+                    let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
+                    return Err(format!("échec de la connexion au compte : {err}"));
+                }
+            };
+            {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                let _ = store.ensure_personal_vault();
+            }
+            let trimmed_name = name.trim().to_string();
+            let trimmed_email = email.trim().to_string();
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                if !trimmed_name.is_empty() {
+                    current.profile_name = trimmed_name.clone();
+                    if let Some(primary) = current
+                        .accounts
+                        .iter_mut()
+                        .find(|a| a.id == PRIMARY_ACCOUNT_ID)
+                    {
+                        primary.name = trimmed_name;
+                    }
+                }
+                if !trimmed_email.is_empty() {
+                    current.profile_email = trimmed_email.clone();
+                    if let Some(primary) = current
+                        .accounts
+                        .iter_mut()
+                        .find(|a| a.id == PRIMARY_ACCOUNT_ID)
+                    {
+                        primary.email = trimmed_email;
+                    }
+                }
+                current.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
+                current.active_collection_id.clear();
+                *current = current.clone().normalized();
+                current.save()?;
+            }
+            if remember_touch_id {
+                let _ = touch::store_password_for(PRIMARY_ACCOUNT_ID, &password);
+            }
+            let mut reply = status(&state);
+            if let Some(obj) = reply.as_object_mut() {
+                obj.insert("joined_account_id".into(), json!(PRIMARY_ACCOUNT_ID));
                 obj.insert("applied_ops".into(), json!(report.applied_ops));
             }
             Ok(reply)
@@ -4743,6 +4845,10 @@ fn status(state: &AppState) -> Value {
         "mcp_path": suggested_binary_path("vault-mcp"),
         "cli_path": suggested_binary_path("vault-cli"),
         "macos_autofill_available": macos::macos_autofill_available(),
+        "biometric_supported": touch::is_supported(),
+        "biometric_label": touch::platform_label(),
+        "biometric_short_label": touch::short_label(),
+        "platform": touch::os_name(),
         "version": env!("CARGO_PKG_VERSION"),
         "settings": current_settings,
     })
