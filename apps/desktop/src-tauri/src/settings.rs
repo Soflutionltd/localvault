@@ -850,10 +850,12 @@ mod tests {
 
     #[test]
     fn secondary_account_sync_folder_and_identity_stay_isolated() {
-        let mut settings = Settings::default();
-        settings.profile_name = "Perso".into();
-        settings.profile_email = "perso@exemple.fr".into();
-        settings.sync_folder_path = "/tmp/icloud-perso".into();
+        let mut settings = Settings {
+            profile_name: "Perso".into(),
+            profile_email: "perso@exemple.fr".into(),
+            sync_folder_path: "/tmp/icloud-perso".into(),
+            ..Settings::default()
+        };
         settings.accounts.push(AccountRecord {
             id: "acc-team".into(),
             name: "Équipe".into(),
