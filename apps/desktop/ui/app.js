@@ -296,6 +296,7 @@ let addAccountModalOpen = false;
 let addAccountTab = "create";
 /** @type {string} */
 let unlockAccountId = "";
+let unlockAccountTouchBusy = false;
 /** @type {{ item: any, selectedVaultIds: Set<string> } | null} */
 let copyItemState = null;
 /** @type {string} */
@@ -2997,8 +2998,7 @@ function drawAccountMenu(status, vaults) {
       accountMenuOpen = false;
       if (!acc.unlocked) {
         closeTopModals();
-        unlockAccountId = acc.id;
-        await draw();
+        await requestUnlockAccount(acc);
         return;
       }
       await updateSettings({ active_collection_id: "", active_account_id: acc.id });
@@ -3804,8 +3804,7 @@ function drawAccountsModal(status, vaults, allItems) {
       unlockBtn.type = "button";
       unlockBtn.addEventListener("click", () => {
         accountsModalOpen = false;
-        unlockAccountId = acc.id;
-        draw().catch(() => {});
+        requestUnlockAccount(acc).catch(() => {});
       });
       rowActs.append(unlockBtn);
     }
@@ -4213,6 +4212,35 @@ function drawAddAccountModal() {
   backdrop.append(modal);
   app?.append(backdrop);
   window.setTimeout(() => nameInput.focus(), 0);
+}
+
+/**
+ * Immediately trigger Touch ID / device unlock for a locked secondary account
+ * when biometric unlock is already enrolled, falling back to the password modal
+ * only if Touch ID is unavailable, fails, or the user requests password entry.
+ * @param {any} acc
+ */
+async function requestUnlockAccount(acc) {
+  if (!acc) return;
+  const bioUi = getBiometricUi();
+  if (bioUi.supported && acc.touch_id && acc.can_device_unlock) {
+    if (unlockAccountTouchBusy) return;
+    unlockAccountTouchBusy = true;
+    try {
+      await api({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
+      unlockAccountId = "";
+      await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+      showToast(`Compte « ${acc.name} » déverrouillé.`);
+      await draw();
+      return;
+    } catch {
+      // Fallback to master password modal if user switched to password or biometric failed
+    } finally {
+      unlockAccountTouchBusy = false;
+    }
+  }
+  unlockAccountId = acc.id;
+  await draw();
 }
 
 /**
@@ -11755,8 +11783,7 @@ async function handleMenuAction(action) {
     const accList = Array.isArray(status?.accounts) ? status.accounts : [];
     const targetAcc = accList.find((/** @type {any} */ a) => a.id === targetId);
     if (targetAcc && !targetAcc.unlocked) {
-      unlockAccountId = targetId;
-      await draw();
+      await requestUnlockAccount(targetAcc);
       return;
     }
     await updateSettings({ active_account_id: targetId, active_collection_id: "" });
