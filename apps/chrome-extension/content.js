@@ -622,7 +622,10 @@ function isForeignFrame() {
 
     ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
-      const loginSuggestions = list.map((item) => ({ ...item, _type: "login" }));
+      const totpOnly =
+        currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
+      const effectiveList = totpOnly.length > 0 ? totpOnly : list;
+      const loginSuggestions = effectiveList.map((item) => ({ ...item, _type: "login" }));
 
       const finalizeLoginPopup = (combinedSuggestions) => {
         suggestions = combinedSuggestions;
@@ -672,7 +675,7 @@ function isForeignFrame() {
       : currentDetailedKind === "username" || currentDetailedKind === "email"
         ? fieldTypedQuery
         : "";
-    if (currentGroup !== "login") {
+    if (currentGroup !== "login" && currentGroup !== "totp") {
       return suggestions.slice().sort(detect.compareFavoritesFirstAlphabetically);
     }
     const loginEntries = suggestions.filter((item) => item._type === "login");
