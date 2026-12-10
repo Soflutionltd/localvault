@@ -40,7 +40,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run workspace tests
+        if: runner.os != 'Windows'
         run: cargo test --workspace
+
+      - name: Run workspace tests & compile desktop on Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --workspace --exclude vault-desktop
+          cargo check -p vault-desktop --all-targets
 
   extension:
     name: Browser Extension
