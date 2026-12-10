@@ -11,8 +11,12 @@
     "continuer",
     "continue",
     "connexion",
+    "me connecter",
+    "je me connecte",
+    "s'identifier",
     "sign in",
     "log in",
+    "login",
     "se connecter",
   ];
   const PENDING_MS = 45000;
@@ -471,6 +475,102 @@
       }
     }
     return buckets;
+  }
+
+  function pickClosestControl(candidates, anchor, preferBelow) {
+    if (!Array.isArray(candidates) || !candidates.length) return null;
+    if (!anchor || !anchor.rect) return candidates[0];
+    const a = anchor.rect;
+    const aCx = (a.left + a.right) / 2;
+    const aCy = (a.top + a.bottom) / 2;
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      if (!c || !c.rect) continue;
+      const r = c.rect;
+      const rCx = (r.left + r.right) / 2;
+      const rCy = (r.top + r.bottom) / 2;
+      const dx = Math.abs(rCx - aCx);
+      const dy = Math.abs(rCy - aCy);
+      const horizontalOverlap = Math.min(r.right, a.right) - Math.max(r.left, a.left);
+      const sameColumnPenalty = horizontalOverlap > 0 ? 0 : dx * 2 + 400;
+      const wrongDirectionPenalty = preferBelow
+        ? r.top >= a.top - 4
+          ? 0
+          : 500
+        : r.bottom <= a.bottom + 4
+          ? 0
+          : 500;
+      const verticalGap = preferBelow
+        ? Math.abs(r.top - a.bottom)
+        : Math.abs(a.top - r.bottom);
+      const score = sameColumnPenalty + wrongDirectionPenalty + verticalGap + dy * 0.25 + dx * 0.5;
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  function pickLoginPairForField(fields, targetElement) {
+    const usernames = [];
+    const passwords = [];
+    const newPasswords = [];
+    const totps = [];
+    const totpDigits = [];
+    let targetControl = null;
+    let targetKind = "ignore";
+
+    for (const field of fields || []) {
+      const kind = classifyDetailedField(field);
+      const isTarget =
+        Boolean(targetElement) && (field.element === targetElement || field === targetElement);
+      if (isTarget) {
+        targetControl = field;
+        targetKind = kind;
+      }
+      if (kind === "username" || kind === "email") {
+        usernames.push(field);
+      } else if (kind === "password") {
+        passwords.push(field);
+      } else if (kind === "new-password") {
+        newPasswords.push(field);
+        passwords.push(field);
+      } else if (kind === "totp") {
+        totps.push(field);
+      } else if (kind === "totp-digit") {
+        totpDigits.push(field);
+      }
+    }
+
+    let username = null;
+    let password = null;
+
+    if (targetControl && (targetKind === "username" || targetKind === "email")) {
+      username = targetControl;
+      password = pickClosestControl(passwords, targetControl, true);
+    } else if (targetControl && (targetKind === "password" || targetKind === "new-password")) {
+      password = targetControl;
+      username = pickClosestControl(usernames, targetControl, false);
+    } else if (targetControl) {
+      username = pickClosestControl(usernames, targetControl, false);
+      password = pickClosestControl(passwords, targetControl, true);
+    } else {
+      username = usernames[0] || null;
+      password = pickClosestControl(passwords, username, true);
+    }
+
+    const totpAnchor = password || username || targetControl;
+    const totp = pickClosestControl(totps, totpAnchor, true);
+
+    return {
+      username,
+      password,
+      newPasswords,
+      totp,
+      totpDigits,
+    };
   }
 
   function findCustomField(fields, patterns, exclude) {
@@ -993,6 +1093,18 @@
     );
   }
 
+  function isSignupContext({
+    text = "",
+    hasLoginSubmit = false,
+    passwordCount = 0,
+    hasNewPassword = false,
+  } = {}) {
+    if (hasNewPassword) return true;
+    if (passwordCount >= 2) return true;
+    if (hasLoginSubmit) return false;
+    return isSignup(text);
+  }
+
   function hasCaptcha(text) {
     return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(
       String(text || "").toLowerCase(),
@@ -1397,6 +1509,7 @@
     detectFieldGroup,
     pickFields,
     pickStructuredFields,
+    pickLoginPairForField,
     parseBirthDate,
     parseIdentityRecord,
     parseCardRecord,
@@ -1416,6 +1529,7 @@
     rankLoginMatchesForQuery,
     registrableDomain,
     isSignup,
+    isSignupContext,
     hasCaptcha,
     isSubmitLabel,
     shouldAutoSubmit,

@@ -11,7 +11,8 @@ let prefs = {
   showQuickSignInBanner: true,
   showSaveBanner: true,
   allowPaymentIframes: true,
-  defaultAutosubmit: false,
+  defaultAutosubmit: true,
+  defaultAutosubmitExplicit: false,
   enabledVaultIds: [],
   excludedDomains: [],
 };
@@ -217,10 +218,10 @@ function renderAutofill(main) {
       (val) => savePrefs({ allowPaymentIframes: val }),
     ),
     makeToggleRow(
-      "Valider automatiquement les formulaires de connexion par défaut",
-      "Clique automatiquement sur « Suivant » ou « Connexion » après un remplissage (jamais sur une inscription ou un CAPTCHA).",
-      prefs.defaultAutosubmit,
-      (val) => savePrefs({ defaultAutosubmit: val }),
+      "Cliquer automatiquement sur « Se connecter » après le remplissage",
+      "Valide automatiquement le formulaire de connexion après le remplissage des champs (désactivable ici ou par site ; jamais sur une inscription ou un CAPTCHA).",
+      prefs.defaultAutosubmit !== false,
+      (val) => savePrefs({ defaultAutosubmit: val, defaultAutosubmitExplicit: true }),
     ),
   );
 

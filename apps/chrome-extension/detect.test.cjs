@@ -435,3 +435,81 @@ test("rankLoginMatchesForQuery sorts multi-subdomain site logins alphabetically 
     ["login-res", "admin-ant", "login-bx", "login-com", "admin-spa"],
   );
 });
+
+test("pickLoginPairForField pairs clicked modal email with password directly below instead of header form", () => {
+  const headerEmail = {
+    type: "email",
+    name: "header_email",
+    element: { id: "header-email" },
+    rect: { top: 10, bottom: 42, left: 700, right: 860 },
+  };
+  const headerPass = {
+    type: "password",
+    name: "header_pass",
+    element: { id: "header-pass" },
+    rect: { top: 10, bottom: 42, left: 870, right: 1030 },
+  };
+  const modalEmail = {
+    type: "text",
+    name: "email",
+    placeholder: "Adresse e-mail ou numéro de tél.",
+    element: { id: "modal-email" },
+    rect: { top: 220, bottom: 272, left: 400, right: 760 },
+  };
+  const modalPass = {
+    type: "password",
+    name: "pass",
+    placeholder: "Mot de passe",
+    element: { id: "modal-pass" },
+    rect: { top: 288, bottom: 340, left: 400, right: 760 },
+  };
+  const allControls = [headerEmail, headerPass, modalEmail, modalPass];
+
+  const fromTop = detect.pickLoginPairForField(allControls, modalEmail.element);
+  assert.equal(fromTop.username.element.id, "modal-email");
+  assert.equal(fromTop.password.element.id, "modal-pass");
+
+  const fromBottom = detect.pickLoginPairForField(allControls, modalPass.element);
+  assert.equal(fromBottom.username.element.id, "modal-email");
+  assert.equal(fromBottom.password.element.id, "modal-pass");
+});
+
+test("isSignupContext allows login modals with a secondary Create Account button but blocks real signup forms", () => {
+  assert.equal(
+    detect.isSignupContext({
+      text: "Se connecter\nMot de passe oublié ?\nou\nCréer un compte",
+      hasLoginSubmit: true,
+      passwordCount: 1,
+      hasNewPassword: false,
+    }),
+    false,
+  );
+  assert.equal(
+    detect.isSignupContext({
+      text: "Créer un compte",
+      hasLoginSubmit: true,
+      passwordCount: 2,
+      hasNewPassword: false,
+    }),
+    true,
+  );
+  assert.equal(
+    detect.isSignupContext({
+      text: "Nouveau mot de passe",
+      hasLoginSubmit: true,
+      passwordCount: 1,
+      hasNewPassword: true,
+    }),
+    true,
+  );
+  assert.equal(
+    detect.isSignupContext({
+      text: "Inscription\nCréer un compte",
+      hasLoginSubmit: false,
+      passwordCount: 1,
+      hasNewPassword: false,
+    }),
+    true,
+  );
+});
+

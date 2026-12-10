@@ -10,7 +10,8 @@ const DEFAULT_PREFS = {
   showQuickSignInBanner: true,
   showSaveBanner: true,
   allowPaymentIframes: true,
-  defaultAutosubmit: false,
+  defaultAutosubmit: true,
+  defaultAutosubmitExplicit: false,
   enabledVaultIds: [],
   excludedDomains: [],
 };
@@ -229,7 +230,14 @@ function baseHost(urlStr) {
 
 async function getPrefs() {
   const stored = await chrome.storage.local.get("lv_prefs");
-  return { ...DEFAULT_PREFS, ...(stored.lv_prefs || {}) };
+  const raw = stored.lv_prefs || {};
+  const merged = { ...DEFAULT_PREFS, ...raw };
+  // One-time migration: previous versions persisted defaultAutosubmit=false whenever any
+  // unrelated option was saved. Enable auto-submit by default until the user explicitly toggles it.
+  if (!raw.defaultAutosubmitExplicit) {
+    merged.defaultAutosubmit = true;
+  }
+  return merged;
 }
 
 let nativePort = null;

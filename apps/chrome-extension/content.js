@@ -98,11 +98,13 @@ function isForeignFrame() {
     showSaveBanner: true,
     showQuickSignInBanner: true,
     allowPaymentIframes: true,
+    defaultAutosubmit: true,
     excludedDomains: [],
   };
   let rules = "";
   let remembered = null;
   let filledAt = 0;
+  let isProgrammaticFill = false;
   let hostStatus = { browser_autofill_only: false, browser_hide_page_eye: false };
 
   // Popup state
@@ -195,6 +197,18 @@ function isForeignFrame() {
       scheduleLoginFlowCheck();
     }
   });
+
+  if (ext?.storage?.onChanged) {
+    ext.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local" || !changes.lv_prefs?.newValue) return;
+      const next = changes.lv_prefs.newValue;
+      prefs = {
+        ...prefs,
+        ...next,
+        defaultAutosubmit: next.defaultAutosubmitExplicit ? Boolean(next.defaultAutosubmit) : true,
+      };
+    });
+  }
 
   if (!foreign && typeof ext.runtime?.getURL === "function") {
     fetch(ext.runtime.getURL("public_suffix_list.dat"))
@@ -321,7 +335,93 @@ function isForeignFrame() {
     ].filter(isAriaCombobox);
     return [...nativeControls, ...ariaComboboxes]
       .filter(isFieldVisible)
-      .map((el) => ({ ...describeElement(el), element: el }));
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          ...describeElement(el),
+          element: el,
+          rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right },
+        };
+      });
+  }
+
+  function hasLoginUserAndPassword(controls) {
+    let hasUser = false;
+    let hasPass = false;
+    for (const c of controls) {
+      const k = detect.classifyDetailedField(c);
+      if (k === "username" || k === "email") hasUser = true;
+      else if (k === "password" || k === "new-password") hasPass = true;
+      if (hasUser && hasPass) return true;
+    }
+    return false;
+  }
+
+  function resolveLoginContext(targetField) {
+    const modalRoot =
+      targetField instanceof Element
+        ? targetField.closest('dialog, [role="dialog"], [aria-modal="true"]')
+        : null;
+    const stopRoot = modalRoot || document.body || document.documentElement;
+
+    let container = null;
+    let controls = [];
+
+    // 1. Prefer the field's native <form> when it already contains both username and password.
+    if (targetField && targetField.form) {
+      const formControls = collectFormControls(targetField.form);
+      if (hasLoginUserAndPassword(formControls)) {
+        container = targetField.form;
+        controls = formControls;
+      }
+    }
+
+    // 2. Otherwise walk up ancestors (never escaping a modal) to find the tightest container
+    //    holding both username and password (handles React modals without <form> or split <form>s).
+    if (!container && targetField instanceof Element) {
+      let cur = targetField.parentElement;
+      let depth = 0;
+      while (cur && depth < 14) {
+        const candidateControls = collectFormControls(cur);
+        if (hasLoginUserAndPassword(candidateControls)) {
+          container = cur;
+          controls = candidateControls;
+          break;
+        }
+        if (cur === stopRoot) break;
+        cur = cur.parentElement;
+        depth += 1;
+      }
+    }
+
+    // 3. Fallback (e.g. multi-step login with only username or only password visible)
+    if (!container) {
+      container = (targetField && targetField.form) || modalRoot || document;
+      controls = collectFormControls(container);
+    }
+
+    const login = detect.pickLoginPairForField(controls, targetField);
+
+    // Ensure submitRoot contains the login submit button (without escaping a modal).
+    let submitRoot = container;
+    if (
+      submitRoot instanceof Element &&
+      !findLoginAdvanceButton(submitRoot, true, { allowDisabled: true })
+    ) {
+      let cur = submitRoot.parentElement;
+      let depth = 0;
+      while (cur && depth < 6) {
+        if (findLoginAdvanceButton(cur, true, { allowDisabled: true })) {
+          submitRoot = cur;
+          break;
+        }
+        if (cur === stopRoot) break;
+        cur = cur.parentElement;
+        depth += 1;
+      }
+    }
+
+    return { container, submitRoot, controls, login };
   }
 
   function getFieldContext(target) {
@@ -994,7 +1094,23 @@ function isForeignFrame() {
         return btn;
       };
 
+      const autoSubmitOn = prefs.defaultAutosubmit !== false;
       toolsBody.append(
+        makeToolRow(
+          `Connexion automatique : ${autoSubmitOn ? "Activée" : "Désactivée"}`,
+          autoSubmitOn
+            ? "Clique automatiquement sur « Se connecter » (cliquer pour désactiver)"
+            : "Remplit uniquement les champs sans cliquer sur « Se connecter »",
+          () => {
+            const nextVal = !autoSubmitOn;
+            prefs = { ...prefs, defaultAutosubmit: nextVal, defaultAutosubmitExplicit: true };
+            sendRuntimeMessage({
+              cmd: "set-prefs",
+              prefs: { defaultAutosubmit: nextVal, defaultAutosubmitExplicit: true },
+            });
+            paintPopup();
+          },
+        ),
         makeToolRow(
           "Paramètres de l'extension",
           "Coffres actifs, domaines exclus et remplissage automatique",
@@ -1392,7 +1508,9 @@ function isForeignFrame() {
       closePopup();
       return;
     }
-    revealAndFillLogin(entry.id, currentField, currentGroup === "totp");
+    revealAndFillLogin(entry.id, currentField, currentGroup === "totp", {
+      startFlow: currentGroup !== "totp",
+    });
   }
 
   function fillGeneratedPassword() {
@@ -1515,9 +1633,8 @@ function isForeignFrame() {
     if (foreign) return;
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
       if (!item || item.ok === false) return;
-      const scope = (field && field.form) || document;
-      const controls = collectFormControls(scope);
-      const structured = detect.pickStructuredFields(controls);
+      const loginCtx = resolveLoginContext(field);
+      const structured = { login: loginCtx.login };
       const isAutofillOnly = Boolean(item.autofill_only || hostStatus.browser_autofill_only);
       const shouldHideEye = Boolean(item.hide_page_eye || hostStatus.browser_hide_page_eye);
       let filledPassword = false;
@@ -1573,12 +1690,16 @@ function isForeignFrame() {
       closeQuickSignIn(false);
       if (!totpStep) {
         const submitTarget =
-          field ||
           structured.login.password?.element ||
+          field ||
           structured.login.username?.element ||
           null;
         if (submitTarget) {
-          maybeSubmit(submitTarget, Boolean(options.forceSubmit || isAutofillOnly));
+          maybeSubmit(
+            submitTarget,
+            Boolean(options.forceSubmit || isAutofillOnly),
+            loginCtx.submitRoot,
+          );
         }
       }
     });
@@ -1710,26 +1831,55 @@ function isForeignFrame() {
 
   function setControlValue(element, value, fieldKind = "") {
     if (!element) return;
-    if (element instanceof HTMLSelectElement) {
-      const options = [...element.options].map((o) => ({ value: o.value, text: o.textContent || "" }));
-      const matched = detect.matchSelectOption(options, value, fieldKind);
-      if (matched !== null) {
-        const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
-        if (proto && proto.set) proto.set.call(element, matched);
-        else element.value = matched;
-        element.dispatchEvent(new Event("input", { bubbles: true }));
-        element.dispatchEvent(new Event("change", { bubbles: true }));
-        element.dispatchEvent(new Event("blur", { bubbles: true }));
+    isProgrammaticFill = true;
+    try {
+      if (element instanceof HTMLSelectElement) {
+        const options = [...element.options].map((o) => ({ value: o.value, text: o.textContent || "" }));
+        const matched = detect.matchSelectOption(options, value, fieldKind);
+        if (matched !== null) {
+          const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+          if (proto && proto.set) proto.set.call(element, matched);
+          else element.value = matched;
+          element.dispatchEvent(new Event("input", { bubbles: true }));
+          element.dispatchEvent(new Event("change", { bubbles: true }));
+          element.dispatchEvent(new Event("blur", { bubbles: true }));
+        }
+        return;
       }
-      return;
-    }
 
-    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-    if (proto && proto.set) proto.set.call(element, value);
-    else element.value = value;
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    element.dispatchEvent(new Event("blur", { bubbles: true }));
+      const strValue = String(value);
+      const prevValue = element.value;
+      element.dispatchEvent(new FocusEvent("focus", { bubbles: false }));
+      element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+
+      const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      if (proto && proto.set) proto.set.call(element, strValue);
+      else element.value = strValue;
+
+      // Ensure React's internal value tracker observes the change even on controlled inputs.
+      const tracker = element._valueTracker;
+      if (tracker && typeof tracker.setValue === "function") {
+        tracker.setValue(prevValue === strValue ? "" : prevValue);
+      }
+
+      try {
+        element.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            cancelable: false,
+            inputType: "insertText",
+            data: strValue,
+          }),
+        );
+      } catch {
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+      element.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+      element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    } finally {
+      isProgrammaticFill = false;
+    }
   }
 
   let activeSaveBannerKey = "";
@@ -3151,15 +3301,27 @@ function isForeignFrame() {
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
 
-  function findLoginAdvanceButton(root, allowNext) {
+  function findLoginAdvanceButton(root, allowNext, { allowDisabled = false } = {}) {
     const candidates = [
       ...root.querySelectorAll("button, input[type='submit'], input[type='button'], [role='button']"),
     ];
     const nextPattern = /^(suivant|next|continuer|continue|poursuivre|valider)$/i;
     for (const candidate of candidates) {
       if (!(candidate instanceof HTMLElement)) continue;
-      if (candidate instanceof HTMLButtonElement && candidate.disabled) continue;
-      if (candidate instanceof HTMLInputElement && candidate.disabled) continue;
+      if (candidate.closest('[aria-hidden="true"], [hidden], [inert]')) continue;
+      if (!allowDisabled) {
+        if (candidate instanceof HTMLButtonElement && candidate.disabled) continue;
+        if (candidate instanceof HTMLInputElement && candidate.disabled) continue;
+        if (candidate.getAttribute("aria-disabled") === "true") continue;
+      }
+      const style = window.getComputedStyle(candidate);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        parseFloat(style.opacity || "1") <= 0.05
+      ) {
+        continue;
+      }
       const rect = candidate.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 16) continue;
       const label = (
@@ -3175,46 +3337,73 @@ function isForeignFrame() {
     return null;
   }
 
-  function maybeSubmit(field, forceSubmit = false) {
+  function maybeSubmit(field, forceSubmit = false, submitRoot = null) {
     if (foreign) return;
     const form = field.form;
-    if (rules.length >= 1000 && form && form.action) {
+    if (form && form.action) {
       try {
-        const domain = detect.registrableDomain(location.hostname, rules);
-        const actionHost = new URL(form.action, location.href).hostname;
-        if (detect.registrableDomain(actionHost, rules) !== domain) return;
+        const actionHost = new URL(form.action, location.href).hostname.toLowerCase();
+        const currentHost = location.hostname.toLowerCase();
+        if (rules.length >= 1000) {
+          const domain = detect.registrableDomain(currentHost, rules);
+          if (detect.registrableDomain(actionHost, rules) !== domain) return;
+        } else if (actionHost && actionHost !== currentHost) {
+          return;
+        }
       } catch {
         return;
       }
     }
 
     const executeSubmit = (enabled) => {
-      const root = form || document;
-      const text = root.innerText || "";
-      const html = root instanceof HTMLElement ? root.innerHTML : "";
-      const emptyRequired = [...root.querySelectorAll("input[required]")].some(
-        (input) => input instanceof HTMLInputElement && isFieldVisible(input) && !input.value,
-      );
-      if (
-        !detect.shouldAutoSubmit({
-          enabled: enabled === true,
-          signup: detect.isSignup(text),
-          captcha: detect.hasCaptcha(html),
-          emptyRequired,
-        })
-      ) {
-        return;
-      }
-      const button = findLoginAdvanceButton(root, forceSubmit);
-      if (button instanceof HTMLElement) button.click();
+      if (enabled !== true) return;
+      // Give React/SPA controlled inputs one frame to commit filled values and enable the submit button.
+      setTimeout(() => {
+        const root = submitRoot || form || document;
+        if (root instanceof Element && !root.isConnected) return;
+        const text =
+          root instanceof HTMLElement ? root.innerText || "" : document.body?.innerText || "";
+        const html = root instanceof HTMLElement ? root.innerHTML : "";
+        const emptyRequired = [...root.querySelectorAll("input[required]")].some(
+          (input) => input instanceof HTMLInputElement && isFieldVisible(input) && !input.value,
+        );
+        const visiblePasswords = [...root.querySelectorAll('input[type="password"]')].filter(
+          isFieldVisible,
+        );
+        const hasNewPassword = visiblePasswords.some(
+          (pw) => detect.classifyDetailedField(describeElement(pw)) === "new-password",
+        );
+        const button = findLoginAdvanceButton(root, true);
+        const signup = detect.isSignupContext({
+          text,
+          hasLoginSubmit: Boolean(button),
+          passwordCount: visiblePasswords.length,
+          hasNewPassword,
+        });
+        if (
+          !detect.shouldAutoSubmit({
+            enabled: true,
+            signup,
+            captcha: detect.hasCaptcha(html),
+            emptyRequired,
+          })
+        ) {
+          return;
+        }
+        if (button instanceof HTMLElement && button.isConnected) {
+          button.click();
+        }
+      }, 90);
     };
 
     if (forceSubmit) {
       executeSubmit(true);
       return;
     }
-    if (rules.length < 1000) return;
-    const domain = detect.registrableDomain(location.hostname, rules);
+    const domain =
+      rules.length >= 1000
+        ? detect.registrableDomain(location.hostname, rules)
+        : location.hostname.toLowerCase().replace(/^www\./, "");
     sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
       executeSubmit(enabled === true);
     });
@@ -3269,7 +3458,7 @@ function isForeignFrame() {
       return;
     }
     revealAndFillLogin(item.id, target, false, {
-      forceSubmit: true,
+      forceSubmit: false,
       startFlow: true,
     });
   }
@@ -3759,6 +3948,7 @@ function isForeignFrame() {
 
   // Event listeners
   document.addEventListener("focusin", (event) => {
+    if (isProgrammaticFill) return;
     const target = event.target;
     if (!(target instanceof HTMLInputElement)) return;
     openSuggestionsForField(target);
