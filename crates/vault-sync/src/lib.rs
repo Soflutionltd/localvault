@@ -1,5 +1,7 @@
+mod backup;
 mod error;
 mod folder;
+mod guardian;
 mod peers;
 
 use std::collections::{HashMap, HashSet};
@@ -24,10 +26,16 @@ use vault_core::{
 use crate::error::{Error, Result, net};
 use crate::peers::{PeerDb, PeerUpsert};
 
+pub use crate::backup::{DEFAULT_KEEP_SNAPSHOTS, FolderBackupEntry, list_folder_backups};
 pub use crate::error::Error as SyncError;
+pub use crate::guardian::{
+    GuardedVaultSummary, GuardianPushResult, GuardianRestorePayload, GuardianSummary,
+    MAX_GUARDIAN_BLOB_BYTES, fetch_backup_from_guardian, parse_guardian_restore_qr,
+};
 
 pub const ALPN: &[u8] = b"localvault/sync/1";
 pub const ALPN_V2: &[u8] = b"localvault/sync/2";
+pub const ALPN_GUARDIAN: &[u8] = guardian::ALPN_GUARDIAN;
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -63,8 +71,12 @@ pub struct NodeOptions {
     pub peer_db: PathBuf,
     pub auto_sync: bool,
     /// Optional local/cloud directory (iCloud Drive, Google Drive, Dropbox, Syncthing, NAS)
-    /// used to exchange immutable end-to-end encrypted `.lvdelta` files asynchronously.
+    /// used to exchange immutable end-to-end encrypted `.lvdelta` files asynchronously
+    /// and store rotating `.lvbk` snapshots when `auto_backup` is enabled.
     pub sync_folder: Option<PathBuf>,
+    /// When true and `sync_folder` is configured, writes rotating encrypted LVBK v2 snapshots
+    /// automatically after vault edits.
+    pub auto_backup: bool,
 }
 
 impl NodeOptions {
@@ -75,6 +87,7 @@ impl NodeOptions {
             peer_db,
             auto_sync: true,
             sync_folder: None,
+            auto_backup: true,
         }
     }
 }
@@ -157,9 +170,13 @@ struct Inner {
     peers: Mutex<PeerDb>,
     store: Mutex<Store>,
     device_name: String,
+    guardian_dir: PathBuf,
     poke: Notify,
     change_tx: watch::Sender<u64>,
     sync_folder: Mutex<Option<PathBuf>>,
+    auto_backup_enabled: AtomicBool,
+    auto_backup_dirty: AtomicBool,
+    guardian_push_dirty: AtomicBool,
     backoff: Mutex<HashMap<String, PeerBackoff>>,
     in_flight: Mutex<HashSet<String>>,
     auto_sync_started: AtomicBool,
@@ -208,14 +225,24 @@ impl Node {
         let peers = PeerDb::open(&opts.peer_db)?;
         let (change_tx, _) = watch::channel(0u64);
         let has_sync_folder = opts.sync_folder.is_some();
+        let needs_initial_backup = opts.auto_backup
+            && opts
+                .sync_folder
+                .as_ref()
+                .is_some_and(|dir| backup::list_folder_backups(dir).is_empty());
+        let guardian_dir = opts.peer_db.with_file_name("guardian_blobs");
         let inner = Arc::new(Inner {
             endpoint,
             peers: Mutex::new(peers),
             store: Mutex::new(store),
             device_name: opts.device_name,
+            guardian_dir,
             poke: Notify::new(),
             change_tx,
             sync_folder: Mutex::new(opts.sync_folder),
+            auto_backup_enabled: AtomicBool::new(opts.auto_backup),
+            auto_backup_dirty: AtomicBool::new(needs_initial_backup),
+            guardian_push_dirty: AtomicBool::new(false),
             backoff: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
             auto_sync_started: AtomicBool::new(false),
@@ -238,11 +265,15 @@ impl Node {
     }
 
     pub fn set_sync_folder(&self, path: Option<PathBuf>) {
+        let has_path = path.is_some();
         *self
             .inner
             .sync_folder
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = path;
+        if has_path && self.inner.auto_backup_enabled.load(Ordering::Relaxed) {
+            self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+        }
         self.inner.poke.notify_one();
     }
 
@@ -252,6 +283,84 @@ impl Node {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
+    }
+
+    pub fn set_auto_backup_enabled(&self, enabled: bool) {
+        self.inner
+            .auto_backup_enabled
+            .store(enabled, Ordering::Relaxed);
+        if enabled && self.sync_folder().is_some() {
+            self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+            self.inner.poke.notify_one();
+        }
+    }
+
+    pub fn auto_backup_enabled(&self) -> bool {
+        self.inner.auto_backup_enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn backup_folder_now(&self) -> Result<Option<FolderBackupEntry>> {
+        let Some(root_dir) = self.sync_folder() else {
+            return Ok(None);
+        };
+        let entry =
+            backup::write_auto_backup_to_folder(&self.inner, &root_dir, DEFAULT_KEEP_SNAPSHOTS)?;
+        self.inner.auto_backup_dirty.store(false, Ordering::Relaxed);
+        Ok(Some(entry))
+    }
+
+    pub fn list_folder_backups(&self) -> Vec<FolderBackupEntry> {
+        let Some(root_dir) = self.sync_folder() else {
+            return Vec::new();
+        };
+        backup::list_folder_backups(&root_dir)
+    }
+
+    /// Revokes a paired device (lost/stolen): rotates DEKs across every owned vault in `vault-core`,
+    /// removes the peer from `peers.db`, and triggers a sync to propagate the rotation to remaining devices.
+    pub fn revoke_peer(&self, endpoint_id: &str) -> Result<usize> {
+        let Some(peer) = lock_peers(&self.inner).remove_peer(endpoint_id)? else {
+            return Err(Error::Untrusted);
+        };
+        let rotated = lock_store(&self.inner).revoke_device_all_vaults(&peer.ed25519)?;
+        self.notify_local_change();
+        Ok(rotated)
+    }
+
+    pub fn enroll_guardian(&self, card_json: &str, label: &str) -> Result<GuardianSummary> {
+        let summary = guardian::enroll_guardian(&self.inner, card_json, label)?;
+        self.inner
+            .guardian_push_dirty
+            .store(true, Ordering::Relaxed);
+        self.inner.poke.notify_one();
+        Ok(summary)
+    }
+
+    pub fn list_guardians(&self) -> Result<Vec<GuardianSummary>> {
+        guardian::list_guardians(&self.inner)
+    }
+
+    pub async fn push_to_guardians(&self) -> Result<Vec<GuardianPushResult>> {
+        self.inner
+            .guardian_push_dirty
+            .store(false, Ordering::Relaxed);
+        guardian::push_all_guardians(&self.inner).await
+    }
+
+    pub async fn revoke_guardian(&self, endpoint_id: &str) -> Result<()> {
+        guardian::revoke_guardian(&self.inner, endpoint_id).await
+    }
+
+    pub fn list_guarded_vaults(&self) -> Result<Vec<GuardedVaultSummary>> {
+        guardian::list_guarded_vaults(&self.inner)
+    }
+
+    pub fn delete_guarded_vault(&self, owner_ed25519_hex: &str) -> Result<()> {
+        guardian::delete_guarded_vault(&self.inner, owner_ed25519_hex)
+    }
+
+    pub fn create_guardian_restore_qr(&self, owner_ed25519_hex: &str) -> Result<String> {
+        guardian::create_guardian_restore_qr(&self.inner, owner_ed25519_hex)
     }
 
     pub fn store(&self) -> &Mutex<Store> {
@@ -429,6 +538,12 @@ impl Node {
     }
 
     pub fn notify_local_change(&self) {
+        self.inner
+            .auto_backup_dirty
+            .store(true, Ordering::Relaxed);
+        self.inner
+            .guardian_push_dirty
+            .store(true, Ordering::Relaxed);
         self.inner.change_tx.send_modify(|rev| *rev = rev.saturating_add(1));
         self.inner.poke.notify_one();
     }
@@ -488,7 +603,7 @@ struct ShareInvite {
 
 async fn bind_endpoint(opts: &NodeOptions) -> Result<Endpoint> {
     let secret = load_endpoint_secret(&opts.peer_db.with_file_name("endpoint.key"))?;
-    let alpns = vec![ALPN_V2.to_vec(), ALPN.to_vec()];
+    let alpns = vec![ALPN_V2.to_vec(), ALPN.to_vec(), ALPN_GUARDIAN.to_vec()];
     match &opts.mode {
         SyncMode::Relay => Endpoint::builder(presets::N0)
             .secret_key(secret)
@@ -572,6 +687,10 @@ fn spawn_accept(inner: Arc<Inner>) {
                 let Ok(conn) = incoming.await else {
                     return;
                 };
+                if conn.alpn() == ALPN_GUARDIAN {
+                    let _ = guardian::handle_guardian_connection(inner, conn).await;
+                    return;
+                }
                 let remote = conn.remote_id();
                 let codec = if conn.alpn() == ALPN_V2 {
                     WireCodec::PostcardV2
@@ -629,7 +748,36 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
     if let Ok(folder_report) = folder::sync_folder_once(inner)
         && (folder_report.applied_ops > 0 || !folder_report.conflicts.is_empty())
     {
+        inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+        inner.guardian_push_dirty.store(true, Ordering::Relaxed);
         reports.push(folder_report);
+    }
+    let backup_folder = inner
+        .sync_folder
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    if inner.auto_backup_enabled.load(Ordering::Relaxed)
+        && inner.auto_backup_dirty.swap(false, Ordering::Relaxed)
+        && let Some(root_dir) = backup_folder
+    {
+        let inner_backup = Arc::clone(inner);
+        let write_ok = tokio::task::spawn_blocking(move || {
+            backup::write_auto_backup_to_folder(&inner_backup, &root_dir, DEFAULT_KEEP_SNAPSHOTS)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .is_some();
+        if !write_ok {
+            inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+        }
+    }
+    if inner.guardian_push_dirty.swap(false, Ordering::Relaxed) {
+        let inner_guardian = Arc::clone(inner);
+        tokio::spawn(async move {
+            let _ = guardian::push_all_guardians(&inner_guardian).await;
+        });
     }
     let peers = lock_peers(inner).list_peers()?;
     let mine = inner.endpoint.id().to_string();

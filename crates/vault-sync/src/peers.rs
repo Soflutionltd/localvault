@@ -22,6 +22,35 @@ pub(crate) struct PeerUpsert<'a> {
     pub endpoint_signature: Option<&'a str>,
 }
 
+pub(crate) struct GuardianRecord {
+    pub endpoint_id: String,
+    pub label: String,
+    pub device_name: String,
+    pub addrs: Vec<String>,
+    pub enrolled_unix: u64,
+    pub last_pushed_unix: Option<u64>,
+    pub last_blob_bytes: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+pub(crate) struct GuardedVaultRecord {
+    pub owner_ed25519_hex: String,
+    pub owner_label: String,
+    pub blob_filename: String,
+    pub size_bytes: u64,
+    pub updated_unix: u64,
+}
+
+pub(crate) struct GuardianUpsert<'a> {
+    pub endpoint_id: &'a str,
+    pub label: &'a str,
+    pub device_name: &'a str,
+    pub ed25519: &'a [u8; 32],
+    pub x25519: &'a [u8; 32],
+    pub addrs: &'a [String],
+    pub enrolled_unix: u64,
+}
+
 pub(crate) struct PeerDb {
     conn: Connection,
 }
@@ -63,6 +92,30 @@ impl PeerDb {
             CREATE TABLE IF NOT EXISTS folder_meta (
                 folder_path TEXT PRIMARY KEY,
                 meta_hash TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS guardians (
+                endpoint_id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                ed25519 BLOB NOT NULL,
+                x25519 BLOB NOT NULL,
+                addrs_json TEXT,
+                enrolled_unix INTEGER NOT NULL,
+                last_pushed_unix INTEGER,
+                last_blob_bytes INTEGER,
+                last_error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS guarded_vaults (
+                owner_ed25519_hex TEXT PRIMARY KEY,
+                owner_label TEXT NOT NULL,
+                blob_filename TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                updated_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS guardian_restore_tokens (
+                token TEXT PRIMARY KEY,
+                owner_ed25519_hex TEXT NOT NULL,
+                expires_unix INTEGER NOT NULL
             );",
         )
         .map_err(|err| Error::Db(err.to_string()))?;
@@ -375,6 +428,306 @@ impl PeerDb {
             .map_err(|err| Error::Db(err.to_string()))?;
         Ok(())
     }
+
+    pub(crate) fn remove_peer(&self, endpoint_id: &str) -> Result<Option<TrustedPeer>> {
+        let existing = self.get(endpoint_id)?;
+        if existing.is_some() {
+            self.conn
+                .execute(
+                    "DELETE FROM trusted WHERE endpoint_id = ?1",
+                    params![endpoint_id],
+                )
+                .map_err(|err| Error::Db(err.to_string()))?;
+        }
+        Ok(existing)
+    }
+
+    pub(crate) fn upsert_guardian(&self, rec: GuardianUpsert<'_>) -> Result<()> {
+        let addrs_json = if rec.addrs.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(rec.addrs).map_err(|_| Error::Protocol)?)
+        };
+        let enrolled = i64::try_from(rec.enrolled_unix).unwrap_or(i64::MAX);
+        self.conn
+            .execute(
+                "INSERT INTO guardians (endpoint_id, label, device_name, ed25519, x25519, addrs_json, enrolled_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(endpoint_id) DO UPDATE SET
+                    label = excluded.label,
+                    device_name = excluded.device_name,
+                    ed25519 = excluded.ed25519,
+                    x25519 = excluded.x25519,
+                    addrs_json = COALESCE(excluded.addrs_json, guardians.addrs_json)",
+                params![
+                    rec.endpoint_id,
+                    rec.label,
+                    rec.device_name,
+                    rec.ed25519.as_slice(),
+                    rec.x25519.as_slice(),
+                    addrs_json,
+                    enrolled,
+                ],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn get_guardian(&self, endpoint_id: &str) -> Result<Option<GuardianRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT endpoint_id, label, device_name, addrs_json, enrolled_unix, last_pushed_unix, last_blob_bytes, last_error
+                 FROM guardians WHERE endpoint_id = ?1",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let row = stmt
+            .query_row(params![endpoint_id], map_guardian_row)
+            .optional()
+            .map_err(|err| Error::Db(err.to_string()))?;
+        row.map(finish_guardian_row).transpose()
+    }
+
+    pub(crate) fn list_guardians(&self) -> Result<Vec<GuardianRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT endpoint_id, label, device_name, addrs_json, enrolled_unix, last_pushed_unix, last_blob_bytes, last_error
+                 FROM guardians ORDER BY label, device_name",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let rows = stmt
+            .query_map([], map_guardian_row)
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(finish_guardian_row(row.map_err(|err| Error::Db(err.to_string()))?)?);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn record_guardian_push(
+        &self,
+        endpoint_id: &str,
+        pushed_unix: Option<u64>,
+        blob_bytes: Option<u64>,
+        last_error: Option<&str>,
+    ) -> Result<()> {
+        let ts = pushed_unix.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+        let size = blob_bytes.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
+        self.conn
+            .execute(
+                "UPDATE guardians
+                 SET last_pushed_unix = COALESCE(?2, last_pushed_unix),
+                     last_blob_bytes = COALESCE(?3, last_blob_bytes),
+                     last_error = ?4
+                 WHERE endpoint_id = ?1",
+                params![endpoint_id, ts, size, last_error],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn remove_guardian(&self, endpoint_id: &str) -> Result<Option<GuardianRecord>> {
+        let existing = self.get_guardian(endpoint_id)?;
+        if existing.is_some() {
+            self.conn
+                .execute(
+                    "DELETE FROM guardians WHERE endpoint_id = ?1",
+                    params![endpoint_id],
+                )
+                .map_err(|err| Error::Db(err.to_string()))?;
+        }
+        Ok(existing)
+    }
+
+    pub(crate) fn upsert_guarded_vault(
+        &self,
+        owner_ed25519_hex: &str,
+        owner_label: &str,
+        blob_filename: &str,
+        size_bytes: u64,
+        updated_unix: u64,
+    ) -> Result<()> {
+        let size = i64::try_from(size_bytes).unwrap_or(i64::MAX);
+        let ts = i64::try_from(updated_unix).unwrap_or(i64::MAX);
+        self.conn
+            .execute(
+                "INSERT INTO guarded_vaults (owner_ed25519_hex, owner_label, blob_filename, size_bytes, updated_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(owner_ed25519_hex) DO UPDATE SET
+                    owner_label = excluded.owner_label,
+                    blob_filename = excluded.blob_filename,
+                    size_bytes = excluded.size_bytes,
+                    updated_unix = excluded.updated_unix",
+                params![owner_ed25519_hex, owner_label, blob_filename, size, ts],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn get_guarded_vault(
+        &self,
+        owner_ed25519_hex: &str,
+    ) -> Result<Option<GuardedVaultRecord>> {
+        self.conn
+            .query_row(
+                "SELECT owner_ed25519_hex, owner_label, blob_filename, size_bytes, updated_unix
+                 FROM guarded_vaults WHERE owner_ed25519_hex = ?1",
+                params![owner_ed25519_hex],
+                |row| {
+                    Ok(GuardedVaultRecord {
+                        owner_ed25519_hex: row.get(0)?,
+                        owner_label: row.get(1)?,
+                        blob_filename: row.get(2)?,
+                        size_bytes: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                        updated_unix: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| Error::Db(err.to_string()))
+    }
+
+    pub(crate) fn list_guarded_vaults(&self) -> Result<Vec<GuardedVaultRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT owner_ed25519_hex, owner_label, blob_filename, size_bytes, updated_unix
+                 FROM guarded_vaults ORDER BY updated_unix DESC",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(GuardedVaultRecord {
+                    owner_ed25519_hex: row.get(0)?,
+                    owner_label: row.get(1)?,
+                    blob_filename: row.get(2)?,
+                    size_bytes: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                    updated_unix: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                })
+            })
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|err| Error::Db(err.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn remove_guarded_vault(
+        &self,
+        owner_ed25519_hex: &str,
+    ) -> Result<Option<GuardedVaultRecord>> {
+        let existing = self.get_guarded_vault(owner_ed25519_hex)?;
+        if existing.is_some() {
+            self.conn
+                .execute(
+                    "DELETE FROM guarded_vaults WHERE owner_ed25519_hex = ?1",
+                    params![owner_ed25519_hex],
+                )
+                .map_err(|err| Error::Db(err.to_string()))?;
+            self.conn
+                .execute(
+                    "DELETE FROM guardian_restore_tokens WHERE owner_ed25519_hex = ?1",
+                    params![owner_ed25519_hex],
+                )
+                .map_err(|err| Error::Db(err.to_string()))?;
+        }
+        Ok(existing)
+    }
+
+    pub(crate) fn issue_guardian_restore_token(
+        &self,
+        token: &str,
+        owner_ed25519_hex: &str,
+        expires_unix: u64,
+    ) -> Result<()> {
+        let expires = i64::try_from(expires_unix).map_err(|_| Error::Clock)?;
+        self.conn
+            .execute(
+                "INSERT INTO guardian_restore_tokens (token, owner_ed25519_hex, expires_unix)
+                 VALUES (?1, ?2, ?3)",
+                params![token, owner_ed25519_hex, expires],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn take_guardian_restore_token(
+        &self,
+        token: &str,
+        owner_ed25519_hex: &str,
+        now: u64,
+    ) -> Result<bool> {
+        let row: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT owner_ed25519_hex, expires_unix FROM guardian_restore_tokens WHERE token = ?1",
+                params![token],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|err| Error::Db(err.to_string()))?;
+        self.conn
+            .execute(
+                "DELETE FROM guardian_restore_tokens WHERE token = ?1",
+                params![token],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let Some((expected_owner, expires)) = row else {
+            return Ok(false);
+        };
+        let expires = u64::try_from(expires).unwrap_or(0);
+        Ok(expected_owner == owner_ed25519_hex && expires >= now)
+    }
+}
+
+type RawGuardianRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+);
+
+fn map_guardian_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawGuardianRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+    ))
+}
+
+fn finish_guardian_row(raw: RawGuardianRow) -> Result<GuardianRecord> {
+    let (
+        endpoint_id,
+        label,
+        device_name,
+        addrs_json,
+        enrolled_unix,
+        last_pushed_unix,
+        last_blob_bytes,
+        last_error,
+    ) = raw;
+    Ok(GuardianRecord {
+        endpoint_id,
+        label,
+        device_name,
+        addrs: decode_addrs(addrs_json),
+        enrolled_unix: u64::try_from(enrolled_unix).unwrap_or(0),
+        last_pushed_unix: last_pushed_unix.map(|v| u64::try_from(v).unwrap_or(0)),
+        last_blob_bytes: last_blob_bytes.map(|v| u64::try_from(v).unwrap_or(0)),
+        last_error,
+    })
 }
 
 fn fixed(bytes: Vec<u8>) -> Result<[u8; 32]> {

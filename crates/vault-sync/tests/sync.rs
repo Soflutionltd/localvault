@@ -571,3 +571,164 @@ fn draft_of(item: &Item) -> ItemDraft {
         attachments: item.attachments.clone(),
     }
 }
+
+#[tokio::test]
+async fn auto_backup_folder_writes_and_rotates_five_lvbk_v2_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let sync_root = dir.path().join("cloud-drive");
+    let store = Store::create(
+        &dir.path().join("alice.db"),
+        "alice-master-pass",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    let mut opts = NodeOptions::new("Mac Alice", dir.path().join("peers.db"));
+    opts.auto_sync = false;
+    opts.sync_folder = Some(sync_root.clone());
+    opts.auto_backup = true;
+    let node = Node::bind(store, opts).await.unwrap();
+
+    let (vault_id, recovery_code) = {
+        let mut s = node.store().lock().unwrap();
+        let v = s.ensure_personal_vault().unwrap();
+        s.put_item(v, login("MonApp", "https://app.example", "pass-1"))
+            .unwrap();
+        let code = s.create_recovery_code().unwrap();
+        (v, code)
+    };
+
+    // Write 7 snapshots back-to-back; rotation must keep only the 5 latest
+    for idx in 2..=8 {
+        {
+            let mut s = node.store().lock().unwrap();
+            s.put_item(
+                vault_id,
+                login(&format!("Item {idx}"), "https://example.com", &format!("p-{idx}")),
+            )
+            .unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        node.backup_folder_now().unwrap().unwrap();
+    }
+
+    let backups = node.list_folder_backups();
+    assert_eq!(backups.len(), 5);
+
+    // Restore the latest snapshot onto a brand-new device path using recovery code
+    let latest_bytes = std::fs::read(&backups[0].path).unwrap();
+    let restored_db = dir.path().join("stolen-replacement.db");
+    Store::restore_backup_with_recovery_code(
+        &restored_db,
+        &recovery_code,
+        "new-master-password-99",
+        &latest_bytes,
+    )
+    .unwrap();
+    let reopened = Store::open(&restored_db, "new-master-password-99").unwrap();
+    assert_eq!(reopened.list_all_items().unwrap().len(), 8);
+
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn revoke_peer_removes_device_and_rotates_vault_keys() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let alice = bind_node(dir_a.path(), "alice.db", "Mac Alice").await;
+    let bob = bind_node(dir_b.path(), "bob.db", "iPhone Bob").await;
+
+    let vault_id = {
+        let mut s = alice.store().lock().unwrap();
+        let v = s.ensure_personal_vault().unwrap();
+        s.put_item(v, login("Avant", "https://a.example", "secret-1"))
+            .unwrap();
+        v
+    };
+
+    let qr = alice.pairing_payload().unwrap();
+    bob.connect_with_pairing(&qr).await.unwrap();
+    assert_eq!(alice.trusted_peer_summaries().unwrap().len(), 1);
+    assert_eq!(titles(&bob, vault_id), vec!["Avant"]);
+
+    // Alice loses Bob's device and revokes it
+    let rotated = alice.revoke_peer(&bob.endpoint_id()).unwrap();
+    assert_eq!(rotated, 1);
+    assert!(alice.trusted_peer_summaries().unwrap().is_empty());
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+#[tokio::test]
+async fn guardian_p2p_store_restore_and_revoke_end_to_end() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let alice = bind_node(dir_a.path(), "alice.db", "Mac Alice").await;
+    let bob = bind_node(dir_b.path(), "bob.db", "Mac Bob").await;
+
+    let recovery_code = {
+        let mut s = alice.store().lock().unwrap();
+        let v = s.ensure_personal_vault().unwrap();
+        s.put_item(v, login("Coffre Vital", "https://vital.example", "mega-secret"))
+            .unwrap();
+        s.create_recovery_code().unwrap()
+    };
+
+    // Alice enrolls Bob as her trusted P2P guardian using Bob's identity card
+    let bob_card = bob.identity_card().unwrap();
+    let enrolled = alice.enroll_guardian(&bob_card, "Proche Bob").unwrap();
+    assert_eq!(enrolled.label, "Proche Bob");
+
+    // Alice pushes her encrypted padded LVBK v2 backup to Bob
+    let push_results = alice.push_to_guardians().await.unwrap();
+    assert_eq!(push_results.len(), 1);
+    assert!(push_results[0].ok, "guardian push error: {:?}", push_results[0].error);
+    assert!(push_results[0].bytes.unwrap() >= 256 * 1024);
+
+    // Bob sees Alice in guarded vaults (metadata only, opaque encrypted file)
+    let guarded = bob.list_guarded_vaults().unwrap();
+    assert_eq!(guarded.len(), 1);
+    let owner_hex = guarded[0].owner_ed25519_hex.clone();
+
+    // Alice loses all her devices -> Bob generates a one-time restore QR
+    let restore_qr = bob.create_guardian_restore_qr(&owner_hex).unwrap();
+
+    // Brand-new device with NO local vault fetches the encrypted blob from Bob
+    let fetched = vault_sync::fetch_backup_from_guardian(&restore_qr, vault_sync::SyncMode::LocalOnly)
+        .await
+        .unwrap();
+
+    // Second fetch with same one-time QR must fail
+    assert!(
+        vault_sync::fetch_backup_from_guardian(&restore_qr, vault_sync::SyncMode::LocalOnly)
+            .await
+            .is_err()
+    );
+
+    // Restore on brand-new device with master password
+    let restored_pw = dir.path().join("alice-new-pw.db");
+    Store::restore_backup(&restored_pw, "correct-horse", &fetched).unwrap();
+    let opened_pw = Store::open(&restored_pw, "correct-horse").unwrap();
+    assert_eq!(opened_pw.list_all_items().unwrap()[0].password.as_str(), "mega-secret");
+
+    // Restore on brand-new device with printed recovery code
+    let restored_rec = dir.path().join("alice-new-rec.db");
+    Store::restore_backup_with_recovery_code(
+        &restored_rec,
+        &recovery_code,
+        "nouveau-mot-de-passe",
+        &fetched,
+    )
+    .unwrap();
+    let opened_rec = Store::open(&restored_rec, "nouveau-mot-de-passe").unwrap();
+    assert_eq!(opened_rec.list_all_items().unwrap()[0].password.as_str(), "mega-secret");
+
+    // Alice revokes Bob -> signed DeleteBlob wipes Alice's blob on Bob
+    alice.revoke_guardian(&bob.endpoint_id()).await.unwrap();
+    assert!(alice.list_guardians().unwrap().is_empty());
+    assert!(bob.list_guarded_vaults().unwrap().is_empty());
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
