@@ -280,7 +280,9 @@ pub fn link_device_from_qr(
     };
 
     let mut options = NodeOptions::new(device_name, peers_path.clone());
-    options.auto_sync = true;
+    // Wait until initial pairing sync succeeds before launching background auto-sync
+    // so it cannot contend with the initial full-vault transfer.
+    options.auto_sync = false;
     options.mode = SyncMode::Relay;
     let node = match runtime.block_on(Node::bind(store, options)) {
         Ok(node) => node,
@@ -296,9 +298,10 @@ pub fn link_device_from_qr(
         drop(runtime);
         cleanup(&db_path, &peers_path, &endpoint_key_path);
         return Err(format!(
-            "Connexion impossible à votre autre appareil ({err}). Vérifiez que LocalVault est ouvert, déverrouillé et sur le même Wi-Fi."
+            "Connexion impossible à votre autre appareil ({err}). Vérifiez que LocalVault est ouvert et déverrouillé sur votre autre appareil, avec une connexion Internet ou Wi-Fi active."
         ));
     }
+    node.start_auto_sync();
 
     let (vault_count, item_count, has_recovery_code) = {
         let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());

@@ -2,8 +2,9 @@ mod error;
 mod folder;
 mod peers;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,8 +27,13 @@ use crate::peers::{PeerDb, PeerUpsert};
 pub use crate::error::Error as SyncError;
 
 pub const ALPN: &[u8] = b"localvault/sync/1";
+pub const ALPN_V2: &[u8] = b"localvault/sync/2";
 
-const MAX_FRAME: usize = 8 * 1024 * 1024;
+const MAX_FRAME: usize = 64 * 1024 * 1024;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const FRAME_IO_TIMEOUT: Duration = Duration::from_secs(20);
+const EXCHANGE_MAX_TIMEOUT: Duration = Duration::from_secs(90);
 const PAIRING_TTL_SECS: u64 = 300;
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(10);
@@ -35,6 +41,12 @@ const MAX_CONCURRENT_PEER_SYNCS: usize = 8;
 const MAX_GOSSIP_PEERS: usize = 64;
 const BACKOFF_BASE_SECS: u64 = 15;
 const BACKOFF_MAX_SECS: u64 = 300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WireCodec {
+    JsonV1,
+    PostcardV2,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SyncMode {
@@ -149,6 +161,39 @@ struct Inner {
     change_tx: watch::Sender<u64>,
     sync_folder: Mutex<Option<PathBuf>>,
     backoff: Mutex<HashMap<String, PeerBackoff>>,
+    in_flight: Mutex<HashSet<String>>,
+    auto_sync_started: AtomicBool,
+}
+
+struct InFlightGuard {
+    inner: Arc<Inner>,
+    peer_id: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .inner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        guard.remove(&self.peer_id);
+    }
+}
+
+fn try_acquire_in_flight(inner: &Arc<Inner>, peer_id: &str) -> Option<InFlightGuard> {
+    let mut guard = inner
+        .in_flight
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if guard.insert(peer_id.to_string()) {
+        Some(InFlightGuard {
+            inner: Arc::clone(inner),
+            peer_id: peer_id.to_string(),
+        })
+    } else {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -172,15 +217,24 @@ impl Node {
             change_tx,
             sync_folder: Mutex::new(opts.sync_folder),
             backoff: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashSet::new()),
+            auto_sync_started: AtomicBool::new(false),
         });
         spawn_accept(inner.clone());
+        let node = Self { inner };
         if opts.auto_sync || has_sync_folder {
             if has_sync_folder {
-                inner.poke.notify_one();
+                node.inner.poke.notify_one();
             }
-            spawn_auto(inner.clone());
+            node.start_auto_sync();
         }
-        Ok(Self { inner })
+        Ok(node)
+    }
+
+    pub fn start_auto_sync(&self) {
+        if !self.inner.auto_sync_started.swap(true, Ordering::SeqCst) {
+            spawn_auto(self.inner.clone());
+        }
     }
 
     pub fn set_sync_folder(&self, path: Option<PathBuf>) {
@@ -434,18 +488,19 @@ struct ShareInvite {
 
 async fn bind_endpoint(opts: &NodeOptions) -> Result<Endpoint> {
     let secret = load_endpoint_secret(&opts.peer_db.with_file_name("endpoint.key"))?;
+    let alpns = vec![ALPN_V2.to_vec(), ALPN.to_vec()];
     match &opts.mode {
         SyncMode::Relay => Endpoint::builder(presets::N0)
             .secret_key(secret)
             .relay_mode(RelayMode::Default)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(alpns)
             .bind()
             .await
             .map_err(net),
         SyncMode::LocalOnly | SyncMode::CustomRelay(_) => Endpoint::builder(presets::Minimal)
             .secret_key(secret)
             .relay_mode(relay_mode(&opts.mode))
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(alpns)
             .bind()
             .await
             .map_err(net),
@@ -518,13 +573,19 @@ fn spawn_accept(inner: Arc<Inner>) {
                     return;
                 };
                 let remote = conn.remote_id();
+                let codec = if conn.alpn() == ALPN_V2 {
+                    WireCodec::PostcardV2
+                } else {
+                    WireCodec::JsonV1
+                };
+                let _in_flight = try_acquire_in_flight(&inner, &remote.to_string());
                 let Ok((send, recv)) = conn.accept_bi().await else {
                     conn.close(VarInt::from_u32(0), b"no-stream");
                     return;
                 };
                 let _ = tokio::time::timeout(
-                    Duration::from_secs(20),
-                    exchange(&inner, remote, send, recv),
+                    EXCHANGE_MAX_TIMEOUT,
+                    exchange(&inner, remote, send, recv, codec),
                 )
                 .await;
                 // Wait briefly for the initiator to finish reading our final Ack and close
@@ -589,10 +650,9 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
         let permit_sem = Arc::clone(&semaphore);
         let peer_id = peer.endpoint_id;
         join_set.spawn(async move {
-            let Ok(_permit) = permit_sem.acquire_owned().await else {
-                return None;
-            };
-            match sync_one(&inner_clone, addr).await {
+            let _guard = try_acquire_in_flight(&inner_clone, &peer_id)?;
+            let _permit = permit_sem.acquire_owned().await.ok()?;
+            match sync_one_unlocked(&inner_clone, addr).await {
                 Ok(report) => {
                     record_peer_success(&inner_clone, &peer_id);
                     Some(report)
@@ -613,40 +673,79 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
     Ok(reports)
 }
 
-async fn sync_one(inner: &Inner, addr: EndpointAddr) -> Result<ApplyReport> {
-    let conn = tokio::time::timeout(Duration::from_secs(8), inner.endpoint.connect(addr, ALPN))
-        .await
-        .map_err(|_| net("délai de connexion"))?
-        .map_err(net)?;
+async fn sync_one(inner: &Arc<Inner>, addr: EndpointAddr) -> Result<ApplyReport> {
+    let peer_id = addr.id.to_string();
+    let _guard = try_acquire_in_flight(inner, &peer_id);
+    sync_one_unlocked(inner, addr).await
+}
+
+async fn sync_one_unlocked(inner: &Arc<Inner>, addr: EndpointAddr) -> Result<ApplyReport> {
+    let (conn, codec) = match tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        inner.endpoint.connect(addr.clone(), ALPN_V2),
+    )
+    .await
+    {
+        Ok(Ok(conn)) => (conn, WireCodec::PostcardV2),
+        Ok(Err(v2_err)) => {
+            // Automatic fallback to legacy JSON ALPN_V1 if remote peer runs an older build.
+            let msg = v2_err.to_string().to_ascii_lowercase();
+            if msg.contains("alpn") || msg.contains("application") || msg.contains("protocol") {
+                let conn = tokio::time::timeout(
+                    CONNECT_TIMEOUT,
+                    inner.endpoint.connect(addr, ALPN),
+                )
+                .await
+                .map_err(|_| net("délai de connexion"))?
+                .map_err(net)?;
+                (conn, WireCodec::JsonV1)
+            } else {
+                return Err(net(v2_err));
+            }
+        }
+        Err(_) => return Err(net("délai de connexion")),
+    };
     let remote = conn.remote_id();
     let (send, recv) = conn.open_bi().await.map_err(net)?;
-    let result = tokio::time::timeout(Duration::from_secs(20), exchange(inner, remote, send, recv))
-        .await
-        .map_err(|_| net("délai de synchro"))?;
+    let result = tokio::time::timeout(
+        EXCHANGE_MAX_TIMEOUT,
+        exchange(inner, remote, send, recv, codec),
+    )
+    .await
+    .map_err(|_| net("délai de synchro"))?;
     conn.close(VarInt::from_u32(0), b"done");
     result
 }
 
 async fn exchange(
-    inner: &Inner,
+    inner: &Arc<Inner>,
     remote: EndpointId,
     mut send: SendStream,
     mut recv: RecvStream,
+    codec: WireCodec,
 ) -> Result<ApplyReport> {
     let hello = make_hello(inner, &remote);
-    let peer_hello: Hello = roundtrip(&mut send, &mut recv, &hello).await?;
+    let peer_hello: Hello = roundtrip(&mut send, &mut recv, &hello, codec).await?;
     let peer = authorize(inner, &remote, &peer_hello)?;
     record_peer_success(inner, &remote.to_string());
     let marks = local_marks(inner, &peer.x25519)?;
-    let their_marks: Marks = roundtrip(&mut send, &mut recv, &Marks { marks }).await?;
-    let bundle = export_for(inner, &peer.x25519, &their_marks.marks)?;
-    let their_bundle: SyncBundle = roundtrip(&mut send, &mut recv, &bundle).await?;
-    let report = apply_bundle(inner, &their_bundle);
+    let their_marks: Marks = roundtrip(&mut send, &mut recv, &Marks { marks }, codec).await?;
+    let inner_export = Arc::clone(inner);
+    let peer_x = peer.x25519;
+    let their_marks_vec = their_marks.marks;
+    let bundle = tokio::task::spawn_blocking(move || export_for(&inner_export, &peer_x, &their_marks_vec))
+        .await
+        .map_err(|_| Error::Protocol)??;
+    let their_bundle: SyncBundle = roundtrip(&mut send, &mut recv, &bundle, codec).await?;
+    let inner_apply = Arc::clone(inner);
+    let report = tokio::task::spawn_blocking(move || apply_bundle(&inner_apply, &their_bundle))
+        .await
+        .map_err(|_| Error::Protocol)?;
     if report.is_ok() && !peer_hello.known_peers.is_empty() {
         ingest_gossip_peers(inner, &peer_hello.known_peers);
     }
     let ack = Ack { ok: report.is_ok() };
-    let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack).await?;
+    let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack, codec).await?;
     let _ = send.finish();
     let _ = lock_peers(inner).clear_present_token(&remote.to_string());
     report
@@ -949,33 +1048,72 @@ fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
     Ok(report)
 }
 
-async fn roundtrip<T, U>(send: &mut SendStream, recv: &mut RecvStream, msg: &T) -> Result<U>
+async fn roundtrip<T, U>(
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    msg: &T,
+    codec: WireCodec,
+) -> Result<U>
 where
     T: Serialize,
     U: for<'de> Deserialize<'de>,
 {
-    let ((), incoming) = tokio::try_join!(write_frame(send, msg), read_frame(recv))?;
+    let ((), incoming) = tokio::try_join!(
+        write_frame(send, msg, codec),
+        read_frame(recv, codec),
+    )?;
     Ok(incoming)
 }
 
-async fn write_frame(send: &mut SendStream, msg: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(msg).map_err(|_| Error::Protocol)?;
+async fn write_frame(send: &mut SendStream, msg: &impl Serialize, codec: WireCodec) -> Result<()> {
+    let bytes = match codec {
+        WireCodec::PostcardV2 => postcard::to_stdvec(msg).map_err(|_| Error::Protocol)?,
+        WireCodec::JsonV1 => serde_json::to_vec(msg).map_err(|_| Error::Protocol)?,
+    };
+    if bytes.len() > MAX_FRAME {
+        return Err(Error::FrameTooLarge);
+    }
     let len = u32::try_from(bytes.len()).map_err(|_| Error::FrameTooLarge)?;
-    send.write_all(&len.to_be_bytes()).await.map_err(net)?;
-    send.write_all(&bytes).await.map_err(net)?;
+    tokio::time::timeout(FRAME_IO_TIMEOUT, send.write_all(&len.to_be_bytes()))
+        .await
+        .map_err(|_| net("délai d'envoi"))?
+        .map_err(net)?;
+    for chunk in bytes.chunks(STREAM_CHUNK_BYTES) {
+        tokio::time::timeout(FRAME_IO_TIMEOUT, send.write_all(chunk))
+            .await
+            .map_err(|_| net("délai d'envoi"))?
+            .map_err(net)?;
+    }
     Ok(())
 }
 
-async fn read_frame<T: for<'de> Deserialize<'de>>(recv: &mut RecvStream) -> Result<T> {
+async fn read_frame<T: for<'de> Deserialize<'de>>(
+    recv: &mut RecvStream,
+    codec: WireCodec,
+) -> Result<T> {
     let mut len_buf = [0u8; 4];
-    recv.read_exact(&mut len_buf).await.map_err(net)?;
+    tokio::time::timeout(FRAME_IO_TIMEOUT, recv.read_exact(&mut len_buf))
+        .await
+        .map_err(|_| net("délai de réception"))?
+        .map_err(net)?;
     let len = usize::try_from(u32::from_be_bytes(len_buf)).map_err(|_| Error::FrameTooLarge)?;
     if len > MAX_FRAME {
         return Err(Error::FrameTooLarge);
     }
     let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf).await.map_err(net)?;
-    serde_json::from_slice(&buf).map_err(|_| Error::Protocol)
+    let mut offset = 0usize;
+    while offset < len {
+        let end = (offset + STREAM_CHUNK_BYTES).min(len);
+        tokio::time::timeout(FRAME_IO_TIMEOUT, recv.read_exact(&mut buf[offset..end]))
+            .await
+            .map_err(|_| net("délai de réception"))?
+            .map_err(net)?;
+        offset = end;
+    }
+    match codec {
+        WireCodec::PostcardV2 => postcard::from_bytes(&buf).map_err(|_| Error::Protocol),
+        WireCodec::JsonV1 => serde_json::from_slice(&buf).map_err(|_| Error::Protocol),
+    }
 }
 
 fn lock_store(inner: &Inner) -> std::sync::MutexGuard<'_, Store> {
@@ -1006,7 +1144,14 @@ fn select_pairing_addrs(addr: &EndpointAddr) -> Vec<String> {
         .ip_addrs()
         .copied()
         .filter(|sock| match sock {
-            SocketAddr::V4(v4) => !v4.ip().is_unspecified() && !v4.ip().is_link_local(),
+            SocketAddr::V4(v4) => {
+                let ip = v4.ip();
+                let octets = ip.octets();
+                // Exclude unspecified, link-local, and RFC 6890 / CLAT 192.0.0.0/24 non-routable addrs.
+                !ip.is_unspecified()
+                    && !ip.is_link_local()
+                    && !(octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+            }
             SocketAddr::V6(v6) => {
                 let ip = v6.ip();
                 !ip.is_unspecified() && (ip.segments()[0] & 0xffc0) != 0xfe80

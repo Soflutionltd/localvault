@@ -469,6 +469,55 @@ async fn offline_peer_triggers_backoff_while_online_peer_syncs_in_parallel() {
     online.shutdown().await;
 }
 
+#[tokio::test]
+async fn large_vault_initial_pairing_sync_transfers_1200_items_quickly() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let iphone_dir = tempfile::tempdir().unwrap();
+    let mac = bind_node(mac_dir.path(), "mac.db", "MacBook Pro").await;
+    let iphone = bind_node(iphone_dir.path(), "iphone.db", "iPhone").await;
+
+    let note_padding = "x".repeat(420);
+    {
+        let mut guard = mac.store().lock().unwrap();
+        let mut vault_ids = vec![guard.ensure_personal_vault().unwrap()];
+        for idx in 1..7 {
+            vault_ids.push(
+                guard
+                    .create_vault(&format!("Coffre {idx}"), VaultKind::Shared)
+                    .unwrap(),
+            );
+        }
+        for i in 0..1200 {
+            let vid = vault_ids[i % vault_ids.len()];
+            let mut draft = login(
+                &format!("Service {i}"),
+                &format!("https://service-{i}.example.test"),
+                &format!("secret-password-{i}"),
+            );
+            draft.notes = Zeroizing::new(note_padding.clone());
+            guard.put_item(vid, draft).unwrap();
+        }
+    }
+
+    let qr = mac.pairing_payload().unwrap();
+    let started = std::time::Instant::now();
+    let report = iphone.connect_with_pairing(&qr).await.unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(report.applied_ops, 1200);
+    let iphone_vaults = iphone.store().lock().unwrap().list_vaults().unwrap();
+    assert_eq!(iphone_vaults.len(), 7);
+    let total_items = iphone.store().lock().unwrap().list_all_items().unwrap().len();
+    assert_eq!(total_items, 1200);
+    assert!(
+        elapsed.as_secs() < 15,
+        "Expected 1200-item initial pairing sync to finish well under 15s, took {elapsed:?}"
+    );
+
+    mac.shutdown().await;
+    iphone.shutdown().await;
+}
+
 async fn bind_node(dir: &Path, file: &str, name: &str) -> Node {
     let store = Store::create(&dir.join(file), PASSWORD, &KdfParams::testing()).unwrap();
     let mut opts = NodeOptions::new(name, dir.join("peers.db"));
