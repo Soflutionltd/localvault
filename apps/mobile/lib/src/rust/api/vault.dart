@@ -164,6 +164,18 @@ Future<int> setSyncFolder({required String path}) =>
 Future<String> getSyncFolder() =>
     RustLib.instance.api.crateApiVaultGetSyncFolder();
 
+Future<void> setAutoBackupEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiVaultSetAutoBackupEnabled(enabled: enabled);
+
+Future<bool> getAutoBackupEnabled() =>
+    RustLib.instance.api.crateApiVaultGetAutoBackupEnabled();
+
+Future<MobileFolderBackupEntry?> backupFolderNow() =>
+    RustLib.instance.api.crateApiVaultBackupFolderNow();
+
+Future<List<MobileFolderBackupEntry>> listFolderBackups() =>
+    RustLib.instance.api.crateApiVaultListFolderBackups();
+
 Future<int> revokePeer({required String endpointId}) =>
     RustLib.instance.api.crateApiVaultRevokePeer(endpointId: endpointId);
 
@@ -485,6 +497,37 @@ class MobileCustomField {
           value == other.value &&
           kind == other.kind &&
           section == other.section;
+}
+
+class MobileFolderBackupEntry {
+  final String fileName;
+  final String path;
+  final BigInt sizeBytes;
+  final BigInt modifiedUnix;
+
+  const MobileFolderBackupEntry({
+    required this.fileName,
+    required this.path,
+    required this.sizeBytes,
+    required this.modifiedUnix,
+  });
+
+  @override
+  int get hashCode =>
+      fileName.hashCode ^
+      path.hashCode ^
+      sizeBytes.hashCode ^
+      modifiedUnix.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileFolderBackupEntry &&
+          runtimeType == other.runtimeType &&
+          fileName == other.fileName &&
+          path == other.path &&
+          sizeBytes == other.sizeBytes &&
+          modifiedUnix == other.modifiedUnix;
 }
 
 class MobileGuardedVaultSummary {

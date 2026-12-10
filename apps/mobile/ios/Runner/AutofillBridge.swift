@@ -102,3 +102,36 @@ enum AutofillChannel {
         }
     }
 }
+
+enum ICloudBackupChannel {
+    static let name = "com.soflution.localvault/icloud"
+    static let containerId = "iCloud.com.soflution.localvault"
+
+    static func register(messenger: FlutterBinaryMessenger) {
+        let channel = FlutterMethodChannel(name: name, binaryMessenger: messenger)
+        channel.setMethodCallHandler { call, result in
+            switch call.method {
+            case "getContainerPath":
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let fm = FileManager.default
+                    let base =
+                        fm.url(forUbiquityContainerIdentifier: containerId)
+                        ?? fm.url(forUbiquityContainerIdentifier: nil)
+                    guard let root = base else {
+                        DispatchQueue.main.async { result(nil) }
+                        return
+                    }
+                    let docs = root.appendingPathComponent("Documents", isDirectory: true)
+                    do {
+                        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
+                        DispatchQueue.main.async { result(docs.path) }
+                    } catch {
+                        DispatchQueue.main.async { result(nil) }
+                    }
+                }
+            default:
+                result(FlutterMethodNotImplemented)
+            }
+        }
+    }
+}

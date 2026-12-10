@@ -817,6 +817,56 @@ pub struct MobileBackupInfo {
     pub size_bytes: u64,
 }
 
+pub struct MobileFolderBackupEntry {
+    pub file_name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_unix: u64,
+}
+
+pub fn set_auto_backup_enabled(enabled: bool) -> Result<(), String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    active.node.set_auto_backup_enabled(enabled);
+    Ok(())
+}
+
+pub fn get_auto_backup_enabled() -> bool {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    guard
+        .as_ref()
+        .map(|active| active.node.auto_backup_enabled())
+        .unwrap_or(false)
+}
+
+pub fn backup_folder_now() -> Result<Option<MobileFolderBackupEntry>, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    let entry = active.node.backup_folder_now().map_err(|e| e.to_string())?;
+    Ok(entry.map(|e| MobileFolderBackupEntry {
+        file_name: e.filename,
+        path: e.path,
+        size_bytes: e.size_bytes,
+        modified_unix: e.modified_unix,
+    }))
+}
+
+pub fn list_folder_backups() -> Result<Vec<MobileFolderBackupEntry>, String> {
+    let guard = session_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.as_ref().ok_or("coffre verrouillé")?;
+    Ok(active
+        .node
+        .list_folder_backups()
+        .into_iter()
+        .map(|e| MobileFolderBackupEntry {
+            file_name: e.filename,
+            path: e.path,
+            size_bytes: e.size_bytes,
+            modified_unix: e.modified_unix,
+        })
+        .collect())
+}
+
 pub struct MobileGuardianSummary {
     pub endpoint_id: String,
     pub label: String,
@@ -926,8 +976,7 @@ fn restore_mobile_backup_bytes(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let staging = db_path.with_extension(format!("restore-{stamp}.db"));
-    let unlock_pw: String;
-    if !recovery_code.trim().is_empty() {
+    let unlock_pw: String = if !recovery_code.trim().is_empty() {
         if let Err(err) = Store::restore_backup_with_recovery_code(
             &staging,
             recovery_code.trim(),
@@ -937,7 +986,7 @@ fn restore_mobile_backup_bytes(
             let _ = std::fs::remove_file(&staging);
             return Err(err.to_string());
         }
-        unlock_pw = new_master_password.to_string();
+        new_master_password.to_string()
     } else {
         if passphrase.is_empty() {
             return Err("mot de passe maître ou code de récupération requis".into());
@@ -946,8 +995,8 @@ fn restore_mobile_backup_bytes(
             let _ = std::fs::remove_file(&staging);
             return Err(err.to_string());
         }
-        unlock_pw = passphrase.to_string();
-    }
+        passphrase.to_string()
+    };
     if db_path.exists() {
         let bak = db_path.with_extension(format!("pre-restore-{stamp}.db"));
         let _ = std::fs::rename(&db_path, &bak);

@@ -28,6 +28,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  MobileFolderBackupEntry dco_decode_box_autoadd_mobile_folder_backup_entry(
+    dynamic raw,
+  );
+
+  @protected
   MobileItemDraft dco_decode_box_autoadd_mobile_item_draft(dynamic raw);
 
   @protected
@@ -51,6 +56,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileCustomField> dco_decode_list_mobile_custom_field(dynamic raw);
+
+  @protected
+  List<MobileFolderBackupEntry> dco_decode_list_mobile_folder_backup_entry(
+    dynamic raw,
+  );
 
   @protected
   List<MobileGuardedVaultSummary> dco_decode_list_mobile_guarded_vault_summary(
@@ -99,6 +109,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileCustomField dco_decode_mobile_custom_field(dynamic raw);
 
   @protected
+  MobileFolderBackupEntry dco_decode_mobile_folder_backup_entry(dynamic raw);
+
+  @protected
   MobileGuardedVaultSummary dco_decode_mobile_guarded_vault_summary(
     dynamic raw,
   );
@@ -137,6 +150,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  MobileFolderBackupEntry?
+  dco_decode_opt_box_autoadd_mobile_folder_backup_entry(dynamic raw);
+
+  @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
@@ -159,6 +176,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  MobileFolderBackupEntry sse_decode_box_autoadd_mobile_folder_backup_entry(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MobileItemDraft sse_decode_box_autoadd_mobile_item_draft(
@@ -188,6 +210,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileCustomField> sse_decode_list_mobile_custom_field(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileFolderBackupEntry> sse_decode_list_mobile_folder_backup_entry(
     SseDeserializer deserializer,
   );
 
@@ -250,6 +277,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobileFolderBackupEntry sse_decode_mobile_folder_backup_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MobileGuardedVaultSummary sse_decode_mobile_guarded_vault_summary(
     SseDeserializer deserializer,
   );
@@ -296,6 +328,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  MobileFolderBackupEntry?
+  sse_decode_opt_box_autoadd_mobile_folder_backup_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
@@ -321,6 +359,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_mobile_folder_backup_entry(
+    MobileFolderBackupEntry self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_mobile_item_draft(
@@ -355,6 +399,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_mobile_custom_field(
     List<MobileCustomField> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_folder_backup_entry(
+    List<MobileFolderBackupEntry> self,
     SseSerializer serializer,
   );
 
@@ -440,6 +490,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mobile_folder_backup_entry(
+    MobileFolderBackupEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_guarded_vault_summary(
     MobileGuardedVaultSummary self,
     SseSerializer serializer,
@@ -495,6 +551,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_mobile_folder_backup_entry(
+    MobileFolderBackupEntry? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);

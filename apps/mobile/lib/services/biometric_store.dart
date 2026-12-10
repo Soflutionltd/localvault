@@ -15,6 +15,7 @@ class BiometricStore {
   static const _masterKey = 'localvault_master_secret_v1';
   static const _lockPolicyKey = 'localvault_lock_policy_v1';
   static const _setupDoneKey = 'localvault_post_setup_done_v1';
+  static const _icloudAutoBackupKey = 'localvault_icloud_auto_backup_v1';
   static const _storage = FlutterSecureStorage();
   static final _auth = LocalAuthentication();
 
@@ -92,6 +93,37 @@ class BiometricStore {
 
   static Future<void> markPostSetupDone() async {
     await _storage.write(key: _setupDoneKey, value: '1');
+  }
+
+  /// Returns `null` if the user has not explicitly chosen yet (default = auto-enable when iCloud is ready).
+  static Future<bool?> readIcloudAutoBackup() async {
+    try {
+      final raw = await _storage.read(key: _icloudAutoBackupKey);
+      if (raw == '1') return true;
+      if (raw == '0') return false;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveIcloudAutoBackup(bool enabled) async {
+    await _storage.write(key: _icloudAutoBackupKey, value: enabled ? '1' : '0');
+  }
+}
+
+class ICloudBackupBridge {
+  static const MethodChannel _channel = MethodChannel('com.soflution.localvault/icloud');
+
+  static Future<String?> getContainerPath() async {
+    if (!Platform.isIOS) return null;
+    try {
+      final path = await _channel.invokeMethod<String>('getContainerPath');
+      if (path == null || path.trim().isEmpty) return null;
+      return path.trim();
+    } catch (_) {
+      return null;
+    }
   }
 }
 

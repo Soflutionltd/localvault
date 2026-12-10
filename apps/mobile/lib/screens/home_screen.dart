@@ -30,6 +30,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<MobilePeer> _peers = [];
   List<MobileGuardianSummary> _guardians = [];
   List<MobileGuardedVaultSummary> _guardedVaults = [];
+  List<MobileFolderBackupEntry> _folderBackups = [];
+  String? _icloudBackupPath;
+  bool _icloudAutoBackup = false;
+  bool _icloudBusy = false;
+  bool _icloudInitialized = false;
   MobileSecurityAudit? _audit;
   String? _selectedVaultId;
   String _section = 'all';
@@ -121,6 +126,68 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<String?> _syncIcloudAutoBackupState() async {
+    final containerPath = await ICloudBackupBridge.getContainerPath();
+    if (containerPath == null) return null;
+    if (!_icloudInitialized) {
+      _icloudInitialized = true;
+      final savedPref = await BiometricStore.readIcloudAutoBackup();
+      final shouldEnable = savedPref ?? true;
+      if (shouldEnable) {
+        final currentFolder = await getSyncFolder();
+        if (currentFolder != containerPath) {
+          try {
+            await setSyncFolder(path: containerPath);
+          } catch (_) {
+            // Keep running even if iCloud folder sync is temporarily unavailable
+          }
+        }
+        try {
+          await setAutoBackupEnabled(enabled: true);
+        } catch (_) {}
+      }
+    }
+    return containerPath;
+  }
+
+  Future<void> _toggleIcloudAutoBackup(bool enable) async {
+    if (_icloudBusy) return;
+    setState(() => _icloudBusy = true);
+    try {
+      await BiometricStore.saveIcloudAutoBackup(enable);
+      if (enable) {
+        final path = _icloudBackupPath ?? await ICloudBackupBridge.getContainerPath();
+        if (path == null) {
+          _snack('iCloud Drive indisponible : activez iCloud Drive dans Réglages iOS.');
+          return;
+        }
+        await setSyncFolder(path: path);
+        await setAutoBackupEnabled(enabled: true);
+        await backupFolderNow();
+        _snack('Sauvegarde automatique iCloud Drive activée.');
+      } else {
+        await setAutoBackupEnabled(enabled: false);
+        _snack('Sauvegarde automatique iCloud Drive désactivée.');
+      }
+      await _refreshAll(silent: true);
+    } catch (err) {
+      _snack('Erreur iCloud Drive : $err');
+    } finally {
+      if (mounted) setState(() => _icloudBusy = false);
+    }
+  }
+
+  String _formatBackupTimestamp(BigInt unixSeconds) {
+    final sec = unixSeconds.toInt();
+    if (sec <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(sec * 1000).toLocal();
+    final day = dt.day.toString().padLeft(2, '0');
+    final month = dt.month.toString().padLeft(2, '0');
+    final hour = dt.hour.toString().padLeft(2, '0');
+    final minute = dt.minute.toString().padLeft(2, '0');
+    return '$day/$month/${dt.year} $hour:$minute';
+  }
+
   Future<void> _refreshAutofillState() async {
     final supported = await AutofillBridge.isSupported();
     final enabled = supported ? await AutofillBridge.isEnabled() : false;
@@ -147,6 +214,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final policy = await BiometricStore.readLockPolicy();
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
+      final icloudPath = await _syncIcloudAutoBackupState();
+      final folderBackups = await listFolderBackups();
+      final autoBackupEnabled = await getAutoBackupEnabled();
       final rev = await syncRevision();
       _lastSyncRevision = rev;
 
@@ -160,6 +230,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _peers = peers;
         _guardians = guardians;
         _guardedVaults = guardedVaults;
+        _icloudBackupPath = icloudPath;
+        _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
+        _folderBackups = folderBackups;
         _audit = audit;
         _hasRecovery = status.hasRecoveryCode;
         _lockPolicy = policy;
@@ -1151,10 +1224,85 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Protégez votre coffre en cas de vol total : enregistrez un fichier chiffré .lvbk sur votre iCloud Drive / Google Drive / Fichiers, ou confiez une copie illisible à un proche gardien P2P.',
+                    'Protégez votre coffre en cas de vol total : sauvegardez automatiquement dans iCloud Drive (5 instantanés chiffrés .lvbk en rotation), exportez manuellement, ou confiez une copie illisible à un proche gardien P2P.',
                     style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text(
+                      'Sauvegarde auto iCloud Drive',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      _icloudBackupPath == null
+                          ? 'Activez iCloud Drive dans Réglages iOS pour la sauvegarde automatique.'
+                          : (_icloudAutoBackup
+                              ? 'Actif (${_folderBackups.length} instantané(s) .lvbk chiffrés)'
+                              : 'Désactivé (dossier LocalVault prêt dans iCloud Drive)'),
+                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                    ),
+                    value: _icloudAutoBackup,
+                    onChanged: (_icloudBackupPath == null || _icloudBusy)
+                        ? null
+                        : _toggleIcloudAutoBackup,
+                  ),
+                  if (_icloudAutoBackup) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _folderBackups.isEmpty
+                                ? 'Aucun instantané dans iCloud Drive'
+                                : 'Derniers instantanés (${_folderBackups.length}/5)',
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _icloudBusy
+                              ? null
+                              : () async {
+                                  setState(() => _icloudBusy = true);
+                                  try {
+                                    await backupFolderNow();
+                                    _snack('Instantané chiffré enregistré dans iCloud Drive.');
+                                    await _refreshAll(silent: true);
+                                  } catch (err) {
+                                    _snack('Erreur sauvegarde iCloud : $err');
+                                  } finally {
+                                    if (mounted) setState(() => _icloudBusy = false);
+                                  }
+                                },
+                          child: const Text('Sauvegarder'),
+                        ),
+                      ],
+                    ),
+                    for (final snap in _folderBackups.take(3))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          children: [
+                            Icon(Icons.cloud_done_outlined, size: 15, color: scheme.primary),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                snap.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '${(snap.sizeBytes.toInt() / 1024).round()} Ko · ${_formatBackupTimestamp(snap.modifiedUnix)}',
+                              style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 10),
                   FilledButton.icon(
                     onPressed: () async {
                       try {
