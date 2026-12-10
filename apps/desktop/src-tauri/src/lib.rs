@@ -978,6 +978,15 @@ enum Command {
         #[serde(default)]
         account_id: Option<String>,
     },
+    PeerSummaries {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    RevokePeer {
+        #[serde(default)]
+        account_id: Option<String>,
+        endpoint_id: String,
+    },
     SyncNow {
         #[serde(default)]
         account_id: Option<String>,
@@ -986,6 +995,68 @@ enum Command {
     PickSyncFolder,
     SetSyncFolder {
         path: String,
+    },
+    BackupStatus {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    RunAutoBackup {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    PickBackupFile,
+    RestoreBackupFile {
+        path: String,
+        #[serde(default)]
+        passphrase: Option<String>,
+        #[serde(default)]
+        recovery_code: Option<String>,
+        #[serde(default)]
+        new_master_password: Option<String>,
+        #[serde(default)]
+        target_path: Option<String>,
+    },
+    EnrollGuardian {
+        #[serde(default)]
+        account_id: Option<String>,
+        card: String,
+        #[serde(default)]
+        label: String,
+    },
+    PushGuardians {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    RevokeGuardian {
+        #[serde(default)]
+        account_id: Option<String>,
+        endpoint_id: String,
+    },
+    DeleteGuardedVault {
+        #[serde(default)]
+        account_id: Option<String>,
+        owner_ed25519_hex: String,
+    },
+    CreateGuardianRestoreQr {
+        #[serde(default)]
+        account_id: Option<String>,
+        owner_ed25519_hex: String,
+    },
+    RestoreFromGuardianQr {
+        restore_qr: String,
+        #[serde(default)]
+        passphrase: Option<String>,
+        #[serde(default)]
+        recovery_code: Option<String>,
+        #[serde(default)]
+        new_master_password: Option<String>,
+        #[serde(default)]
+        target_path: Option<String>,
+    },
+    ExportEmergencyKit {
+        #[serde(default)]
+        account_id: Option<String>,
+        recovery_code: String,
     },
     PendingHost,
     ApproveHost {
@@ -1048,6 +1119,9 @@ async fn api(
                 let _ = tray.set_show_menu_on_left_click(normalized.menu_bar_click_action == "menu");
             }
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
+            for node in all_unlocked_nodes(&state) {
+                node.set_auto_backup_enabled(normalized.auto_backup_enabled);
+            }
             Ok(json!(normalized))
         }
         Command::SetBrowserRestriction {
@@ -2219,6 +2293,30 @@ async fn api(
                 .map_err(|err| err.to_string())?;
             Ok(json!(peers))
         }
+        Command::PeerSummaries { account_id } => {
+            let peers = node_for_account(&state, account_id.as_deref())?
+                .trusted_peer_summaries()
+                .map_err(|err| err.to_string())?;
+            Ok(json!(
+                peers
+                    .into_iter()
+                    .map(|p| json!({
+                        "endpoint_id": p.endpoint_id,
+                        "device_name": p.device_name,
+                    }))
+                    .collect::<Vec<_>>()
+            ))
+        }
+        Command::RevokePeer {
+            account_id,
+            endpoint_id,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let rotated = node
+                .revoke_peer(endpoint_id.trim())
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true, "rotated_vaults": rotated }))
+        }
         Command::SyncNow { account_id } => {
             if let Some(acc_id) = account_id.as_deref().filter(|s| !s.is_empty()) {
                 let node = node_for_account(&state, Some(acc_id))?;
@@ -2254,7 +2352,7 @@ async fn api(
             app_handle
                 .dialog()
                 .file()
-                .set_title("Choisir le dossier de synchronisation LocalVault")
+                .set_title("Choisir le dossier de synchronisation et sauvegarde LocalVault")
                 .pick_folder(move |picked| {
                     let path = picked
                         .and_then(|folder| folder.into_path().ok())
@@ -2273,18 +2371,21 @@ async fn api(
                 std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
                 Some(dir)
             };
-            {
+            let auto_backup_on = {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.sync_folder_path = trimmed.clone();
                 let next = current.clone().normalized();
                 if state.persist_settings {
                     next.save()?;
                 }
+                let enabled = next.auto_backup_enabled;
                 *current = next;
-            }
+                enabled
+            };
             let nodes = all_unlocked_nodes(&state);
             let mut applied_ops = 0u64;
             for node in nodes {
+                node.set_auto_backup_enabled(auto_backup_on);
                 node.set_sync_folder(folder_opt.clone());
                 if folder_opt.is_some()
                     && let Ok(reports) = node.sync_now().await
@@ -2298,6 +2399,205 @@ async fn api(
                 "path": trimmed,
                 "applied_ops": applied_ops,
             }))
+        }
+        Command::BackupStatus { account_id } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let (sync_folder_path, auto_backup_enabled) = {
+                let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                (s.sync_folder_path.clone(), s.auto_backup_enabled)
+            };
+            let snapshots = node.list_folder_backups();
+            let guardians = node.list_guardians().map_err(|err| err.to_string())?;
+            let guarded_vaults = node.list_guarded_vaults().map_err(|err| err.to_string())?;
+            let peers = node
+                .trusted_peer_summaries()
+                .map_err(|err| err.to_string())?;
+            let has_recovery_code = {
+                let store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                store.has_recovery_code().ok().flatten().is_some()
+            };
+            let has_folder_backup = !sync_folder_path.trim().is_empty() && auto_backup_enabled;
+            let has_active_guardian = guardians.iter().any(|g| g.last_pushed_unix.is_some());
+            Ok(json!({
+                "sync_folder_path": sync_folder_path,
+                "auto_backup_enabled": auto_backup_enabled,
+                "snapshots": snapshots,
+                "guardians": guardians,
+                "guarded_vaults": guarded_vaults,
+                "peers_count": peers.len(),
+                "has_recovery_code": has_recovery_code,
+                "protected": has_folder_backup || has_active_guardian,
+            }))
+        }
+        Command::RunAutoBackup { account_id } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let entry = node
+                .backup_folder_now()
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| "aucun dossier de sauvegarde configuré".to_string())?;
+            Ok(json!({ "entry": entry }))
+        }
+        Command::PickBackupFile => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Choisir une sauvegarde chiffrée LocalVault (.lvbk)")
+                .add_filter("Sauvegarde LocalVault", &["lvbk"])
+                .pick_file(move |picked| {
+                    let path = picked
+                        .and_then(|file| file.into_path().ok())
+                        .map(|path| path.display().to_string());
+                    let _ = tx.send(path);
+                });
+            let Some(path) = rx.await.ok().flatten() else {
+                return Ok(json!({ "path": null }));
+            };
+            let bytes = std::fs::read(&path).map_err(|err| err.to_string())?;
+            let info = ui(Store::inspect_backup(&bytes))?;
+            Ok(json!({
+                "path": path,
+                "version": info.version,
+                "has_recovery_slot": info.has_recovery_slot,
+                "size_bytes": info.size_bytes,
+            }))
+        }
+        Command::RestoreBackupFile {
+            path,
+            passphrase,
+            recovery_code,
+            new_master_password,
+            target_path,
+        } => {
+            let bytes = std::fs::read(path.trim()).map_err(|err| err.to_string())?;
+            restore_vault_bytes_and_open(
+                &state,
+                &bytes,
+                passphrase,
+                recovery_code,
+                new_master_password,
+                target_path,
+            )
+            .await
+        }
+        Command::EnrollGuardian {
+            account_id,
+            card,
+            label,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let summary = node
+                .enroll_guardian(&card, &label)
+                .map_err(|err| err.to_string())?;
+            let push_results = node.push_to_guardians().await.unwrap_or_default();
+            let push = push_results
+                .into_iter()
+                .find(|r| r.endpoint_id == summary.endpoint_id);
+            Ok(json!({ "guardian": summary, "push": push }))
+        }
+        Command::PushGuardians { account_id } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let results = node
+                .push_to_guardians()
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "results": results }))
+        }
+        Command::RevokeGuardian {
+            account_id,
+            endpoint_id,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            node.revoke_guardian(endpoint_id.trim())
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::DeleteGuardedVault {
+            account_id,
+            owner_ed25519_hex,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            node.delete_guarded_vault(owner_ed25519_hex.trim())
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::CreateGuardianRestoreQr {
+            account_id,
+            owner_ed25519_hex,
+        } => {
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let payload = node
+                .create_guardian_restore_qr(owner_ed25519_hex.trim())
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
+        }
+        Command::RestoreFromGuardianQr {
+            restore_qr,
+            passphrase,
+            recovery_code,
+            new_master_password,
+            target_path,
+        } => {
+            let bytes = vault_sync::fetch_backup_from_guardian(&restore_qr, SyncMode::Relay)
+                .await
+                .map_err(|err| err.to_string())?;
+            restore_vault_bytes_and_open(
+                &state,
+                &bytes,
+                passphrase,
+                recovery_code,
+                new_master_password,
+                target_path,
+            )
+            .await
+        }
+        Command::ExportEmergencyKit {
+            account_id,
+            recovery_code,
+        } => {
+            let clean_code = recovery_code.trim();
+            if clean_code.is_empty() {
+                return Err("code de récupération requis".into());
+            }
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let (profile_name, sync_folder_path) = {
+                let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                (s.profile_name.clone(), s.sync_folder_path.clone())
+            };
+            let guardians = node.list_guardians().unwrap_or_default();
+            let qr = qr_svg(clean_code)?;
+            let html = build_emergency_kit_html(
+                &profile_name,
+                clean_code,
+                &qr,
+                &sync_folder_path,
+                &guardians,
+            );
+            let default_name = format!("LocalVault-Kit-Urgence-{}.html", now_epoch_secs());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app_handle
+                .dialog()
+                .file()
+                .set_title("Enregistrer le Kit d'urgence LocalVault (prêt à imprimer)")
+                .set_file_name(&default_name)
+                .add_filter("Fiche imprimable HTML", &["html"])
+                .save_file(move |picked| {
+                    let path = picked
+                        .and_then(|file| file.into_path().ok())
+                        .map(|path| path.display().to_string());
+                    let _ = tx.send(path);
+                });
+            let Some(out_path) = rx.await.ok().flatten() else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            std::fs::write(&out_path, html.as_bytes()).map_err(|err| err.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o600));
+            }
+            Ok(json!({ "path": out_path }))
         }
         Command::PendingHost => Ok(json!({ "public_key": state.server.pending_key() })),
         Command::ApproveHost { accept } => {
@@ -3252,12 +3552,13 @@ async fn bind_account_store(
             .map_err(|err| err.to_string())?;
     }
     let _ = store.purge_expired_trash(30 * 86_400);
-    let (remote_relay_sync, lan_auto_sync, sync_folder_path) = {
+    let (remote_relay_sync, lan_auto_sync, sync_folder_path, auto_backup_enabled) = {
         let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
         (
             s.remote_relay_sync,
             s.labs_lan_auto_sync,
             s.sync_folder_path.clone(),
+            s.auto_backup_enabled,
         )
     };
     let peers_path = if state.persist_settings {
@@ -3266,6 +3567,7 @@ async fn bind_account_store(
         path.with_extension("peers.db")
     };
     let mut options = NodeOptions::new(device_name(), peers_path);
+    options.auto_backup = auto_backup_enabled;
     if state.persist_settings && !sync_folder_path.trim().is_empty() {
         options.sync_folder = Some(PathBuf::from(sync_folder_path.trim()));
     }
@@ -4741,6 +5043,182 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
         let _ = manifest;
         Err("système non pris en charge".into())
     }
+}
+
+async fn restore_vault_bytes_and_open(
+    state: &Arc<AppState>,
+    bytes: &[u8],
+    passphrase: Option<String>,
+    recovery_code: Option<String>,
+    new_master_password: Option<String>,
+    target_path: Option<String>,
+) -> Result<Value, String> {
+    let dest = resolve_account_path(state, PRIMARY_ACCOUNT_ID, target_path.as_deref());
+
+    // Close any open session on primary account before replacing the DB file.
+    let old_session = state
+        .sessions
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(PRIMARY_ACCOUNT_ID);
+    if let Some(old_session) = old_session {
+        old_session.node.shutdown().await;
+    }
+
+    // Restore into a staging file first so an invalid passphrase/code never touches an existing vault.
+    let staging = dest.with_extension(format!("restore-{}.db", now_epoch_secs()));
+    let unlock_password: Zeroizing<String>;
+
+    if let Some(code) = recovery_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let new_pw = new_master_password
+            .as_deref()
+            .unwrap_or("")
+            .to_string();
+        let res = Store::restore_backup_with_recovery_code(&staging, code, &new_pw, bytes);
+        if let Err(err) = res {
+            let _ = std::fs::remove_file(&staging);
+            return Err(ui::<()>(Err(err)).unwrap_err());
+        }
+        unlock_password = Zeroizing::new(new_pw);
+    } else {
+        let pass = passphrase.unwrap_or_default();
+        if pass.is_empty() {
+            return Err("mot de passe maître ou code de récupération requis".into());
+        }
+        let res = Store::restore_backup(&staging, &pass, bytes);
+        if let Err(err) = res {
+            let _ = std::fs::remove_file(&staging);
+            return Err(ui::<()>(Err(err)).unwrap_err());
+        }
+        unlock_password = Zeroizing::new(pass);
+    }
+
+    // Keep an automatic safety copy if a DB already existed at destination.
+    if dest.exists() {
+        let backup_old = dest.with_extension(format!("pre-restore-{}.db", now_epoch_secs()));
+        if let Err(err) = std::fs::rename(&dest, &backup_old) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(format!("sauvegarde de l'ancien coffre impossible : {err}"));
+        }
+    }
+    if let Err(err) = std::fs::rename(&staging, &dest) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("installation du coffre restauré impossible : {err}"));
+    }
+
+    let store = ui(Store::open(&dest, &unlock_password))?;
+    bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, true, true).await
+}
+
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn build_emergency_kit_html(
+    profile_name: &str,
+    recovery_code: &str,
+    qr_svg_markup: &str,
+    sync_folder_path: &str,
+    guardians: &[vault_sync::GuardianSummary],
+) -> String {
+    let safe_profile = escape_html(profile_name);
+    let safe_code = escape_html(recovery_code);
+    let safe_folder = if sync_folder_path.trim().is_empty() {
+        "Non configuré (pensez à activer iCloud Drive, Google Drive, Dropbox ou une clé USB)"
+            .to_string()
+    } else {
+        escape_html(sync_folder_path.trim())
+    };
+    let guardians_html = if guardians.is_empty() {
+        "<li>Aucun proche gardien configuré pour le moment.</li>".to_string()
+    } else {
+        guardians
+            .iter()
+            .map(|g| {
+                format!(
+                    "<li><strong>{}</strong> ({})</li>",
+                    escape_html(&g.label),
+                    escape_html(&g.device_name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Kit d'urgence LocalVault — {safe_profile}</title>
+<style>
+  @page {{ size: A4; margin: 18mm; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; color: #111827; max-width: 720px; margin: 24px auto; padding: 0 20px; line-height: 1.5; }}
+  .head {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1A6DFF; padding-bottom: 14px; margin-bottom: 20px; }}
+  .badge {{ background: #EFF6FF; color: #1A6DFF; font-weight: 700; padding: 4px 10px; border-radius: 999px; font-size: 12px; }}
+  h1 {{ margin: 0; font-size: 22px; }}
+  .box {{ border: 1px solid #D1D5DB; border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; background: #F9FAFB; }}
+  .code-row {{ display: flex; gap: 20px; align-items: center; }}
+  .code-text {{ font-family: "SF Mono", ui-monospace, monospace; font-size: 17px; font-weight: 700; letter-spacing: 0.04em; background: #fff; border: 1px solid #D1D5DB; border-radius: 8px; padding: 12px 14px; word-break: break-all; flex: 1; }}
+  .qr {{ width: 132px; height: 132px; background: #fff; padding: 6px; border: 1px solid #E5E7EB; border-radius: 8px; flex-shrink: 0; }}
+  .qr svg {{ width: 100%; height: 100%; display: block; }}
+  .warn {{ background: #FEF2F2; border-color: #FECACA; color: #991B1B; }}
+  .pw-line {{ border-bottom: 1px dashed #6B7280; height: 26px; margin-top: 8px; }}
+  .muted {{ color: #6B7280; font-size: 13px; }}
+  ul {{ margin: 6px 0 0 18px; padding: 0; }}
+  @media print {{ .no-print {{ display: none; }} }}
+</style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1>Kit d'urgence LocalVault</h1>
+      <div class="muted">Titulaire : <strong>{safe_profile}</strong> · 100 % local, zéro cloud LocalVault</div>
+    </div>
+    <span class="badge">À CONSERVER EN LIEU SÛR</span>
+  </div>
+
+  <div class="box">
+    <strong>Code de récupération (déverrouille vos sauvegardes .lvbk)</strong>
+    <div class="code-row" style="margin-top: 10px;">
+      <div class="code-text">{safe_code}</div>
+      <div class="qr">{qr_svg_markup}</div>
+    </div>
+    <p class="muted" style="margin-bottom: 0;">Ce code permet de restaurer votre coffre depuis un fichier <code>.lvbk</code> ou chez un proche gardien même si vous avez oublié votre mot de passe maître.</p>
+  </div>
+
+  <div class="box">
+    <strong>Mot de passe maître (à écrire à la main uniquement si souhaité)</strong>
+    <div class="pw-line"></div>
+    <p class="muted" style="margin-bottom: 0;">LocalVault n'inscrit jamais votre mot de passe maître dans ce document.</p>
+  </div>
+
+  <div class="box">
+    <strong>Où retrouver vos sauvegardes chiffrées (.lvbk)</strong>
+    <p style="margin: 6px 0;"><strong>Dossier personnel :</strong> <code>{safe_folder}</code></p>
+    <p style="margin: 6px 0 4px;"><strong>Proches gardiens P2P :</strong></p>
+    <ul>{guardians_html}</ul>
+  </div>
+
+  <div class="box warn">
+    <strong>En cas de vol ou de perte totale de vos appareils :</strong>
+    <ol style="margin: 6px 0 0 18px; padding: 0;">
+      <li>Installez LocalVault sur votre nouvel appareil.</li>
+      <li>Sur l'écran d'accueil, cliquez <strong>Restaurer une sauvegarde</strong>.</li>
+      <li>Sélectionnez le dernier fichier <code>.lvbk</code> (iCloud Drive, Google Drive, Dropbox, clé USB) ou scannez le QR affiché par l'un de vos proches gardiens.</li>
+      <li>Saisissez votre mot de passe maître ou le code de récupération ci-dessus.</li>
+    </ol>
+  </div>
+
+  <p class="no-print"><button onclick="window.print()" style="padding:10px 16px;background:#1A6DFF;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;">Imprimer / Enregistrer en PDF</button></p>
+</body>
+</html>
+"#
+    )
 }
 
 fn suggested_binary_path(name: &str) -> String {

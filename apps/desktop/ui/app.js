@@ -304,7 +304,7 @@ let pairDeviceLoading = false;
 let pairDeviceError = "";
 /** @type {boolean} */
 let settingsOpen = false;
-/** @type {"general" | "pairing" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
+/** @type {"general" | "pairing" | "backup" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
 let settingsTab = "general";
 /** @type {boolean} */
 let initialViewApplied = false;
@@ -1804,6 +1804,16 @@ function drawGate(status) {
     });
     card.append(recLink);
   }
+  const restoreLink = el(
+    "button",
+    "Restaurer une sauvegarde (.lvbk ou proche gardien)",
+    "gate-recovery-link",
+  );
+  restoreLink.type = "button";
+  restoreLink.addEventListener("click", () => {
+    openRestoreBackupModal(pathInput.value);
+  });
+  card.append(restoreLink);
   card.append(details);
   screen.append(card);
   app?.append(screen);
@@ -7628,6 +7638,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   const tabs = [
     { id: "general", label: "Général", ic: ICONS.gear, color: "c-blue" },
     { id: "pairing", label: "Appareillage", ic: ICONS.qr, color: "c-teal" },
+    { id: "backup", label: "Sauvegarde", ic: ICONS.shield, color: "c-green" },
     { id: "appearance", label: "Apparence", ic: ICONS.palette, color: "c-pink" },
     { id: "security", label: "Sécurité", ic: ICONS.lock, color: "c-amber" },
     { id: "privacy", label: "Confidentialité", ic: ICONS.privacy, color: "c-green" },
@@ -7985,7 +7996,495 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     manualGrp.append(payloadInput, pairErr, manualActs);
     pane.append(manualGrp);
 
+    const peersGrp = el("div", "", "setting-group");
+    peersGrp.append(
+      el("h3", "Appareils appairés (P2P)"),
+      el(
+        "p",
+        "En cas de perte ou de vol d'un appareil, révoquez-le ici : il est retiré de la synchro et toutes les clés de vos coffres tournent immédiatement.",
+        "sec-note",
+      ),
+    );
+    const peersList = el("div", "", "recovery-list");
+    peersList.append(el("p", "Chargement des appareils…", "sec-note"));
+    peersGrp.append(peersList);
+    pane.append(peersGrp);
+
+    const loadPeers = async () => {
+      try {
+        const list = await api({ cmd: "peer_summaries" });
+        const rows = Array.isArray(list) ? list : [];
+        peersList.replaceChildren();
+        if (rows.length === 0) {
+          peersList.append(el("p", "Aucun autre appareil appairé pour le moment.", "sec-note"));
+          return;
+        }
+        for (const peer of rows) {
+          const row = el("div", "", "recovery-row");
+          const meta = el("div", "", "recovery-row-meta");
+          meta.append(
+            el("strong", String(peer.device_name || "Appareil LocalVault")),
+            el("span", String(peer.endpoint_id || "").slice(0, 18) + "…", "sec-note mono-small"),
+          );
+          const revokeBtn = el("button", "Révoquer", "btn btn-danger btn-sm");
+          revokeBtn.type = "button";
+          revokeBtn.addEventListener("click", async () => {
+            const ok = window.confirm(
+              `Révoquer « ${peer.device_name || "cet appareil"} » ? Les clés de vos coffres seront renouvelées immédiatement.`,
+            );
+            if (!ok) return;
+            revokeBtn.disabled = true;
+            try {
+              const res = await api({ cmd: "revoke_peer", endpoint_id: String(peer.endpoint_id) });
+              const rotated = Number(res?.rotated_vaults || 0);
+              showToast(
+                `Appareil révoqué (${rotated} coffre${rotated > 1 ? "s" : ""} renouvelé${rotated > 1 ? "s" : ""}).`,
+              );
+              await loadPeers();
+            } catch (err) {
+              showToast(errorMessage(err));
+              revokeBtn.disabled = false;
+            }
+          });
+          row.append(meta, revokeBtn);
+          peersList.append(row);
+        }
+      } catch (err) {
+        peersList.replaceChildren(el("p", errorMessage(err), "gate-error"));
+      }
+    };
+
     loadQr().catch(() => {});
+    loadPeers().catch(() => {});
+    return;
+  }
+
+  if (settingsTab === "backup") {
+    const statusBanner = el("div", "", "backup-status-banner");
+    statusBanner.append(el("span", "Vérification de votre protection anti-vol…", "sec-note"));
+    pane.append(statusBanner);
+
+    /* 1. Stockage personnel (iCloud Drive, Google Drive, Dropbox, OneDrive, NAS / USB) */
+    const storageGrp = el("div", "", "setting-group");
+    storageGrp.append(
+      el("h3", "Stockage personnel chiffré (iCloud, Google Drive, Dropbox, NAS, clé USB)"),
+      el(
+        "p",
+        "Aucun cloud LocalVault : choisissez votre propre dossier synchronisé ou une clé USB. LocalVault y dépose automatiquement 5 snapshots tournants .lvbk chiffrés (Argon2id + XChaCha20-Poly1305, déverrouillables par votre mot de passe maître ou votre Kit d'urgence) et vos deltas .lvdelta.",
+        "sec-note",
+      ),
+    );
+    const currentFolder = String(settings.sync_folder_path || "").trim();
+    const folderStatus = el(
+      "div",
+      currentFolder ? `Dossier actif : ${currentFolder}` : "Aucun dossier configuré (aucune copie hors appareil).",
+      `byo-sync-status${currentFolder ? " is-active" : ""}`,
+    );
+    const providerRow = el("div", "", "byo-sync-providers");
+
+    /** @param {string} nextPath @param {string} [label] */
+    async function applyBackupFolder(nextPath, label) {
+      try {
+        await api({ cmd: "set_sync_folder", path: nextPath });
+        if (nextPath) {
+          await api({ cmd: "run_auto_backup" }).catch(() => {});
+          showToast(`Sauvegarde automatique ${label || "dossier"} activée.`);
+        } else {
+          showToast("Dossier de sauvegarde désactivé.");
+        }
+        await draw();
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    }
+
+    const pickBtn = el("button", "Choisir un dossier / clé USB…", "btn btn-secondary btn-sm");
+    pickBtn.type = "button";
+    pickBtn.addEventListener("click", async () => {
+      try {
+        const picked = await api({ cmd: "pick_sync_folder" });
+        if (picked?.path) {
+          await applyBackupFolder(String(picked.path), "dossier personnalisé");
+        }
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    providerRow.append(pickBtn);
+
+    if (currentFolder) {
+      const backupNowBtn = el("button", "Sauvegarder maintenant", "btn btn-primary btn-sm");
+      backupNowBtn.type = "button";
+      backupNowBtn.addEventListener("click", async () => {
+        backupNowBtn.disabled = true;
+        backupNowBtn.textContent = "Sauvegarde…";
+        try {
+          const res = await api({ cmd: "run_auto_backup" });
+          showToast(`Snapshot écrit : ${res?.entry?.filename || ".lvbk"}`);
+          await loadBackupStatus();
+        } catch (err) {
+          showToast(errorMessage(err));
+        } finally {
+          backupNowBtn.disabled = false;
+          backupNowBtn.textContent = "Sauvegarder maintenant";
+        }
+      });
+      const disableBtn = el("button", "Désactiver", "btn btn-secondary btn-sm");
+      disableBtn.type = "button";
+      disableBtn.addEventListener("click", () => {
+        void applyBackupFolder("", "");
+      });
+      providerRow.append(backupNowBtn, disableBtn);
+    }
+
+    const autoBackupToggle = makeSettingCheckBlock(
+      "Sauvegarde automatique .lvbk à chaque modification (rotation 5 snapshots)",
+      "Garde les 5 derniers snapshots immuables pour protéger contre une suppression accidentelle.",
+      settings.auto_backup_enabled !== false,
+      async (checked) => {
+        await updateSettings({ auto_backup_enabled: checked });
+        if (checked && currentFolder) {
+          await api({ cmd: "run_auto_backup" }).catch(() => {});
+        }
+        await loadBackupStatus();
+      },
+    );
+
+    const snapshotsList = el("div", "", "recovery-list");
+    storageGrp.append(folderStatus, providerRow, autoBackupToggle.wrap, snapshotsList);
+    pane.append(storageGrp);
+
+    /* 2. Proches gardiens en P2P (zéro cloud) */
+    const guardianGrp = el("div", "", "setting-group");
+    guardianGrp.append(
+      el("h3", "Proches gardiens en P2P (zéro cloud)"),
+      el(
+        "p",
+        "Confiez une copie chiffrée et rembourrée (.lvbk) à un proche qui utilise LocalVault. Il ne peut rien lire (ni titres, ni sites, ni nombre d'entrées). Après un vol total, scannez son QR pour tout récupérer.",
+        "sec-note",
+      ),
+    );
+    const myCardRow = el("div", "", "actions-row");
+    const copyMyCardBtn = el("button", "Copier ma carte d'identité", "btn btn-secondary btn-sm");
+    copyMyCardBtn.type = "button";
+    copyMyCardBtn.addEventListener("click", async () => {
+      try {
+        const res = await api({ cmd: "identity_card" });
+        await api({ cmd: "copy", text: String(res?.card || "") });
+        showToast("Carte d'identité copiée : envoyez-la au proche qui souhaite vous choisir comme gardien.");
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    const pushGuardiansBtn = el("button", "Mettre à jour mes gardiens", "btn btn-secondary btn-sm");
+    pushGuardiansBtn.type = "button";
+    pushGuardiansBtn.addEventListener("click", async () => {
+      pushGuardiansBtn.disabled = true;
+      try {
+        const res = await api({ cmd: "push_guardians" });
+        const list = Array.isArray(res?.results) ? res.results : [];
+        const okCount = list.filter((/** @type {any} */ r) => r.ok).length;
+        showToast(`${okCount}/${list.length} proche(s) gardien(s) mis à jour.`);
+        await loadBackupStatus();
+      } catch (err) {
+        showToast(errorMessage(err));
+      } finally {
+        pushGuardiansBtn.disabled = false;
+      }
+    });
+    myCardRow.append(copyMyCardBtn, pushGuardiansBtn);
+
+    const addGuardianForm = el("div", "", "guardian-add-box");
+    const guardianNameInput = document.createElement("input");
+    guardianNameInput.type = "text";
+    guardianNameInput.className = "input";
+    guardianNameInput.placeholder = "Nom du proche (ex. Conjoint, Associé, Ami…)";
+    const guardianCardInput = document.createElement("textarea");
+    guardianCardInput.className = "input input-mono";
+    guardianCardInput.rows = 2;
+    guardianCardInput.placeholder = "Collez ici la carte d'identité LocalVault de votre proche…";
+    const guardianErr = el("p", "", "gate-error");
+    guardianErr.hidden = true;
+    const enrollGuardianBtn = el("button", "Ajouter ce proche gardien", "btn btn-primary btn-sm");
+    enrollGuardianBtn.type = "button";
+    enrollGuardianBtn.addEventListener("click", async () => {
+      const card = guardianCardInput.value.trim();
+      if (!card) return;
+      guardianErr.hidden = true;
+      enrollGuardianBtn.disabled = true;
+      try {
+        const res = await api({
+          cmd: "enroll_guardian",
+          card,
+          label: guardianNameInput.value.trim(),
+        });
+        guardianNameInput.value = "";
+        guardianCardInput.value = "";
+        if (res?.push?.ok) {
+          showToast("Proche gardien ajouté et sauvegarde chiffrée déposée.");
+        } else {
+          showToast("Proche gardien ajouté (le dépôt partira dès qu'il sera en ligne).");
+        }
+        await loadBackupStatus();
+      } catch (err) {
+        guardianErr.textContent = errorMessage(err);
+        guardianErr.hidden = false;
+      } finally {
+        enrollGuardianBtn.disabled = false;
+      }
+    });
+    addGuardianForm.append(guardianNameInput, guardianCardInput, guardianErr, enrollGuardianBtn);
+
+    const myGuardiansList = el("div", "", "recovery-list");
+    const guardedVaultsTitle = el("h4", "Coffres de proches que j'héberge (chiffrés, illisibles)", "sub-heading");
+    const guardedVaultsList = el("div", "", "recovery-list");
+
+    guardianGrp.append(
+      myCardRow,
+      addGuardianForm,
+      el("h4", "Mes proches gardiens", "sub-heading"),
+      myGuardiansList,
+      guardedVaultsTitle,
+      guardedVaultsList,
+    );
+    pane.append(guardianGrp);
+
+    /* 3. Kit d'urgence imprimable */
+    const kitGrp = el("div", "", "setting-group");
+    kitGrp.append(
+      el("h3", "Kit d'urgence imprimable (vol total + oubli du mot de passe)"),
+      el(
+        "p",
+        "Crée une fiche prête à imprimer (ou à enregistrer en PDF / sur clé USB) contenant votre code de récupération (QR + texte), l'emplacement de votre dossier chiffré et vos proches gardiens. Votre mot de passe maître n'est jamais écrit dedans.",
+        "sec-note",
+      ),
+    );
+    const kitCodeInput = document.createElement("input");
+    kitCodeInput.type = "text";
+    kitCodeInput.className = "input input-mono";
+    kitCodeInput.placeholder = "Code de récupération existant (LV-…) ou laissez vide pour en générer un";
+    const kitBtn = el("button", "Générer / Enregistrer le Kit d'urgence", "btn btn-primary btn-sm");
+    kitBtn.type = "button";
+    kitBtn.addEventListener("click", async () => {
+      kitBtn.disabled = true;
+      try {
+        let code = kitCodeInput.value.trim();
+        if (!code) {
+          const gen = await api({ cmd: "create_recovery_code" });
+          code = String(gen?.code || "");
+          kitCodeInput.value = code;
+          // Push updated recovery slot into folder backup immediately if configured.
+          await api({ cmd: "run_auto_backup" }).catch(() => {});
+        }
+        const exported = await api({ cmd: "export_emergency_kit", recovery_code: code });
+        if (!exported?.cancelled && exported?.path) {
+          showToast(`Kit d'urgence enregistré : ${exported.path}`);
+        }
+        await loadBackupStatus();
+      } catch (err) {
+        showToast(errorMessage(err));
+      } finally {
+        kitBtn.disabled = false;
+      }
+    });
+    kitGrp.append(kitCodeInput, kitBtn);
+    pane.append(kitGrp);
+
+    /* Detect cloud providers */
+    api({ cmd: "detect_cloud_folders" })
+      .then((res) => {
+        const list = Array.isArray(res?.providers) ? res.providers : [];
+        for (const prov of list) {
+          if (!prov?.path || !prov?.label) continue;
+          const isCurrent = currentFolder === prov.path;
+          const btn = el(
+            "button",
+            isCurrent ? `✓ ${prov.label}` : prov.label,
+            isCurrent ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+          );
+          btn.type = "button";
+          btn.disabled = isCurrent;
+          btn.addEventListener("click", () => {
+            void applyBackupFolder(String(prov.path), String(prov.label));
+          });
+          providerRow.insertBefore(btn, pickBtn);
+        }
+      })
+      .catch(() => {});
+
+    const formatBytes = (/** @type {number} */ n) => {
+      if (!n || n <= 0) return "0 o";
+      if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} Ko`;
+      return `${(n / (1024 * 1024)).toFixed(1)} Mo`;
+    };
+    const formatUnix = (/** @type {number} */ sec) => {
+      if (!sec) return "jamais";
+      return new Date(sec * 1000).toLocaleString("fr-FR", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    };
+
+    const loadBackupStatus = async () => {
+      try {
+        const info = await api({ cmd: "backup_status" });
+        const snapshots = Array.isArray(info?.snapshots) ? info.snapshots : [];
+        const guardians = Array.isArray(info?.guardians) ? info.guardians : [];
+        const guarded = Array.isArray(info?.guarded_vaults) ? info.guarded_vaults : [];
+        const isProtected = Boolean(info?.protected);
+
+        statusBanner.className = `backup-status-banner ${isProtected ? "is-ok" : "is-warn"}`;
+        statusBanner.replaceChildren(
+          el(
+            "strong",
+            isProtected
+              ? "Protection anti-vol active"
+              : "Aucune sauvegarde hors appareil configurée",
+          ),
+          el(
+            "span",
+            isProtected
+              ? `${snapshots.length} snapshot(s) .lvbk · ${guardians.length} proche(s) gardien(s) · Kit de récupération ${info?.has_recovery_code ? "prêt" : "non créé"}`
+              : "En cas de vol de tous vos appareils, choisissez iCloud Drive / Google Drive / clé USB ou ajoutez un proche gardien ci-dessous.",
+            "sec-note",
+          ),
+        );
+
+        snapshotsList.replaceChildren();
+        if (snapshots.length === 0) {
+          snapshotsList.append(
+            el(
+              "p",
+              currentFolder
+                ? "Aucun snapshot .lvbk écrit pour l'instant. Cliquez « Sauvegarder maintenant »."
+                : "Sélectionnez un dossier ci-dessus pour activer la rotation de 5 snapshots .lvbk.",
+              "sec-note",
+            ),
+          );
+        } else {
+          for (const snap of snapshots) {
+            const row = el("div", "", "recovery-row");
+            const meta = el("div", "", "recovery-row-meta");
+            meta.append(
+              el("strong", String(snap.filename || "localvault.lvbk")),
+              el(
+                "span",
+                `${formatBytes(Number(snap.size_bytes || 0))} · ${formatUnix(Number(snap.modified_unix || 0))}`,
+                "sec-note",
+              ),
+            );
+            row.append(meta);
+            snapshotsList.append(row);
+          }
+        }
+
+        myGuardiansList.replaceChildren();
+        if (guardians.length === 0) {
+          myGuardiansList.append(el("p", "Aucun proche gardien ajouté.", "sec-note"));
+        } else {
+          for (const g of guardians) {
+            const row = el("div", "", "recovery-row");
+            const meta = el("div", "", "recovery-row-meta");
+            const sub = g.last_pushed_unix
+              ? `Dernier dépôt : ${formatUnix(Number(g.last_pushed_unix))} (${formatBytes(Number(g.last_blob_bytes || 0))})`
+              : g.last_error
+                ? `En attente (${g.last_error})`
+                : "En attente du premier dépôt";
+            meta.append(
+              el("strong", `${g.label || g.device_name} (${g.device_name})`),
+              el("span", sub, "sec-note"),
+            );
+            const revokeBtn = el("button", "Révoquer", "btn btn-danger btn-sm");
+            revokeBtn.type = "button";
+            revokeBtn.addEventListener("click", async () => {
+              const ok = window.confirm(
+                `Révoquer le proche gardien « ${g.label || g.device_name} » et supprimer votre copie chiffrée chez lui ?`,
+              );
+              if (!ok) return;
+              revokeBtn.disabled = true;
+              try {
+                await api({ cmd: "revoke_guardian", endpoint_id: String(g.endpoint_id) });
+                showToast("Proche gardien révoqué.");
+                await loadBackupStatus();
+              } catch (err) {
+                showToast(errorMessage(err));
+                revokeBtn.disabled = false;
+              }
+            });
+            row.append(meta, revokeBtn);
+            myGuardiansList.append(row);
+          }
+        }
+
+        guardedVaultsList.replaceChildren();
+        if (guarded.length === 0) {
+          guardedVaultsList.append(
+            el("p", "Vous n'hébergez actuellement aucune sauvegarde de proche.", "sec-note"),
+          );
+        } else {
+          for (const item of guarded) {
+            const row = el("div", "", "recovery-row");
+            const meta = el("div", "", "recovery-row-meta");
+            meta.append(
+              el("strong", String(item.owner_label || "Proche LocalVault")),
+              el(
+                "span",
+                `${formatBytes(Number(item.size_bytes || 0))} · mis à jour le ${formatUnix(Number(item.updated_unix || 0))}`,
+                "sec-note",
+              ),
+            );
+            const acts = el("div", "", "actions-row");
+            const helpBtn = el("button", "Aider à restaurer (QR)", "btn btn-primary btn-sm");
+            helpBtn.type = "button";
+            helpBtn.addEventListener("click", async () => {
+              helpBtn.disabled = true;
+              try {
+                const qr = await api({
+                  cmd: "create_guardian_restore_qr",
+                  owner_ed25519_hex: String(item.owner_ed25519_hex),
+                });
+                openGuardianRestoreQrModal(
+                  String(item.owner_label || "Proche"),
+                  String(qr?.payload || ""),
+                  String(qr?.svg || ""),
+                );
+              } catch (err) {
+                showToast(errorMessage(err));
+              } finally {
+                helpBtn.disabled = false;
+              }
+            });
+            const delBtn = el("button", "Supprimer", "btn btn-secondary btn-sm");
+            delBtn.type = "button";
+            delBtn.addEventListener("click", async () => {
+              const ok = window.confirm(
+                `Supprimer la sauvegarde chiffrée hébergée pour « ${item.owner_label} » ?`,
+              );
+              if (!ok) return;
+              try {
+                await api({
+                  cmd: "delete_guarded_vault",
+                  owner_ed25519_hex: String(item.owner_ed25519_hex),
+                });
+                showToast("Sauvegarde hébergée supprimée.");
+                await loadBackupStatus();
+              } catch (err) {
+                showToast(errorMessage(err));
+              }
+            });
+            acts.append(helpBtn, delBtn);
+            row.append(meta, acts);
+            guardedVaultsList.append(row);
+          }
+        }
+      } catch (err) {
+        statusBanner.replaceChildren(el("span", errorMessage(err), "gate-error"));
+      }
+    };
+
+    loadBackupStatus().catch(() => {});
     return;
   }
 
@@ -10075,6 +10574,267 @@ async function handleMenuAction(action) {
       showToast(errorMessage(error));
     }
   }
+}
+
+/**
+ * Displays a one-time QR + text payload allowing a trusted friend to recover their encrypted `.lvbk` blob.
+ * @param {string} ownerLabel
+ * @param {string} payload
+ * @param {string} svg
+ */
+function openGuardianRestoreQrModal(ownerLabel, payload, svg) {
+  const existing = document.getElementById("lv-guardian-qr-modal");
+  if (existing) existing.remove();
+
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.id = "lv-guardian-qr-modal";
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) backdrop.remove();
+  });
+
+  const modal = el("div", "", "modal");
+  const head = el("div", "", "modal-header");
+  head.append(el("h2", `Aider « ${ownerLabel} » à restaurer`));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", () => backdrop.remove());
+  head.append(closeBtn);
+
+  const body = el("div", "", "modal-body");
+  body.append(
+    el(
+      "p",
+      "Faites scanner ce code QR à usage unique (valable 10 minutes) depuis le nouvel appareil LocalVault de votre proche, ou copiez-lui le code texte. Le bloc transféré reste intégralement chiffré.",
+      "sec-note",
+    ),
+  );
+  const qrFrame = el("div", "", "pair-qr-frame guardian-qr-center");
+  qrFrame.innerHTML = svg;
+  const acts = el("div", "", "actions-row");
+  const copyBtn = el("button", "Copier le code de restauration", "btn btn-primary btn-sm");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await api({ cmd: "copy", text: payload });
+      showToast("Code de restauration gardien copié.");
+    } catch (err) {
+      showToast(errorMessage(err));
+    }
+  });
+  const doneBtn = el("button", "Fermer", "btn btn-secondary btn-sm");
+  doneBtn.type = "button";
+  doneBtn.addEventListener("click", () => backdrop.remove());
+  acts.append(copyBtn, doneBtn);
+  body.append(qrFrame, acts);
+  modal.append(head, body);
+  backdrop.append(modal);
+  document.body.append(backdrop);
+}
+
+/**
+ * Assistant on the unlock/onboarding gate to restore a vault from:
+ * 1) an encrypted `.lvbk` file (iCloud Drive, Google Drive, Dropbox, OneDrive, NAS, USB), or
+ * 2) a trusted P2P guardian's one-time restore QR/code.
+ * @param {string} defaultTargetPath
+ */
+function openRestoreBackupModal(defaultTargetPath) {
+  const existing = document.getElementById("lv-restore-modal");
+  if (existing) existing.remove();
+
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.id = "lv-restore-modal";
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) backdrop.remove();
+  });
+
+  const modal = el("div", "", "modal");
+  /** @type {"file" | "guardian"} */
+  let sourceMode = "file";
+  /** @type {"password" | "recovery"} */
+  let unlockMode = "password";
+  let pickedPath = "";
+  let pickedMeta = "";
+
+  const renderModal = () => {
+    modal.replaceChildren();
+    const head = el("div", "", "modal-header");
+    head.append(el("h2", "Restaurer une sauvegarde"));
+    const closeBtn = el("button", "", "btn-icon");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "Fermer");
+    closeBtn.append(icon(ICONS.close, 16));
+    closeBtn.addEventListener("click", () => backdrop.remove());
+    head.append(closeBtn);
+
+    const body = el("div", "", "modal-body");
+
+    const tabsRow = el("div", "", "actions-row");
+    const fileTab = el(
+      "button",
+      "Fichier .lvbk (iCloud / Drive / USB)",
+      sourceMode === "file" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+    );
+    fileTab.type = "button";
+    fileTab.addEventListener("click", () => {
+      sourceMode = "file";
+      renderModal();
+    });
+    const guardTab = el(
+      "button",
+      "Proche gardien P2P",
+      sourceMode === "guardian" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+    );
+    guardTab.type = "button";
+    guardTab.addEventListener("click", () => {
+      sourceMode = "guardian";
+      renderModal();
+    });
+    tabsRow.append(fileTab, guardTab);
+    body.append(tabsRow);
+
+    /** @type {HTMLTextAreaElement | null} */
+    let qrInput = null;
+    if (sourceMode === "file") {
+      const fileBox = el("div", "", "guardian-add-box");
+      const pickBtn = el("button", "Choisir un fichier .lvbk…", "btn btn-secondary btn-sm");
+      pickBtn.type = "button";
+      const fileLabel = el(
+        "p",
+        pickedPath ? `${pickedPath}${pickedMeta ? ` (${pickedMeta})` : ""}` : "Aucun fichier sélectionné.",
+        "sec-note",
+      );
+      pickBtn.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_backup_file" });
+          if (picked?.path) {
+            pickedPath = String(picked.path);
+            pickedMeta = `LVBK v${picked.version || 1}${picked.has_recovery_slot ? " · code de récupération inclus" : ""}`;
+            renderModal();
+          }
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      });
+      fileBox.append(pickBtn, fileLabel);
+      body.append(fileBox);
+    } else {
+      qrInput = document.createElement("textarea");
+      qrInput.className = "input input-mono";
+      qrInput.rows = 3;
+      qrInput.placeholder = "Collez ici le code de restauration affiché par votre proche gardien…";
+      body.append(qrInput);
+    }
+
+    const modeRow = el("div", "", "actions-row");
+    const pwModeBtn = el(
+      "button",
+      "Mot de passe maître",
+      unlockMode === "password" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+    );
+    pwModeBtn.type = "button";
+    pwModeBtn.addEventListener("click", () => {
+      unlockMode = "password";
+      renderModal();
+    });
+    const recModeBtn = el(
+      "button",
+      "Code de récupération (Kit d'urgence)",
+      unlockMode === "recovery" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
+    );
+    recModeBtn.type = "button";
+    recModeBtn.addEventListener("click", () => {
+      unlockMode = "recovery";
+      renderModal();
+    });
+    modeRow.append(pwModeBtn, recModeBtn);
+    body.append(modeRow);
+
+    /** @type {HTMLInputElement | null} */
+    let passInput = null;
+    /** @type {HTMLInputElement | null} */
+    let recCodeInput = null;
+    /** @type {HTMLInputElement | null} */
+    let newPwInput = null;
+    if (unlockMode === "password") {
+      passInput = document.createElement("input");
+      passInput.type = "password";
+      passInput.className = "input";
+      passInput.placeholder = "Mot de passe maître (ou phrase de sauvegarde)";
+      body.append(passInput);
+    } else {
+      recCodeInput = document.createElement("input");
+      recCodeInput.type = "text";
+      recCodeInput.className = "input input-mono";
+      recCodeInput.placeholder = "Code de récupération (LV-XXXX-XXXX-…)";
+      newPwInput = document.createElement("input");
+      newPwInput.type = "password";
+      newPwInput.className = "input";
+      newPwInput.placeholder = "Nouveau mot de passe maître (8 caractères min.)";
+      body.append(recCodeInput, newPwInput);
+    }
+
+    const errBox = el("p", "", "gate-error");
+    errBox.hidden = true;
+    const submitBtn = el("button", "Restaurer et ouvrir le coffre", "btn btn-primary");
+    submitBtn.type = "button";
+    submitBtn.addEventListener("click", async () => {
+      errBox.hidden = true;
+      if (sourceMode === "file" && !pickedPath) {
+        errBox.textContent = "Sélectionnez d'abord un fichier .lvbk.";
+        errBox.hidden = false;
+        return;
+      }
+      const qrText = qrInput ? qrInput.value.trim() : "";
+      if (sourceMode === "guardian" && !qrText) {
+        errBox.textContent = "Collez le code de restauration fourni par votre proche gardien.";
+        errBox.hidden = false;
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Restauration en cours…";
+      try {
+        const authArgs =
+          unlockMode === "password"
+            ? { passphrase: passInput ? passInput.value : "" }
+            : {
+                recovery_code: recCodeInput ? recCodeInput.value.trim() : "",
+                new_master_password: newPwInput ? newPwInput.value : "",
+              };
+        if (sourceMode === "file") {
+          await api({
+            cmd: "restore_backup_file",
+            path: pickedPath,
+            target_path: defaultTargetPath || undefined,
+            ...authArgs,
+          });
+        } else {
+          await api({
+            cmd: "restore_from_guardian_qr",
+            restore_qr: qrText,
+            target_path: defaultTargetPath || undefined,
+            ...authArgs,
+          });
+        }
+        backdrop.remove();
+        showToast("Coffre restauré et ouvert.");
+        await draw();
+      } catch (err) {
+        errBox.textContent = errorMessage(err);
+        errBox.hidden = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Restaurer et ouvrir le coffre";
+      }
+    });
+
+    body.append(errBox, submitBtn);
+    modal.append(head, body);
+  };
+
+  renderModal();
+  backdrop.append(modal);
+  document.body.append(backdrop);
 }
 
 draw().catch((error) => {

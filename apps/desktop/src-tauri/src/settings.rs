@@ -259,6 +259,8 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub remote_relay_sync: bool,
     pub sync_folder_path: String,
+    #[serde(default = "default_true")]
+    pub auto_backup_enabled: bool,
 }
 
 impl Default for Settings {
@@ -320,6 +322,7 @@ impl Default for Settings {
             labs_lan_auto_sync: true,
             remote_relay_sync: true,
             sync_folder_path: String::new(),
+            auto_backup_enabled: true,
         }
     }
 }
