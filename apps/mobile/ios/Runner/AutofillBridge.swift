@@ -89,12 +89,47 @@ enum AutofillChannel {
             case "clearEntries":
                 AutofillSharedStore.clear()
                 result(nil)
+            case "requestEnable":
+                DispatchQueue.main.async {
+                    if #available(iOS 18.0, *) {
+                        ASSettingsHelper.requestToTurnOnCredentialProviderExtension { enabled in
+                            DispatchQueue.main.async {
+                                result(enabled)
+                            }
+                        }
+                    } else if #available(iOS 17.0, *) {
+                        ASSettingsHelper.openCredentialProviderAppSettings { error in
+                            DispatchQueue.main.async {
+                                if error != nil, let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                                }
+                                result(false)
+                            }
+                        }
+                    } else {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                        }
+                        result(false)
+                    }
+                }
             case "openSettings":
                 DispatchQueue.main.async {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                    if #available(iOS 17.0, *) {
+                        ASSettingsHelper.openCredentialProviderAppSettings { error in
+                            DispatchQueue.main.async {
+                                if error != nil, let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                                }
+                                result(nil)
+                            }
+                        }
+                    } else {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                        }
+                        result(nil)
                     }
-                    result(nil)
                 }
             default:
                 result(FlutterMethodNotImplemented)

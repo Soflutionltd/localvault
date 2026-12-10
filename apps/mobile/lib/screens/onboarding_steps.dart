@@ -448,6 +448,7 @@ class AutofillSetupScreen extends StatefulWidget {
 
 class _AutofillSetupScreenState extends State<AutofillSetupScreen> with WidgetsBindingObserver {
   bool _loading = true;
+  bool _requesting = false;
   bool _enabled = false;
   int _indexedCount = 0;
   final _testUserCtrl = TextEditingController();
@@ -484,6 +485,19 @@ class _AutofillSetupScreenState extends State<AutofillSetupScreen> with WidgetsB
       _indexedCount = synced;
       _loading = false;
     });
+  }
+
+  Future<void> _requestEnable() async {
+    if (_requesting) return;
+    setState(() => _requesting = true);
+    try {
+      await AutofillBridge.requestEnable();
+      await _checkStatus();
+    } finally {
+      if (mounted) {
+        setState(() => _requesting = false);
+      }
+    }
   }
 
   @override
@@ -568,11 +582,23 @@ class _AutofillSetupScreenState extends State<AutofillSetupScreen> with WidgetsB
                 ),
                 const SizedBox(height: 14),
                 FilledButton.icon(
+                  onPressed: _requesting ? null : _requestEnable,
+                  icon: _requesting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.verified_user_rounded),
+                  label: const Text('Activer le remplissage automatique'),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
                   onPressed: () async {
                     await AutofillBridge.openSystemSettings();
                   },
                   icon: const Icon(Icons.settings_rounded),
-                  label: const Text('Ouvrir les Réglages iOS'),
+                  label: const Text('Ouvrir Réglages > Remplissage automatique'),
                 ),
               ],
               const SizedBox(height: 22),

@@ -191,6 +191,16 @@ class AutofillBridge {
     } catch (_) {}
   }
 
+  static Future<bool> requestEnable() async {
+    if (!Platform.isIOS) return false;
+    try {
+      final enabled = await _channel.invokeMethod<bool>('requestEnable');
+      return enabled ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> openSystemSettings() async {
     if (!Platform.isIOS) return;
     try {
