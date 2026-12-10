@@ -316,6 +316,8 @@ let cachedAllItems = [];
 let cachedVaults = [];
 /** @type {number | undefined} */
 let totpTimer;
+/** @type {number} */
+let drawGeneration = 0;
 /** @type {number | undefined} */
 let toastTimer;
 
@@ -1451,18 +1453,20 @@ function syncPendingHostBanner(pendingKey) {
 
 async function draw() {
   if (!app) return;
+  const gen = ++drawGeneration;
   closeSearchPopover();
-  if (totpTimer) window.clearInterval(totpTimer);
-  secretRowUpdaters = [];
   const status = await api({ cmd: "status" });
+  if (gen !== drawGeneration) return;
   applyVisualSettings(status.settings);
   syncPendingHostBanner(status.pending_host);
-  app.replaceChildren();
   if (!status.unlocked) {
+    if (totpTimer) window.clearInterval(totpTimer);
+    secretRowUpdaters = [];
+    app.replaceChildren();
     drawGate(status);
     return;
   }
-  await drawShell(status);
+  await drawShell(status, gen);
 }
 
 /** @param {any} status */
@@ -1821,14 +1825,18 @@ function drawGate(status) {
   }
 }
 
-/** @param {any} status */
-async function drawShell(status) {
+/**
+ * @param {any} status
+ * @param {number} [gen]
+ */
+async function drawShell(status, gen = drawGeneration) {
   const [vaults, allItems, archivedItems, deletedItems] = await Promise.all([
     api({ cmd: "list_vaults" }),
     api({ cmd: "list_all_items" }),
     api({ cmd: "list_archived_items" }),
     api({ cmd: "list_deleted_items" }),
   ]);
+  if (gen !== drawGeneration) return;
   cachedVaults = vaults;
   cachedAllItems = allItems;
 
@@ -2439,6 +2447,9 @@ async function drawShell(status) {
     activeView === "generator" ||
     activeView === "import";
 
+  if (totpTimer) window.clearInterval(totpTimer);
+  secretRowUpdaters = [];
+
   if (isSinglePane) {
     const single = el("section", "", "content-single");
     const inner = el("div", "", "detail-inner detail-inner-wide");
@@ -2448,6 +2459,7 @@ async function drawShell(status) {
     } else {
       await drawToolWorkspace(inner, status, vaults);
     }
+    if (gen !== drawGeneration) return;
     mainArea.append(single);
   } else {
     const split = el("div", "", "content-split");
@@ -2457,14 +2469,19 @@ async function drawShell(status) {
     detailCol.append(detailInner);
 
     await drawItemsColumn(itemsCol, scopedItems, archivedItems, deletedItems, allowedVaultSet);
+    if (gen !== drawGeneration) return;
     await drawItemView(detailInner, vaults, vaultMap);
+    if (gen !== drawGeneration) {
+      if (totpTimer) window.clearInterval(totpTimer);
+      return;
+    }
 
     split.append(itemsCol, detailCol);
     mainArea.append(split);
   }
 
   shell.append(sidebar, mainArea);
-  app?.append(shell);
+  app?.replaceChildren(shell);
 
   if (accountMenuOpen) {
     drawAccountMenu(status, vaults);
@@ -7617,6 +7634,8 @@ function drawSettingsModal(status, vaults = cachedVaults) {
     { id: "about", label: "À propos", ic: ICONS.info, color: "c-indigo" },
   ];
 
+  /** @type {Map<typeof settingsTab, HTMLButtonElement>} */
+  const tabButtons = new Map();
   for (const tab of tabs) {
     if (tab.sepBefore) {
       side.append(el("div", "", "settings-sep"));
@@ -7626,17 +7645,15 @@ function drawSettingsModal(status, vaults = cachedVaults) {
     const ic = el("span", "", `settings-icon ${tab.color}`);
     ic.append(icon(tab.ic, 14));
     btn.append(ic, el("span", tab.label));
-    btn.addEventListener("click", () => {
-      settingsTab = tab.id;
-      draw().catch(() => {});
-    });
+    tabButtons.set(tab.id, btn);
     side.append(btn);
   }
 
   const body = el("div", "", "settings-body");
   const currentTabInfo = tabs.find((t) => t.id === settingsTab) || tabs[0];
   const header = el("div", "", "settings-header");
-  header.append(el("h2", currentTabInfo.label));
+  const headerTitle = el("h2", currentTabInfo.label);
+  header.append(headerTitle);
   const closeBtn = el("button", "", "btn-icon");
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", "Fermer les réglages");
@@ -7649,6 +7666,22 @@ function drawSettingsModal(status, vaults = cachedVaults) {
 
   const pane = el("div", "", "settings-pane");
   renderSettingsPane(pane, status, settings, vaults);
+
+  for (const tab of tabs) {
+    const btn = tabButtons.get(tab.id);
+    if (!btn) continue;
+    btn.addEventListener("click", () => {
+      if (settingsTab === tab.id) return;
+      settingsTab = tab.id;
+      for (const [id, tabBtn] of tabButtons) {
+        tabBtn.classList.toggle("active", id === settingsTab);
+      }
+      headerTitle.textContent = tab.label;
+      pane.replaceChildren();
+      renderSettingsPane(pane, status, currentSettings || status.settings || {}, vaults);
+      pane.scrollTop = 0;
+    });
+  }
 
   body.append(header, pane);
   modal.append(side, body);
