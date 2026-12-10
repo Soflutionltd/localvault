@@ -37,7 +37,9 @@ enum AutofillChannel {
                         domain: domain,
                         username: username,
                         password: password,
-                        totpSecret: dict["totp_secret"] as? String
+                        totpSecret: dict["totp_secret"] as? String,
+                        favorite: dict["favorite"] as? Bool,
+                        updatedMs: (dict["updated_ms"] as? NSNumber)?.int64Value
                     )
                 }
                 DispatchQueue.global(qos: .userInitiated).async {

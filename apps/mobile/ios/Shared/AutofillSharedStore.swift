@@ -10,10 +10,16 @@ struct AutofillEntry: Identifiable, Codable {
     var username: String
     var password: String
     var totpSecret: String?
+    var favorite: Bool?
+    var updatedMs: Int64?
+
+    var isFavorite: Bool { favorite ?? false }
+    var updatedAtMs: Int64 { updatedMs ?? 0 }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, domain, username, password
+        case id, title, domain, username, password, favorite
         case totpSecret = "totp_secret"
+        case updatedMs = "updated_ms"
     }
 }
 
@@ -263,29 +269,86 @@ enum AutofillSharedStore {
         return try JSONDecoder().decode(T.self, from: plain)
     }
 
+    private static func normalizedIdentityDomain(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let schemeRange = cleaned.range(of: "://") {
+            cleaned = String(cleaned[schemeRange.upperBound...])
+        }
+        if let slash = cleaned.firstIndex(of: "/") {
+            cleaned = String(cleaned[..<slash])
+        }
+        if let colon = cleaned.firstIndex(of: ":") {
+            cleaned = String(cleaned[..<colon])
+        }
+        if cleaned.hasPrefix("www.") {
+            cleaned = String(cleaned.dropFirst(4))
+        }
+        return cleaned
+    }
+
+    private static func isBetterPrimaryCandidate(_ lhs: AutofillEntry, than rhs: AutofillEntry) -> Bool {
+        if lhs.isFavorite != rhs.isFavorite { return lhs.isFavorite }
+        let lhsHasUser = !lhs.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rhsHasUser = !rhs.username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if lhsHasUser != rhsHasUser { return lhsHasUser }
+        if lhs.updatedAtMs != rhs.updatedAtMs { return lhs.updatedAtMs > rhs.updatedAtMs }
+        let userCmp = lhs.username.localizedCaseInsensitiveCompare(rhs.username)
+        if userCmp != .orderedSame { return userCmp == .orderedAscending }
+        return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+    }
+
+    /// Picks at most 1 primary password entry (and 1 primary TOTP entry) per normalized domain for
+    /// Apple's QuickType bar so tapping the key icon skips the long native iOS multi-account sheet
+    /// and goes straight to LocalVault's custom picker when LocalVault is the sole enabled provider.
+    private static func primaryEntriesByDomain(
+        _ entries: [AutofillEntry],
+        where predicate: (AutofillEntry) -> Bool
+    ) -> [AutofillEntry] {
+        var bestByDomain: [String: AutofillEntry] = [:]
+        for entry in entries where predicate(entry) {
+            let domain = normalizedIdentityDomain(entry.domain)
+            guard !domain.isEmpty else { continue }
+            if let existing = bestByDomain[domain] {
+                if isBetterPrimaryCandidate(entry, than: existing) {
+                    bestByDomain[domain] = entry
+                }
+            } else {
+                bestByDomain[domain] = entry
+            }
+        }
+        return Array(bestByDomain.values)
+    }
+
     private static func registerIdentities(entries: [AutofillEntry], passkeys: [AutofillPasskey]) {
+        let primaryPasswords = primaryEntriesByDomain(entries) { !$0.password.isEmpty }
+        let primaryOtps = primaryEntriesByDomain(entries) { $0.totpSecret != nil }
+
         if #available(iOS 17.0, macOS 14.0, *) {
             var identities: [any ASCredentialIdentity] = []
-            for entry in entries where !entry.domain.isEmpty {
-                let service = ASCredentialServiceIdentifier(identifier: entry.domain, type: .domain)
+            for entry in primaryPasswords {
+                let domain = normalizedIdentityDomain(entry.domain)
+                let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
                 let userLabel = entry.username.isEmpty ? entry.title : entry.username
-                if !entry.password.isEmpty {
-                    identities.append(
-                        ASPasswordCredentialIdentity(
-                            serviceIdentifier: service,
-                            user: userLabel,
-                            recordIdentifier: entry.id
-                        )
+                let identity = ASPasswordCredentialIdentity(
+                    serviceIdentifier: service,
+                    user: userLabel,
+                    recordIdentifier: entry.id
+                )
+                identity.rank = entry.isFavorite ? 10 : 1
+                identities.append(identity)
+            }
+            if #available(iOS 18.0, macOS 15.0, *) {
+                for entry in primaryOtps {
+                    let domain = normalizedIdentityDomain(entry.domain)
+                    let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
+                    let userLabel = entry.username.isEmpty ? entry.title : entry.username
+                    let identity = ASOneTimeCodeCredentialIdentity(
+                        serviceIdentifier: service,
+                        label: userLabel,
+                        recordIdentifier: entry.id
                     )
-                }
-                if #available(iOS 18.0, macOS 15.0, *), entry.totpSecret != nil {
-                    identities.append(
-                        ASOneTimeCodeCredentialIdentity(
-                            serviceIdentifier: service,
-                            label: userLabel,
-                            recordIdentifier: entry.id
-                        )
-                    )
+                    identity.rank = entry.isFavorite ? 10 : 1
+                    identities.append(identity)
                 }
             }
             for pk in passkeys where !pk.rpId.isEmpty {
@@ -307,16 +370,17 @@ enum AutofillSharedStore {
             ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities) { _, _ in }
         } else {
             var identities: [ASPasswordCredentialIdentity] = []
-            for entry in entries where !entry.domain.isEmpty && !entry.password.isEmpty {
-                let service = ASCredentialServiceIdentifier(identifier: entry.domain, type: .domain)
+            for entry in primaryPasswords {
+                let domain = normalizedIdentityDomain(entry.domain)
+                let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
                 let userLabel = entry.username.isEmpty ? entry.title : entry.username
-                identities.append(
-                    ASPasswordCredentialIdentity(
-                        serviceIdentifier: service,
-                        user: userLabel,
-                        recordIdentifier: entry.id
-                    )
+                let identity = ASPasswordCredentialIdentity(
+                    serviceIdentifier: service,
+                    user: userLabel,
+                    recordIdentifier: entry.id
                 )
+                identity.rank = entry.isFavorite ? 10 : 1
+                identities.append(identity)
             }
             ASCredentialIdentityStore.shared.replaceCredentialIdentities(with: identities) { _, _ in }
         }

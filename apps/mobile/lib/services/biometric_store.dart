@@ -336,15 +336,24 @@ class AutofillBridge {
       }
 
       final entries = await listAutofillEntries();
+      final items = await listItems(vaultId: null, section: 'all');
+      final metaById = <String, MobileItemSummary>{
+        for (final it in items) it.id: it,
+      };
       final payload = entries
-          .map((e) => {
-                'id': e.id,
-                'title': e.title,
-                'domain': e.domain,
-                'username': e.username,
-                'password': e.password,
-                if (e.totpUri != null) 'totp_secret': e.totpUri,
-              })
+          .map((e) {
+            final meta = metaById[e.id];
+            return {
+              'id': e.id,
+              'title': e.title,
+              'domain': e.domain,
+              'username': e.username,
+              'password': e.password,
+              if (e.totpUri != null) 'totp_secret': e.totpUri,
+              if (meta != null) 'favorite': meta.favorite,
+              if (meta != null) 'updated_ms': meta.updatedMs.toInt(),
+            };
+          })
           .toList();
       final count = await _channel.invokeMethod<int>('syncEntries', {'entries': payload});
 

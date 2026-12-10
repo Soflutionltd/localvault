@@ -92,7 +92,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "cell")
+        tableView.keyboardDismissMode = .onDrag
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 62
+        tableView.separatorInset = UIEdgeInsets(top: 0, left: 66, bottom: 0, right: 0)
+        tableView.register(AutofillCredentialCell.self, forCellReuseIdentifier: AutofillCredentialCell.reuseId)
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.text = "Ouvrez LocalVault une fois pour préparer le remplissage automatique."
@@ -273,8 +277,37 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
-        // Require interactive biometric check so secrets are never filled without Face ID / passcode.
-        cancelRequest(.userInteractionRequired)
+        // Apple does not automatically gate headless passkey assertions with Face ID, so keep
+        // interactive biometric verification mandatory for passkeys.
+        if #available(iOS 17.0, *), credentialRequest is ASPasskeyCredentialRequest {
+            cancelRequest(.userInteractionRequired)
+            return
+        }
+
+        // For QuickType password and TOTP suggestions, iOS performs native inline Face ID right
+        // above the keyboard before accepting the credential, so we complete directly without
+        // presenting an extra modal sheet.
+        allEntries = AutofillSharedStore.load()
+        guard let entry = match(identity: credentialRequest.credentialIdentity) else {
+            cancelRequest(.credentialIdentityNotFound)
+            return
+        }
+        let kind: DeliveryKind
+        if #available(iOS 18.0, *), credentialRequest.type == .oneTimeCode {
+            kind = .oneTimeCode
+        } else {
+            kind = .password
+        }
+        deliver(entry: entry, kind: kind)
+    }
+
+    override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
+        allEntries = AutofillSharedStore.load()
+        guard let entry = match(identity: credentialIdentity) else {
+            cancelRequest(.credentialIdentityNotFound)
+            return
+        }
+        deliver(entry: entry, kind: .password)
     }
 
     override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
@@ -634,11 +667,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         serviceIdentifiers: [ASCredentialServiceIdentifier]
     ) -> [AutofillEntry] {
         guard !serviceIdentifiers.isEmpty else { return [] }
-        return entries.filter { entry in
-            serviceIdentifiers.contains { ident in
-                domainMatches(serviceIdentifier: ident, entryDomain: entry.domain)
+        return entries
+            .filter { entry in
+                serviceIdentifiers.contains { ident in
+                    domainMatches(serviceIdentifier: ident, entryDomain: entry.domain)
+                }
             }
-        }
+            .sorted(by: AutofillSearch.compareSuggestions)
     }
 
     private func match(identity: any ASCredentialIdentity) -> AutofillEntry? {
@@ -689,30 +724,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func applySearchFilter() {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if isPasskeyPicker {
             if q.isEmpty {
                 filteredPasskeys = allPasskeys
             } else {
+                let normQ = AutofillSearch.normalize(q)
                 filteredPasskeys = allPasskeys.filter { pk in
-                    pk.title.lowercased().contains(q)
-                        || pk.userName.lowercased().contains(q)
-                        || pk.rpId.lowercased().contains(q)
+                    AutofillSearch.normalize(pk.title).contains(normQ)
+                        || AutofillSearch.normalize(pk.userName).contains(normQ)
+                        || AutofillSearch.normalize(pk.rpId).contains(normQ)
                 }
             }
             tableView.reloadData()
             updateEmptyState()
             return
         }
-        if q.isEmpty {
-            filteredEntries = allEntries
-        } else {
-            filteredEntries = allEntries.filter { entry in
-                entry.title.lowercased().contains(q)
-                    || entry.username.lowercased().contains(q)
-                    || entry.domain.lowercased().contains(q)
-            }
-        }
+        filteredEntries = AutofillSearch.rank(allEntries, query: q)
         tableView.reloadData()
         updateEmptyState()
     }
@@ -768,24 +796,49 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "cell", for: indexPath)
+        guard let cell = tableView.dequeueReusableCell(
+            withIdentifier: AutofillCredentialCell.reuseId,
+            for: indexPath
+        ) as? AutofillCredentialCell else {
+            return UITableViewCell()
+        }
+
         if isPasskeyPicker {
             let pk = filteredPasskeys[indexPath.row]
-            var config = cell.defaultContentConfiguration()
-            config.text = pk.userName.isEmpty ? pk.title : pk.userName
-            config.secondaryText = pk.rpId
-            config.image = UIImage(systemName: "person.badge.key.fill")
-            cell.contentConfiguration = config
-            cell.accessoryType = .disclosureIndicator
+            let badge = AutofillBrandCatalog.badgeImage(title: pk.title, domain: pk.rpId, size: 38)
+            cell.configure(
+                badge: badge,
+                primaryText: pk.userName.isEmpty ? pk.title : pk.userName,
+                secondaryText: pk.rpId,
+                isFavorite: false,
+                badgeLabel: "Clé"
+            )
             return cell
         }
+
         let entry = entryFor(indexPath)
-        var config = cell.defaultContentConfiguration()
-        config.text = entry.title
-        config.secondaryText = entry.username.isEmpty ? entry.domain : entry.username
-        config.image = UIImage(systemName: isOneTimeCodeOnly ? "timer" : "key.fill")
-        cell.contentConfiguration = config
-        cell.accessoryType = .disclosureIndicator
+        let isSuggestionSection = searchQuery.isEmpty && !suggestedEntries.isEmpty && indexPath.section == 0
+        let brand = AutofillBrandCatalog.detectBrand(title: entry.title, domain: entry.domain)
+        let badge = AutofillBrandCatalog.badgeImage(title: entry.title, domain: entry.domain, size: 38)
+
+        let primaryText: String
+        let secondaryText: String
+        if isSuggestionSection && !entry.username.isEmpty {
+            primaryText = entry.username
+            secondaryText = brand?.name ?? (entry.domain.isEmpty ? entry.title : entry.domain)
+        } else {
+            primaryText = entry.title
+            secondaryText = entry.username.isEmpty ? entry.domain : entry.username
+        }
+
+        let pill: String? = isOneTimeCodeOnly ? "OTP" : (entry.totpSecret != nil ? "2FA" : nil)
+        cell.configure(
+            badge: badge,
+            primaryText: primaryText,
+            secondaryText: secondaryText,
+            isFavorite: entry.isFavorite,
+            badgeLabel: pill
+        )
         return cell
     }
 
@@ -814,4 +867,130 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         return filteredEntries[indexPath.row]
     }
+}
+
+// MARK: - Branded Credential Cell
+
+private final class AutofillCredentialCell: UITableViewCell {
+    static let reuseId = "AutofillCredentialCell"
+
+    private let badgeContainer = UIView()
+    private let badgeImageView = UIImageView()
+    private let favBadge = UIImageView(image: UIImage(systemName: "star.fill"))
+    private let primaryLabel = UILabel()
+    private let secondaryLabel = UILabel()
+    private let pillLabel = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        accessoryType = .disclosureIndicator
+        setupLayout()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupLayout() {
+        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        badgeImageView.translatesAutoresizingMaskIntoConstraints = false
+        badgeImageView.contentMode = .scaleAspectFit
+        badgeImageView.layer.cornerRadius = 10
+        badgeImageView.clipsToBounds = true
+        badgeContainer.addSubview(badgeImageView)
+
+        favBadge.translatesAutoresizingMaskIntoConstraints = false
+        favBadge.tintColor = .white
+        favBadge.backgroundColor = .systemAmberCompat
+        favBadge.contentMode = .center
+        favBadge.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 8.5, weight: .bold)
+        favBadge.layer.cornerRadius = 7.5
+        favBadge.clipsToBounds = true
+        favBadge.isHidden = true
+        badgeContainer.addSubview(favBadge)
+
+        primaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        primaryLabel.font = .systemFont(ofSize: 15.5, weight: .semibold)
+        primaryLabel.textColor = .label
+        primaryLabel.lineBreakMode = .byTruncatingTail
+
+        secondaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        secondaryLabel.font = .systemFont(ofSize: 13, weight: .regular)
+        secondaryLabel.textColor = .secondaryLabel
+        secondaryLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [primaryLabel, secondaryLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 2
+
+        pillLabel.translatesAutoresizingMaskIntoConstraints = false
+        pillLabel.font = .systemFont(ofSize: 10.5, weight: .bold)
+        pillLabel.textColor = .systemBlue
+        pillLabel.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.12)
+        pillLabel.textAlignment = .center
+        pillLabel.layer.cornerRadius = 6
+        pillLabel.clipsToBounds = true
+        pillLabel.isHidden = true
+        pillLabel.setContentHuggingPriority(.required, for: .horizontal)
+        pillLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        contentView.addSubview(badgeContainer)
+        contentView.addSubview(textStack)
+        contentView.addSubview(pillLabel)
+
+        NSLayoutConstraint.activate([
+            badgeContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            badgeContainer.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            badgeContainer.widthAnchor.constraint(equalToConstant: 38),
+            badgeContainer.heightAnchor.constraint(equalToConstant: 38),
+
+            badgeImageView.topAnchor.constraint(equalTo: badgeContainer.topAnchor),
+            badgeImageView.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor),
+            badgeImageView.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor),
+            badgeImageView.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor),
+
+            favBadge.widthAnchor.constraint(equalToConstant: 15),
+            favBadge.heightAnchor.constraint(equalToConstant: 15),
+            favBadge.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: 3),
+            favBadge.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: 3),
+
+            textStack.leadingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: 12),
+            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: pillLabel.leadingAnchor, constant: -8),
+
+            pillLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            pillLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            pillLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            pillLabel.heightAnchor.constraint(equalToConstant: 20),
+        ])
+    }
+
+    func configure(
+        badge: UIImage,
+        primaryText: String,
+        secondaryText: String,
+        isFavorite: Bool,
+        badgeLabel: String?
+    ) {
+        badgeImageView.image = badge
+        primaryLabel.text = primaryText
+        secondaryLabel.text = secondaryText
+        secondaryLabel.isHidden = secondaryText.isEmpty
+        favBadge.isHidden = !isFavorite
+        if let badgeLabel, !badgeLabel.isEmpty {
+            pillLabel.text = "  \(badgeLabel)  "
+            pillLabel.isHidden = false
+        } else {
+            pillLabel.text = nil
+            pillLabel.isHidden = true
+        }
+    }
+}
+
+private extension UIColor {
+    static let systemAmberCompat = UIColor(red: 0.96, green: 0.65, blue: 0.08, alpha: 1.0)
 }
