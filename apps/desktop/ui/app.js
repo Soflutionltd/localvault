@@ -410,6 +410,12 @@ function mountEmbeddedTouchId({
       teardownEmbeddedTouchId(true);
       return;
     }
+    if (!document.hasFocus()) {
+      session.active = false;
+      session.pausedForFocus = true;
+      slotEl.classList.remove("is-mounted");
+      return;
+    }
     const rect = slotEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
       teardownEmbeddedTouchId(false);
@@ -2240,7 +2246,7 @@ function drawGate(status) {
       embeddedSlot.append(icon(ICONS.touch, 26));
       embeddedCaption = el(
         "p",
-        "Touchez Touch ID ou saisissez votre mot de passe maître",
+        "Déverrouiller avec Touch ID ou le mot de passe",
         "embedded-touch-caption",
       );
       embeddedPanel.append(embeddedSlot, embeddedCaption);
@@ -2397,7 +2403,7 @@ function drawGate(status) {
     const armGateEmbeddedTouch = () => {
       if (busy) return;
       errorBox.hidden = true;
-      captionEl.textContent = "Touchez Touch ID ou saisissez votre mot de passe maître";
+      captionEl.textContent = "Déverrouiller avec Touch ID ou le mot de passe";
       mountEmbeddedTouchId({
         slotEl,
         accountId: "",
@@ -4569,8 +4575,6 @@ function drawUnlockAccountModal(acc) {
   let embeddedSlot = null;
   /** @type {HTMLElement | null} */
   let embeddedCaption = null;
-  /** @type {HTMLElement | null} */
-  let embeddedDivider = null;
   /** @type {HTMLButtonElement | null} */
   let fallbackTouchBtn = null;
 
@@ -4602,12 +4606,14 @@ function drawUnlockAccountModal(acc) {
     embeddedSlot.type = "button";
     embeddedSlot.setAttribute("aria-label", "Déverrouiller avec Touch ID");
     embeddedSlot.title = "Touch ID";
-    embeddedSlot.append(icon(ICONS.touch, 26));
-    embeddedCaption = el("p", "Touchez Touch ID pour déverrouiller", "embedded-touch-caption");
+    embeddedSlot.append(icon(ICONS.touch, 28));
+    embeddedCaption = el(
+      "p",
+      "Déverrouiller avec Touch ID ou le mot de passe",
+      "embedded-touch-caption",
+    );
     embeddedPanel.append(embeddedSlot, embeddedCaption);
-    embeddedDivider = el("div", "", "embedded-touch-divider");
-    embeddedDivider.append(el("span", "ou mot de passe maître"));
-    body.append(embeddedPanel, embeddedDivider);
+    body.append(embeddedPanel);
     if (fallbackTouchBtn) {
       fallbackTouchBtn.hidden = true;
       body.append(fallbackTouchBtn);
@@ -4675,10 +4681,9 @@ function drawUnlockAccountModal(acc) {
     const slotEl = embeddedSlot;
     const panelEl = embeddedPanel;
     const captionEl = embeddedCaption;
-    const dividerEl = embeddedDivider;
     const armModalEmbeddedTouch = () => {
       errNode.hidden = true;
-      captionEl.textContent = "Touchez Touch ID pour déverrouiller";
+      captionEl.textContent = "Déverrouiller avec Touch ID ou le mot de passe";
       mountEmbeddedTouchId({
         slotEl,
         accountId: acc.id,
@@ -4702,7 +4707,6 @@ function drawUnlockAccountModal(acc) {
         },
         onUnavailable: () => {
           panelEl.hidden = true;
-          if (dividerEl) dividerEl.hidden = true;
           if (fallbackTouchBtn && currentStatus?.settings?.unlock_with_mac_password) {
             fallbackTouchBtn.hidden = false;
           }
@@ -11938,7 +11942,11 @@ document.addEventListener("keyup", (event) => {
 });
 
 window.addEventListener("focus", () => {
-  if (embeddedTouchSession?.pausedForFocus && embeddedTouchSession.slotEl.isConnected) {
+  if (
+    embeddedTouchSession &&
+    embeddedTouchSession.slotEl.isConnected &&
+    (embeddedTouchSession.pausedForFocus || !embeddedTouchSession.active)
+  ) {
     embeddedTouchSession.pausedForFocus = false;
     embeddedTouchSession.remount();
     return;
@@ -11954,6 +11962,12 @@ window.addEventListener("blur", () => {
   if (optionKeyHeld) {
     optionKeyHeld = false;
     for (const update of secretRowUpdaters) update(false);
+  }
+  if (embeddedTouchSession && !embeddedTouchSession.pausedForFocus) {
+    embeddedTouchSession.active = false;
+    embeddedTouchSession.pausedForFocus = true;
+    embeddedTouchSession.slotEl.classList.remove("is-mounted");
+    api({ cmd: "cancel_embedded_touch_id" }).catch(() => {});
   }
 });
 

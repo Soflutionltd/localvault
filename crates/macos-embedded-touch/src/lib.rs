@@ -25,7 +25,7 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::Bool;
     use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSControlSize, NSView, NSWindow, NSWindowOrderingMode};
+    use objc2_app_kit::{NSApplication, NSControlSize, NSView, NSWindow, NSWindowOrderingMode};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::{NSError, NSString};
     use objc2_local_authentication::{LAContext, LAError, LAPolicy};
@@ -36,7 +36,8 @@ mod imp {
     struct ActiveEmbedded {
         generation: u64,
         context: Retained<LAContext>,
-        view: Retained<LAAuthenticationView>,
+        container: Retained<NSView>,
+        _view: Retained<LAAuthenticationView>,
     }
 
     static EMBEDDED_GEN: AtomicU64 = AtomicU64::new(1);
@@ -47,8 +48,8 @@ mod imp {
 
     fn css_to_appkit_rect(content_view: &NSView, rect: ViewRect) -> CGRect {
         let bounds = content_view.bounds();
-        let w = rect.width.max(24.0);
-        let h = rect.height.max(24.0);
+        let w = rect.width.max(32.0);
+        let h = rect.height.max(32.0);
         let appkit_y = if content_view.isFlipped() {
             rect.y
         } else {
@@ -130,36 +131,34 @@ mod imp {
                 unsafe {
                     active.context.invalidate();
                 }
-                active.view.removeFromSuperview();
+                active.container.removeFromSuperview();
             }
         });
     }
 
+    /// Mount the native `LAAuthenticationView` inside a clipped, centered container view.
+    /// Returns `true` if mounted and ready for `evaluate_on_main_thread`.
     pub fn mount_on_main_thread(
         ns_window_ptr: *mut c_void,
         generation: u64,
-        reason: &str,
         rect: ViewRect,
-        on_outcome: impl Fn(u64, TouchOutcome) + Send + Sync + 'static,
-    ) {
+    ) -> bool {
         let Some(mtm) = MainThreadMarker::new() else {
-            return;
+            return false;
         };
         if EMBEDDED_GEN.load(Ordering::SeqCst) != generation {
-            return;
+            return false;
         }
         unmount_on_main_thread(None);
 
         if ns_window_ptr.is_null() {
-            on_outcome(generation, TouchOutcome::Unavailable);
-            return;
+            return false;
         }
 
         // SAFETY: Caller runs this on the macOS main thread with a live NSWindow pointer from Tauri.
         let ns_window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         let Some(content_view) = ns_window.contentView() else {
-            on_outcome(generation, TouchOutcome::Unavailable);
-            return;
+            return false;
         };
 
         // SAFETY: LAContext creation and preflight check on the main thread.
@@ -169,34 +168,112 @@ mod imp {
         }
         .is_err()
         {
-            on_outcome(generation, TouchOutcome::Unavailable);
-            return;
+            return false;
         }
+
+        // Measured intrinsic sizes on macOS: Regular = 64x64 pt, Small = 32x32 pt (Large = 128x128 pt).
+        let control_size = if rect.width >= 60.0 && rect.height >= 60.0 {
+            NSControlSize::Regular
+        } else {
+            NSControlSize::Small
+        };
 
         // SAFETY: LAAuthenticationView is allocated on the main thread and paired with `context`.
         let auth_view = unsafe {
             LAAuthenticationView::initWithContext_controlSize(
                 LAAuthenticationView::alloc(mtm),
                 &context,
-                NSControlSize::Large,
+                control_size,
             )
         };
+
         let frame = css_to_appkit_rect(&content_view, rect);
-        auth_view.setFrame(frame);
+        let container = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        container.setClipsToBounds(true);
+        container.addSubview(&auth_view);
+
+        // LAAuthenticationView ships with translatesAutoresizingMaskIntoConstraints = false
+        // and internal width/aspect constraints, so center it cleanly inside `container`.
+        auth_view
+            .centerXAnchor()
+            .constraintEqualToAnchor(&container.centerXAnchor())
+            .setActive(true);
+        auth_view
+            .centerYAnchor()
+            .constraintEqualToAnchor(&container.centerYAnchor())
+            .setActive(true);
 
         content_view.addSubview_positioned_relativeTo(
-            &auth_view,
+            &container,
             NSWindowOrderingMode::Above,
             None,
         );
+        content_view.layoutSubtreeIfNeeded();
+
+        let app = NSApplication::sharedApplication(mtm);
+        if app.isActive() && !ns_window.isKeyWindow() {
+            ns_window.makeKeyAndOrderFront(None);
+        }
 
         ACTIVE_EMBEDDED.with(|slot| {
             *slot.borrow_mut() = Some(ActiveEmbedded {
                 generation,
-                context: context.clone(),
-                view: auth_view,
+                context,
+                container,
+                _view: auth_view,
             });
         });
+
+        true
+    }
+
+    /// Start biometric evaluation on the already-mounted and laid-out `LAAuthenticationView`.
+    pub fn evaluate_on_main_thread(
+        ns_window_ptr: *mut c_void,
+        generation: u64,
+        reason: &str,
+        on_outcome: impl Fn(u64, TouchOutcome) + Send + Sync + 'static,
+    ) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        if EMBEDDED_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+
+        let context_opt = ACTIVE_EMBEDDED.with(|slot| {
+            let borrow = slot.borrow();
+            let active = borrow.as_ref()?;
+            if active.generation != generation {
+                return None;
+            }
+            active.container.layoutSubtreeIfNeeded();
+            Some(active.context.clone())
+        });
+
+        let Some(context) = context_opt else {
+            return;
+        };
+
+        let app = NSApplication::sharedApplication(mtm);
+        if !app.isActive() {
+            on_outcome(
+                generation,
+                TouchOutcome::Failed {
+                    canceled: true,
+                    message: "Fenêtre inactive.".to_string(),
+                },
+            );
+            return;
+        }
+
+        if !ns_window_ptr.is_null() {
+            // SAFETY: Caller runs this on the macOS main thread with a live NSWindow pointer from Tauri.
+            let ns_window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+            if !ns_window.isKeyWindow() {
+                ns_window.makeKeyAndOrderFront(None);
+            }
+        }
 
         let reply = RcBlock::new(move |success: Bool, err_ptr: *mut NSError| {
             if EMBEDDED_GEN.load(Ordering::SeqCst) != generation {
@@ -222,7 +299,7 @@ mod imp {
 
         let ns_reason = NSString::from_str(reason);
         // SAFETY: `context` is retained in `ACTIVE_EMBEDDED` for the entire evaluation lifetime,
-        // and `LAAuthenticationView` is attached and visible in `content_view`.
+        // and `LAAuthenticationView` is attached, laid out, and visible in `content_view`.
         unsafe {
             context.evaluatePolicy_localizedReason_reply(
                 LAPolicy::DeviceOwnerAuthenticationWithBiometrics,
@@ -244,7 +321,8 @@ mod imp {
         let frame = css_to_appkit_rect(&content_view, rect);
         ACTIVE_EMBEDDED.with(|slot| {
             if let Some(active) = slot.borrow().as_ref() {
-                active.view.setFrame(frame);
+                active.container.setFrame(frame);
+                active.container.layoutSubtreeIfNeeded();
             }
         });
     }
@@ -272,9 +350,16 @@ mod imp {
 
     pub fn mount_on_main_thread(
         _ns_window_ptr: *mut c_void,
+        _generation: u64,
+        _rect: ViewRect,
+    ) -> bool {
+        false
+    }
+
+    pub fn evaluate_on_main_thread(
+        _ns_window_ptr: *mut c_void,
         generation: u64,
         _reason: &str,
-        _rect: ViewRect,
         on_outcome: impl Fn(u64, TouchOutcome) + Send + Sync + 'static,
     ) {
         on_outcome(generation, TouchOutcome::Unavailable);
@@ -302,11 +387,18 @@ pub fn unmount_on_main_thread(expected_generation: Option<u64>) {
 pub fn mount_on_main_thread(
     ns_window_ptr: *mut c_void,
     generation: u64,
-    reason: &str,
     rect: ViewRect,
+) -> bool {
+    imp::mount_on_main_thread(ns_window_ptr, generation, rect)
+}
+
+pub fn evaluate_on_main_thread(
+    ns_window_ptr: *mut c_void,
+    generation: u64,
+    reason: &str,
     on_outcome: impl Fn(u64, TouchOutcome) + Send + Sync + 'static,
 ) {
-    imp::mount_on_main_thread(ns_window_ptr, generation, reason, rect, on_outcome);
+    imp::evaluate_on_main_thread(ns_window_ptr, generation, reason, on_outcome);
 }
 
 pub fn update_rect_on_main_thread(ns_window_ptr: *mut c_void, rect: ViewRect) {

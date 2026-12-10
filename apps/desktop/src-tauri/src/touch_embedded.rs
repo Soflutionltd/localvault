@@ -18,6 +18,7 @@ pub struct EmbeddedTouchRect {
 mod imp {
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
 
     use macos_embedded_touch::{TouchOutcome, ViewRect};
     use serde_json::json;
@@ -68,129 +69,178 @@ mod imp {
                     return;
                 };
 
-                let handle_for_outcome = handle_for_main.clone();
-                let state_for_outcome = Arc::clone(&state);
-                let acc_id_for_outcome = account_id.clone();
-                let path_for_outcome = resolved_path.clone();
+                let mounted =
+                    macos_embedded_touch::mount_on_main_thread(ns_win_ptr, generation, view_rect);
+                if !mounted {
+                    let _ = handle_for_main.emit(
+                        "embedded-touch-result",
+                        json!({
+                            "ok": false,
+                            "account_id": account_id,
+                            "canceled": false,
+                            "unavailable": true,
+                            "error": "Touch ID indisponible sur ce Mac.",
+                        }),
+                    );
+                    return;
+                }
 
-                macos_embedded_touch::mount_on_main_thread(
-                    ns_win_ptr,
-                    generation,
-                    &reason,
-                    view_rect,
-                    move |outcome_gen, outcome| {
-                        if macos_embedded_touch::current_generation() != outcome_gen {
+                let handle_for_eval = handle_for_main.clone();
+                let state_for_eval = Arc::clone(&state);
+                let acc_id_for_eval = account_id.clone();
+                let path_for_eval = resolved_path.clone();
+                let reason_for_eval = reason.clone();
+
+                // Let AppKit finish one layout/composite cycle before starting evaluatePolicy
+                // so coreauthd activates Touch ID immediately without requiring a click.
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    if macos_embedded_touch::current_generation() != generation {
+                        return;
+                    }
+                    let handle_main_eval = handle_for_eval.clone();
+                    let _ = handle_for_eval.run_on_main_thread(move || {
+                        if macos_embedded_touch::current_generation() != generation {
                             return;
                         }
-                        match outcome {
-                            TouchOutcome::Success => {
-                                let handle_async = handle_for_outcome.clone();
-                                let state_async = Arc::clone(&state_for_outcome);
-                                let acc_id_async = acc_id_for_outcome.clone();
-                                let path_async = path_for_outcome.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let password =
-                                        match touch::read_keychain_password_for(&acc_id_async) {
-                                            Ok(pw) => pw,
-                                            Err(msg) => {
-                                                let h = handle_async.clone();
-                                                let _ = h.run_on_main_thread(move || {
-                                                    macos_embedded_touch::unmount_on_main_thread(
-                                                        Some(outcome_gen),
-                                                    );
-                                                });
-                                                let _ = handle_async.emit(
-                                                    "embedded-touch-result",
-                                                    json!({
-                                                        "ok": false,
-                                                        "account_id": acc_id_async,
-                                                        "canceled": false,
-                                                        "error": msg,
-                                                    }),
-                                                );
-                                                return;
-                                            }
-                                        };
-                                    let open_res = open_account_vault(
-                                        &state_async,
-                                        &acc_id_async,
-                                        &path_async,
-                                        &password,
-                                        false,
-                                        false,
-                                        true,
-                                    )
-                                    .await;
-                                    let h = handle_async.clone();
-                                    let _ = h.run_on_main_thread(move || {
-                                        macos_embedded_touch::unmount_on_main_thread(Some(
-                                            outcome_gen,
-                                        ));
-                                    });
-                                    if macos_embedded_touch::current_generation() != outcome_gen {
-                                        return;
-                                    }
-                                    match open_res {
-                                        Ok(_) => {
-                                            let _ = handle_async.emit(
-                                                "embedded-touch-result",
-                                                json!({
-                                                    "ok": true,
-                                                    "account_id": acc_id_async,
-                                                }),
-                                            );
-                                        }
-                                        Err(msg) => {
-                                            let _ = handle_async.emit(
-                                                "embedded-touch-result",
-                                                json!({
-                                                    "ok": false,
-                                                    "account_id": acc_id_async,
-                                                    "canceled": false,
-                                                    "error": msg,
-                                                }),
-                                            );
-                                        }
-                                    }
-                                });
-                            }
-                            TouchOutcome::Failed { canceled, message } => {
-                                let h = handle_for_outcome.clone();
-                                let _ = h.run_on_main_thread(move || {
-                                    macos_embedded_touch::unmount_on_main_thread(Some(outcome_gen));
-                                });
+                        let Some(window) = handle_main_eval.get_webview_window("main") else {
+                            return;
+                        };
+                        let Ok(ns_win_ptr) = window.ns_window() else {
+                            return;
+                        };
+                        let handle_for_outcome = handle_main_eval.clone();
+                        let state_for_outcome = Arc::clone(&state_for_eval);
+                        let acc_id_for_outcome = acc_id_for_eval.clone();
+                        let path_for_outcome = path_for_eval.clone();
+
+                        macos_embedded_touch::evaluate_on_main_thread(
+                            ns_win_ptr,
+                            generation,
+                            &reason_for_eval,
+                            move |outcome_gen, outcome| {
                                 if macos_embedded_touch::current_generation() != outcome_gen {
                                     return;
                                 }
-                                let _ = handle_for_outcome.emit(
-                                    "embedded-touch-result",
-                                    json!({
-                                        "ok": false,
-                                        "account_id": acc_id_for_outcome,
-                                        "canceled": canceled,
-                                        "error": message,
-                                    }),
-                                );
-                            }
-                            TouchOutcome::Unavailable => {
-                                let h = handle_for_outcome.clone();
-                                let _ = h.run_on_main_thread(move || {
-                                    macos_embedded_touch::unmount_on_main_thread(Some(outcome_gen));
-                                });
-                                let _ = handle_for_outcome.emit(
-                                    "embedded-touch-result",
-                                    json!({
-                                        "ok": false,
-                                        "account_id": acc_id_for_outcome,
-                                        "canceled": false,
-                                        "unavailable": true,
-                                        "error": "Touch ID indisponible sur ce Mac.",
-                                    }),
-                                );
-                            }
-                        }
-                    },
-                );
+                                match outcome {
+                                    TouchOutcome::Success => {
+                                        let handle_async = handle_for_outcome.clone();
+                                        let state_async = Arc::clone(&state_for_outcome);
+                                        let acc_id_async = acc_id_for_outcome.clone();
+                                        let path_async = path_for_outcome.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let password = match touch::read_keychain_password_for(
+                                                &acc_id_async,
+                                            ) {
+                                                Ok(pw) => pw,
+                                                Err(msg) => {
+                                                    let h = handle_async.clone();
+                                                    let _ = h.run_on_main_thread(move || {
+                                                        macos_embedded_touch::unmount_on_main_thread(
+                                                            Some(outcome_gen),
+                                                        );
+                                                    });
+                                                    let _ = handle_async.emit(
+                                                        "embedded-touch-result",
+                                                        json!({
+                                                            "ok": false,
+                                                            "account_id": acc_id_async,
+                                                            "canceled": false,
+                                                            "error": msg,
+                                                        }),
+                                                    );
+                                                    return;
+                                                }
+                                            };
+                                            let open_res = open_account_vault(
+                                                &state_async,
+                                                &acc_id_async,
+                                                &path_async,
+                                                &password,
+                                                false,
+                                                false,
+                                                true,
+                                            )
+                                            .await;
+                                            let h = handle_async.clone();
+                                            let _ = h.run_on_main_thread(move || {
+                                                macos_embedded_touch::unmount_on_main_thread(Some(
+                                                    outcome_gen,
+                                                ));
+                                            });
+                                            if macos_embedded_touch::current_generation()
+                                                != outcome_gen
+                                            {
+                                                return;
+                                            }
+                                            match open_res {
+                                                Ok(_) => {
+                                                    let _ = handle_async.emit(
+                                                        "embedded-touch-result",
+                                                        json!({
+                                                            "ok": true,
+                                                            "account_id": acc_id_async,
+                                                        }),
+                                                    );
+                                                }
+                                                Err(msg) => {
+                                                    let _ = handle_async.emit(
+                                                        "embedded-touch-result",
+                                                        json!({
+                                                            "ok": false,
+                                                            "account_id": acc_id_async,
+                                                            "canceled": false,
+                                                            "error": msg,
+                                                        }),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                    }
+                                    TouchOutcome::Failed { canceled, message } => {
+                                        let h = handle_for_outcome.clone();
+                                        let _ = h.run_on_main_thread(move || {
+                                            macos_embedded_touch::unmount_on_main_thread(Some(
+                                                outcome_gen,
+                                            ));
+                                        });
+                                        if macos_embedded_touch::current_generation() != outcome_gen
+                                        {
+                                            return;
+                                        }
+                                        let _ = handle_for_outcome.emit(
+                                            "embedded-touch-result",
+                                            json!({
+                                                "ok": false,
+                                                "account_id": acc_id_for_outcome,
+                                                "canceled": canceled,
+                                                "error": message,
+                                            }),
+                                        );
+                                    }
+                                    TouchOutcome::Unavailable => {
+                                        let h = handle_for_outcome.clone();
+                                        let _ = h.run_on_main_thread(move || {
+                                            macos_embedded_touch::unmount_on_main_thread(Some(
+                                                outcome_gen,
+                                            ));
+                                        });
+                                        let _ = handle_for_outcome.emit(
+                                            "embedded-touch-result",
+                                            json!({
+                                                "ok": false,
+                                                "account_id": acc_id_for_outcome,
+                                                "canceled": false,
+                                                "unavailable": true,
+                                                "error": "Touch ID indisponible sur ce Mac.",
+                                            }),
+                                        );
+                                    }
+                                }
+                            },
+                        );
+                    });
+                });
             })
             .map_err(|err| format!("Impossible d'initialiser Touch ID intégré : {err}"))?;
 
