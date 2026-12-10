@@ -380,11 +380,17 @@ function sendOnce(message, timeoutMs) {
       resolve({ ok: false, offline: true, error: "LocalVault ne répond pas à temps." });
     }, timeoutMs);
     try {
+      if (!ext || !ext.runtime || !ext.runtime.id || typeof ext.runtime.sendMessage !== "function") {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, transient: true, error: "Contexte d'extension indisponible." });
+        return;
+      }
       ext.runtime.sendMessage(message, (res) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        const lastErr = ext.runtime.lastError;
+        const lastErr = ext?.runtime?.lastError;
         if (lastErr) {
           resolve({ ok: false, transient: true, error: lastErr.message || "Erreur d'extension." });
           return;

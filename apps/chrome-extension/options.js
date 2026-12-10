@@ -31,7 +31,22 @@ function el(tag, text = "", className = "") {
 }
 
 function send(message) {
-  return new Promise((resolve) => ext.runtime.sendMessage(message, resolve));
+  return new Promise((resolve) => {
+    if (!ext || !ext.runtime || !ext.runtime.id || typeof ext.runtime.sendMessage !== "function") {
+      resolve(null);
+      return;
+    }
+    try {
+      ext.runtime.sendMessage(message, (res) => {
+        try {
+          void ext?.runtime?.lastError;
+        } catch {}
+        resolve(res ?? null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 async function savePrefs(patch) {

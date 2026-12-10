@@ -11,9 +11,85 @@ function isForeignFrame() {
 }
 
 (function initLocalVaultContent() {
+  if (!ext || !ext.runtime || !ext.runtime.id) return;
   const foreign = isForeignFrame();
   const ACCENT = "#1A6DFF";
-  const ICON_URL = ext.runtime.getURL("icons/icon-32.png");
+  const ICON_URL = typeof ext.runtime.getURL === "function" ? ext.runtime.getURL("icons/icon-32.png") : "";
+
+  let extensionContextAlive = true;
+  /** @type {MutationObserver | null} */
+  let domObserver = null;
+
+  function teardownInvalidatedContext() {
+    if (!extensionContextAlive) return;
+    extensionContextAlive = false;
+    if (domObserver) {
+      try {
+        domObserver.disconnect();
+      } catch {}
+      domObserver = null;
+    }
+    try {
+      clearTimeout(quickCheckTimer);
+      clearTimeout(flowCheckTimer);
+    } catch {}
+    try {
+      popupHost.remove();
+      badgesHost.remove();
+      bannerHost.remove();
+      quickHost.remove();
+    } catch {}
+  }
+
+  function isRuntimeAlive() {
+    if (!extensionContextAlive) return false;
+    try {
+      if (ext && ext.runtime && ext.runtime.id && typeof ext.runtime.sendMessage === "function") {
+        return true;
+      }
+    } catch {}
+    teardownInvalidatedContext();
+    return false;
+  }
+
+  function sendRuntimeMessage(message, callback) {
+    if (!isRuntimeAlive()) {
+      if (typeof callback === "function") callback(null);
+      return false;
+    }
+    try {
+      if (typeof callback === "function") {
+        ext.runtime.sendMessage(message, (res) => {
+          try {
+            const err = ext?.runtime?.lastError;
+            if (err && /invalidated/i.test(String(err.message || ""))) {
+              teardownInvalidatedContext();
+              callback(null);
+              return;
+            }
+          } catch {
+            teardownInvalidatedContext();
+            callback(null);
+            return;
+          }
+          callback(res);
+        });
+      } else {
+        ext.runtime.sendMessage(message, () => {
+          try {
+            void ext?.runtime?.lastError;
+          } catch {
+            teardownInvalidatedContext();
+          }
+        });
+      }
+      return true;
+    } catch {
+      teardownInvalidatedContext();
+      if (typeof callback === "function") callback(null);
+      return false;
+    }
+  }
 
   let prefs = {
     desktopIntegration: true,
@@ -81,7 +157,7 @@ function isForeignFrame() {
   let scanScheduled = false;
 
   // Bootstrap preferences & PSL rules
-  ext.runtime.sendMessage({ cmd: "get-prefs" }, (res) => {
+  sendRuntimeMessage({ cmd: "get-prefs" }, (res) => {
     if (res && typeof res === "object") {
       prefs = { ...prefs, ...res };
       const host = location.hostname.replace(/^www\./, "").toLowerCase();
@@ -100,7 +176,7 @@ function isForeignFrame() {
     );
     if (!pageExcluded && prefs.desktopIntegration) {
       if (!foreign) {
-        ext.runtime.sendMessage({ cmd: "status" }, (st) => {
+        sendRuntimeMessage({ cmd: "status" }, (st) => {
           if (st && typeof st === "object") {
             hostStatus = {
               browser_autofill_only: Boolean(st.browser_autofill_only),
@@ -120,7 +196,7 @@ function isForeignFrame() {
     }
   });
 
-  if (!foreign) {
+  if (!foreign && typeof ext.runtime?.getURL === "function") {
     fetch(ext.runtime.getURL("public_suffix_list.dat"))
       .then((response) => response.text())
       .then((text) => {
@@ -583,7 +659,7 @@ function isForeignFrame() {
     }
 
     if (group === "card") {
-      ext.runtime.sendMessage({ cmd: "autofill_profiles" }, (response) => {
+      sendRuntimeMessage({ cmd: "autofill_profiles" }, (response) => {
         const cards = response && Array.isArray(response.cards) ? response.cards : [];
         suggestions = cards.map((card) => ({ ...card, _type: "card" }));
         activeIndex = 0;
@@ -602,7 +678,7 @@ function isForeignFrame() {
     }
 
     if (group === "identity") {
-      ext.runtime.sendMessage({ cmd: "autofill_profiles" }, (response) => {
+      sendRuntimeMessage({ cmd: "autofill_profiles" }, (response) => {
         const ids = response && Array.isArray(response.identities) ? response.identities : [];
         suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
         activeIndex = 0;
@@ -632,7 +708,7 @@ function isForeignFrame() {
       detailedKind === "email" &&
       controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
 
-    ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
+    sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
       const list = response && Array.isArray(response.matches) ? response.matches : [];
       const totpOnly =
         currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
@@ -656,7 +732,7 @@ function isForeignFrame() {
       };
 
       if (hasIdentitySiblings) {
-        ext.runtime.sendMessage({ cmd: "autofill_profiles" }, (profileResponse) => {
+        sendRuntimeMessage({ cmd: "autofill_profiles" }, (profileResponse) => {
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities
@@ -871,7 +947,7 @@ function isForeignFrame() {
           "Paramètres de l'extension",
           "Coffres actifs, domaines exclus et remplissage automatique",
           () => {
-            ext.runtime.sendMessage({ cmd: "open-options" });
+            sendRuntimeMessage({ cmd: "open-options" });
             closePopup();
           },
         ),
@@ -879,7 +955,7 @@ function isForeignFrame() {
           "Signaler un problème sur cette page",
           `Ouvrir un ticket pour ${location.hostname || "ce site"}`,
           () => {
-            ext.runtime.sendMessage({ cmd: "open-report-issue", host: location.hostname });
+            sendRuntimeMessage({ cmd: "open-report-issue", host: location.hostname });
             closePopup();
           },
         ),
@@ -1203,7 +1279,7 @@ function isForeignFrame() {
     if (!currentField) return;
     if (entry._type === "card") {
       // Coordinate across all payment iframes in this tab on explicit user click
-      ext.runtime.sendMessage({ cmd: "fill-card-all-frames", itemId: entry.id });
+      sendRuntimeMessage({ cmd: "fill-card-all-frames", itemId: entry.id });
       closePopup();
       return;
     }
@@ -1291,7 +1367,7 @@ function isForeignFrame() {
       password: passwordValue,
       url: location.href,
     };
-    ext.runtime.sendMessage({ cmd: "save-candidate", ...candidate });
+    sendRuntimeMessage({ cmd: "save-candidate", ...candidate });
     if (!foreign && prefs.showSaveBanner) {
       maybePromptSaveOrUpdate(candidate);
     }
@@ -1333,7 +1409,7 @@ function isForeignFrame() {
 
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign) return;
-    ext.runtime.sendMessage({ cmd: "autofill_fill", itemId }, (item) => {
+    sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
       if (!item || item.ok === false) return;
       const scope = (field && field.form) || document;
       const controls = collectFormControls(scope);
@@ -1376,7 +1452,7 @@ function isForeignFrame() {
       if (options.startFlow && !totpStep) {
         const needsNextStep = !filledPassword || Boolean(item.totp && !filledTotp);
         if (needsNextStep) {
-          ext.runtime.sendMessage({
+          sendRuntimeMessage({
             cmd: "set-login-flow",
             itemId,
             url: location.href,
@@ -1384,7 +1460,7 @@ function isForeignFrame() {
           });
         }
       } else if (options.fromFlow && (filledTotp || (filledPassword && !item.totp))) {
-        ext.runtime.sendMessage({ cmd: "clear-login-flow" });
+        sendRuntimeMessage({ cmd: "clear-login-flow" });
       }
 
       filledAt = Date.now();
@@ -1485,7 +1561,7 @@ function isForeignFrame() {
 
   function revealAndFillIdentity(itemId, field) {
     if (foreign) return;
-    ext.runtime.sendMessage({ cmd: "reveal", itemId }, async (item) => {
+    sendRuntimeMessage({ cmd: "reveal", itemId }, async (item) => {
       if (!item || item.ok === false) return;
       const record = detect.parseIdentityRecord(item);
       const scope = field.form || document;
@@ -1640,7 +1716,7 @@ function isForeignFrame() {
 
   function revealItemAsync(itemId) {
     return new Promise((resolve) => {
-      ext.runtime.sendMessage({ cmd: "reveal", itemId }, (res) => resolve(res || null));
+      sendRuntimeMessage({ cmd: "reveal", itemId }, (res) => resolve(res || null));
     });
   }
 
@@ -1649,7 +1725,7 @@ function isForeignFrame() {
     bannerShadow.replaceChildren();
     if (bannerHost.isConnected) bannerHost.remove();
     if (clearPending) {
-      ext.runtime.sendMessage({ cmd: "clear-pending-save" });
+      sendRuntimeMessage({ cmd: "clear-pending-save" });
     }
   }
 
@@ -1677,7 +1753,7 @@ function isForeignFrame() {
 
   function checkPendingSaveForTab() {
     if (foreign || !prefs.showSaveBanner || hostStatus.browser_autofill_only) return;
-    ext.runtime.sendMessage({ cmd: "get-pending-save" }, (res) => {
+    sendRuntimeMessage({ cmd: "get-pending-save" }, (res) => {
       const pending = res && res.pending;
       if (!pending || !pending.password) return;
       maybePromptSaveOrUpdate(pending);
@@ -1691,10 +1767,10 @@ function isForeignFrame() {
     if (activeSaveBannerKey === key && bannerHost.isConnected) return;
     activeSaveBannerKey = key;
 
-    ext.runtime.sendMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
+    sendRuntimeMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
       const allMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
 
-      ext.runtime.sendMessage({ cmd: "vaults" }, (vaultRes) => {
+      sendRuntimeMessage({ cmd: "vaults" }, (vaultRes) => {
         const rawVaults = vaultRes && Array.isArray(vaultRes.vaults) ? vaultRes.vaults : [];
         const hasVaultMetadata = rawVaults.length > 0;
         const vaults = rawVaults.filter((v) => !v.autofill_only && v.role !== "readonly");
@@ -1750,7 +1826,7 @@ function isForeignFrame() {
                 host: currentHost,
                 at: Date.now(),
               };
-              ext.runtime.sendMessage({
+              sendRuntimeMessage({
                 cmd: "record-item-usage",
                 itemId: matchedItem.id,
                 url: location.href,
@@ -1926,7 +2002,7 @@ function isForeignFrame() {
         savePayload.username = finalUsername;
       }
 
-      ext.runtime.sendMessage(
+      sendRuntimeMessage(
         savePayload,
         (res) => {
           dismissSaveFloatingBanner(true);
@@ -2447,7 +2523,7 @@ function isForeignFrame() {
 
   async function decodeQrFromTabCapture(candidateRects) {
     const capture = await new Promise((resolve) => {
-      ext.runtime.sendMessage({ cmd: "capture-tab-qr" }, (res) => resolve(res));
+      sendRuntimeMessage({ cmd: "capture-tab-qr" }, (res) => resolve(res));
     });
     if (!capture || !capture.ok || !capture.dataUrl) return null;
     const img = await loadImageUrl(capture.dataUrl);
@@ -2537,14 +2613,14 @@ function isForeignFrame() {
 
   async function presentOtpQrBanner(otp) {
     const matchRes = await new Promise((resolve) => {
-      ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
+      sendRuntimeMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
     });
     if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
 
     let accounts = Array.isArray(matchRes.matches) ? [...matchRes.matches] : [];
     if (!accounts.length && (otp.issuer || otp.account)) {
       const searchRes = await new Promise((resolve) => {
-        ext.runtime.sendMessage({ cmd: "search", query: otp.issuer || otp.account }, (res) => resolve(res));
+        sendRuntimeMessage({ cmd: "search", query: otp.issuer || otp.account }, (res) => resolve(res));
       });
       if (searchRes && Array.isArray(searchRes.items)) {
         accounts = searchRes.items
@@ -2688,7 +2764,7 @@ function isForeignFrame() {
             totpUri: otp.uri,
           };
 
-      ext.runtime.sendMessage(payload, (res) => {
+      sendRuntimeMessage(payload, (res) => {
         if (!res || res.ok === false) {
           confirmBtn.disabled = false;
           statusLine.style.display = "block";
@@ -2823,7 +2899,7 @@ function isForeignFrame() {
       if (handledRecoveryKeys.has(signature)) return;
 
       const matchRes = await new Promise((resolve) => {
-        ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
+        sendRuntimeMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
       });
       if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
 
@@ -2946,7 +3022,7 @@ function isForeignFrame() {
             recoveryCodes: codes,
           };
 
-      ext.runtime.sendMessage(payload, (res) => {
+      sendRuntimeMessage(payload, (res) => {
         if (!res || res.ok === false) {
           saveBtn.disabled = false;
           statusLine.style.display = "block";
@@ -3035,7 +3111,7 @@ function isForeignFrame() {
     }
     if (rules.length < 1000) return;
     const domain = detect.registrableDomain(location.hostname, rules);
-    ext.runtime.sendMessage({ cmd: "autosubmit", domain }, (enabled) => {
+    sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
       executeSubmit(enabled === true);
     });
   }
@@ -3067,7 +3143,7 @@ function isForeignFrame() {
   function closeQuickSignIn(rememberDismiss) {
     if (rememberDismiss) {
       quickDismissedKey = `${location.origin}${location.pathname}`;
-      ext.runtime.sendMessage({ cmd: "clear-login-flow" });
+      sendRuntimeMessage({ cmd: "clear-login-flow" });
     }
     quickExpanded = false;
     quickSearchQuery = "";
@@ -3482,7 +3558,7 @@ function isForeignFrame() {
       }
       const nextTyped =
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
-      ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
+      sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
         const list = response && Array.isArray(response.matches) ? response.matches : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
@@ -3505,7 +3581,7 @@ function isForeignFrame() {
     if (flowCheckTimer) clearTimeout(flowCheckTimer);
     flowCheckTimer = setTimeout(() => {
       flowCheckTimer = null;
-      ext.runtime.sendMessage({ cmd: "get-login-flow", url: location.href }, (res) => {
+      sendRuntimeMessage({ cmd: "get-login-flow", url: location.href }, (res) => {
         const flow = res && res.flow ? res.flow : null;
         if (!flow || !flow.itemId) return;
 
@@ -3634,7 +3710,7 @@ function isForeignFrame() {
     function commitSaveCandidate(candidate, promptIfNoRedirect) {
       if (!candidate || !candidate.password || hostStatus.browser_autofill_only) return;
       if (Date.now() - filledAt < 1800) return;
-      ext.runtime.sendMessage({ cmd: "save-candidate", ...candidate }, (res) => {
+      sendRuntimeMessage({ cmd: "save-candidate", ...candidate }, (res) => {
         const finalCandidate = (res && res.candidate) || candidate;
         if (promptIfNoRedirect && prefs.showSaveBanner) {
           if (samePagePromptTimer) clearTimeout(samePagePromptTimer);
@@ -3660,7 +3736,7 @@ function isForeignFrame() {
         if (detailedKind === "username" || detailedKind === "email") {
           const val = target.value.trim();
           if (isPlausibleCapturedUsername(val, false)) {
-            ext.runtime.sendMessage({
+            sendRuntimeMessage({
               cmd: "remember-typed-username",
               username: val,
               url: location.href,
@@ -3680,7 +3756,7 @@ function isForeignFrame() {
         if (!(form instanceof HTMLFormElement)) return;
         const usernameOnly = extractUsernameFromScope(form);
         if (usernameOnly) {
-          ext.runtime.sendMessage({
+          sendRuntimeMessage({
             cmd: "remember-typed-username",
             username: usernameOnly,
             url: location.href,
@@ -3704,7 +3780,7 @@ function isForeignFrame() {
         const scope = btn.closest("form") || document;
         const usernameOnly = extractUsernameFromScope(scope);
         if (usernameOnly) {
-          ext.runtime.sendMessage({
+          sendRuntimeMessage({
             cmd: "remember-typed-username",
             username: usernameOnly,
             url: location.href,
@@ -3782,7 +3858,9 @@ function isForeignFrame() {
     }
   });
 
-  ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (ext.runtime?.onMessage?.addListener) {
+    ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (!isRuntimeAlive()) return false;
     if (message.cmd === "apply-card-frame" && message.item) {
       if (!foreign || prefs.allowPaymentIframes) {
         applyCardInThisFrame(message.item);
@@ -3842,7 +3920,7 @@ function isForeignFrame() {
       const target = findPreferredField("login");
       if (!target) return false;
       currentField = target;
-      ext.runtime.sendMessage({ cmd: "matches", url: location.href }, (response) => {
+      sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
         const list = response && Array.isArray(response.matches) ? response.matches : [];
         if (list.length === 1) {
           const detailed = detect.classifyDetailedField(describeElement(target));
@@ -3859,7 +3937,8 @@ function isForeignFrame() {
     }
 
     return false;
-  });
+    });
+  }
 
   function findPreferredField(kind) {
     if (currentField && currentField.isConnected) return currentField;
@@ -3883,7 +3962,8 @@ function isForeignFrame() {
   }
 
   // Watch dynamic SPA DOM updates
-  const observer = new MutationObserver(() => {
+  domObserver = new MutationObserver(() => {
+    if (!isRuntimeAlive()) return;
     scheduleScan();
     scheduleQrScan();
     scheduleRecoveryScan();
@@ -3891,6 +3971,6 @@ function isForeignFrame() {
     scheduleLoginFlowCheck();
   });
   if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
+    domObserver.observe(document.body, { childList: true, subtree: true });
   }
 })();
