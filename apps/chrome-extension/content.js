@@ -284,6 +284,22 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  function isElementVisible(el) {
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+    const style = window.getComputedStyle(el);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse" ||
+      parseFloat(style.opacity || "1") <= 0.05
+    ) {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width >= 4 && rect.height >= 4 && rect.bottom > 0 && rect.right > 0;
+  }
+
   function isFieldVisible(el) {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
     if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return false;
@@ -298,7 +314,7 @@ function isForeignFrame(rulesText = "") {
       return false;
     }
     const rect = el.getBoundingClientRect();
-    if (rect.width < 32 || rect.height < 18 || rect.bottom <= 0 || rect.right <= 0) {
+    if (rect.width < 24 || rect.height < 14 || rect.bottom <= 0 || rect.right <= 0) {
       return false;
     }
     if (isClippedByOverflowAncestor(el, rect)) return false;
@@ -371,6 +387,14 @@ function isForeignFrame(rulesText = "") {
       (inputType === "text" || inputType === "tel" || inputType === "number")
         ? hasStandaloneTotpContext(el)
         : false;
+    const siblingPasswordCount =
+      el instanceof HTMLInputElement && inputType === "password"
+        ? [
+            ...(findModalContainer(el) || el.form || document).querySelectorAll(
+              'input[type="password"]',
+            ),
+          ].filter(isFieldVisible).length
+        : undefined;
     return {
       tagName: combobox ? "select" : el.tagName.toLowerCase(),
       isCombobox: combobox,
@@ -386,6 +410,7 @@ function isForeignFrame(rulesText = "") {
       required: Boolean(el.required),
       value: "value" in el && typeof el.value === "string" ? el.value : "",
       totpModalContext,
+      siblingPasswordCount,
     };
   }
 
@@ -466,20 +491,49 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  function findModalContainer(targetField) {
+    if (!(targetField instanceof Element)) return null;
+    const semantic = targetField.closest('dialog, [role="dialog"], [aria-modal="true"]');
+    if (semantic && isElementVisible(semantic)) return semantic;
+    // Detect legacy overlay modals (e.g. classic Facebook Business Manager dialogs without role="dialog")
+    let cur = targetField.parentElement;
+    let depth = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < 14) {
+      if (cur instanceof HTMLElement && isElementVisible(cur)) {
+        const style = window.getComputedStyle(cur);
+        const z = parseInt(style.zIndex || "0", 10) || 0;
+        const rect = cur.getBoundingClientRect();
+        const isOverlay =
+          (style.position === "fixed" || (style.position === "absolute" && z >= 100)) &&
+          rect.width >= 200 &&
+          rect.height >= 100 &&
+          rect.width < window.innerWidth * 0.96 &&
+          rect.height < window.innerHeight * 0.96;
+        if (isOverlay) return cur;
+      }
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return null;
+  }
+
   function resolveLoginContext(targetField) {
-    const modalRoot =
-      targetField instanceof Element
-        ? targetField.closest('dialog, [role="dialog"], [aria-modal="true"]')
-        : null;
+    const modalRoot = findModalContainer(targetField);
     const stopRoot = modalRoot || document.body || document.documentElement;
 
     let container = null;
     let controls = [];
 
-    // 1. Prefer the field's native <form> when it already contains both username and password.
+    // 1. Prefer the field's native <form> when it already contains both username and password,
+    //    OR when it is a standalone password confirmation form (has its own submit button).
     if (targetField && targetField.form) {
       const formControls = collectFormControls(targetField.form);
-      if (hasLoginUserAndPassword(formControls)) {
+      if (
+        hasLoginUserAndPassword(formControls) ||
+        (targetField instanceof HTMLInputElement &&
+          targetField.type === "password" &&
+          Boolean(findLoginAdvanceButton(targetField.form, true, { allowDisabled: true })))
+      ) {
         container = targetField.form;
         controls = formControls;
       }
@@ -757,9 +811,9 @@ function isForeignFrame(rulesText = "") {
     );
   }
 
-  function isBadgeOccluded(inputEl, left, top, pillWidth) {
+  function isBadgeOccluded(inputEl, left, top, pillWidth, pillHeight = 24) {
     if (typeof document.elementsFromPoint !== "function") return false;
-    const cy = top + 12;
+    const cy = top + pillHeight / 2;
     const samplePoints = [
       [left + 4, cy],
       [left + pillWidth - 4, cy],
@@ -821,8 +875,8 @@ function isForeignFrame(rulesText = "") {
     }
     const rect = inputEl.getBoundingClientRect();
     const inView =
-      rect.width >= 60 &&
-      rect.height >= 20 &&
+      rect.width >= 56 &&
+      rect.height >= 15 &&
       rect.top >= -4 &&
       rect.bottom <= window.innerHeight + 4 &&
       rect.right >= 24 &&
@@ -831,22 +885,24 @@ function isForeignFrame(rulesText = "") {
       btn.style.display = "none";
       return;
     }
-    const compact = rect.width < 126;
-    const pillWidth = compact ? 24 : 42;
-    const baseRightOffset = inputEl.type === "password" ? 32 : 6;
+    const pillHeight = Math.min(24, Math.max(16, Math.round(rect.height - 2)));
+    const compact = rect.width < 136 || rect.height < 22;
+    const pillWidth = compact ? pillHeight : 42;
+    const baseRightOffset =
+      inputEl.type === "password" ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
     const candidateOffsets = [baseRightOffset];
     if (rect.width >= 160) {
-      for (const extra of [44, 68]) {
+      for (const extra of [32, 44, 68]) {
         if (extra > baseRightOffset && rect.right - pillWidth - extra >= rect.left + 36) {
           candidateOffsets.push(extra);
         }
       }
     }
-    const top = rect.top + (rect.height - 24) / 2;
+    const top = rect.top + (rect.height - pillHeight) / 2;
     let left = null;
     for (const offset of candidateOffsets) {
       const candidateLeft = Math.max(rect.left + 4, rect.right - pillWidth - offset);
-      if (!isBadgeOccluded(inputEl, candidateLeft, top, pillWidth)) {
+      if (!isBadgeOccluded(inputEl, candidateLeft, top, pillWidth, pillHeight)) {
         left = candidateLeft;
         break;
       }
@@ -856,6 +912,7 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     btn.style.width = `${pillWidth}px`;
+    btn.style.height = `${pillHeight}px`;
     btn.querySelectorAll("[data-lv-pill-part='caret']").forEach((node) => {
       if (node instanceof HTMLElement) node.style.display = compact ? "none" : "flex";
     });
@@ -1081,17 +1138,21 @@ function isForeignFrame(rulesText = "") {
   }
 
   function findActivePasswordModal(field) {
-    if (field instanceof HTMLElement) {
-      const enclosing = field.closest('[role="dialog"], [aria-modal="true"]');
-      if (enclosing && isFieldVisible(enclosing)) return enclosing;
-    }
-    const dialogs = [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].filter(
-      isFieldVisible,
+    const enclosing = findModalContainer(field);
+    if (enclosing) return enclosing;
+    const dialogs = [...document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"]')].filter(
+      isElementVisible,
     );
     for (let i = dialogs.length - 1; i >= 0; i -= 1) {
       const dlg = dialogs[i];
       const hasVisiblePw = [...dlg.querySelectorAll('input[type="password"]')].some(isFieldVisible);
       if (hasVisiblePw) return dlg;
+    }
+    // Check visible password inputs inside fixed/overlay modals lacking role="dialog"
+    const visiblePws = [...document.querySelectorAll('input[type="password"]')].filter(isFieldVisible);
+    for (let i = visiblePws.length - 1; i >= 0; i -= 1) {
+      const overlay = findModalContainer(visiblePws[i]);
+      if (overlay) return overlay;
     }
     return null;
   }
@@ -1130,7 +1191,7 @@ function isForeignFrame(rulesText = "") {
 
     // 1. Visible headings inside the modal/form
     const headings = [...scope.querySelectorAll('h1, h2, h3, h4, [role="heading"]')].filter(
-      isFieldVisible,
+      isElementVisible,
     );
     for (const h of headings) {
       pushText(h.textContent);
@@ -1141,7 +1202,7 @@ function isForeignFrame(rulesText = "") {
       const aboveCandidates = [];
       const nodes = scope.querySelectorAll("span, div, p, strong, b, label");
       for (const node of nodes) {
-        if (!(node instanceof HTMLElement) || !isFieldVisible(node)) continue;
+        if (!(node instanceof HTMLElement) || !isElementVisible(node)) continue;
         if (node.closest('button, a, input, select, textarea, [role="button"]')) continue;
         if (node.querySelector("input, textarea, select, button")) continue;
         // Prefer leaf/near-leaf text nodes so large wrapper divs are ignored
@@ -1168,7 +1229,7 @@ function isForeignFrame(rulesText = "") {
     // 3. Avatar image alt / aria-label inside the modal/form
     if (scope !== document) {
       for (const img of scope.querySelectorAll("img[alt], [aria-label]")) {
-        if (!(img instanceof HTMLElement) || !isFieldVisible(img)) continue;
+        if (!(img instanceof HTMLElement) || !isElementVisible(img)) continue;
         if (img.closest('button, [role="button"], input')) continue;
         pushText(img.getAttribute("alt"));
         pushText(img.getAttribute("aria-label"));
@@ -1978,19 +2039,35 @@ function isForeignFrame(rulesText = "") {
           host: location.hostname.toLowerCase().replace(/^www\./, ""),
           at: Date.now(),
         };
-        if (structured.login.username && item.username) {
+        const directPasswordField =
+          field instanceof HTMLInputElement &&
+          field.type === "password" &&
+          field.isConnected &&
+          !field.disabled &&
+          !field.readOnly
+            ? field
+            : null;
+        const passwordTarget = directPasswordField || structured.login.password?.element || null;
+
+        if (
+          structured.login.username &&
+          item.username &&
+          (!directPasswordField ||
+            !directPasswordField.form ||
+            structured.login.username.element.form === directPasswordField.form)
+        ) {
           setControlValue(structured.login.username.element, item.username);
           highlightFilledControl(structured.login.username.element);
         }
-        if (structured.login.password && item.password) {
-          setControlValue(structured.login.password.element, item.password);
-          highlightFilledControl(structured.login.password.element);
+        if (passwordTarget && item.password) {
+          setControlValue(passwordTarget, item.password);
+          highlightFilledControl(passwordTarget);
           filledPassword = true;
           if (isAutofillOnly) {
-            protectAutofillPasswordField(structured.login.password.element);
-            if (shouldHideEye) hideAdjacentPasswordToggle(structured.login.password.element);
+            protectAutofillPasswordField(passwordTarget);
+            if (shouldHideEye) hideAdjacentPasswordToggle(passwordTarget);
           }
-        } else if (structured.login.password && !item.password) {
+        } else if (passwordTarget && !item.password) {
           const itemLabel = item.title || item.username || "cet identifiant";
           showSaveToast(
             item.has_passkey
@@ -2141,7 +2218,7 @@ function isForeignFrame(rulesText = "") {
       const controlledId = element.getAttribute("aria-controls") || element.getAttribute("aria-owns");
       let listbox = controlledId ? document.getElementById(controlledId) : null;
       if (!listbox) {
-        const listboxes = [...document.querySelectorAll('[role="listbox"]')].filter(isFieldVisible);
+        const listboxes = [...document.querySelectorAll('[role="listbox"]')].filter(isElementVisible);
         listbox = listboxes[listboxes.length - 1] || null;
       }
       const optionNodes = listbox
@@ -2290,7 +2367,7 @@ function isForeignFrame(rulesText = "") {
       '[role="alert"], [aria-live="assertive"], [aria-invalid="true"], [data-testid*="error" i], .error, [class*="error" i]',
     );
     for (const el of alerts) {
-      if (!(el instanceof HTMLElement) || !isFieldVisible(el)) continue;
+      if (!(el instanceof HTMLElement) || !isElementVisible(el)) continue;
       if (el.getAttribute("aria-invalid") === "true" && el instanceof HTMLInputElement) {
         if (el.type === "password") return true;
       }
@@ -4760,6 +4837,15 @@ function isForeignFrame(rulesText = "") {
     if (quickExpanded && quickHost.isConnected && target !== quickHost) {
       quickExpanded = false;
       paintQuickSignIn();
+    }
+    if (
+      target instanceof HTMLInputElement &&
+      target === document.activeElement &&
+      !popupShadow.querySelector("[data-popup]") &&
+      Date.now() - filledAt > 350
+    ) {
+      openSuggestionsForField(target, { forceOpen: true });
+      return;
     }
     if (!popupShadow.querySelector("[data-popup]")) return;
     if (target === popupHost || target === badgesHost || target === currentField) return;

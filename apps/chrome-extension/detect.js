@@ -234,7 +234,10 @@
 
     // 2. Password fields (must come before generic heuristics)
     if (type === "password" || tokens.some((t) => t.includes("password"))) {
-      if (/(new|nouveau|confirm|repeat|create|creer|choisir|choose)/.test(blob)) {
+      if (/(new|nouveau|repeat|create|creer|choisir|choose)/.test(blob)) {
+        return "new-password";
+      }
+      if (/(confirm|confirmer)/.test(blob) && field.siblingPasswordCount !== 1) {
         return "new-password";
       }
       return "password";

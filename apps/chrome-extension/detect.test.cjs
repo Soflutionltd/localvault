@@ -695,6 +695,27 @@ test("matchDisplayedIdentityToEntry promotes the displayed profile in password-o
     detect.matchDisplayedIdentityToEntry(entries, ["comm@other-example.com"])?.id,
     "3",
   );
+
+  // Standalone re-auth password confirmation dialog (1 password field) is current password, not new-password
+  assert.equal(
+    detect.classifyDetailedField({
+      type: "password",
+      name: "password_confirm",
+      label: "Veuillez confirmer votre mot de passe",
+      siblingPasswordCount: 1,
+    }),
+    "password",
+  );
+  // Multi-field password change / signup form with confirm still classifies as new-password
+  assert.equal(
+    detect.classifyDetailedField({
+      type: "password",
+      name: "password_confirm",
+      label: "Confirmer le mot de passe",
+      siblingPasswordCount: 2,
+    }),
+    "new-password",
+  );
 });
 
 
