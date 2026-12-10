@@ -11,6 +11,8 @@ import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/utils/item_search.dart';
+import 'package:mobile/widgets/brand_badge.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -50,6 +52,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _biometricEnabled = false;
   String _biometricLabel = 'Face ID';
   LockPolicy _lockPolicy = LockPolicy.balanced;
+  bool _showWebsiteIcons = true;
 
   bool _showFavorites = true;
   bool _showRecent = true;
@@ -69,8 +72,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _syncWatchTimer;
   BigInt? _lastSyncRevision;
   bool _syncWatchBusy = false;
-  Set<String>? _searchMatchedIds;
-  int _searchGen = 0;
 
   @override
   void initState() {
@@ -298,6 +299,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _refreshAll({bool silent = false}) async {
     if (!silent) setState(() => _loading = true);
     try {
+      // Phase 1: fast core data so Accueil & Éléments render immediately without waiting on audit/backups.
       final accounts = await listAccounts();
       final vaults = await listVaults();
       final status = await currentStatus();
@@ -305,6 +307,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final sectionItems = _section == 'all'
           ? allItems
           : await listItems(vaultId: _selectedVaultId, section: _section);
+      final showWebsiteIcons = await BiometricStore.readShowWebsiteIcons();
+      final rev = await syncRevision();
+      _lastSyncRevision = rev;
+
+      if (!mounted) return;
+      setState(() {
+        _accounts = accounts;
+        _vaults = vaults;
+        _allItems = allItems;
+        _filteredItems = sectionItems;
+        _hasRecovery = status.hasRecoveryCode;
+        _showWebsiteIcons = showWebsiteIcons;
+        _loading = false;
+      });
+
+      unawaited(AutofillBridge.syncFromVault());
+
+      // Phase 2: secondary security, backup & device status data loaded in background.
       final peers = await listPeers();
       final guardians = await listGuardians();
       final guardedVaults = await listGuardedVaults();
@@ -320,17 +340,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final icloudPath = await _syncIcloudAutoBackupState();
       final folderBackups = await listFolderBackups();
       final autoBackupEnabled = await getAutoBackupEnabled();
-      final rev = await syncRevision();
-      _lastSyncRevision = rev;
-
-      unawaited(AutofillBridge.syncFromVault());
 
       if (!mounted) return;
       setState(() {
-        _accounts = accounts;
-        _vaults = vaults;
-        _allItems = allItems;
-        _filteredItems = sectionItems;
         _peers = peers;
         _guardians = guardians;
         _guardedVaults = guardedVaults;
@@ -338,14 +350,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
         _folderBackups = folderBackups;
         _audit = audit;
-        _hasRecovery = status.hasRecoveryCode;
         _lockPolicy = policy;
         _biometricSupported = bioSupported;
         _biometricLabel = bioLabel;
         _biometricEnabled = bioEnabled;
         _autofillSupported = supported;
         _autofillEnabled = enabled;
-        _loading = false;
       });
     } catch (err) {
       if (mounted) {
@@ -356,6 +366,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _reloadSection() async {
+    if (_section == 'all') {
+      setState(() => _filteredItems = _allItems);
+      return;
+    }
+    if (_section == 'favorites') {
+      setState(() => _filteredItems = _allItems.where((it) => it.favorite).toList());
+      return;
+    }
     try {
       final items = await listItems(vaultId: _selectedVaultId, section: _section);
       if (!mounted) return;
@@ -612,7 +630,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openItem(String itemId) async {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => ItemDetailScreen(itemId: itemId, vaults: _vaults),
+        builder: (_) => ItemDetailScreen(
+          itemId: itemId,
+          vaults: _vaults,
+          showWebsiteIcons: _showWebsiteIcons,
+        ),
       ),
     );
     if (changed == true) await _refreshAll();
@@ -630,30 +652,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _onItemsSearchChanged(String raw) {
-    final trimmed = raw.trim();
-    final gen = ++_searchGen;
-    setState(() {
-      _itemsSearchQuery = raw;
-      if (trimmed.isEmpty) _searchMatchedIds = null;
-    });
-    if (trimmed.isEmpty) return;
-    unawaited(
-      searchItems(query: trimmed).then((hits) {
-        if (!mounted || gen != _searchGen) return;
-        setState(() {
-          _searchMatchedIds = hits.map((it) => it.id).toSet();
-        });
-      }).catchError((_) {}),
-    );
+    setState(() => _itemsSearchQuery = raw);
   }
 
   void _resetFiltersAndSearch() {
-    _searchGen++;
     _selectedVaultId = null;
     _section = 'all';
     _categoryFilter = 'all';
     _itemsSearchQuery = '';
-    _searchMatchedIds = null;
     _itemsSearchCtrl.clear();
   }
 
@@ -1264,14 +1270,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Stack(
               clipBehavior: Clip.none,
               children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: cat.color.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  child: Icon(cat.icon, color: cat.color, size: 20),
+                ItemBrandBadge(
+                  kind: item.kind,
+                  title: item.title,
+                  urls: item.urls,
+                  showWebsiteIcons: _showWebsiteIcons,
+                  size: 40,
+                  borderRadius: 11,
                 ),
                 if (showFavBadge || item.favorite)
                   Positioned(
@@ -1544,20 +1549,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _buildItemsTab() {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final needle = _itemsSearchQuery.trim().toLowerCase();
+    final needle = _itemsSearchQuery.trim();
     final byCategory = _categoryFilter == 'all'
         ? _filteredItems
         : _filteredItems.where((it) => it.kind == _categoryFilter).toList();
-    final displayed = needle.isEmpty
-        ? byCategory
-        : byCategory.where((it) {
-            if (_searchMatchedIds != null && _searchMatchedIds!.contains(it.id)) return true;
-            if (it.title.toLowerCase().contains(needle)) return true;
-            if (it.username.toLowerCase().contains(needle)) return true;
-            if (it.urls.any((u) => u.toLowerCase().contains(needle))) return true;
-            if (it.tags.any((t) => t.toLowerCase().contains(needle))) return true;
-            return false;
-          }).toList();
+    final displayed = rankItemsForSearch(byCategory, needle);
 
     return Column(
       children: [
@@ -2326,6 +2322,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const Divider(height: 1),
                 ],
+                SwitchListTile.adaptive(
+                  secondary: const Icon(Icons.palette_outlined),
+                  title: const Text('Afficher les logos des sites web'),
+                  subtitle: const Text(
+                    'Logos locaux (Instagram, Google, Microsoft…) et initiales colorées, hors ligne',
+                  ),
+                  value: _showWebsiteIcons,
+                  onChanged: (value) async {
+                    setState(() => _showWebsiteIcons = value);
+                    try {
+                      await BiometricStore.saveShowWebsiteIcons(value);
+                    } catch (_) {}
+                  },
+                ),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.lock_clock_rounded),
                   title: const Text('Mode de verrouillage'),
@@ -2429,11 +2440,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      _buildHomeTab(),
-      _buildItemsTab(),
-      _buildSecurityTab(),
-    ];
+    final activePage = switch (_tab) {
+      0 => _buildHomeTab(),
+      1 => _buildItemsTab(),
+      _ => _buildSecurityTab(),
+    };
 
     return Scaffold(
       body: SafeArea(
@@ -2443,7 +2454,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Column(
               children: [
                 _buildTopBar(),
-                Expanded(child: pages[_tab]),
+                Expanded(child: activePage),
               ],
             ),
             Positioned(

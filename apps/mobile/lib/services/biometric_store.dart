@@ -55,6 +55,7 @@ class BiometricStore {
   static const _lockPolicyKey = 'localvault_lock_policy_v1';
   static const _setupDoneKey = 'localvault_post_setup_done_v1';
   static const _icloudAutoBackupKey = 'localvault_icloud_auto_backup_v1';
+  static const _showWebsiteIconsKey = 'localvault_show_website_icons_v1';
   static const _storage = FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   );
@@ -216,6 +217,20 @@ class BiometricStore {
       _lockPolicyKey,
       policy == LockPolicy.strict ? 'strict' : 'balanced',
     );
+  }
+
+  static Future<bool> readShowWebsiteIcons() async {
+    try {
+      final raw = await _storage.read(key: _showWebsiteIconsKey);
+      if (raw == '0') return false;
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveShowWebsiteIcons(bool enabled) async {
+    await _writeSafely(_showWebsiteIconsKey, enabled ? '1' : '0');
   }
 
   static Future<bool> isPostSetupDone() async {

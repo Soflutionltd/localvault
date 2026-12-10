@@ -6,16 +6,19 @@ import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/recovery_codes.dart';
+import 'package:mobile/widgets/brand_badge.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class ItemDetailScreen extends StatefulWidget {
   final String itemId;
   final List<MobileVault> vaults;
+  final bool showWebsiteIcons;
 
   const ItemDetailScreen({
     super.key,
     required this.itemId,
     required this.vaults,
+    this.showWebsiteIcons = true,
   });
 
   @override
@@ -293,14 +296,13 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     final meta = categoryMetaOf(item.kind);
     return Row(
       children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: meta.color.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: Icon(meta.icon, color: meta.color, size: 26),
+        ItemBrandBadge(
+          kind: item.kind,
+          title: item.title,
+          urls: item.urls,
+          showWebsiteIcons: widget.showWebsiteIcons,
+          size: 48,
+          borderRadius: 13,
         ),
         const SizedBox(width: 14),
         Expanded(
