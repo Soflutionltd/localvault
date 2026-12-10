@@ -51,7 +51,12 @@ function compareFavThenAlpha(a, b) {
 let allVaults = [];
 let allAccounts = [];
 let enabledVaultIds = [];
+let activeAccountScopeId = null;
 let activeVaultScopeId = null;
+let hydratedFromSnapshot = false;
+
+const POPUP_SNAPSHOT_KEY = "lv_popup_snapshot";
+const POPUP_SNAPSHOT_TTL_MS = 5 * 60 * 1000;
 
 let showAccountsDrawer = false;
 let editingVaultFilter = false;
@@ -145,6 +150,32 @@ const SVG_PATHS = {
     ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }],
     ["circle", { cx: "12", cy: "12", r: "3.5" }],
     ["line", { x1: "12", y1: "8.5", x2: "12", y2: "12" }],
+  ],
+  user: [
+    ["circle", { cx: "12", cy: "8", r: "3.5" }],
+    ["path", { d: "M5.5 20a6.5 6.5 0 0 1 13 0" }],
+  ],
+  users: [
+    ["circle", { cx: "9", cy: "8.5", r: "3" }],
+    ["path", { d: "M3.5 19.5a5.5 5.5 0 0 1 11 0" }],
+    ["circle", { cx: "16.5", cy: "9.5", r: "2.2" }],
+    ["path", { d: "M16 14.5a4.5 4.5 0 0 1 4.5 4.5" }],
+  ],
+  shield: [
+    ["path", { d: "M12 3 5 6v6c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6l-7-3Z" }],
+  ],
+  globe: [
+    ["circle", { cx: "12", cy: "12", r: "8.5" }],
+    ["line", { x1: "3.5", y1: "12", x2: "20.5", y2: "12" }],
+    ["path", { d: "M12 3.5a12.5 12.5 0 0 1 0 17M12 3.5a12.5 12.5 0 0 0 0 17" }],
+  ],
+  briefcase: [
+    ["rect", { x: "3", y: "7", width: "18", height: "13", rx: "2.5" }],
+    ["path", { d: "M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" }],
+  ],
+  home: [
+    ["path", { d: "M3.5 11.5 12 4.5l8.5 7" }],
+    ["path", { d: "M6 10v9.5h12V10" }],
   ],
   "all-items": [
     ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2.5" }],
@@ -307,20 +338,31 @@ const ACCOUNT_PALETTE = {
 };
 
 const VAULT_SWATCHES = ["#64748b", "#c26d1f", "#3b82f6", "#0d9488", "#b45309", "#db2777", "#6366f1", "#16a34a"];
+const VAULT_ICONS = ["users", "shield", "globe", "briefcase", "home", "vault"];
 
 function colorForAccount(colorName) {
   return ACCOUNT_PALETTE[String(colorName || "").toLowerCase()] || "#2563eb";
 }
 
-function colorForVault(vault) {
-  if (!vault) return "#64748b";
-  if (vault.kind === "personal") return "#64748b";
-  const key = String(vault.id || vault.name || "");
+function hashVaultKey(vault) {
+  const key = String(vault?.id || vault?.name || "");
   let hash = 0;
   for (let i = 0; i < key.length; i += 1) {
     hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
   }
-  return VAULT_SWATCHES[hash % VAULT_SWATCHES.length];
+  return hash;
+}
+
+function colorForVault(vault) {
+  if (!vault) return "#64748b";
+  if (vault.kind === "personal") return "#9ca3af";
+  return VAULT_SWATCHES[hashVaultKey(vault) % VAULT_SWATCHES.length];
+}
+
+function iconForVault(vault) {
+  if (!vault) return "vault";
+  if (vault.kind === "personal") return "user";
+  return VAULT_ICONS[hashVaultKey(vault) % VAULT_ICONS.length];
 }
 
 function isVaultEnabled(vaultId) {
@@ -332,10 +374,124 @@ function getVaultById(vaultId) {
   return allVaults.find((v) => v.id === vaultId) || null;
 }
 
-function send(message) {
+function sendOnce(message, timeoutMs) {
   return new Promise((resolve) => {
-    ext.runtime.sendMessage(message, (res) => resolve(res));
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, offline: true, error: "LocalVault ne répond pas à temps." });
+    }, timeoutMs);
+    try {
+      ext.runtime.sendMessage(message, (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const lastErr = ext.runtime.lastError;
+        if (lastErr) {
+          resolve({ ok: false, transient: true, error: lastErr.message || "Erreur d'extension." });
+          return;
+        }
+        resolve(res);
+      });
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, transient: true, error: String(err && err.message ? err.message : err) });
+      }
+    }
   });
+}
+
+async function send(message) {
+  const timeoutMs = message?.cmd === "unlock_touch_id" ? 35_000 : 8_000;
+  const first = await sendOnce(message, timeoutMs);
+  if (first && first.transient) {
+    await new Promise((r) => setTimeout(r, 120));
+    const retry = await sendOnce(message, timeoutMs);
+    if (retry && retry.transient) {
+      return { ok: false, offline: true, error: retry.error };
+    }
+    return retry;
+  }
+  return first;
+}
+
+async function hydratePopupSnapshot() {
+  if (!ext.storage?.session) return false;
+  try {
+    const data = await ext.storage.session.get(POPUP_SNAPSHOT_KEY);
+    const snap = data && data[POPUP_SNAPSHOT_KEY];
+    if (!snap || !snap.unlocked || Date.now() - Number(snap.savedAt || 0) > POPUP_SNAPSHOT_TTL_MS) {
+      return false;
+    }
+    statusState.ok = true;
+    statusState.unlocked = true;
+    statusState.loading = false;
+    statusState.offline = false;
+    statusState.hostMissing = false;
+    statusState.browserRestricted = Boolean(snap.browserRestricted);
+    statusState.browserAutofillOnly = Boolean(snap.browserAutofillOnly);
+    allAccounts = Array.isArray(snap.allAccounts) ? snap.allAccounts : [];
+    allVaults = Array.isArray(snap.allVaults) ? snap.allVaults : [];
+    enabledVaultIds = Array.isArray(snap.enabledVaultIds) ? snap.enabledVaultIds : [];
+    allItems = Array.isArray(snap.allItems) ? snap.allItems : [];
+    if (snap.activeAccountScopeId && allAccounts.some((a) => a.id === snap.activeAccountScopeId)) {
+      activeAccountScopeId = snap.activeAccountScopeId;
+    }
+    if (snap.activeVaultScopeId && allVaults.some((v) => v.id === snap.activeVaultScopeId)) {
+      activeVaultScopeId = snap.activeVaultScopeId;
+    }
+    if (typeof snap.listFilter === "string" && snap.listFilter) {
+      listFilter = snap.listFilter;
+    }
+    if (!generatedPassword) regenPassword();
+    hydratedFromSnapshot = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function persistPopupSnapshot() {
+  if (!ext.storage?.session) return;
+  if (!statusState.unlocked) {
+    clearPopupSnapshot();
+    return;
+  }
+  // Only non-secret list metadata is cached in memory-only session storage for instant open.
+  const lightweightItems = allItems.slice(0, 400).map((item) => ({
+    id: item.id,
+    kind: item.kind,
+    title: item.title,
+    username: item.username,
+    favorite: Boolean(item.favorite),
+    vault_id: item.vault_id,
+    urls: Array.isArray(item.urls) ? item.urls.slice(0, 2) : [],
+  }));
+  ext.storage.session
+    .set({
+      [POPUP_SNAPSHOT_KEY]: {
+        savedAt: Date.now(),
+        unlocked: true,
+        browserRestricted: Boolean(statusState.browserRestricted),
+        browserAutofillOnly: Boolean(statusState.browserAutofillOnly),
+        allAccounts,
+        allVaults,
+        enabledVaultIds,
+        allItems: lightweightItems,
+        activeAccountScopeId,
+        activeVaultScopeId,
+        listFilter,
+      },
+    })
+    .catch(() => {});
+}
+
+function clearPopupSnapshot() {
+  if (!ext.storage?.session) return;
+  ext.storage.session.remove(POPUP_SNAPSHOT_KEY).catch(() => {});
 }
 
 function initials(title) {
@@ -405,7 +561,10 @@ async function loadState() {
     rightMode = "create";
   }
 
-  statusState.loading = true;
+  const wasHydrated = hydratedFromSnapshot && statusState.unlocked;
+  if (!wasHydrated) {
+    statusState.loading = true;
+  }
   statusState.pendingApproval = false;
   const approvalHintTimer = setTimeout(() => {
     if (statusState.loading) {
@@ -481,13 +640,16 @@ async function loadState() {
         if (!accMap.has(accId)) {
           accMap.set(accId, {
             id: accId,
-            name: v.account_name || "LocalVault",
+            name: v.account_name || "Compte personnel",
             color: v.account_color || "blue",
             unlocked: true,
           });
         }
       }
       allAccounts = [...accMap.values()];
+    }
+    if (activeAccountScopeId && !allAccounts.some((a) => a.id === activeAccountScopeId && a.unlocked !== false)) {
+      activeAccountScopeId = null;
     }
     if (activeVaultScopeId && (!allVaults.some((v) => v.id === activeVaultScopeId) || !isVaultEnabled(activeVaultScopeId))) {
       activeVaultScopeId = null;
@@ -508,14 +670,19 @@ async function loadState() {
       profilesRes && Array.isArray(profilesRes.cards)
         ? profilesRes.cards.slice().sort(compareExtensionItemsAlpha)
         : [];
+    hydratedFromSnapshot = false;
+    persistPopupSnapshot();
   } else {
     allVaults = [];
     allAccounts = [];
+    activeAccountScopeId = null;
     activeVaultScopeId = null;
     siteMatches = [];
     allItems = [];
     identities = [];
     cards = [];
+    hydratedFromSnapshot = false;
+    clearPopupSnapshot();
   }
 
   if (!generatedPassword) regenPassword();
@@ -579,10 +746,22 @@ async function selectItem(itemId, redraw = true) {
 }
 
 function matchesVaultScope(item) {
-  if (!activeVaultScopeId) return true;
-  if (item.vault_id) return item.vault_id === activeVaultScopeId;
-  const known = allItems.find((entry) => entry.id === item.id);
-  return known ? known.vault_id === activeVaultScopeId : true;
+  if (!activeVaultScopeId && !activeAccountScopeId) return true;
+  let itemVaultId = item.vault_id;
+  if (!itemVaultId) {
+    const known = allItems.find((entry) => entry.id === item.id);
+    itemVaultId = known ? known.vault_id : null;
+  }
+  if (activeVaultScopeId) {
+    return itemVaultId ? itemVaultId === activeVaultScopeId : true;
+  }
+  if (activeAccountScopeId) {
+    if (!itemVaultId) return true;
+    const vault = getVaultById(itemVaultId);
+    if (!vault) return true;
+    return (vault.account_id || "primary") === activeAccountScopeId;
+  }
+  return true;
 }
 
 function getVisibleList() {
@@ -756,6 +935,7 @@ function renderTopbar() {
     lockBtn.disabled = !statusState.unlocked;
     lockBtn.append(svgIcon("lock", 16));
     lockBtn.addEventListener("click", async () => {
+      clearPopupSnapshot();
       await send({ cmd: "lock" });
       await loadState();
       draw();
@@ -914,6 +1094,7 @@ function renderLeftPane(left) {
   }
   left.append(filterBar);
 
+  const unlockedAccountsCount = allAccounts.filter((acc) => acc.unlocked !== false).length;
   if (activeVaultScopeId) {
     const scopedVault = getVaultById(activeVaultScopeId);
     if (scopedVault) {
@@ -926,6 +1107,31 @@ function renderLeftPane(left) {
       clearBtn.title = "Afficher tous les coffres actifs";
       clearBtn.addEventListener("click", () => {
         activeVaultScopeId = null;
+        persistPopupSnapshot();
+        const nextList = getVisibleList();
+        if (nextList[0]) selectItem(nextList[0].id, true).catch(() => {});
+        else {
+          selectedId = null;
+          selectedDetail = null;
+          renderPanesOnly();
+        }
+      });
+      chipBar.append(clearBtn);
+      left.append(chipBar);
+    }
+  } else if (activeAccountScopeId && unlockedAccountsCount > 1) {
+    const scopedAcc = allAccounts.find((a) => a.id === activeAccountScopeId);
+    if (scopedAcc) {
+      const chipBar = el("div", "", "vault-scope-bar");
+      const dot = el("span", "", "vault-scope-dot");
+      dot.style.background = colorForAccount(scopedAcc.color);
+      chipBar.append(dot, el("span", scopedAcc.name || "Compte personnel", "vault-scope-name"));
+      const clearBtn = el("button", "×", "vault-scope-clear");
+      clearBtn.type = "button";
+      clearBtn.title = "Afficher tous les comptes";
+      clearBtn.addEventListener("click", () => {
+        activeAccountScopeId = null;
+        persistPopupSnapshot();
         const nextList = getVisibleList();
         if (nextList[0]) selectItem(nextList[0].id, true).catch(() => {});
         else {
@@ -2492,21 +2698,31 @@ function renderAccountsDrawer() {
   const unlockedAccounts = allAccounts.filter((acc) => acc.unlocked !== false);
   const lockedAccounts = allAccounts.filter((acc) => acc.unlocked === false);
 
-  if (!editingVaultFilter && activeVaultScopeId) {
-    const allBtn = el("button", "", "drawer-vault-row drawer-all-row");
+  function applyDrawerScopeSelection() {
+    showAccountsDrawer = false;
+    rightMode = "detail";
+    persistPopupSnapshot();
+    const nextList = getVisibleList();
+    if (nextList[0]) {
+      selectItem(nextList[0].id, false).then(() => draw()).catch(() => draw());
+    } else {
+      selectedId = null;
+      selectedDetail = null;
+      draw();
+    }
+  }
+
+  if (!editingVaultFilter && unlockedAccounts.length > 1) {
+    const isAllSelected = !activeVaultScopeId && !activeAccountScopeId;
+    const allBtn = el("button", "", `drawer-account-row clickable${isAllSelected ? " selected" : ""}`);
     allBtn.type = "button";
-    allBtn.append(el("span", "★", "drawer-vault-badge all-badge"), el("span", "Tous les coffres actifs", "drawer-row-label"));
+    const allBadge = el("span", "", "drawer-vault-badge all-badge");
+    allBadge.append(svgIcon("all-items", 13));
+    allBtn.append(allBadge, el("span", "Tous les comptes", "drawer-acc-name"));
     allBtn.addEventListener("click", () => {
+      activeAccountScopeId = null;
       activeVaultScopeId = null;
-      showAccountsDrawer = false;
-      const nextList = getVisibleList();
-      if (nextList[0]) {
-        selectItem(nextList[0].id, false).then(() => draw()).catch(() => draw());
-      } else {
-        selectedId = null;
-        selectedDetail = null;
-        draw();
-      }
+      applyDrawerScopeSelection();
     });
     scroll.append(allBtn);
   }
@@ -2522,11 +2738,29 @@ function renderAccountsDrawer() {
     }
 
     const group = el("div", "", "drawer-account-group");
+    const accDisplayName = acc.name || "Compte personnel";
+    const isAccountSelected =
+      !editingVaultFilter &&
+      !activeVaultScopeId &&
+      (activeAccountScopeId === acc.id || (!activeAccountScopeId && unlockedAccounts.length === 1));
 
-    const accRow = el("div", "", "drawer-account-row");
-    const accAvatar = el("span", initials(acc.name || "LV"), "drawer-acc-avatar");
+    const accRow = el(
+      editingVaultFilter ? "div" : "button",
+      "",
+      `drawer-account-row${editingVaultFilter ? "" : " clickable"}${isAccountSelected ? " selected" : ""}`,
+    );
+    if (!editingVaultFilter) {
+      accRow.type = "button";
+      accRow.title = `Afficher tous les coffres actifs de ${accDisplayName}`;
+      accRow.addEventListener("click", () => {
+        activeAccountScopeId = unlockedAccounts.length > 1 ? acc.id : null;
+        activeVaultScopeId = null;
+        applyDrawerScopeSelection();
+      });
+    }
+    const accAvatar = el("span", initials(accDisplayName), "drawer-acc-avatar");
     accAvatar.style.background = colorForAccount(acc.color);
-    accRow.append(accAvatar, el("span", acc.name || "LocalVault", "drawer-acc-name"));
+    accRow.append(accAvatar, el("span", accDisplayName, "drawer-acc-name"));
     if (editingVaultFilter && accVaults.length > 1) {
       const allChecked = accVaults.every((v) => draftEnabledVaultIds.has(v.id));
       const accCb = document.createElement("input");
@@ -2546,11 +2780,12 @@ function renderAccountsDrawer() {
     group.append(accRow);
 
     for (const v of visibleVaults) {
+      const badgeClass = `drawer-vault-badge${v.kind === "personal" ? " personal" : ""}`;
       if (editingVaultFilter) {
         const row = el("label", "", "drawer-vault-row editing");
-        const badge = el("span", "", "drawer-vault-badge");
-        badge.style.background = colorForVault(v);
-        badge.append(svgIcon("vault", 13));
+        const badge = el("span", "", badgeClass);
+        if (v.kind !== "personal") badge.style.background = colorForVault(v);
+        badge.append(svgIcon(iconForVault(v), 13));
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.className = "drawer-checkbox";
@@ -2565,22 +2800,19 @@ function renderAccountsDrawer() {
         const isScoped = activeVaultScopeId === v.id;
         const row = el("button", "", `drawer-vault-row${isScoped ? " selected" : ""}`);
         row.type = "button";
-        const badge = el("span", "", "drawer-vault-badge");
-        badge.style.background = colorForVault(v);
-        badge.append(svgIcon("vault", 13));
+        const badge = el("span", "", badgeClass);
+        if (v.kind !== "personal") badge.style.background = colorForVault(v);
+        badge.append(svgIcon(iconForVault(v), 13));
         row.append(badge, el("span", v.name, "drawer-row-label"));
         row.addEventListener("click", () => {
-          activeVaultScopeId = activeVaultScopeId === v.id ? null : v.id;
-          showAccountsDrawer = false;
-          rightMode = "detail";
-          const nextList = getVisibleList();
-          if (nextList[0]) {
-            selectItem(nextList[0].id, false).then(() => draw()).catch(() => draw());
+          if (activeVaultScopeId === v.id) {
+            activeVaultScopeId = null;
+            activeAccountScopeId = unlockedAccounts.length > 1 ? acc.id : null;
           } else {
-            selectedId = null;
-            selectedDetail = null;
-            draw();
+            activeVaultScopeId = v.id;
+            activeAccountScopeId = unlockedAccounts.length > 1 ? acc.id : null;
           }
+          applyDrawerScopeSelection();
         });
         group.append(row);
       }
@@ -2595,7 +2827,7 @@ function renderAccountsDrawer() {
       const row = el("button", "", "drawer-account-row locked");
       row.type = "button";
       row.title = "Cliquer pour déverrouiller dans LocalVault Desktop";
-      const accAvatar = el("span", initials(acc.name || "LV"), "drawer-acc-avatar locked");
+      const accAvatar = el("span", initials(acc.name || "C"), "drawer-acc-avatar locked");
       const lockSpan = el("span", "", "drawer-lock-icon");
       lockSpan.append(svgIcon("lock", 15));
       row.append(accAvatar, el("span", acc.name || "Compte verrouillé", "drawer-acc-name"), lockSpan);
@@ -2611,7 +2843,9 @@ function renderAccountsDrawer() {
 
   const addAccBtn = el("button", "", "drawer-add-account-btn");
   addAccBtn.type = "button";
-  addAccBtn.append(svgIcon("plus", 15), el("span", "Ajouter un compte"));
+  const addAccIcon = el("span", "", "drawer-add-icon");
+  addAccIcon.append(svgIcon("plus", 14));
+  addAccBtn.append(addAccIcon, el("span", "Ajouter un compte", "drawer-row-label"));
   addAccBtn.addEventListener("click", async () => {
     const res = await send({ cmd: "focus_desktop" });
     if (res && res.ok === false) {
@@ -2683,6 +2917,7 @@ function renderAccountsDrawer() {
   addFooterAction("lock", "Verrouiller LocalVault", async () => {
     showAccountsDrawer = false;
     editingVaultFilter = false;
+    clearPopupSnapshot();
     await send({ cmd: "lock" });
     await loadState();
     draw();
@@ -2728,8 +2963,18 @@ function draw() {
   }
 }
 
-draw();
-loadState()
+hydratePopupSnapshot()
+  .then((hydrated) => {
+    draw();
+    if (hydrated) {
+      const visible = getVisibleList();
+      if (visible[0] && !selectedId) {
+        selectedId = visible[0].id;
+        renderPanesOnly();
+      }
+    }
+    return loadState();
+  })
   .then(() => {
     draw();
     maybeAutoTriggerTouchId();

@@ -137,28 +137,153 @@ async function getPrefs() {
   return { ...DEFAULT_PREFS, ...(stored.lv_prefs || {}) };
 }
 
-function sendNative(command) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendNativeMessage(HOST, command, (response) => {
-      if (chrome.runtime.lastError) {
-        const msg = chrome.runtime.lastError.message || "";
-        if (msg.includes("not found") || msg.includes("forbidden")) {
-          resolve({
-            ok: false,
-            hostMissing: true,
-            error: "Hôte natif non installé ou non autorisé dans LocalVault.",
-          });
-          return;
-        }
-        resolve({
-          ok: false,
-          offline: true,
-          error: "LocalVault n'est pas ouvert sur votre Mac.",
-        });
-        return;
+let nativePort = null;
+let nativeIdleTimer = null;
+let nextNativeReqId = 1;
+/** @type {Array<{ id: number, command: any, resolve: (val: any) => void, timeoutMs: number, timer: any }>} */
+const nativeQueue = [];
+let nativeInFlight = null;
+
+function nativeErrorFromMessage(msg) {
+  const text = String(msg || "");
+  if (text.includes("not found") || text.includes("forbidden")) {
+    return {
+      ok: false,
+      hostMissing: true,
+      error: "Hôte natif non installé ou non autorisé dans LocalVault.",
+    };
+  }
+  return {
+    ok: false,
+    offline: true,
+    error: "LocalVault n'est pas ouvert sur votre Mac.",
+  };
+}
+
+function resetNativeIdleTimer() {
+  if (nativeIdleTimer) clearTimeout(nativeIdleTimer);
+  if (!nativePort) return;
+  nativeIdleTimer = setTimeout(() => {
+    if (!nativeInFlight && nativeQueue.length === 0 && nativePort) {
+      try {
+        nativePort.disconnect();
+      } catch {
+        // Ignore disconnect error
       }
-      resolve(response || { ok: false, error: "Réponse vide de LocalVault." });
-    });
+      nativePort = null;
+    }
+  }, 45_000);
+}
+
+function failNativeQueue(errPayload) {
+  if (nativeInFlight) {
+    clearTimeout(nativeInFlight.timer);
+    nativeInFlight.resolve(errPayload);
+    nativeInFlight = null;
+  }
+  while (nativeQueue.length > 0) {
+    const item = nativeQueue.shift();
+    clearTimeout(item.timer);
+    item.resolve(errPayload);
+  }
+}
+
+function ensureNativePort() {
+  if (nativePort) return nativePort;
+  let port;
+  try {
+    port = chrome.runtime.connectNative(HOST);
+  } catch (err) {
+    return { error: nativeErrorFromMessage(err && err.message ? err.message : err) };
+  }
+  nativePort = port;
+  port.onMessage.addListener((response) => {
+    const current = nativeInFlight;
+    nativeInFlight = null;
+    if (current) {
+      clearTimeout(current.timer);
+      current.resolve(response || { ok: false, error: "Réponse vide de LocalVault." });
+    }
+    pumpNativeQueue();
+    resetNativeIdleTimer();
+  });
+  port.onDisconnect.addListener(() => {
+    const errMsg = chrome.runtime.lastError?.message || "";
+    if (nativePort === port) nativePort = null;
+    if (nativeIdleTimer) {
+      clearTimeout(nativeIdleTimer);
+      nativeIdleTimer = null;
+    }
+    failNativeQueue(nativeErrorFromMessage(errMsg));
+  });
+  resetNativeIdleTimer();
+  return port;
+}
+
+function pumpNativeQueue() {
+  if (nativeInFlight || nativeQueue.length === 0) return;
+  const next = nativeQueue.shift();
+  const portOrErr = ensureNativePort();
+  if (!portOrErr || portOrErr.error) {
+    clearTimeout(next.timer);
+    next.resolve(portOrErr?.error || nativeErrorFromMessage("offline"));
+    failNativeQueue(portOrErr?.error || nativeErrorFromMessage("offline"));
+    return;
+  }
+  nativeInFlight = next;
+  try {
+    portOrErr.postMessage(next.command);
+  } catch (err) {
+    nativeInFlight = null;
+    clearTimeout(next.timer);
+    const payload = nativeErrorFromMessage(err && err.message ? err.message : err);
+    next.resolve(payload);
+    try {
+      portOrErr.disconnect();
+    } catch {
+      // Ignore disconnect error
+    }
+    if (nativePort === portOrErr) nativePort = null;
+    pumpNativeQueue();
+  }
+}
+
+function sendNative(command) {
+  const id = nextNativeReqId++;
+  const payload = { ...command, id };
+  const timeoutMs = command?.cmd === "unlock_touch_id" ? 35_000 : 7_000;
+  return new Promise((resolve) => {
+    const entry = {
+      id,
+      command: payload,
+      resolve,
+      timeoutMs,
+      timer: null,
+    };
+    entry.timer = setTimeout(() => {
+      if (nativeInFlight === entry) {
+        nativeInFlight = null;
+        if (nativePort) {
+          try {
+            nativePort.disconnect();
+          } catch {
+            // Ignore disconnect error
+          }
+          nativePort = null;
+        }
+      } else {
+        const idx = nativeQueue.indexOf(entry);
+        if (idx >= 0) nativeQueue.splice(idx, 1);
+      }
+      resolve({
+        ok: false,
+        offline: true,
+        error: "LocalVault ne répond pas à temps.",
+      });
+      pumpNativeQueue();
+    }, timeoutMs);
+    nativeQueue.push(entry);
+    pumpNativeQueue();
   });
 }
 
@@ -214,7 +339,6 @@ chrome.runtime.onStartup.addListener(() => {
   setupContextMenus();
   syncBrowserDefaultManager().catch(() => {});
 });
-syncBrowserDefaultManager().catch(() => {});
 
 chrome.contextMenus?.onClicked.addListener(async (info) => {
   if (info.menuItemId === "lv-settings") {
