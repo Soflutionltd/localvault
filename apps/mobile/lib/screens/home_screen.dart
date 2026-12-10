@@ -943,9 +943,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
             if (item.hasTotp)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Icon(Icons.timer_outlined, size: 17, color: scheme.primary),
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '2FA',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.3,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant, size: 20),
           ],

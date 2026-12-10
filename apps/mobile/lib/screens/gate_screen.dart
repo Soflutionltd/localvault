@@ -49,6 +49,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   String _freshMasterPassword = '';
   LockPolicy _lockPolicy = LockPolicy.balanced;
   bool _autoPromptedBio = false;
+  bool _autoPromptScheduled = false;
   bool _authInFlight = false;
   int _autoPromptRetries = 0;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
@@ -77,6 +78,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       // Allow Face ID to trigger automatically again the next time the user returns to the app.
       _autoPromptedBio = false;
+      _autoPromptScheduled = false;
       _autoPromptRetries = 0;
     } else if (state == AppLifecycleState.resumed) {
       _maybeAutoPromptBiometric();
@@ -85,18 +87,22 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
 
   void _maybeAutoPromptBiometric() {
     if (_loading || _busy || _authInFlight || _flow != _GateFlow.unlock) return;
-    if (!_biometricSaved || _autoPromptedBio) return;
+    if (!_biometricSaved || _autoPromptedBio || _autoPromptScheduled) return;
     if (_appLifecycleState != AppLifecycleState.resumed) return;
-    _autoPromptedBio = true;
+    _autoPromptScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future<void>.delayed(const Duration(milliseconds: 120), () {
-        if (mounted &&
-            !_busy &&
-            !_authInFlight &&
-            _flow == _GateFlow.unlock &&
-            _appLifecycleState == AppLifecycleState.resumed) {
-          _unlockBiometric(fromAutoPrompt: true);
+        _autoPromptScheduled = false;
+        if (!mounted ||
+            _busy ||
+            _authInFlight ||
+            _autoPromptedBio ||
+            _flow != _GateFlow.unlock ||
+            _appLifecycleState != AppLifecycleState.resumed) {
+          return;
         }
+        _autoPromptedBio = true;
+        _unlockBiometric(fromAutoPrompt: true);
       });
     });
   }
@@ -1009,10 +1015,23 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                                     ),
                     ),
                   ),
-                  if (_biometricSaved) ...[
+                  if (_biometricAvailable && !_biometricDisabledByUser) ...[
                     const SizedBox(height: 14),
                     FilledButton.tonalIcon(
-                      onPressed: _busy ? null : _unlockBiometric,
+                      onPressed: _busy
+                          ? null
+                          : () {
+                              if (_biometricSaved) {
+                                _unlockBiometric();
+                              } else {
+                                final err = BiometricStore.lastStorageError;
+                                setState(() {
+                                  _error = err != null
+                                      ? 'Trousseau iOS indisponible ($err). Saisissez votre mot de passe maître.'
+                                      : 'Saisissez votre mot de passe maître une fois pour enregistrer $_biometricLabel sur cet iPhone.';
+                                });
+                              }
+                            },
                       icon: const Icon(Icons.face_rounded, size: 22),
                       label: Text('Déverrouiller avec $_biometricLabel'),
                       style: FilledButton.styleFrom(

@@ -59,16 +59,24 @@ class BiometricStore {
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   );
   static final _auth = LocalAuthentication();
+  static String? lastStorageError;
 
   static Future<void> _writeSafely(String key, String value) async {
     try {
       await _storage.write(key: key, value: value);
+      lastStorageError = null;
     } on PlatformException {
       // Clear any stale Keychain item from a previous accessibility attribute before retrying.
       try {
         await _storage.delete(key: key);
       } catch (_) {}
-      await _storage.write(key: key, value: value);
+      try {
+        await _storage.write(key: key, value: value);
+        lastStorageError = null;
+      } on PlatformException catch (err) {
+        lastStorageError = '${err.code}: ${err.message ?? 'écriture trousseau impossible'}';
+        rethrow;
+      }
     }
   }
 
@@ -120,7 +128,11 @@ class BiometricStore {
   static Future<bool> hasSavedSecret() async {
     try {
       final val = await _storage.read(key: _masterKey);
+      lastStorageError = null;
       return val != null && val.isNotEmpty;
+    } on PlatformException catch (err) {
+      lastStorageError = '${err.code}: ${err.message ?? 'lecture trousseau impossible'}';
+      return false;
     } catch (_) {
       return false;
     }
