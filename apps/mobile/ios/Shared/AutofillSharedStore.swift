@@ -215,6 +215,37 @@ enum AutofillSharedStore {
         _ = writeEncrypted(stats, fileName: usageFileName, aad: usageAad)
     }
 
+    /// Immediately promotes the just-filled entry's TOTP identity in Apple's QuickType store so
+    /// when a multi-account site transitions from login to the 2FA screen seconds later, iOS
+    /// offers that exact account's 6-digit verification code right above the keyboard.
+    static func promoteActiveOtp(for entry: AutofillEntry, completion: @escaping () -> Void) {
+        guard #available(iOS 18.0, macOS 15.0, *),
+              let rawSecret = entry.totpSecret,
+              !rawSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              TotpCode.current(uri: rawSecret) != nil
+        else {
+            completion()
+            return
+        }
+        let entries = load()
+        let passkeys = loadPasskeys()
+        var finished = false
+        let finishOnce: () -> Void = {
+            DispatchQueue.main.async {
+                guard !finished else { return }
+                finished = true
+                completion()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: finishOnce)
+        registerIdentities(
+            entries: entries,
+            passkeys: passkeys,
+            promotedOtpEntry: entry,
+            completion: finishOnce
+        )
+    }
+
     static func clear() {
         if let directory = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: appGroup
@@ -330,9 +361,24 @@ enum AutofillSharedStore {
         }
     }
 
-    private static func registerIdentities(entries: [AutofillEntry], passkeys: [AutofillPasskey]) {
+    private static func registerIdentities(
+        entries: [AutofillEntry],
+        passkeys: [AutofillPasskey],
+        promotedOtpEntry: AutofillEntry? = nil,
+        completion: (() -> Void)? = nil
+    ) {
         let singlePasswords = singleAccountEntriesByDomain(entries) { !$0.password.isEmpty }
-        let singleOtps = singleAccountEntriesByDomain(entries) { $0.totpSecret != nil }
+        var otpEntries = singleAccountEntriesByDomain(entries) {
+            guard let s = $0.totpSecret else { return false }
+            return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if let promoted = promotedOtpEntry {
+            let promotedDomain = normalizedIdentityDomain(promoted.domain)
+            if !promotedDomain.isEmpty {
+                otpEntries.removeAll { normalizedIdentityDomain($0.domain) == promotedDomain }
+                otpEntries.append(promoted)
+            }
+        }
 
         if #available(iOS 17.0, macOS 14.0, *) {
             var identities: [any ASCredentialIdentity] = []
@@ -349,7 +395,7 @@ enum AutofillSharedStore {
                 identities.append(identity)
             }
             if #available(iOS 18.0, macOS 15.0, *) {
-                for entry in singleOtps {
+                for entry in otpEntries {
                     let domain = normalizedIdentityDomain(entry.domain)
                     let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
                     let userLabel = entry.username.isEmpty ? entry.title : entry.username
@@ -358,7 +404,7 @@ enum AutofillSharedStore {
                         label: userLabel,
                         recordIdentifier: entry.id
                     )
-                    identity.rank = entry.isFavorite ? 10 : 1
+                    identity.rank = (entry.id == promotedOtpEntry?.id) ? 100 : (entry.isFavorite ? 10 : 1)
                     identities.append(identity)
                 }
             }
@@ -378,7 +424,9 @@ enum AutofillSharedStore {
                     )
                 }
             }
-            ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities) { _, _ in }
+            ASCredentialIdentityStore.shared.replaceCredentialIdentities(identities) { _, _ in
+                completion?()
+            }
         } else {
             var identities: [ASPasswordCredentialIdentity] = []
             for entry in singlePasswords {
@@ -393,7 +441,9 @@ enum AutofillSharedStore {
                 identity.rank = entry.isFavorite ? 10 : 1
                 identities.append(identity)
             }
-            ASCredentialIdentityStore.shared.replaceCredentialIdentities(with: identities) { _, _ in }
+            ASCredentialIdentityStore.shared.replaceCredentialIdentities(with: identities) { _, _ in
+                completion?()
+            }
         }
     }
 }
@@ -648,14 +698,57 @@ private enum KeychainHelper {
 
 enum TotpCode {
     static func current(uri: String, now: Date = Date()) -> String? {
-        guard let components = URLComponents(string: uri),
-              let rawSecret = components.queryItems?.first(where: { $0.name == "secret" })?.value,
-              let secret = base32Decode(rawSecret)
-        else { return nil }
+        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
 
-        let period = UInt64(components.queryItems?.first(where: { $0.name == "period" })?.value ?? "30") ?? 30
-        let digits = Int(components.queryItems?.first(where: { $0.name == "digits" })?.value ?? "6") ?? 6
-        let algo = (components.queryItems?.first(where: { $0.name == "algorithm" })?.value ?? "SHA1").uppercased()
+        var rawSecret: String?
+        var period: UInt64 = 30
+        var digits = 6
+        var algo = "SHA1"
+
+        if trimmed.lowercased().hasPrefix("otpauth://") {
+            let encoded = trimmed.replacingOccurrences(of: " ", with: "%20")
+            if let components = URLComponents(string: trimmed) ?? URLComponents(string: encoded),
+               let items = components.queryItems
+            {
+                rawSecret = items.first(where: { $0.name.lowercased() == "secret" })?.value
+                if let pStr = items.first(where: { $0.name.lowercased() == "period" })?.value,
+                   let pVal = UInt64(pStr), pVal > 0
+                {
+                    period = pVal
+                }
+                if let dStr = items.first(where: { $0.name.lowercased() == "digits" })?.value,
+                   let dVal = Int(dStr)
+                {
+                    digits = dVal
+                }
+                if let aStr = items.first(where: { $0.name.lowercased() == "algorithm" })?.value,
+                   !aStr.isEmpty
+                {
+                    algo = aStr.uppercased()
+                }
+            } else if let qIndex = trimmed.firstIndex(of: "?") {
+                let queryPart = trimmed[trimmed.index(after: qIndex)...]
+                for pair in queryPart.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    guard kv.count == 2 else { continue }
+                    let key = kv[0].lowercased()
+                    let val = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                    if key == "secret" { rawSecret = val }
+                    else if key == "period", let p = UInt64(val), p > 0 { period = p }
+                    else if key == "digits", let d = Int(val) { digits = d }
+                    else if key == "algorithm", !val.isEmpty { algo = val.uppercased() }
+                }
+            }
+        } else {
+            // Raw Base32 secret stored without otpauth:// wrapper
+            rawSecret = trimmed
+        }
+
+        guard let secretText = rawSecret,
+              let secret = base32Decode(secretText),
+              !secret.isEmpty
+        else { return nil }
 
         let counter = UInt64(now.timeIntervalSince1970) / max(period, 1)
         var big = counter.bigEndian

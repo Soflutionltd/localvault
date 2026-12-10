@@ -15,7 +15,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var pendingCredentialRequest: (any ASCredentialRequest)?
     private var pendingPasskeyRegistration: (any ASCredentialRequest)?
     private var isOneTimeCodeOnly = false
+    private var isTextInsertMode = false
     private var isPasskeyPicker = false
+    private var hasPreparedMode = false
     private var searchQuery = ""
     private var isAuthenticated = false
     private var isAuthInProgress = false
@@ -23,7 +25,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var autoAuthRetryCount = 0
     private var activeAuthContext: LAContext?
     private var pendingAutoAuthWorkItem: DispatchWorkItem?
+    private var totpRefreshTimer: Timer?
 
+    private let navItem = UINavigationItem(title: "LocalVault")
     private let searchBar = UISearchBar()
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let emptyLabel = UILabel()
@@ -36,6 +40,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         NotificationCenter.default.removeObserver(self)
         pendingAutoAuthWorkItem?.cancel()
         activeAuthContext?.invalidate()
+        totpRefreshTimer?.invalidate()
     }
 
     override func viewDidLoad() {
@@ -48,17 +53,20 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             name: .NSExtensionHostDidBecomeActive,
             object: nil
         )
-        allEntries = AutofillSharedStore.load()
-        usageStats = AutofillSharedStore.loadUsage()
-        filteredEntries = AutofillSearch.rank(allEntries, query: "", usage: usageStats)
-        tableView.reloadData()
-        updateEmptyState()
+        if !hasPreparedMode {
+            allEntries = AutofillSharedStore.load()
+            usageStats = AutofillSharedStore.loadUsage()
+            filteredEntries = AutofillSearch.rank(allEntries, query: "", usage: usageStats)
+        }
+        applySearchFilter()
         updateLockOverlay()
+        updateNavTitle()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         scheduleAutomaticBiometricUnlock(delay: 0.22)
+        updateTotpRefreshTimer()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -67,6 +75,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         pendingAutoAuthWorkItem = nil
         activeAuthContext?.invalidate()
         activeAuthContext = nil
+        totpRefreshTimer?.invalidate()
+        totpRefreshTimer = nil
         isAuthInProgress = false
     }
 
@@ -77,7 +87,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func setupUI() {
         let navBar = UINavigationBar()
         navBar.translatesAutoresizingMaskIntoConstraints = false
-        let navItem = UINavigationItem(title: "LocalVault")
         navItem.rightBarButtonItem = UIBarButtonItem(
             title: "Annuler",
             style: .plain,
@@ -188,11 +197,41 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         lockUnlockButton.configuration = btnConfig
     }
 
+    private func updateNavTitle() {
+        if isOneTimeCodeOnly {
+            navItem.title = "Codes 2FA"
+            searchBar.placeholder = "Rechercher un code 2FA"
+        } else if isTextInsertMode {
+            navItem.title = "Codes 2FA & Identifiants"
+            searchBar.placeholder = "Rechercher dans LocalVault"
+        } else if isPasskeyPicker {
+            navItem.title = "Clés d'accès"
+            searchBar.placeholder = "Rechercher une clé d'accès"
+        } else {
+            navItem.title = "LocalVault"
+            searchBar.placeholder = "Rechercher dans LocalVault"
+        }
+    }
+
+    private func updateTotpRefreshTimer() {
+        totpRefreshTimer?.invalidate()
+        totpRefreshTimer = nil
+        guard isAuthenticated, (isOneTimeCodeOnly || isTextInsertMode) else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self, self.isViewLoaded else { return }
+            self.tableView.reloadData()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        totpRefreshTimer = timer
+    }
+
     private func updateLockOverlay() {
+        guard isViewLoaded else { return }
         lockOverlayView.isHidden = isAuthenticated
         searchBar.isHidden = !isAuthenticated
         tableView.isHidden = !isAuthenticated
-        emptyLabel.isHidden = !isAuthenticated || (isPasskeyPicker ? !filteredPasskeys.isEmpty : !allEntries.isEmpty)
+        updateEmptyState()
+        updateTotpRefreshTimer()
     }
 
     @objc private func unlockButtonTapped() {
@@ -206,6 +245,21 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private enum DeliveryKind {
         case password
         case oneTimeCode
+        case textInsert
+    }
+
+    private func hasValidTotp(_ entry: AutofillEntry) -> Bool {
+        guard let raw = entry.totpSecret else { return false }
+        return TotpCode.current(uri: raw) != nil
+    }
+
+    private func formattedTotpCode(for entry: AutofillEntry) -> String? {
+        guard let raw = entry.totpSecret, let code = TotpCode.current(uri: raw) else { return nil }
+        if code.count == 6 {
+            let idx = code.index(code.startIndex, offsetBy: 3)
+            return "\(code[..<idx]) \(code[idx...])"
+        }
+        return code
     }
 
     private func resetSessionAuth() {
@@ -213,6 +267,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         pendingAutoAuthWorkItem = nil
         activeAuthContext?.invalidate()
         activeAuthContext = nil
+        totpRefreshTimer?.invalidate()
+        totpRefreshTimer = nil
         isAuthenticated = false
         isAuthInProgress = false
         didCompleteAutoAuthAttempt = false
@@ -224,14 +280,17 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         resetSessionAuth()
+        hasPreparedMode = true
         pendingCredentialRequest = nil
         pendingPasskeyRegistration = nil
         isOneTimeCodeOnly = false
+        isTextInsertMode = false
         isPasskeyPicker = false
         activePasskeyParams = nil
         allEntries = AutofillSharedStore.load()
         usageStats = AutofillSharedStore.loadUsage()
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
+        updateNavTitle()
         applySearchFilter()
         updateLockOverlay()
         scheduleAutomaticBiometricUnlock(delay: 0.22)
@@ -243,9 +302,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         requestParameters: ASPasskeyCredentialRequestParameters
     ) {
         resetSessionAuth()
+        hasPreparedMode = true
         pendingCredentialRequest = nil
         pendingPasskeyRegistration = nil
         isOneTimeCodeOnly = false
+        isTextInsertMode = false
         isPasskeyPicker = true
         activePasskeyParams = requestParameters
         let rp = requestParameters.relyingPartyIdentifier.lowercased()
@@ -259,6 +320,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             return true
         }
         filteredPasskeys = allPasskeys
+        updateNavTitle()
         applySearchFilter()
         updateLockOverlay()
         scheduleAutomaticBiometricUnlock(delay: 0.22)
@@ -267,14 +329,40 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         resetSessionAuth()
+        hasPreparedMode = true
         pendingCredentialRequest = nil
         pendingPasskeyRegistration = nil
         isOneTimeCodeOnly = true
+        isTextInsertMode = false
         isPasskeyPicker = false
         activePasskeyParams = nil
-        allEntries = AutofillSharedStore.load().filter { $0.totpSecret != nil }
+        allEntries = AutofillSharedStore.load().filter { hasValidTotp($0) }
         usageStats = AutofillSharedStore.loadUsage()
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
+        updateNavTitle()
+        applySearchFilter()
+        updateLockOverlay()
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
+    }
+
+    @available(iOS 18.0, *)
+    override func prepareInterfaceForUserChoosingTextToInsert() {
+        resetSessionAuth()
+        hasPreparedMode = true
+        pendingCredentialRequest = nil
+        pendingPasskeyRegistration = nil
+        isOneTimeCodeOnly = false
+        isTextInsertMode = true
+        isPasskeyPicker = false
+        activePasskeyParams = nil
+        let loaded = AutofillSharedStore.load()
+        usageStats = AutofillSharedStore.loadUsage()
+        let withTotp = loaded.filter { hasValidTotp($0) }
+        allEntries = loaded
+        // Surface all TOTP entries sorted by recency (so the account just used to sign in
+        // appears at the very top of the sheet with its live 6-digit code).
+        suggestedEntries = withTotp.sorted { AutofillSearch.compareSuggestions($0, $1, usage: usageStats) }
+        updateNavTitle()
         applySearchFilter()
         updateLockOverlay()
         scheduleAutomaticBiometricUnlock(delay: 0.22)
@@ -316,6 +404,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
         resetSessionAuth()
+        hasPreparedMode = true
         pendingCredentialRequest = credentialRequest
         pendingPasskeyRegistration = nil
         updateLockOverlay()
@@ -325,6 +414,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 17.0, *)
     override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
         resetSessionAuth()
+        hasPreparedMode = true
         pendingPasskeyRegistration = registrationRequest
         pendingCredentialRequest = nil
         updateLockOverlay()
@@ -662,11 +752,29 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } else {
                 cancelRequest(.credentialIdentityNotFound)
             }
+        case .textInsert:
+            if #available(iOS 18.0, *) {
+                let text: String
+                if let uri = entry.totpSecret, let code = TotpCode.current(uri: uri) {
+                    text = code
+                } else if !entry.password.isEmpty {
+                    text = entry.password
+                } else {
+                    text = entry.username
+                }
+                extensionContext.completeRequest(withTextToInsert: text, completionHandler: nil)
+            } else {
+                cancelRequest(.failed)
+            }
         case .password:
-            extensionContext.completeRequest(
-                withSelectedCredential: ASPasswordCredential(user: entry.username, password: entry.password),
-                completionHandler: nil
-            )
+            let credential = ASPasswordCredential(user: entry.username, password: entry.password)
+            let context = extensionContext
+            AutofillSharedStore.promoteActiveOtp(for: entry) {
+                context.completeRequest(
+                    withSelectedCredential: credential,
+                    completionHandler: nil
+                )
+            }
         }
     }
 
@@ -744,22 +852,36 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                         || AutofillSearch.normalize(pk.rpId).contains(normQ)
                 }
             }
-            tableView.reloadData()
-            updateEmptyState()
+            if isViewLoaded {
+                tableView.reloadData()
+                updateEmptyState()
+            }
             return
         }
         filteredEntries = AutofillSearch.rank(allEntries, query: q, usage: usageStats)
-        tableView.reloadData()
-        updateEmptyState()
+        if isViewLoaded {
+            tableView.reloadData()
+            updateEmptyState()
+        }
     }
 
     private func updateEmptyState() {
+        guard isViewLoaded else { return }
         if isPasskeyPicker {
             emptyLabel.text = "Aucune clé d'accès LocalVault pour ce site."
             emptyLabel.isHidden = !isAuthenticated || !filteredPasskeys.isEmpty
+        } else if isOneTimeCodeOnly {
+            emptyLabel.text = allEntries.isEmpty
+                ? "Aucun code 2FA (TOTP) configuré dans LocalVault."
+                : "Aucun code 2FA trouvé pour cette recherche."
+            let hasRows = !filteredEntries.isEmpty || (searchQuery.isEmpty && !suggestedEntries.isEmpty)
+            emptyLabel.isHidden = !isAuthenticated || hasRows
         } else {
-            emptyLabel.text = "Ouvrez LocalVault une fois pour préparer le remplissage automatique."
-            emptyLabel.isHidden = !isAuthenticated || !allEntries.isEmpty
+            emptyLabel.text = allEntries.isEmpty
+                ? "Ouvrez LocalVault une fois pour préparer le remplissage automatique."
+                : "Aucun identifiant trouvé."
+            let hasRows = !filteredEntries.isEmpty || (searchQuery.isEmpty && !suggestedEntries.isEmpty)
+            emptyLabel.isHidden = !isAuthenticated || hasRows
         }
     }
 
@@ -786,6 +908,18 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         if isPasskeyPicker {
             return filteredPasskeys.isEmpty ? nil : "Clés d'accès LocalVault"
+        }
+        if isTextInsertMode {
+            if searchQuery.isEmpty && !suggestedEntries.isEmpty {
+                return section == 0 ? "Codes 2FA actifs" : "Tous les identifiants"
+            }
+            return filteredEntries.isEmpty ? nil : "Identifiants LocalVault"
+        }
+        if isOneTimeCodeOnly {
+            if searchQuery.isEmpty && !suggestedEntries.isEmpty {
+                return section == 0 ? "Code 2FA pour ce site" : "Tous les codes 2FA"
+            }
+            return filteredEntries.isEmpty ? nil : "Codes 2FA LocalVault"
         }
         if searchQuery.isEmpty && !suggestedEntries.isEmpty {
             return section == 0 ? "Suggestions pour ce site" : "Tous les identifiants"
@@ -839,7 +973,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             secondaryText = entry.username.isEmpty ? entry.domain : entry.username
         }
 
-        let pill: String? = isOneTimeCodeOnly ? "OTP" : (entry.totpSecret != nil ? "2FA" : nil)
+        let pill: String?
+        if isOneTimeCodeOnly || isTextInsertMode {
+            pill = formattedTotpCode(for: entry) ?? (hasValidTotp(entry) ? "2FA" : nil)
+        } else {
+            pill = hasValidTotp(entry) ? "2FA" : nil
+        }
         cell.configure(
             badge: badge,
             primaryText: primaryText,
@@ -866,7 +1005,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             return
         }
         let entry = entryFor(indexPath)
-        authenticateAndDeliver(entry: entry, kind: isOneTimeCodeOnly ? .oneTimeCode : .password)
+        let kind: DeliveryKind
+        if isOneTimeCodeOnly {
+            kind = .oneTimeCode
+        } else if isTextInsertMode {
+            kind = .textInsert
+        } else {
+            kind = .password
+        }
+        authenticateAndDeliver(entry: entry, kind: kind)
     }
 
     private func entryFor(_ indexPath: IndexPath) -> AutofillEntry {
