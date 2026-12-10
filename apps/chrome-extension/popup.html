@@ -7,8 +7,16 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <div id="app" class="app"></div>
-    <script src="detect.js"></script>
-    <script src="popup.js"></script>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="brand-btn" aria-hidden="true">
+          <img src="icons/icon-32.png" alt="LocalVault" width="24" height="24" />
+        </div>
+        <div class="search-box" aria-hidden="true">
+          <input class="search-input" type="search" placeholder="Rechercher dans LocalVault" disabled />
+        </div>
+      </header>
+    </div>
+    <script src="popup-boot.js"></script>
   </body>
 </html>

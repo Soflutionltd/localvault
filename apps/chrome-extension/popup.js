@@ -59,6 +59,8 @@ const POPUP_SNAPSHOT_KEY = "lv_popup_snapshot";
 const POPUP_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 const POPUP_SNAPSHOT_MAX_ITEMS = 1500;
 const POPUP_SNAPSHOT_MAX_DOMAINS = 20;
+const LIST_INITIAL_RENDER_LIMIT = 150;
+let listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
 
 let showAccountsDrawer = false;
 let editingVaultFilter = false;
@@ -474,10 +476,10 @@ async function resolveActiveTabInfo() {
   }
 }
 
-async function hydratePopupSnapshot() {
-  if (!ext.storage?.session) return false;
+async function hydratePopupSnapshot(preloadedSession = null) {
+  if (!preloadedSession && !ext.storage?.session) return false;
   try {
-    const data = await ext.storage.session.get(POPUP_SNAPSHOT_KEY);
+    const data = preloadedSession || (await ext.storage.session.get(POPUP_SNAPSHOT_KEY));
     const snap = data && data[POPUP_SNAPSHOT_KEY];
     if (!snap || !snap.unlocked || Date.now() - Number(snap.savedAt || 0) > POPUP_SNAPSHOT_TTL_MS) {
       return false;
@@ -697,14 +699,18 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
   draw();
 }
 
-async function loadState() {
+async function loadState(preloadedSession = null) {
   const currentLoadSeq = ++loadSeq;
-  const [, session] = await Promise.all([
-    resolveActiveTabInfo(),
-    ext.storage.session
-      ? ext.storage.session.get(["pendingSave", "openCreateKind"])
-      : Promise.resolve({}),
-  ]);
+  let session = preloadedSession;
+  if (!session) {
+    const [, fetchedSession] = await Promise.all([
+      resolveActiveTabInfo(),
+      ext.storage.session
+        ? ext.storage.session.get(["pendingSave", "openCreateKind"])
+        : Promise.resolve({}),
+    ]);
+    session = fetchedSession || {};
+  }
   pendingSave = session.pendingSave || null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
@@ -1245,6 +1251,7 @@ function renderLeftPane(left) {
         btn.addEventListener("click", () => {
           listFilter = opt.id;
           listFilterManuallyChosen = true;
+          listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
           showFilterMenu = false;
           searchQuery = "";
           rightMode = "detail";
@@ -1339,7 +1346,8 @@ function renderLeftPane(left) {
     scroll.append(el("p", emptyMsg, "note"));
   } else {
     const frag = document.createDocumentFragment();
-    for (const item of items) {
+    const visibleSlice = items.length > listRenderLimit ? items.slice(0, listRenderLimit) : items;
+    for (const item of visibleSlice) {
       const isSelected = rightMode === "detail" && selectedId === item.id;
       const row = el("button", "", `list-row${isSelected ? " selected" : ""}`);
       row.type = "button";
@@ -1356,6 +1364,20 @@ function renderLeftPane(left) {
         selectItem(item.id);
       });
       frag.append(row);
+    }
+    if (items.length > visibleSlice.length) {
+      const moreBtn = el(
+        "button",
+        `Afficher les ${items.length - visibleSlice.length} autres éléments`,
+        "btn btn-secondary btn-sm",
+      );
+      moreBtn.type = "button";
+      moreBtn.style.margin = "8px 10px 10px";
+      moreBtn.addEventListener("click", () => {
+        listRenderLimit = items.length;
+        renderPanesOnly();
+      });
+      frag.append(moreBtn);
     }
     scroll.append(frag);
   }
@@ -3319,9 +3341,16 @@ function draw() {
   }
 }
 
-resolveActiveTabInfo()
-  .then(() => hydratePopupSnapshot())
-  .then((hydrated) => {
+Promise.all([
+  resolveActiveTabInfo(),
+  ext.storage?.session
+    ? ext.storage.session
+        .get([POPUP_SNAPSHOT_KEY, "pendingSave", "openCreateKind"])
+        .catch(() => ({}))
+    : Promise.resolve({}),
+])
+  .then(async ([, initialSession]) => {
+    const hydrated = await hydratePopupSnapshot(initialSession);
     draw();
     if (hydrated) {
       const visible = getVisibleList();
@@ -3330,7 +3359,7 @@ resolveActiveTabInfo()
         renderPanesOnly();
       }
     }
-    return loadState();
+    return loadState(initialSession);
   })
   .then(() => {
     draw();
