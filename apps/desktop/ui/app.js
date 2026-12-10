@@ -8930,7 +8930,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       try {
         await api({ cmd: "open_external_url", url: item.url });
       } catch (err) {
-        toast(err instanceof Error ? err.message : String(err));
+        showToast(err instanceof Error ? err.message : String(err));
       }
     });
     brandLinks.append(linkBtn);
@@ -9055,7 +9055,12 @@ document.addEventListener(
   "wheel",
   (event) => {
     if (event.ctrlKey) return;
-    const targetEl = event.target instanceof Element ? event.target : event.target?.parentElement;
+    const targetEl =
+      event.target instanceof Element
+        ? event.target
+        : event.target instanceof Node
+          ? event.target.parentElement
+          : null;
     const container = targetEl?.closest(SCROLL_CONTAINED_POPOVER_SELECTOR);
     if (!container) return;
 
