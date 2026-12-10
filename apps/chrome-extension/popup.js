@@ -667,12 +667,7 @@ async function loadState() {
     }
     siteMatches =
       matchRes && Array.isArray(matchRes.matches)
-        ? matchRes.matches.slice().sort(
-            (a, b) =>
-              (Number(b._recentScore) || 0) - (Number(a._recentScore) || 0) ||
-              (Number(b._recentAt) || 0) - (Number(a._recentAt) || 0) ||
-              compareExtensionItemsAlpha(a, b),
-          )
+        ? detect.rankLoginMatchesForQuery(matchRes.matches, "")
         : [];
     allItems =
       itemsRes && Array.isArray(itemsRes.items)

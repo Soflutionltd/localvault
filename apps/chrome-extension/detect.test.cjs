@@ -417,3 +417,21 @@ test("rankLoginMatchesForQuery puts active-tab and domain-recent logins first", 
     ["tab-recent", "domain-recent", "alpha", "beta"],
   );
 });
+
+test("rankLoginMatchesForQuery sorts multi-subdomain site logins alphabetically by username and lifts displayed account", () => {
+  const entries = [
+    { id: "admin-spa", title: "admin.example.com", username: "spa@example.org" },
+    { id: "login-bx", title: "login.example.com", username: "bordeaux@example.org" },
+    { id: "admin-ant", title: "admin.example.com", username: "alex@example.org" },
+    { id: "login-com", title: "login.example.com", username: "contact@example.org" },
+    { id: "login-res", title: "login.example.com", username: "reservation@example.org" },
+  ];
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(entries, "").map((e) => e.id),
+    ["admin-ant", "login-bx", "login-com", "login-res", "admin-spa"],
+  );
+  assert.deepEqual(
+    detect.rankLoginMatchesForQuery(entries, "", "reservation@example.org").map((e) => e.id),
+    ["login-res", "admin-ant", "login-bx", "login-com", "admin-spa"],
+  );
+});

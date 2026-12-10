@@ -1323,24 +1323,47 @@
     return rawA.localeCompare(rawB, "fr", { sensitivity: "base", numeric: true });
   }
 
+  function compareSiteLoginsAlphabetically(a, b) {
+    const userA = String(a?.username || "").trim();
+    const userB = String(b?.username || "").trim();
+    const primaryA = userA || normalizedAlphaTitle(a?.title);
+    const primaryB = userB || normalizedAlphaTitle(b?.title);
+    const primaryCmp = primaryA.localeCompare(primaryB, "fr", {
+      sensitivity: "base",
+      numeric: true,
+    });
+    if (primaryCmp !== 0) return primaryCmp;
+    return compareItemsAlphabetically(a, b);
+  }
+
   function compareFavoritesFirstAlphabetically(a, b) {
     const favDiff = (b?.favorite ? 1 : 0) - (a?.favorite ? 1 : 0);
     if (favDiff !== 0) return favDiff;
     return compareItemsAlphabetically(a, b);
   }
 
-  function compareRecentThenFavAlpha(a, b) {
+  function compareRecentThenFavAlpha(a, b, preferredLower = "") {
+    if (preferredLower) {
+      const aExact = String(a?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
+      const bExact = String(b?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+    }
     const scoreDiff = (Number(b && b._recentScore) || 0) - (Number(a && a._recentScore) || 0);
     if (scoreDiff !== 0) return scoreDiff;
     const atDiff = (Number(b && b._recentAt) || 0) - (Number(a && a._recentAt) || 0);
     if (atDiff !== 0) return atDiff;
-    return compareFavoritesFirstAlphabetically(a, b);
+    const favDiff = (b?.favorite ? 1 : 0) - (a?.favorite ? 1 : 0);
+    if (favDiff !== 0) return favDiff;
+    return compareSiteLoginsAlphabetically(a, b);
   }
 
-  function rankLoginMatchesForQuery(matches, query) {
+  function rankLoginMatchesForQuery(matches, query, preferredUsername = "") {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
-    if (!needle) return matches.slice().sort(compareRecentThenFavAlpha);
+    const preferredLower = String(preferredUsername || "").trim().toLowerCase();
+    if (!needle) {
+      return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower));
+    }
 
     const scored = [];
     for (let index = 0; index < matches.length; index += 1) {
@@ -1356,7 +1379,9 @@
       else if (title.includes(needle)) rank = 4;
       if (rank >= 0) scored.push({ item, rank, index });
     }
-    scored.sort((a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item));
+    scored.sort(
+      (a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item, preferredLower),
+    );
     return scored.map((entry) => entry.item);
   }
 
