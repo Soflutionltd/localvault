@@ -513,3 +513,35 @@ test("isSignupContext allows login modals with a secondary Create Account button
   );
 });
 
+test("partitionOtpAccounts excludes accounts that already have 2FA from primary suggestions and isolates them for replacement", () => {
+  const accounts = [
+    { id: "a1", title: "MonApp", username: "alice@example.com", has_totp: true, _fromDomainMatch: true },
+    { id: "a2", title: "MonApp", username: "bob@example.com", has_totp: false, _fromDomainMatch: true },
+    { id: "a3", title: "MonApp Pro", username: "alice@example.com", has_totp: false, _fromDomainMatch: false },
+  ];
+  const otp = { issuer: "MonApp", account: "alice@example.com" };
+  const part = detect.partitionOtpAccounts(accounts, otp);
+
+  assert.deepEqual(
+    part.withoutTotp.map((a) => a.id),
+    ["a3", "a2"],
+  );
+  assert.deepEqual(
+    part.withTotp.map((a) => a.id),
+    ["a1"],
+  );
+  assert.equal(part.bestWithoutTotp?.id, "a3");
+  assert.equal(part.exactWithTotp?.id, "a1");
+  assert.equal(detect.matchAccountForOtp(accounts, otp)?.id, "a3");
+
+  // When every matching account already has 2FA, bestWithoutTotp stays null (never auto-overwrite)
+  const allEquipped = [
+    { id: "b1", title: "MonApp", username: "alice@example.com", has_totp: true },
+    { id: "b2", title: "MonApp", username: "bob@example.com", has_totp: true },
+  ];
+  const partAll = detect.partitionOtpAccounts(allEquipped, otp);
+  assert.equal(partAll.withoutTotp.length, 0);
+  assert.equal(partAll.bestWithoutTotp, null);
+  assert.equal(partAll.exactWithTotp?.id, "b1");
+});
+

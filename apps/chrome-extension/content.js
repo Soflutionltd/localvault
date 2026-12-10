@@ -2922,15 +2922,36 @@ function isForeignFrame() {
     });
     if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
 
-    let accounts = Array.isArray(matchRes.matches) ? [...matchRes.matches] : [];
-    if (!accounts.length && (otp.issuer || otp.account)) {
-      const searchRes = await new Promise((resolve) => {
-        sendRuntimeMessage({ cmd: "search", query: otp.issuer || otp.account }, (res) => resolve(res));
+    const seen = new Set();
+    const accounts = [];
+    const pushItem = (item, fromDomainMatch) => {
+      if (!item || !item.id || seen.has(item.id)) return;
+      if (item.kind && item.kind !== "login") return;
+      seen.add(item.id);
+      accounts.push({ ...item, _fromDomainMatch: fromDomainMatch });
+    };
+
+    if (Array.isArray(matchRes.matches)) {
+      for (const item of matchRes.matches) pushItem(item, true);
+    }
+
+    // Also search issuer-related accounts (e.g. Meta Accounts Center configuring Instagram/Threads)
+    const issuerQuery = (otp.issuer || "").trim();
+    const accountQuery = (otp.account || "").trim();
+    if (issuerQuery) {
+      const issuerRes = await new Promise((resolve) => {
+        sendRuntimeMessage({ cmd: "search", query: issuerQuery }, (res) => resolve(res));
       });
-      if (searchRes && Array.isArray(searchRes.items)) {
-        accounts = searchRes.items
-          .filter((item) => !item.kind || item.kind === "login")
-          .slice(0, 6);
+      if (issuerRes && Array.isArray(issuerRes.items)) {
+        for (const item of issuerRes.items.slice(0, 8)) pushItem(item, false);
+      }
+    }
+    if (!accounts.length && accountQuery) {
+      const accRes = await new Promise((resolve) => {
+        sendRuntimeMessage({ cmd: "search", query: accountQuery }, (res) => resolve(res));
+      });
+      if (accRes && Array.isArray(accRes.items)) {
+        for (const item of accRes.items.slice(0, 6)) pushItem(item, false);
       }
     }
 
@@ -2945,6 +2966,9 @@ function isForeignFrame() {
     const fg = dark ? "#f5f5f7" : "#111827";
     const sub = dark ? "#a1a1aa" : "#6b7280";
     const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+    const warnBg = dark ? "rgba(245,158,11,0.16)" : "#fffbeb";
+    const warnBorder = dark ? "rgba(245,158,11,0.45)" : "#fcd34d";
+    const warnFg = dark ? "#fde68a" : "#92400e";
 
     const card = document.createElement("div");
     card.style.cssText = [
@@ -2953,7 +2977,7 @@ function isForeignFrame() {
       `border:1px solid ${border}`,
       "border-radius:14px",
       "padding:14px 16px",
-      "width:348px",
+      "width:360px",
       "box-shadow:0 16px 42px rgba(0,0,0,0.24)",
       'font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif',
       "display:flex",
@@ -2979,10 +3003,50 @@ function isForeignFrame() {
     titleWrap.append(heading, subline);
     head.append(icon, titleWrap);
 
-    const bestMatch = detect.matchAccountForOtp(accounts, otp);
-    const selectLabel = document.createElement("label");
-    selectLabel.textContent = "Lier à l'identifiant LocalVault";
-    selectLabel.style.cssText = `font-size:11.5px;font-weight:600;color:${sub};display:flex;flex-direction:column;gap:4px;`;
+    let allAccounts = Array.isArray(accounts) ? [...accounts] : [];
+    let partitioned = detect.partitionOtpAccounts(allAccounts, otp);
+    let replaceMode = false;
+    let searchOpen = false;
+    let searchTimer = null;
+
+    // Header row above selector: label + "Autre compte" search toggle
+    const labelRow = document.createElement("div");
+    labelRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    const selectTitle = document.createElement("span");
+    selectTitle.style.cssText = `font-size:11.5px;font-weight:600;color:${sub};`;
+    const searchToggleBtn = document.createElement("button");
+    searchToggleBtn.type = "button";
+    searchToggleBtn.textContent = "Autre compte";
+    searchToggleBtn.style.cssText = `border:0;background:transparent;color:${ACCENT};font-size:11.5px;font-weight:600;cursor:pointer;padding:0;`;
+    labelRow.append(selectTitle, searchToggleBtn);
+
+    const searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.placeholder = "Rechercher un compte dans LocalVault…";
+    searchInput.style.cssText = [
+      `background:${surface}`,
+      `color:${fg}`,
+      `border:1px solid ${border}`,
+      "border-radius:8px",
+      "padding:6px 9px",
+      "font-size:12.5px",
+      "width:100%",
+      "display:none",
+    ].join(";");
+
+    const warnBanner = document.createElement("div");
+    warnBanner.style.cssText = [
+      `background:${warnBg}`,
+      `border:1px solid ${warnBorder}`,
+      `color:${warnFg}`,
+      "border-radius:9px",
+      "padding:8px 10px",
+      "font-size:11.5px",
+      "line-height:1.4",
+      "display:none",
+    ].join(";");
+    warnBanner.textContent =
+      "Mode remplacement : cette action remplacera définitivement la clé 2FA actuelle du compte sélectionné.";
 
     const select = document.createElement("select");
     select.style.cssText = [
@@ -2995,19 +3059,8 @@ function isForeignFrame() {
       "width:100%",
     ].join(";");
 
-    for (const acc of accounts) {
-      const opt = document.createElement("option");
-      opt.value = acc.id;
-      opt.textContent = acc.username ? `${acc.title} (${acc.username})` : acc.title;
-      if (bestMatch && bestMatch.id === acc.id) opt.selected = true;
-      select.append(opt);
-    }
-    const createOpt = document.createElement("option");
-    createOpt.value = "__new__";
-    createOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
-    if (!accounts.length) createOpt.selected = true;
-    select.append(createOpt);
-    selectLabel.append(select);
+    const emptyHint = document.createElement("div");
+    emptyHint.style.cssText = `font-size:11.5px;color:${sub};line-height:1.35;display:none;`;
 
     const newFieldsWrap = document.createElement("div");
     newFieldsWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
@@ -3022,6 +3075,21 @@ function isForeignFrame() {
     userInput.placeholder = "Adresse e-mail ou identifiant";
     userInput.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:8px;padding:6px 9px;font-size:12.5px;`;
     newFieldsWrap.append(titleInput, userInput);
+
+    // Subtle secondary drawer toggle for accounts that ALREADY have 2FA
+    const replaceToggleBtn = document.createElement("button");
+    replaceToggleBtn.type = "button";
+    replaceToggleBtn.style.cssText = [
+      "border:0",
+      "background:transparent",
+      `color:${sub}`,
+      "font-size:11.5px",
+      "font-weight:600",
+      "cursor:pointer",
+      "padding:2px 0",
+      "text-align:left",
+      "display:none",
+    ].join(";");
 
     const statusLine = document.createElement("div");
     statusLine.style.cssText = `font-size:12px;color:${sub};display:none;`;
@@ -3038,13 +3106,138 @@ function isForeignFrame() {
     closeBtn.textContent = "Ignorer";
     closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
 
-    function syncCreateVisibility() {
-      const isNew = select.value === "__new__";
-      newFieldsWrap.style.display = isNew ? "flex" : "none";
-      confirmBtn.textContent = isNew ? "Enregistrer et remplir le code" : "Lier et remplir le code 2FA";
+    function formatAccOption(acc, showActiveTag) {
+      const base = acc.username ? `${acc.title} (${acc.username})` : acc.title;
+      return showActiveTag ? `${base} · 2FA active` : base;
     }
+
+    function syncCreateVisibility() {
+      const isNew = !replaceMode && select.value === "__new__";
+      newFieldsWrap.style.display = isNew ? "flex" : "none";
+      if (replaceMode) {
+        confirmBtn.textContent = "Remplacer la 2FA et remplir";
+        confirmBtn.style.background = "#d97706";
+        confirmBtn.disabled = !select.value;
+        confirmBtn.style.opacity = confirmBtn.disabled ? "0.5" : "1";
+      } else {
+        confirmBtn.textContent = isNew ? "Enregistrer et remplir le code" : "Lier et remplir le code 2FA";
+        confirmBtn.style.background = ACCENT;
+        confirmBtn.disabled = false;
+        confirmBtn.style.opacity = "1";
+      }
+    }
+
+    function rebuildSelector(preferredId = null) {
+      partitioned = detect.partitionOtpAccounts(allAccounts, otp);
+      const { withoutTotp, withTotp, bestWithoutTotp, exactWithTotp } = partitioned;
+      select.textContent = "";
+
+      if (replaceMode) {
+        selectTitle.textContent = "Compte dont la 2FA sera remplacée";
+        warnBanner.style.display = "block";
+        emptyHint.style.display = "none";
+        if (!withTotp.length) {
+          const emptyOpt = document.createElement("option");
+          emptyOpt.value = "";
+          emptyOpt.textContent = "Aucun compte avec 2FA trouvé";
+          emptyOpt.disabled = true;
+          emptyOpt.selected = true;
+          select.append(emptyOpt);
+        } else {
+          for (const acc of withTotp) {
+            const opt = document.createElement("option");
+            opt.value = acc.id;
+            opt.textContent = formatAccOption(acc, true);
+            if (
+              (preferredId && preferredId === acc.id) ||
+              (!preferredId && exactWithTotp && exactWithTotp.id === acc.id)
+            ) {
+              opt.selected = true;
+            }
+            select.append(opt);
+          }
+        }
+        replaceToggleBtn.style.display = "block";
+        replaceToggleBtn.textContent = "← Revenir aux comptes sans 2FA";
+      } else {
+        selectTitle.textContent = "Lier à un compte sans 2FA";
+        warnBanner.style.display = "none";
+        for (const acc of withoutTotp) {
+          const opt = document.createElement("option");
+          opt.value = acc.id;
+          opt.textContent = formatAccOption(acc, false);
+          if (
+            (preferredId && preferredId === acc.id) ||
+            (!preferredId && bestWithoutTotp && bestWithoutTotp.id === acc.id)
+          ) {
+            opt.selected = true;
+          }
+          select.append(opt);
+        }
+        const createOpt = document.createElement("option");
+        createOpt.value = "__new__";
+        createOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
+        if (!withoutTotp.length && !preferredId) createOpt.selected = true;
+        select.append(createOpt);
+
+        if (!withoutTotp.length && withTotp.length > 0) {
+          emptyHint.style.display = "block";
+          emptyHint.textContent = exactWithTotp
+            ? `${exactWithTotp.username || exactWithTotp.title} a déjà une 2FA active. Créez une nouvelle fiche ou remplacez-la ci-dessous.`
+            : "Tous les comptes trouvés pour ce site ont déjà une 2FA active.";
+        } else {
+          emptyHint.style.display = "none";
+        }
+
+        if (withTotp.length > 0) {
+          replaceToggleBtn.style.display = "block";
+          replaceToggleBtn.textContent = exactWithTotp
+            ? `Remplacer la 2FA existante de ${exactWithTotp.username || exactWithTotp.title} (${withTotp.length}) ▾`
+            : `Remplacer une 2FA existante (${withTotp.length}) ▾`;
+        } else {
+          replaceToggleBtn.style.display = "none";
+        }
+      }
+
+      syncCreateVisibility();
+    }
+
+    searchToggleBtn.addEventListener("click", () => {
+      searchOpen = !searchOpen;
+      searchInput.style.display = searchOpen ? "block" : "none";
+      searchToggleBtn.textContent = searchOpen ? "Fermer la recherche" : "Autre compte";
+      if (searchOpen) {
+        searchInput.focus();
+      }
+    });
+
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      const query = searchInput.value.trim();
+      if (!query) {
+        allAccounts = Array.isArray(accounts) ? [...accounts] : [];
+        rebuildSelector();
+        return;
+      }
+      searchTimer = setTimeout(() => {
+        sendRuntimeMessage({ cmd: "search", query }, (res) => {
+          const hits = Array.isArray(res?.items)
+            ? res.items.filter((item) => !item.kind || item.kind === "login").slice(0, 15)
+            : [];
+          allAccounts = hits;
+          const nextPart = detect.partitionOtpAccounts(allAccounts, otp);
+          rebuildSelector(replaceMode ? nextPart.withTotp[0]?.id : nextPart.withoutTotp[0]?.id);
+        });
+      }, 180);
+    });
+
+    replaceToggleBtn.addEventListener("click", () => {
+      replaceMode = !replaceMode;
+      rebuildSelector();
+    });
+
     select.addEventListener("change", syncCreateVisibility);
-    syncCreateVisibility();
+    rebuildSelector();
 
     closeBtn.addEventListener("click", () => {
       bannerShadow.replaceChildren();
@@ -3053,7 +3246,7 @@ function isForeignFrame() {
 
     confirmBtn.addEventListener("click", () => {
       confirmBtn.disabled = true;
-      const isNew = select.value === "__new__";
+      const isNew = !replaceMode && select.value === "__new__";
       const payload = isNew
         ? {
             cmd: "save",
@@ -3092,13 +3285,14 @@ function isForeignFrame() {
         const filled = code ? fillTotpOnPage(code) : false;
         statusLine.style.display = "block";
         statusLine.style.color = "#16a34a";
+        const verb = replaceMode ? "2FA remplacée" : "2FA liée";
         if (filled) {
-          statusLine.textContent = `2FA liée et code ${code.slice(0, 3)} ${code.slice(3)} rempli.`;
+          statusLine.textContent = `${verb} et code ${code.slice(0, 3)} ${code.slice(3)} rempli.`;
         } else if (code) {
           navigator.clipboard?.writeText(code).catch(() => {});
-          statusLine.textContent = `2FA liée · Code ${code.slice(0, 3)} ${code.slice(3)} copié.`;
+          statusLine.textContent = `${verb} · Code ${code.slice(0, 3)} ${code.slice(3)} copié.`;
         } else {
-          statusLine.textContent = "2FA liée au compte LocalVault.";
+          statusLine.textContent = `${verb} au compte LocalVault.`;
         }
         actions.remove();
         setTimeout(() => {
@@ -3109,7 +3303,18 @@ function isForeignFrame() {
     });
 
     actions.append(confirmBtn, closeBtn);
-    card.append(head, selectLabel, newFieldsWrap, statusLine, actions);
+    card.append(
+      head,
+      labelRow,
+      searchInput,
+      warnBanner,
+      select,
+      emptyHint,
+      newFieldsWrap,
+      replaceToggleBtn,
+      statusLine,
+      actions,
+    );
     bannerShadow.replaceChildren(card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }

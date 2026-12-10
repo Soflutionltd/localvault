@@ -1191,20 +1191,60 @@
     return ratio >= 0.78 && ratio <= 1.28;
   }
 
+  function scoreAccountForOtp(account, otp) {
+    let score = 0;
+    const targetAccount = norm(otp?.account || "");
+    const targetIssuer = norm(otp?.issuer || "");
+    const user = norm(account?.username || "");
+    const title = norm(account?.title || "");
+    if (targetAccount && user) {
+      if (user === targetAccount) score += 100;
+      else if (targetAccount.includes(user) || user.includes(targetAccount)) score += 45;
+    }
+    if (targetIssuer && title) {
+      if (title === targetIssuer) score += 35;
+      else if (title.includes(targetIssuer) || targetIssuer.includes(title)) score += 25;
+    }
+    if (account?._fromDomainMatch) score += 15;
+    return score;
+  }
+
+  function partitionOtpAccounts(matches, otp) {
+    if (!Array.isArray(matches) || !matches.length) {
+      return {
+        withoutTotp: [],
+        withTotp: [],
+        bestWithoutTotp: null,
+        exactWithTotp: null,
+      };
+    }
+    const seen = new Set();
+    const deduped = [];
+    for (const entry of matches) {
+      if (!entry || !entry.id || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      deduped.push(entry);
+    }
+    const sortByScore = (a, b) => scoreAccountForOtp(b, otp) - scoreAccountForOtp(a, otp);
+    const withoutTotp = deduped.filter((m) => !m.has_totp).sort(sortByScore);
+    const withTotp = deduped.filter((m) => Boolean(m.has_totp)).sort(sortByScore);
+    const targetAccount = norm(otp?.account || "");
+    const exactWithTotp = targetAccount
+      ? withTotp.find((m) => norm(m.username || "") === targetAccount) || null
+      : null;
+    return {
+      withoutTotp,
+      withTotp,
+      bestWithoutTotp: withoutTotp[0] || null,
+      exactWithTotp,
+    };
+  }
+
   function matchAccountForOtp(matches, otp) {
     if (!Array.isArray(matches) || !matches.length) return null;
-    const targetAccount = norm(otp?.account || "");
-    if (targetAccount) {
-      const exact = matches.find((m) => norm(m.username) === targetAccount);
-      if (exact) return exact;
-      const partial = matches.find(
-        (m) =>
-          (m.username && targetAccount.includes(norm(m.username))) ||
-          (m.username && norm(m.username).includes(targetAccount)),
-      );
-      if (partial) return partial;
-    }
-    return matches[0];
+    const { withoutTotp, withTotp } = partitionOtpAccounts(matches, otp);
+    if (withoutTotp.length) return withoutTotp[0];
+    return withTotp[0] || matches[0];
   }
 
   function parseRecoveryCodes(raw) {
@@ -1520,6 +1560,7 @@
     normalizeTotpInput,
     isQrCandidateRect,
     matchAccountForOtp,
+    partitionOtpAccounts,
     parseRecoveryCodes,
     serializeRecoveryCodes,
     hasRecoveryContext,
