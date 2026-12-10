@@ -394,6 +394,18 @@
       }
     }
 
+    if (
+      field.totpModalContext === true &&
+      tag !== "select" &&
+      type !== "email" &&
+      type !== "url" &&
+      type !== "password" &&
+      type !== "search" &&
+      (field.maxLength === undefined || field.maxLength <= 32)
+    ) {
+      return field.maxLength === 1 ? "totp-digit" : "totp";
+    }
+
     return "ignore";
   }
 
@@ -1111,6 +1123,14 @@
     );
   }
 
+  function hasTotpModalContext(text) {
+    const cleaned = norm(text);
+    if (!cleaned) return false;
+    return /(^|\b)(code a 6 chiffres|6.?digit code|six.?digit code|application d.?authentification|authenticator app|google authenticator|code de verification|verification code|code d.?authentification|authentication code|double authentification|authentification a deux facteurs|two.?factor|2.?factor|2fa|one.?time code|one.?time password|code a usage unique|code de confirmation|confirmation code|entrez le code|enter the code|saisissez le code|code genere|generated code)(\b|$)/.test(
+      cleaned,
+    );
+  }
+
   function isSubmitLabel(text) {
     const value = String(text || "").trim().toLowerCase();
     return SUBMIT_LABELS.some((label) => value === label || value.startsWith(`${label} `));
@@ -1609,6 +1629,7 @@
     isSignup,
     isSignupContext,
     hasCaptcha,
+    hasTotpModalContext,
     isSubmitLabel,
     isTotpConfirmLabel,
     shouldAutoSubmit,

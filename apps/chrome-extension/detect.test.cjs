@@ -566,6 +566,23 @@ test("classifyDetailedField detects French & English 2FA confirmation inputs and
   assert.equal(detect.isTotpConfirmLabel("Précédent"), false);
   assert.equal(detect.isTotpConfirmLabel("Renvoyer le code"), false);
   assert.equal(detect.isTotpConfirmLabel("Back"), false);
+
+  // Standalone obfuscated input inside an unmistakable 2FA modal
+  assert.equal(
+    detect.hasTotpModalContext(
+      "Obtenir votre code dans votre application d'authentification Entrez le code à 6 chiffres généré par votre application d'authentification.",
+    ),
+    true,
+  );
+  assert.equal(detect.hasTotpModalContext("Inscrivez-vous à notre newsletter"), false);
+  assert.equal(
+    detect.classifyDetailedField({ type: "text", id: ":r1a:", totpModalContext: true }),
+    "totp",
+  );
+  assert.equal(
+    detect.classifyDetailedField({ type: "email", label: "Email", totpModalContext: true }),
+    "email",
+  );
 });
 
 

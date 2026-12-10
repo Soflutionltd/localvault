@@ -313,14 +313,23 @@ function isForeignFrame() {
       if (ownText && ownText.length <= 40) labelText = ownText;
     }
     if (!labelText) {
-      const siblingCandidates = [
-        el.previousElementSibling,
-        el.nextElementSibling,
-        el.parentElement?.previousElementSibling,
-        el.parentElement?.nextElementSibling,
-      ];
+      const siblingCandidates = [];
+      let cur = el;
+      for (let depth = 0; cur && depth < 3; depth += 1) {
+        if (cur.previousElementSibling) siblingCandidates.push(cur.previousElementSibling);
+        if (cur.nextElementSibling) siblingCandidates.push(cur.nextElementSibling);
+        cur = cur.parentElement;
+        if (!cur || cur === document.body || cur === document.documentElement) break;
+      }
       for (const sib of siblingCandidates) {
-        if (!sib || sib instanceof HTMLInputElement || sib instanceof HTMLButtonElement) continue;
+        if (
+          !sib ||
+          sib instanceof HTMLInputElement ||
+          sib instanceof HTMLButtonElement ||
+          sib.querySelector("input, button, select")
+        ) {
+          continue;
+        }
         const candidate = (sib.textContent || "").trim();
         if (candidate && candidate.length <= 60) {
           labelText = candidate;
@@ -328,6 +337,12 @@ function isForeignFrame() {
         }
       }
     }
+    const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "select";
+    const totpModalContext =
+      el instanceof HTMLInputElement &&
+      (inputType === "text" || inputType === "tel" || inputType === "number")
+        ? hasStandaloneTotpContext(el)
+        : false;
     return {
       tagName: combobox ? "select" : el.tagName.toLowerCase(),
       isCombobox: combobox,
@@ -342,7 +357,53 @@ function isForeignFrame() {
       maxLength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : undefined,
       required: Boolean(el.required),
       value: "value" in el && typeof el.value === "string" ? el.value : "",
+      totpModalContext,
     };
+  }
+
+  function hasStandaloneTotpContext(el) {
+    if (!(el instanceof HTMLInputElement)) return false;
+    let container = el.closest('dialog, [role="dialog"], [aria-modal="true"]') || el.form;
+    if (!container) {
+      let cur = el.parentElement;
+      for (let depth = 0; cur && depth < 6; depth += 1) {
+        if (cur === document.body || cur === document.documentElement) break;
+        const txt = (cur.innerText || "").trim();
+        if (txt.length >= 20 && txt.length <= 1200 && detect.hasTotpModalContext(txt)) {
+          container = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+    if (!container || !(container instanceof HTMLElement)) return false;
+    const text = (container.innerText || "").trim();
+    if (!text || text.length > 1800 || !detect.hasTotpModalContext(text)) return false;
+    const visibleInputs = [...container.querySelectorAll("input")].filter((inp) => {
+      if (!(inp instanceof HTMLInputElement)) return false;
+      const t = (inp.type || "text").toLowerCase();
+      if (
+        t === "hidden" ||
+        t === "checkbox" ||
+        t === "radio" ||
+        t === "submit" ||
+        t === "button" ||
+        t === "file"
+      ) {
+        return false;
+      }
+      return isFieldVisible(inp);
+    });
+    if (visibleInputs.length === 1 && visibleInputs[0] === el) return true;
+    if (
+      visibleInputs.length >= 6 &&
+      visibleInputs.length <= 8 &&
+      visibleInputs.every((inp) => inp.maxLength === 1) &&
+      visibleInputs.includes(el)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function collectFormControls(rootEl) {
@@ -697,6 +758,28 @@ function isForeignFrame() {
         })
       ) {
         continue;
+      }
+      // Floating-label / border overlays inside the same tight input widget box are part of the input, not an occlusion.
+      if (topEl instanceof HTMLElement && !(topEl instanceof HTMLButtonElement)) {
+        const inputRect = inputEl.getBoundingClientRect();
+        const topRect = topEl.getBoundingClientRect();
+        const sameWidgetBox =
+          topRect.left >= inputRect.left - 14 &&
+          topRect.right <= inputRect.right + 14 &&
+          topRect.top >= inputRect.top - 14 &&
+          topRect.bottom <= inputRect.bottom + 14;
+        if (sameWidgetBox) {
+          let ancestor = inputEl.parentElement;
+          let shared = false;
+          for (let d = 0; ancestor && d < 4; d += 1) {
+            if (ancestor.contains(topEl)) {
+              shared = true;
+              break;
+            }
+            ancestor = ancestor.parentElement;
+          }
+          if (shared) continue;
+        }
       }
       return true;
     }
@@ -1828,7 +1911,40 @@ function isForeignFrame() {
     return false;
   }
 
+  function getActiveVisibleModal() {
+    const modals = [
+      ...document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"]'),
+    ].filter((node) => {
+      if (!(node instanceof HTMLElement)) return false;
+      if (node.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+      const style = window.getComputedStyle(node);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        parseFloat(style.opacity || "1") <= 0.05
+      ) {
+        return false;
+      }
+      const r = node.getBoundingClientRect();
+      return r.width >= 120 && r.height >= 80;
+    });
+    return modals.length ? modals[modals.length - 1] : null;
+  }
+
   function fillTotpOnPageAndGetTarget(code) {
+    const activeModal = getActiveVisibleModal();
+    if (activeModal) {
+      const modalControls = collectFormControls(activeModal);
+      const modalStructured = detect.pickStructuredFields(modalControls);
+      if (fillTotpIntoStructured(modalStructured, code)) {
+        filledAt = Date.now();
+        return (
+          modalStructured.login.totp?.element ||
+          modalStructured.login.totpDigits[0]?.element ||
+          null
+        );
+      }
+    }
     const controls = collectFormControls(document);
     const structured = detect.pickStructuredFields(controls);
     const filled = fillTotpIntoStructured(structured, code);
@@ -4711,7 +4827,22 @@ function isForeignFrame() {
     }
 
     if (message.cmd === "fill-totp-code") {
-      const filled = fillTotpOnPage(message.code || "");
+      let filled = fillTotpOnPage(message.code || "");
+      if (!filled) {
+        const digits = String(message.code || "").replace(/\D/g, "");
+        const active = document.activeElement;
+        if (
+          digits &&
+          active instanceof HTMLInputElement &&
+          isFieldVisible(active) &&
+          ["text", "tel", "number", ""].includes((active.type || "").toLowerCase())
+        ) {
+          setControlValue(active, digits);
+          highlightFilledControl(active);
+          filledAt = Date.now();
+          filled = true;
+        }
+      }
       sendResponse({ ok: true, filled });
       return false;
     }
@@ -4758,24 +4889,41 @@ function isForeignFrame() {
   }
 
   function findPreferredField(kind) {
-    if (currentField && currentField.isConnected) return currentField;
-    const controls = collectFormControls(document);
-    const structured = detect.pickStructuredFields(controls);
-    if (kind === "identity") {
-      const firstIdentity = Object.values(structured.identity).find(Boolean);
-      return firstIdentity?.element || null;
+    const activeModal = getActiveVisibleModal();
+    if (
+      currentField &&
+      currentField.isConnected &&
+      isFieldVisible(currentField) &&
+      (!activeModal || activeModal.contains(currentField))
+    ) {
+      return currentField;
     }
-    if (kind === "card") {
-      const firstCard = Object.values(structured.card).find(Boolean);
-      return firstCard?.element || null;
+
+    const pickFromScope = (scope) => {
+      const controls = collectFormControls(scope);
+      const structured = detect.pickStructuredFields(controls);
+      if (kind === "identity") {
+        const firstIdentity = Object.values(structured.identity).find(Boolean);
+        return firstIdentity?.element || null;
+      }
+      if (kind === "card") {
+        const firstCard = Object.values(structured.card).find(Boolean);
+        return firstCard?.element || null;
+      }
+      return (
+        structured.login.password?.element ||
+        structured.login.username?.element ||
+        structured.login.totp?.element ||
+        structured.login.totpDigits[0]?.element ||
+        null
+      );
+    };
+
+    if (activeModal) {
+      const modalTarget = pickFromScope(activeModal);
+      if (modalTarget) return modalTarget;
     }
-    return (
-      structured.login.password?.element ||
-      structured.login.username?.element ||
-      structured.login.totp?.element ||
-      structured.login.totpDigits[0]?.element ||
-      null
-    );
+    return pickFromScope(document);
   }
 
   // Watch dynamic SPA DOM updates
