@@ -596,6 +596,19 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
             }
             continue;
         }
+        let login_id_lower = login_field
+            .id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if totp_uri.is_none()
+            && is_totp_designation_or_value(&designation, &field_type, &login_id_lower, &value)
+            && let Some(normalized) = try_normalize_totp(&value, &title, &username)
+        {
+            totp_uri = Some(normalized);
+            continue;
+        }
 
         if matches!(field_type.as_str(), "C" | "I" | "B" | "R") || value.trim().is_empty() {
             continue;
@@ -642,26 +655,28 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
         for field in section.fields {
             let field_id = field.id.as_deref().unwrap_or("").trim();
             let raw_title = field.title.as_deref().unwrap_or("").trim();
-            let Some(value_map) = field.value else {
+            let Some(mut value_map) = field.value else {
                 continue;
             };
-            let Some((type_key, raw_value)) = value_map.into_iter().next() else {
+            let picked = pick_typed_field_entry(&mut value_map);
+            let Some((type_key, raw_value)) = picked else {
                 continue;
             };
+            let type_key_lower = type_key.to_ascii_lowercase();
 
-            if type_key == "file" {
+            if type_key_lower == "file" {
                 if let Some(att_ref) = extract_attachment_ref(&raw_value, raw_title) {
                     pending_files.push(att_ref);
                 }
                 continue;
             }
 
-            if type_key == "sshKey" {
+            if type_key_lower == "sshkey" {
                 append_ssh_fields(&raw_value, &section_name, &mut custom_fields);
                 continue;
             }
 
-            if type_key == "passkey" {
+            if type_key_lower == "passkey" {
                 if let Some(obj) = raw_value.as_object()
                     && let Some(pk) = parse_cxf_passkey(obj, item_created_unix)
                 {
@@ -670,9 +685,10 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
                 continue;
             }
 
-            if type_key == "totp" {
-                if let Some(raw_totp) = value_as_nonempty_string(&raw_value) {
-                    let normalized = normalize_totp(&raw_totp, &title, &username);
+            if is_totp_type_key(&type_key_lower) {
+                if let Some(raw_totp) = extract_totp_string(&raw_value)
+                    && let Some(normalized) = try_normalize_totp(&raw_totp, &title, &username)
+                {
                     if totp_uri.is_none() {
                         totp_uri = Some(normalized);
                     } else {
@@ -695,6 +711,24 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
             else {
                 continue;
             };
+
+            // 1Password exports sometimes store TOTP secrets in `string`, `concealed`, or `url`
+            // fields (e.g. legacy `TOTP_...` IDs or `otpauth://` URIs pasted into a section field).
+            let field_id_lower = field_id.to_ascii_lowercase();
+            let looks_like_totp_field = formatted_value
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("otpauth://")
+                || field_id_lower.starts_with("totp_")
+                || field_id_lower == "totp"
+                || field_id_lower.starts_with("otp_");
+            if looks_like_totp_field
+                && totp_uri.is_none()
+                && let Some(normalized) = try_normalize_totp(&formatted_value, &title, &username)
+            {
+                totp_uri = Some(normalized);
+                continue;
+            }
 
             if kind == ItemKind::Login && section_name.is_empty() {
                 if username.is_empty() && matches!(field_id, "username" | "pop_username") {
@@ -936,7 +970,74 @@ fn format_address(value: &Value) -> Option<String> {
     }
 }
 
-fn normalize_totp(raw: &str, title: &str, username: &str) -> String {
+fn is_totp_type_key(type_key_lower: &str) -> bool {
+    matches!(
+        type_key_lower,
+        "totp" | "otp" | "onetimepassword" | "one_time_password" | "one-time-password"
+    )
+}
+
+fn is_totp_designation_or_value(
+    designation_lower: &str,
+    field_type_upper: &str,
+    id_lower: &str,
+    value: &str,
+) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.to_ascii_lowercase().starts_with("otpauth://")
+        || matches!(designation_lower, "totp" | "otp")
+        || matches!(field_type_upper, "TOTP" | "OTP")
+        || id_lower.starts_with("totp_")
+        || id_lower == "totp"
+}
+
+fn pick_typed_field_entry(value_map: &mut BTreeMap<String, Value>) -> Option<(String, Value)> {
+    // Prefer an explicit TOTP key if a field's `value` object carries multiple keys.
+    if let Some(totp_key) = value_map
+        .keys()
+        .find(|k| is_totp_type_key(&k.to_ascii_lowercase()))
+        .cloned()
+        && let Some(val) = value_map.remove(&totp_key)
+    {
+        return Some((totp_key, val));
+    }
+    let first_key = value_map.keys().next()?.clone();
+    let val = value_map.remove(&first_key)?;
+    Some((first_key, val))
+}
+
+fn extract_totp_string(value: &Value) -> Option<String> {
+    if let Some(s) = value_as_nonempty_string(value) {
+        return Some(s);
+    }
+    if let Some(obj) = value.as_object() {
+        for key in ["totp", "uri", "otpauth", "secret", "value"] {
+            if let Some(s) = obj
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn try_normalize_totp(raw: &str, title: &str, username: &str) -> Option<String> {
+    let normalized = normalize_totp(raw, title, username);
+    if crate::totp::totp_now(&normalized).is_ok() {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn normalize_totp(raw: &str, title: &str, username: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
         return trimmed.to_string();

@@ -1679,16 +1679,29 @@ impl Store {
                     .map(|v| v.id);
 
                 for entry in vault.items {
-                    if entry.draft.attachments.is_empty() {
+                    let has_backfill_payload = !entry.draft.attachments.is_empty()
+                        || entry.draft.totp_uri.is_some()
+                        || !entry.draft.passkeys.is_empty();
+                    if !has_backfill_payload {
                         continue;
                     }
                     let title_lower = entry.draft.title.trim().to_lowercase();
+                    let user_lower = entry.draft.username.trim().to_lowercase();
                     let found = all_existing
                         .iter()
                         .find(|existing| {
                             existing.title.trim().to_lowercase() == title_lower
+                                && (!user_lower.is_empty()
+                                    && existing.username.trim().to_lowercase() == user_lower)
                                 && target_vault_id
                                     .is_none_or(|vid| existing.vault_id == vid)
+                        })
+                        .or_else(|| {
+                            all_existing.iter().find(|existing| {
+                                existing.title.trim().to_lowercase() == title_lower
+                                    && target_vault_id
+                                        .is_none_or(|vid| existing.vault_id == vid)
+                            })
                         })
                         .or_else(|| {
                             all_existing.iter().find(|existing| {
@@ -1699,6 +1712,7 @@ impl Store {
 
                     if let Some(existing_item) = found {
                         let mut added_for_item = 0u64;
+                        let mut updated_meta = false;
                         let mut current = self.get_item(existing_item.id)?;
                         for att in entry.draft.attachments {
                             let duplicate = current
@@ -1710,11 +1724,49 @@ impl Store {
                                 added_for_item += 1;
                             }
                         }
-                        if added_for_item > 0 {
+                        if current.totp_uri.is_none()
+                            && let Some(new_totp) = entry.draft.totp_uri
+                        {
+                            current.totp_uri = Some(new_totp);
+                            updated_meta = true;
+                        }
+                        for pk in entry.draft.passkeys {
+                            let dup = current.passkeys.iter().any(|epk| {
+                                (!pk.credential_id.is_empty()
+                                    && epk.credential_id == pk.credential_id)
+                                    || (!pk.rp_id.is_empty()
+                                        && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
+                                        && epk.user_name.eq_ignore_ascii_case(&pk.user_name))
+                            });
+                            if !dup {
+                                current.passkeys.push(pk);
+                                passkeys_imported += 1;
+                                updated_meta = true;
+                            }
+                        }
+                        if updated_meta {
+                            let updated_draft = ItemDraft {
+                                id: Some(current.id),
+                                kind: current.kind,
+                                title: current.title.clone(),
+                                urls: current.urls.clone(),
+                                username: current.username.clone(),
+                                password: current.password.clone(),
+                                totp_uri: current.totp_uri.clone(),
+                                notes: current.notes.clone(),
+                                custom_fields: current.custom_fields.clone(),
+                                tags: current.tags.clone(),
+                                favorite: current.favorite,
+                                attachments: current.attachments.clone(),
+                                passkeys: current.passkeys.clone(),
+                            };
+                            self.put_item(current.vault_id, updated_draft)?;
+                        }
+                        if added_for_item > 0 || updated_meta {
                             items_updated += 1;
                             attachments_imported += added_for_item;
                         }
-                    } else {
+                    } else if !entry.draft.attachments.is_empty() {
                         let vid = match target_vault_id {
                             Some(id) => id,
                             None => self.resolve_1pux_target_vault(

@@ -70,36 +70,74 @@ fn parse_totp_lenient(uri: &str) -> Result<Totp> {
             .build_noncompliant());
     }
 
-    // Parse otpauth:// URL tolerating unescaped spaces, IssuerMismatch, lowercase algorithm,
-    // spaces/hyphens/lowercase in secret, or non-standard padding from 1Password / Microsoft exports.
-    let safe_url = trimmed.replace(' ', "%20");
-    let parsed = Url::parse(&safe_url)
-        .map_err(|err| Error::Totp(format!("URI 2FA invalide : {err}")))?;
-
+    // Parse otpauth:// URL tolerating unescaped spaces or `#` in the label, IssuerMismatch,
+    // lowercase algorithm, spaces/hyphens/lowercase in secret, or non-standard padding from
+    // 1Password / Microsoft exports.
+    let safe_url = if let Some(q_pos) = trimmed.find('?') {
+        let (head, query) = trimmed.split_at(q_pos);
+        let safe_head = head.replace(' ', "%20").replace('#', "%23");
+        let safe_query = query.replace(' ', "%20");
+        format!("{safe_head}{safe_query}")
+    } else {
+        trimmed.replace(' ', "%20").replace('#', "%23")
+    };
     let mut secret_raw: Option<String> = None;
     let mut algorithm = Algorithm::SHA1;
     let mut digits: u8 = 6;
     let mut period: u64 = 30;
 
-    for (key, value) in parsed.query_pairs() {
-        match key.to_ascii_lowercase().as_str() {
-            "secret" => secret_raw = Some(value.into_owned()),
-            "algorithm" => algorithm = parse_algorithm(&value),
-            "digits" => {
-                if let Ok(d) = value.trim().parse::<u8>()
-                    && (4..=8).contains(&d)
-                {
-                    digits = d;
+    if let Ok(parsed) = Url::parse(&safe_url) {
+        for (key, value) in parsed.query_pairs() {
+            match key.to_ascii_lowercase().as_str() {
+                "secret" => secret_raw = Some(value.into_owned()),
+                "algorithm" => algorithm = parse_algorithm(&value),
+                "digits" => {
+                    if let Ok(d) = value.trim().parse::<u8>()
+                        && (4..=8).contains(&d)
+                    {
+                        digits = d;
+                    }
+                }
+                "period" => {
+                    if let Ok(p) = value.trim().parse::<u64>()
+                        && p > 0
+                    {
+                        period = p;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if secret_raw.is_none()
+        && let Some(q_pos) = trimmed.find('?')
+    {
+        let query = &trimmed[q_pos + 1..];
+        for pair in query.split('&') {
+            if let Some((raw_k, raw_v)) = pair.split_once('=') {
+                let key = raw_k.trim().to_ascii_lowercase();
+                let val = raw_v.trim().replace("%20", " ").replace('+', " ");
+                match key.as_str() {
+                    "secret" if !val.trim().is_empty() => secret_raw = Some(val),
+                    "algorithm" => algorithm = parse_algorithm(&val),
+                    "digits" => {
+                        if let Ok(d) = val.trim().parse::<u8>()
+                            && (4..=8).contains(&d)
+                        {
+                            digits = d;
+                        }
+                    }
+                    "period" => {
+                        if let Ok(p) = val.trim().parse::<u64>()
+                            && p > 0
+                        {
+                            period = p;
+                        }
+                    }
+                    _ => {}
                 }
             }
-            "period" => {
-                if let Ok(p) = value.trim().parse::<u64>()
-                    && p > 0
-                {
-                    period = p;
-                }
-            }
-            _ => {}
         }
     }
 

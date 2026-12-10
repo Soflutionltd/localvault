@@ -311,15 +311,20 @@ fn parse_cxf_item(
                         }
                     }
                 }
-            }
-            "totp" => {
-                if let Some(secret) = cobj
-                    .get("secret")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if let Some(inline_totp) = editable_field_value(cobj.get("totp"))
+                    && totp_uri.is_none()
                 {
-                    let uri = build_totp_uri_from_cxf(cobj, secret, &title, &username);
+                    totp_uri = Some(build_totp_uri_from_cxf(cobj, &inline_totp, &title, &username));
+                }
+            }
+            "totp" | "one-time-password" | "onetimepassword" | "otp" => {
+                if let Some(secret) = editable_field_value(
+                    cobj.get("secret")
+                        .or_else(|| cobj.get("uri"))
+                        .or_else(|| cobj.get("otpauth"))
+                        .or_else(|| cobj.get("value")),
+                ) {
+                    let uri = build_totp_uri_from_cxf(cobj, &secret, &title, &username);
                     if totp_uri.is_none() {
                         totp_uri = Some(uri);
                     }
@@ -370,6 +375,23 @@ fn parse_cxf_item(
                             .and_then(Value::as_str)
                             .unwrap_or("string")
                             .to_ascii_lowercase();
+                        let field_id = fobj
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let looks_like_totp = raw_type.contains("totp")
+                            || raw_type == "otp"
+                            || field_id.starts_with("totp_")
+                            || val.to_ascii_lowercase().starts_with("otpauth://");
+                        if looks_like_totp && totp_uri.is_none() {
+                            let uri = build_totp_uri_from_cxf(fobj, val, &title, &username);
+                            if crate::totp::totp_now(&uri).is_ok() {
+                                totp_uri = Some(uri);
+                                continue;
+                            }
+                        }
                         let kind = if raw_type.contains("concealed") || raw_type.contains("password") {
                             "password"
                         } else if raw_type.contains("email") {

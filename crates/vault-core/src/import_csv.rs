@@ -22,7 +22,22 @@ pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
     let user_col = optional_column(&headers, &["username", "email", "login"]);
     let password_col = optional_column(&headers, &["password"]);
     let notes_col = optional_column(&headers, &["notes", "note"]);
-    let otp_col = optional_column(&headers, &["otpauth", "otp", "totp"]);
+    let otp_col = optional_column(
+        &headers,
+        &[
+            "otpauth",
+            "otp",
+            "totp",
+            "one-time password",
+            "one time password",
+            "onetimepassword",
+            "mot de passe à usage unique",
+            "mot de passe a usage unique",
+            "2fa",
+            "code 2fa",
+            "verification code",
+        ],
+    );
     let type_col = optional_column(&headers, &["type", "category"]);
 
     let mut items = Vec::new();
@@ -36,23 +51,40 @@ pub fn parse_1password_csv(text: &str) -> Result<Vec<ItemDraft>> {
             continue;
         }
         let url = field(&record, url_col).unwrap_or_default();
-        let otp = field(&record, otp_col).unwrap_or_default();
+        let username = field(&record, user_col).unwrap_or_default();
+        let raw_otp = field(&record, otp_col)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                record
+                    .iter()
+                    .map(str::trim)
+                    .find(|cell| cell.to_ascii_lowercase().starts_with("otpauth://"))
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let resolved_title = if title.is_empty() {
+            "Sans titre".into()
+        } else {
+            title
+        };
+        let normalized_otp = if raw_otp.is_empty() {
+            None
+        } else {
+            let candidate = crate::import_1pux::normalize_totp(&raw_otp, &resolved_title, &username);
+            if crate::totp::totp_now(&candidate).is_ok() {
+                Some(Zeroizing::new(candidate))
+            } else {
+                None
+            }
+        };
         items.push(ItemDraft {
             id: None,
             kind: parse_kind(&field(&record, type_col).unwrap_or_default()),
-            title: if title.is_empty() {
-                "Sans titre".into()
-            } else {
-                title
-            },
+            title: resolved_title,
             urls: if url.is_empty() { Vec::new() } else { vec![url] },
-            username: field(&record, user_col).unwrap_or_default(),
+            username,
             password: Zeroizing::new(field(&record, password_col).unwrap_or_default()),
-            totp_uri: if otp.is_empty() {
-                None
-            } else {
-                Some(Zeroizing::new(otp))
-            },
+            totp_uri: normalized_otp,
             notes: Zeroizing::new(field(&record, notes_col).unwrap_or_default()),
             custom_fields: Vec::<CustomField>::new(),
             tags: Vec::new(),

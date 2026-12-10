@@ -1531,3 +1531,222 @@ fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
     verifying_key.verify(&native_signed, &native_sig).unwrap();
 }
 
+#[test]
+fn import_1password_totp_edge_cases_1pux_cxf_csv_and_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("vault.db");
+    let mut store = Store::create(&db_path, "master-pass", &KdfParams::testing()).unwrap();
+    let personal_id = store.ensure_personal_vault().unwrap();
+
+    // 1. 1PUX: TOTP stored in concealed/string fields, legacy TOTP_ id, loginFields, and nested object
+    let data = r#"{
+      "accounts": [{
+        "attrs": { "accountName": "MonCompte" },
+        "vaults": [{
+          "attrs": { "name": "Personal", "type": "P" },
+          "items": [
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "MonApp Concealed", "url": "https://monapp.example" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "alice@example.com" },
+                  { "designation": "password", "value": "secret-1" }
+                ],
+                "sections": [{
+                  "title": "Sécurité",
+                  "fields": [{
+                    "id": "TOTP_123456",
+                    "title": "Code à usage unique",
+                    "value": { "concealed": "JBSWY3DPEHPK3PXP" }
+                  }]
+                }]
+              }
+            },
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "MonApp String URI", "url": "https://monapp.example" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "bob@example.com" },
+                  { "designation": "password", "value": "secret-2" }
+                ],
+                "sections": [{
+                  "title": "Extra",
+                  "fields": [{
+                    "id": "custom_2fa",
+                    "title": "2FA",
+                    "value": { "string": "otpauth://totp/Compte #1:bob@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MonApp" }
+                  }]
+                }]
+              }
+            },
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "MonApp LoginField", "url": "https://monapp.example" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "carol@example.com" },
+                  { "designation": "password", "value": "secret-3" },
+                  { "id": "TOTP_login", "fieldType": "T", "value": "otpauth://totp/MonApp:carol@example.com?secret=JBSWY3DPEHPK3PXP" }
+                ]
+              }
+            },
+            {
+              "state": "active",
+              "categoryUuid": "001",
+              "overview": { "title": "MonApp Object TOTP", "url": "https://monapp.example" },
+              "details": {
+                "loginFields": [
+                  { "designation": "username", "value": "dave@example.com" },
+                  { "designation": "password", "value": "secret-4" }
+                ],
+                "sections": [{
+                  "title": "",
+                  "fields": [{
+                    "id": "otp1",
+                    "title": "OTP",
+                    "value": { "other": "meta", "totp": { "secret": "JBSWY3DPEHPK3PXP" } }
+                  }]
+                }]
+              }
+            }
+          ]
+        }]
+      }]
+    }"#;
+    let bytes = make_test_1pux(r#"{"version": 3}"#, data);
+    let rep = store
+        .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
+        .unwrap();
+    assert_eq!(rep.imported, 4);
+
+    let items = store.list_items(personal_id).unwrap();
+    for expected in [
+        "MonApp Concealed",
+        "MonApp String URI",
+        "MonApp LoginField",
+        "MonApp Object TOTP",
+    ] {
+        let item = items
+            .iter()
+            .find(|it| it.title == expected)
+            .unwrap_or_else(|| panic!("missing imported item {expected}"));
+        let uri = item
+            .totp_uri
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing totp_uri for {expected}"));
+        let code = crate::totp_now(uri)
+            .unwrap_or_else(|e| panic!("totp_now failed for {expected}: {e}"));
+        assert_eq!(code.code.len(), 6);
+    }
+
+    // 2. AttachOnly backfills missing totp_uri on an existing item without duplicating it
+    let existing = store
+        .put_item(
+            personal_id,
+            ItemDraft {
+                id: None,
+                kind: ItemKind::Login,
+                title: "MonApp Backfill".into(),
+                urls: vec!["https://monapp.example".into()],
+                username: "eve@example.com".into(),
+                password: Zeroizing::new("pw-eve".into()),
+                totp_uri: None,
+                notes: Zeroizing::new(String::new()),
+                custom_fields: Vec::new(),
+                tags: Vec::new(),
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        )
+        .unwrap();
+    let backfill_data = r#"{
+      "accounts": [{
+        "vaults": [{
+          "attrs": { "name": "Personal", "type": "P" },
+          "items": [{
+            "state": "active",
+            "categoryUuid": "001",
+            "overview": { "title": "MonApp Backfill", "url": "https://monapp.example" },
+            "details": {
+              "loginFields": [
+                { "designation": "username", "value": "eve@example.com" },
+                { "designation": "password", "value": "pw-eve" }
+              ],
+              "sections": [{
+                "title": "",
+                "fields": [{
+                  "id": "TOTP_eve",
+                  "title": "2FA",
+                  "value": { "totp": "JBSWY3DPEHPK3PXP" }
+                }]
+              }]
+            }
+          }]
+        }]
+      }]
+    }"#;
+    let backfill_bytes = make_test_1pux(r#"{"version": 3}"#, backfill_data);
+    let backfill_rep = store
+        .import_1password_1pux_bytes(&backfill_bytes, OnePuxImportMode::AttachOnly)
+        .unwrap();
+    assert_eq!(backfill_rep.items_updated, 1);
+    assert_eq!(backfill_rep.imported, 0);
+    let refreshed = store.get_item(existing.id).unwrap();
+    assert!(refreshed.totp_uri.is_some());
+    assert_eq!(crate::totp_now(refreshed.totp_uri.as_deref().unwrap()).unwrap().code.len(), 6);
+    // Re-running AttachOnly must be idempotent and never overwrite an existing totp_uri
+    let second_backfill = store
+        .import_1password_1pux_bytes(&backfill_bytes, OnePuxImportMode::AttachOnly)
+        .unwrap();
+    assert_eq!(second_backfill.items_updated, 0);
+    assert_eq!(second_backfill.imported, 0);
+
+    // 3. CXF: EditableField TOTP secret and custom-fields TOTP promotion
+    let cxf = r#"{
+      "exporter": "1Password",
+      "items": [
+        {
+          "title": "MonApp CXF Object",
+          "credentials": [
+            { "type": "basic-auth", "userName": { "value": "frank@example.com" }, "password": { "value": "pw-f" } },
+            { "type": "totp", "secret": { "value": "JBSWY3DPEHPK3PXP" }, "period": 30, "digits": 6 }
+          ]
+        },
+        {
+          "title": "MonApp CXF Custom",
+          "credentials": [
+            { "type": "basic-auth", "userName": "grace@example.com", "password": "pw-g" },
+            { "type": "custom-fields", "label": "Security", "fields": [
+              { "id": "TOTP_custom", "label": "One-time password", "fieldType": "totp", "value": "JBSWY3DPEHPK3PXP" }
+            ]}
+          ]
+        }
+      ]
+    }"#;
+    let cxf_rep = store.import_cxf_json(cxf, Some(personal_id)).unwrap();
+    assert_eq!(cxf_rep.items_created, 2);
+    let after_cxf = store.list_items(personal_id).unwrap();
+    for title in ["MonApp CXF Object", "MonApp CXF Custom"] {
+        let it = after_cxf.iter().find(|i| i.title == title).unwrap();
+        assert_eq!(crate::totp_now(it.totp_uri.as_deref().unwrap()).unwrap().code.len(), 6);
+    }
+
+    // 4. CSV: 1Password 8 EN ("One-Time Password") & FR ("Mot de passe à usage unique") headers
+    let csv_en = "Title,Website,Username,Password,One-Time Password\nMonApp CSV EN,https://monapp.example,heidi@example.com,pw-h,JBSWY3DPEHPK3PXP\n";
+    let csv_fr = "Title,Website,Username,Password,Mot de passe à usage unique\nMonApp CSV FR,https://monapp.example,ivan@example.com,pw-i,otpauth://totp/MonApp:ivan@example.com?secret=JBSWY3DPEHPK3PXP\n";
+    assert_eq!(store.import_1password_csv(personal_id, csv_en).unwrap(), 1);
+    assert_eq!(store.import_1password_csv(personal_id, csv_fr).unwrap(), 1);
+    let after_csv = store.list_items(personal_id).unwrap();
+    for title in ["MonApp CSV EN", "MonApp CSV FR"] {
+        let it = after_csv.iter().find(|i| i.title == title).unwrap();
+        assert_eq!(crate::totp_now(it.totp_uri.as_deref().unwrap()).unwrap().code.len(), 6);
+    }
+}
+
+
