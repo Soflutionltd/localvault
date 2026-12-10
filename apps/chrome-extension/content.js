@@ -1207,6 +1207,61 @@ function isForeignFrame() {
     closePopup();
   }
 
+  function isPlausibleCapturedUsername(rawValue, isHidden = false) {
+    const val = String(rawValue || "").trim();
+    if (val.length < 2 || val.length > 160 || /[\r\n]/.test(val)) return false;
+    if (isHidden) {
+      // Hidden inputs frequently carry internal session/mode flags (e.g. *_active_session);
+      // only accept them when they clearly look like an email address.
+      return val.includes("@") && !/\s/.test(val);
+    }
+    if (
+      !val.includes("@") &&
+      (/^(true|false|on|off|yes|no|null|undefined|active|session|default)$/i.test(val) ||
+        /^[a-z0-9]+_[a-z0-9]+_[a-z0-9_]+$/i.test(val))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function extractUsernameFromScope(scope) {
+    const root = scope || document;
+    const candidateInputs = [
+      ...root.querySelectorAll(
+        'input[type="email"], input[type="text"], input[type="tel"], input:not([type])',
+      ),
+    ];
+    for (const el of candidateInputs) {
+      if (!(el instanceof HTMLInputElement) || !isFieldVisible(el)) continue;
+      const val = el.value.trim();
+      if (!isPlausibleCapturedUsername(val, false)) continue;
+      const { detailedKind } = getFieldContext(el);
+      if (el.type === "email" || detailedKind === "username" || detailedKind === "email") {
+        return val;
+      }
+    }
+    // Check hidden username inputs used in multi-step flows (e.g. Microsoft loginfmt) only for emails
+    const hiddenLogin = root.querySelector(
+      'input[type="hidden"][name*="login" i], input[type="hidden"][name*="user" i], input[type="hidden"][name*="email" i]',
+    );
+    if (
+      hiddenLogin instanceof HTMLInputElement &&
+      isPlausibleCapturedUsername(hiddenLogin.value, true)
+    ) {
+      return hiddenLogin.value.trim();
+    }
+    // Fallback: displayed email badge on step 2 (e.g. Microsoft #displayName)
+    const displayEmail = root.querySelector(
+      "#displayName, [data-testid='displayName'], [id*='displayName' i]",
+    );
+    const displayText = (displayEmail?.textContent || "").trim();
+    if (isPlausibleCapturedUsername(displayText, true)) {
+      return displayText;
+    }
+    return "";
+  }
+
   function fillPasswordValue(targetField, passwordValue) {
     const scope = targetField.form || document;
     const passwordInputs = [...scope.querySelectorAll('input[type="password"]')].filter(isFieldVisible);
@@ -1215,10 +1270,9 @@ function isForeignFrame() {
     } else {
       setControlValue(targetField, passwordValue);
     }
-    const usernameInput = scope.querySelector('input[type="email"], input[type="text"]');
     const candidate = {
       title: document.title || location.hostname,
-      username: usernameInput instanceof HTMLInputElement ? usernameInput.value : "",
+      username: extractUsernameFromScope(scope),
       password: passwordValue,
       url: location.href,
     };
@@ -1607,7 +1661,7 @@ function isForeignFrame() {
       vaults[0]?.id ||
       "";
     let draftTitle = existingItem?.title || cleanDefaultTitle;
-    let draftUsername = candidate.username || existingItem?.username || "";
+    let draftUsername = existingItem?.username || candidate.username || "";
     let draftPassword = candidate.password || "";
     let showPassword = false;
 
@@ -1700,26 +1754,34 @@ function isForeignFrame() {
 
       const targetVaultId = target ? target.vault_id : selectedVaultId;
       const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color);
-      const finalTitle =
-        mode === "update" && !editing
-          ? target.title || defaultHost
-          : draftTitle.trim() || target?.title || defaultHost;
-      const finalUsername =
-        mode === "update" && !editing
-          ? draftUsername.trim() || target.username || ""
-          : draftUsername.trim();
+      const isDirectUpdate = mode === "update" && !editing;
+      const finalTitle = isDirectUpdate
+        ? target.title || defaultHost
+        : draftTitle.trim() || target?.title || defaultHost;
+      const existingUsername = (target?.username || "").trim();
+      const finalUsername = isDirectUpdate
+        ? existingUsername || draftUsername.trim()
+        : draftUsername.trim();
+
+      const savePayload = {
+        cmd: "save",
+        itemId: target ? target.id : undefined,
+        vaultId: targetVaultId || undefined,
+        kind: "login",
+        password: draftPassword,
+        url: candidate.url || location.href,
+      };
+      if (isDirectUpdate) {
+        // Never overwrite an existing item's title or username during a quick password update.
+        if (!target.title && finalTitle) savePayload.title = finalTitle;
+        if (!existingUsername && finalUsername) savePayload.username = finalUsername;
+      } else {
+        savePayload.title = finalTitle;
+        savePayload.username = finalUsername;
+      }
 
       ext.runtime.sendMessage(
-        {
-          cmd: "save",
-          itemId: target ? target.id : undefined,
-          vaultId: targetVaultId || undefined,
-          kind: "login",
-          title: finalTitle,
-          username: finalUsername,
-          password: draftPassword,
-          url: candidate.url || location.href,
-        },
+        savePayload,
         (res) => {
           dismissSaveFloatingBanner(true);
           if (res && res.ok !== false) {
@@ -2066,7 +2128,7 @@ function isForeignFrame() {
           row.addEventListener("click", () => {
             selectedUpdateId = item.id;
             draftTitle = item.title || cleanDefaultTitle;
-            draftUsername = candidate.username || item.username || "";
+            draftUsername = item.username || candidate.username || "";
             renderBannerContent();
           });
           listWrap.append(row);
@@ -2088,7 +2150,7 @@ function isForeignFrame() {
         const chosen = selectedUpdateTarget();
         if (!chosen) return;
         draftTitle = chosen.title || cleanDefaultTitle;
-        draftUsername = candidate.username || chosen.username || "";
+        draftUsername = chosen.username || candidate.username || "";
         editing = true;
         renderBannerContent();
       });
@@ -3401,39 +3463,17 @@ function isForeignFrame() {
     let lastTypedSaveCandidate = null;
     let samePagePromptTimer = null;
 
-    function extractUsernameFromScope(scope) {
-      const root = scope || document;
-      const visibleInputs = [
-        ...root.querySelectorAll('input[type="email"], input[type="text"], input[name*="user" i], input[name*="login" i], input[name*="mail" i]'),
-      ];
-      for (const el of visibleInputs) {
-        if (el instanceof HTMLInputElement && el.value.trim()) {
-          const val = el.value.trim();
-          if (val.length >= 2 && val.length <= 160) return val;
-        }
-      }
-      // Also check hidden username inputs used in multi-step flows (e.g. Microsoft loginfmt)
-      const hiddenLogin = root.querySelector(
-        'input[type="hidden"][name*="login" i], input[type="hidden"][name*="user" i], input[type="hidden"][name*="email" i]',
-      );
-      if (hiddenLogin instanceof HTMLInputElement && hiddenLogin.value.trim()) {
-        return hiddenLogin.value.trim();
-      }
-      // Fallback: displayed email badge on step 2 (e.g. Microsoft #displayName)
-      const displayEmail = root.querySelector("#displayName, [data-testid='displayName'], [id*='displayName' i]");
-      const displayText = (displayEmail?.textContent || "").trim();
-      if (displayText && displayText.includes("@") && displayText.length <= 160) {
-        return displayText;
-      }
-      return "";
-    }
-
     function captureCurrentCredentials(scope) {
       const root = scope || document;
       const passwords = [...root.querySelectorAll('input[type="password"]')].filter(
         (el) => el instanceof HTMLInputElement && el.value.length > 0,
       );
-      const pwEl = passwords[0];
+      if (!passwords.length) return null;
+      // On password-change forms (current + new + confirm), prefer new-password or the last filled field.
+      const newPwEl = passwords.find(
+        (el) => (el.getAttribute("autocomplete") || "").toLowerCase().includes("new-password"),
+      );
+      const pwEl = newPwEl || (passwords.length >= 2 ? passwords[passwords.length - 1] : passwords[0]);
       if (!(pwEl instanceof HTMLInputElement) || !pwEl.value) return null;
       const username = extractUsernameFromScope(pwEl.form || root);
       return {
@@ -3468,7 +3508,7 @@ function isForeignFrame() {
         const { detailedKind } = getFieldContext(target);
         if (detailedKind === "username" || detailedKind === "email") {
           const val = target.value.trim();
-          if (val.length >= 2) {
+          if (isPlausibleCapturedUsername(val, false)) {
             ext.runtime.sendMessage({
               cmd: "remember-typed-username",
               username: val,

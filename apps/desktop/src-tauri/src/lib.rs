@@ -3418,7 +3418,10 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         .map(|item| item.tags.clone())
                         .unwrap_or_default(),
                     favorite: existing.as_ref().is_some_and(|item| item.favorite),
-                    attachments: Vec::new(),
+                    attachments: existing
+                        .as_ref()
+                        .map(|item| item.attachments.clone())
+                        .unwrap_or_default(),
                 };
                 let saved = ui(store.put_item(vault_id, draft))?;
                 let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());

@@ -57,6 +57,7 @@ let editingVaultFilter = false;
 let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
+let searchSeq = 0;
 let listFilter = "favorites"; // favorites | suggestions | all | identities | cards
 let listFilterManuallyChosen = false;
 let rightMode = "detail"; // detail | generator | create
@@ -916,7 +917,8 @@ function renderTopbar() {
     input.placeholder = "Filtrer les identifiants de ce site…";
     input.value = searchQuery;
     input.disabled = !statusState.unlocked;
-    input.addEventListener("input", () => {
+    input.addEventListener("input", async () => {
+      const seq = ++searchSeq;
       searchQuery = input.value;
       const needle = searchQuery.trim().toLowerCase();
       searchResults = needle
@@ -926,7 +928,7 @@ function renderTopbar() {
               (m.username || "").toLowerCase().includes(needle),
           )
         : [];
-      renderPanesOnly();
+      await syncSelectionAfterSearch(seq);
     });
     searchBox.append(input);
 
@@ -958,14 +960,17 @@ function renderTopbar() {
   input.value = searchQuery;
   input.disabled = !statusState.unlocked;
   input.addEventListener("input", async () => {
+    const seq = ++searchSeq;
     searchQuery = input.value;
-    if (searchQuery.trim()) {
-      const res = await send({ cmd: "search", query: searchQuery.trim() });
+    const trimmed = searchQuery.trim();
+    if (trimmed) {
+      const res = await send({ cmd: "search", query: trimmed });
+      if (seq !== searchSeq) return;
       searchResults = res && Array.isArray(res.items) ? res.items : [];
     } else {
       searchResults = [];
     }
-    renderPanesOnly();
+    await syncSelectionAfterSearch(seq);
   });
   searchBox.append(input);
 
@@ -2616,6 +2621,33 @@ function renderOffline(container) {
 
   wrap.append(card);
   container.append(wrap);
+}
+
+async function syncSelectionAfterSearch(seq) {
+  if (seq !== searchSeq) return;
+  if (rightMode !== "detail" || !statusState.unlocked) {
+    renderPanesOnly();
+    return;
+  }
+  const visible = getVisibleList();
+  if (!visible.length) {
+    selectedId = null;
+    selectedDetail = null;
+    renderPanesOnly();
+    return;
+  }
+  if (!selectedId || !visible.some((item) => item.id === selectedId)) {
+    const firstId = visible[0].id;
+    selectedId = firstId;
+    selectedDetail = null;
+    renderPanesOnly();
+    await selectItem(firstId, false);
+    if (seq === searchSeq && selectedId === firstId) {
+      renderPanesOnly();
+    }
+    return;
+  }
+  renderPanesOnly();
 }
 
 function renderPanesOnly() {
