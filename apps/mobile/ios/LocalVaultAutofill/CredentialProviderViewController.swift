@@ -18,19 +18,35 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var searchQuery = ""
     private var isAuthenticated = false
     private var isAuthInProgress = false
-    private var didTriggerInitialAuth = false
+    private var didCompleteAutoAuthAttempt = false
+    private var autoAuthRetryCount = 0
+    private var activeAuthContext: LAContext?
+    private var pendingAutoAuthWorkItem: DispatchWorkItem?
 
     private let searchBar = UISearchBar()
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let emptyLabel = UILabel()
     private let lockOverlayView = UIView()
+    private let lockIconView = UIImageView(image: UIImage(systemName: "faceid"))
     private let lockStatusLabel = UILabel()
     private let lockUnlockButton = UIButton(type: .system)
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        pendingAutoAuthWorkItem?.cancel()
+        activeAuthContext?.invalidate()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
         setupUI()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(extensionHostDidBecomeActive),
+            name: .NSExtensionHostDidBecomeActive,
+            object: nil
+        )
         allEntries = AutofillSharedStore.load()
         filteredEntries = allEntries
         tableView.reloadData()
@@ -40,10 +56,20 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !isAuthenticated && !didTriggerInitialAuth {
-            didTriggerInitialAuth = true
-            triggerBiometricUnlock()
-        }
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        pendingAutoAuthWorkItem?.cancel()
+        pendingAutoAuthWorkItem = nil
+        activeAuthContext?.invalidate()
+        activeAuthContext = nil
+        isAuthInProgress = false
+    }
+
+    @objc private func extensionHostDidBecomeActive() {
+        scheduleAutomaticBiometricUnlock(delay: 0.15)
     }
 
     private func setupUI() {
@@ -78,10 +104,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         lockOverlayView.translatesAutoresizingMaskIntoConstraints = false
         lockOverlayView.backgroundColor = .systemGroupedBackground
 
-        let lockIcon = UIImageView(image: UIImage(systemName: "faceid"))
-        lockIcon.translatesAutoresizingMaskIntoConstraints = false
-        lockIcon.tintColor = .systemBlue
-        lockIcon.contentMode = .scaleAspectFit
+        lockIconView.translatesAutoresizingMaskIntoConstraints = false
+        lockIconView.tintColor = .systemBlue
+        lockIconView.contentMode = .scaleAspectFit
 
         let lockTitle = UILabel()
         lockTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -90,23 +115,18 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         lockTitle.textAlignment = .center
 
         lockStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        lockStatusLabel.text = "Déverrouillez avec Face ID pour remplir vos identifiants."
+        lockStatusLabel.text = "Vérification avec Face ID…"
         lockStatusLabel.font = .preferredFont(forTextStyle: .callout)
         lockStatusLabel.textColor = .secondaryLabel
         lockStatusLabel.textAlignment = .center
         lockStatusLabel.numberOfLines = 0
 
-        var btnConfig = UIButton.Configuration.filled()
-        btnConfig.title = "Déverrouiller avec Face ID"
-        btnConfig.image = UIImage(systemName: "faceid")
-        btnConfig.imagePadding = 8
-        btnConfig.cornerStyle = .large
-        btnConfig.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 22, bottom: 14, trailing: 22)
-        lockUnlockButton.configuration = btnConfig
+        configureUnlockButton()
         lockUnlockButton.translatesAutoresizingMaskIntoConstraints = false
+        lockUnlockButton.isHidden = true
         lockUnlockButton.addTarget(self, action: #selector(unlockButtonTapped), for: .touchUpInside)
 
-        let lockStack = UIStackView(arrangedSubviews: [lockIcon, lockTitle, lockStatusLabel, lockUnlockButton])
+        let lockStack = UIStackView(arrangedSubviews: [lockIconView, lockTitle, lockStatusLabel, lockUnlockButton])
         lockStack.translatesAutoresizingMaskIntoConstraints = false
         lockStack.axis = .vertical
         lockStack.alignment = .center
@@ -143,13 +163,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             lockOverlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             lockOverlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            lockIcon.widthAnchor.constraint(equalToConstant: 52),
-            lockIcon.heightAnchor.constraint(equalToConstant: 52),
+            lockIconView.widthAnchor.constraint(equalToConstant: 52),
+            lockIconView.heightAnchor.constraint(equalToConstant: 52),
 
             lockStack.centerYAnchor.constraint(equalTo: lockOverlayView.centerYAnchor, constant: -16),
             lockStack.leadingAnchor.constraint(equalTo: lockOverlayView.leadingAnchor, constant: 28),
             lockStack.trailingAnchor.constraint(equalTo: lockOverlayView.trailingAnchor, constant: -28),
         ])
+    }
+
+    private func configureUnlockButton() {
+        var btnConfig = UIButton.Configuration.filled()
+        btnConfig.title = "Déverrouiller avec le code"
+        btnConfig.image = UIImage(systemName: "lock.fill")
+        btnConfig.imagePadding = 8
+        btnConfig.cornerStyle = .large
+        btnConfig.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 22, bottom: 14, trailing: 22)
+        lockUnlockButton.configuration = btnConfig
     }
 
     private func updateLockOverlay() {
@@ -160,7 +190,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     @objc private func unlockButtonTapped() {
-        triggerBiometricUnlock()
+        triggerDevicePasscodeOrFallbackUnlock()
     }
 
     @objc private func cancelTapped() {
@@ -173,9 +203,17 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func resetSessionAuth() {
+        pendingAutoAuthWorkItem?.cancel()
+        pendingAutoAuthWorkItem = nil
+        activeAuthContext?.invalidate()
+        activeAuthContext = nil
         isAuthenticated = false
-        didTriggerInitialAuth = false
-        lockStatusLabel.text = "Déverrouillez avec Face ID pour remplir vos identifiants."
+        isAuthInProgress = false
+        didCompleteAutoAuthAttempt = false
+        autoAuthRetryCount = 0
+        lockIconView.image = UIImage(systemName: "faceid")
+        lockStatusLabel.text = "Vérification avec Face ID…"
+        lockUnlockButton.isHidden = true
     }
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -189,6 +227,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
         applySearchFilter()
         updateLockOverlay()
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
     }
 
     @available(iOS 17.0, *)
@@ -215,6 +254,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         filteredPasskeys = allPasskeys
         applySearchFilter()
         updateLockOverlay()
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
     }
 
     @available(iOS 18.0, *)
@@ -229,6 +269,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         suggestedEntries = filter(entries: allEntries, serviceIdentifiers: serviceIdentifiers)
         applySearchFilter()
         updateLockOverlay()
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
     }
 
     override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
@@ -241,10 +282,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         pendingCredentialRequest = credentialRequest
         pendingPasskeyRegistration = nil
         updateLockOverlay()
-        if isViewLoaded && view.window != nil && !didTriggerInitialAuth {
-            didTriggerInitialAuth = true
-            triggerBiometricUnlock()
-        }
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
     }
 
     @available(iOS 17.0, *)
@@ -253,13 +291,106 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         pendingPasskeyRegistration = registrationRequest
         pendingCredentialRequest = nil
         updateLockOverlay()
-        if isViewLoaded && view.window != nil && !didTriggerInitialAuth {
-            didTriggerInitialAuth = true
-            triggerBiometricUnlock()
-        }
+        scheduleAutomaticBiometricUnlock(delay: 0.22)
     }
 
-    private func triggerBiometricUnlock() {
+    private func scheduleAutomaticBiometricUnlock(delay: TimeInterval) {
+        guard !isAuthenticated, !isAuthInProgress, !didCompleteAutoAuthAttempt else { return }
+        guard isViewLoaded, view.window != nil else { return }
+        pendingAutoAuthWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingAutoAuthWorkItem = nil
+            guard !self.isAuthenticated, !self.isAuthInProgress, !self.didCompleteAutoAuthAttempt else {
+                return
+            }
+            guard self.isViewLoaded, self.view.window != nil else { return }
+            self.triggerAutomaticBiometricUnlock()
+        }
+        pendingAutoAuthWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func triggerAutomaticBiometricUnlock() {
+        guard !isAuthInProgress else { return }
+        if isAuthenticated {
+            handlePostUnlock()
+            return
+        }
+        isAuthInProgress = true
+        lockUnlockButton.isHidden = true
+        lockStatusLabel.text = "Vérification avec Face ID…"
+
+        let reason = biometricReasonForCurrentRequest()
+        let context = LAContext()
+        // Hide the inline fallback during the biometric attempt so iOS shows the standard
+        // Face ID prompt with its built-in "Réessayer Face ID" second chance first.
+        context.localizedFallbackTitle = ""
+        activeAuthContext = context
+
+        var bioError: NSError?
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &bioError) {
+            context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] success, error in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isAuthInProgress = false
+                    if self.activeAuthContext === context {
+                        self.activeAuthContext = nil
+                    }
+                    if success {
+                        self.didCompleteAutoAuthAttempt = true
+                        self.isAuthenticated = true
+                        self.handlePostUnlock()
+                        return
+                    }
+
+                    let laCode = (error as? LAError)?.code
+                    // In iOS remote app extensions, evaluatePolicy can transiently fail right as the
+                    // sheet finishes presenting. Retry automatically before exposing the fallback button.
+                    if (laCode == .notInteractive || laCode == .systemCancel || laCode == .appCancel),
+                       self.autoAuthRetryCount < 4,
+                       self.view.window != nil
+                    {
+                        self.autoAuthRetryCount += 1
+                        let backoff = 0.25 + Double(self.autoAuthRetryCount) * 0.15
+                        self.scheduleAutomaticBiometricUnlock(delay: backoff)
+                        return
+                    }
+
+                    self.didCompleteAutoAuthAttempt = true
+                    self.showManualPasscodeFallback(errorCode: laCode)
+                }
+            }
+            return
+        }
+
+        // Biometrics unavailable, not enrolled, or locked out: expose the blue passcode button directly.
+        isAuthInProgress = false
+        activeAuthContext = nil
+        didCompleteAutoAuthAttempt = true
+        showManualPasscodeFallback(errorCode: (bioError as? LAError)?.code)
+    }
+
+    private func showManualPasscodeFallback(errorCode: LAError.Code?) {
+        lockIconView.image = UIImage(systemName: "lock.fill")
+        configureUnlockButton()
+        lockUnlockButton.isHidden = false
+        switch errorCode {
+        case .biometryLockout:
+            lockStatusLabel.text = "Face ID nécessite le code de l'iPhone. Appuyez sur le bouton pour déverrouiller."
+        case .biometryNotAvailable:
+            lockStatusLabel.text = "Face ID indisponible. Appuyez sur le bouton pour déverrouiller avec le code."
+        case .biometryNotEnrolled:
+            lockStatusLabel.text = "Face ID n'est pas configuré. Appuyez sur le bouton pour déverrouiller avec le code."
+        case .userCancel:
+            lockStatusLabel.text = "Face ID annulé. Appuyez sur le bouton pour déverrouiller avec le code."
+        default:
+            lockStatusLabel.text = "Face ID n'a pas reconnu votre visage. Appuyez sur le bouton pour déverrouiller avec le code."
+        }
+        updateLockOverlay()
+    }
+
+    private func triggerDevicePasscodeOrFallbackUnlock() {
         guard !isAuthInProgress else { return }
         if isAuthenticated {
             handlePostUnlock()
@@ -268,9 +399,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         isAuthInProgress = true
         let reason = biometricReasonForCurrentRequest()
         let context = LAContext()
+        activeAuthContext = context
+
         var authError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
             isAuthInProgress = false
+            activeAuthContext = nil
             lockStatusLabel.text = "Activez Face ID ou un code sur cet iPhone pour déverrouiller LocalVault."
             return
         }
@@ -278,16 +412,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isAuthInProgress = false
+                if self.activeAuthContext === context {
+                    self.activeAuthContext = nil
+                }
                 if success {
                     self.isAuthenticated = true
                     self.handlePostUnlock()
                 } else {
-                    if let laError = error as? LAError, laError.code == .biometryNotAvailable {
-                        self.lockStatusLabel.text = "Face ID n'est pas autorisé pour LocalVault. Vérifiez Réglages iOS > LocalVault."
-                    } else {
-                        self.lockStatusLabel.text = "Authentification annulée. Appuyez sur le bouton pour réessayer."
-                    }
-                    self.updateLockOverlay()
+                    self.showManualPasscodeFallback(errorCode: (error as? LAError)?.code)
                 }
             }
         }
