@@ -761,10 +761,10 @@ function matchesVaultScope(item) {
 
 function getVisibleList() {
   if (searchQuery.trim()) {
+    // Preserve relevance ordering returned by desktop `rank_search_items`
+    // (relevance score descending, then normalized service & username ascending).
     return searchResults
       .filter(matchesVaultScope)
-      .slice()
-      .sort(compareExtensionItemsAlpha)
       .map((item) => ({
         id: item.id,
         kind: item.kind || "login",
