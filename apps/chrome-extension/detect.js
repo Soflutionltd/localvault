@@ -2027,6 +2027,37 @@
     return clean[0].toUpperCase() + clean.slice(1);
   }
 
+  const API_TOKEN_STRONG =
+    /sk-or-v1-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|live|test)-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9_-]{20,}|cfat_[A-Za-z0-9_-]{20,}/;
+  const API_TOKEN_CONTEXT =
+    /\b(api[\s_-]?key|api[\s_-]?token|access[\s_-]?token|secret[\s_-]?key|client[\s_-]?secret|nouvelle cl[ée]|your new key|cl[ée] d['’]?api|jeton|bearer token)\b/i;
+  const API_TOKEN_GENERIC =
+    /\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,128}\b/;
+  const API_TOKEN_UUID =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  /**
+   * A freshly shown API key or token. Known prefixes are enough.
+   * A generic secret still needs a nearby label (clé, jeton, API token…).
+   * @param {string} value
+   * @param {string} context
+   * @returns {string}
+   */
+  function findApiToken(value, context) {
+    const raw = String(value || "").replace(/\s+/g, " ").trim();
+    if (!raw || raw.length > 500) return "";
+    const strong = raw.match(API_TOKEN_STRONG);
+    if (strong && strong[0].length >= 20 && strong[0].length <= 256) return strong[0];
+    const around = `${context || ""} ${raw.slice(0, 80)}`;
+    if (!API_TOKEN_CONTEXT.test(around)) return "";
+    const generic = raw.match(API_TOKEN_GENERIC);
+    if (!generic || API_TOKEN_UUID.test(generic[0])) return "";
+    if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(generic[0])) {
+      if (!/\b(api|cl[ée]|jeton|secret key|access token)\b/i.test(String(context || ""))) return "";
+    }
+    return generic[0];
+  }
+
   function inferBrandTitleFromUrl(rawUrl) {
     const trimmed = String(rawUrl || "").trim();
     if (!trimmed) return "";
@@ -2068,6 +2099,7 @@
     PENDING_MS,
     normalizedAlphaTitle,
     inferBrandTitleFromUrl,
+    findApiToken,
     compareItemsAlphabetically,
     compareFavoritesFirstAlphabetically,
     classifyField,
