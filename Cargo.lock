@@ -8534,6 +8534,8 @@ name = "vault-desktop"
 version = "0.1.11"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
+ "hex",
  "keyring",
  "macos-embedded-touch",
  "objc2-app-kit",
@@ -8545,6 +8547,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
