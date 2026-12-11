@@ -191,12 +191,13 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
                 total: Some(total),
             },
         );
-        staged
-            .update
-            .install(&staged.bytes)
-            .map_err(|e| e.to_string())?;
-        crate::allow_explicit_exit();
+        // Saved first: on Windows the installer takes over and exits inside install().
         crate::remember_window_for_relaunch(&app);
+        if let Err(err) = staged.update.install(&staged.bytes) {
+            crate::forget_window_for_relaunch();
+            return Err(err.to_string());
+        }
+        crate::allow_explicit_exit();
         app.restart();
     }
 
@@ -208,7 +209,8 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let progress_app = app.clone();
     let mut downloaded: u64 = 0;
 
-    update
+    crate::remember_window_for_relaunch(&app);
+    let installed = update
         .download_and_install(
             move |chunk_len, content_len| {
                 downloaded += chunk_len as u64;
@@ -222,10 +224,12 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
             },
             || {},
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await;
+    if let Err(err) = installed {
+        crate::forget_window_for_relaunch();
+        return Err(err.to_string());
+    }
 
     crate::allow_explicit_exit();
-    crate::remember_window_for_relaunch(&app);
     app.restart();
 }

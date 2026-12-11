@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use vault_native_host::localvault_dir;
 
 #[cfg(target_os = "macos")]
-#[cfg(target_os = "macos")]
 const LEGACY_LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
 
 fn set_private_mode(path: &Path, mode: u32) -> Result<(), String> {
@@ -663,16 +662,27 @@ pub fn settings_path() -> PathBuf {
     localvault_dir().join("settings.json")
 }
 
-/// The launch agent older versions wrote themselves; the autostart plugin now owns the login item.
-#[cfg(target_os = "macos")]
-pub fn remove_legacy_launch_agent() {
-    if let Some(home) = std::env::var_os("HOME") {
-        let plist = PathBuf::from(home).join(format!(
-            "Library/LaunchAgents/{LEGACY_LAUNCH_AGENT_LABEL}.plist"
-        ));
-        if plist.exists() {
-            let _ = std::fs::remove_file(plist);
-        }
+/// The login entry older versions wrote themselves; the autostart plugin now owns it, under
+/// another name, so the old one would start a second copy without the hidden flag.
+pub fn remove_legacy_login_entry() {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    let legacy = Some(home.join(format!(
+        "Library/LaunchAgents/{LEGACY_LAUNCH_AGENT_LABEL}.plist"
+    )));
+    #[cfg(target_os = "linux")]
+    let legacy = Some(home.join(".config/autostart/localvault.desktop"));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let legacy: Option<PathBuf> = {
+        let _ = home;
+        None
+    };
+    if let Some(path) = legacy
+        && path.exists()
+    {
+        let _ = std::fs::remove_file(path);
     }
 }
 

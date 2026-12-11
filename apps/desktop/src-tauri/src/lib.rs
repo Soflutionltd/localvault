@@ -242,13 +242,13 @@ pub fn run() {
                 &initial_menu_bar_click_action,
             )?;
             macos::disable_relaunch_on_login();
-            #[cfg(target_os = "macos")]
-            settings::remove_legacy_launch_agent();
-            if let Err(err) = set_launch_at_login(app.handle(), initial_launch_at_login) {
-                eprintln!("LocalVault: ouverture avec la session : {err}");
+            settings::remove_legacy_login_entry();
+            if let Err(err) = sync_launch_at_login(app.handle(), initial_launch_at_login) {
+                eprintln!("LocalVault: {err}");
             }
-            #[cfg(target_os = "macos")]
             if start_hidden {
+                STARTED_IN_MENU_BAR.store(true, Ordering::SeqCst);
+                #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
             let handler_state = ipc_state.clone();
@@ -333,7 +333,8 @@ pub fn run() {
                         .settings
                         .lock()
                         .unwrap_or_else(|err| err.into_inner())
-                        .keep_in_menu_bar;
+                        .keep_in_menu_bar
+                        || STARTED_IN_MENU_BAR.load(Ordering::SeqCst);
                     if keep {
                         api.prevent_close();
                         hide_to_menu_bar(window.app_handle());
@@ -362,7 +363,8 @@ pub fn run() {
                         .settings
                         .lock()
                         .unwrap_or_else(|err| err.into_inner())
-                        .keep_in_menu_bar;
+                        .keep_in_menu_bar
+                        || STARTED_IN_MENU_BAR.load(Ordering::SeqCst);
                     let main_visible = app_handle
                         .get_webview_window("main")
                         .and_then(|w| w.is_visible().ok())
@@ -471,6 +473,10 @@ const HIDDEN_START_ARG: &str = "--hidden";
 
 static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
 
+/// Started with the session: the menu bar icon stays for this run whatever the settings say,
+/// since it is the only way back to the app.
+static STARTED_IN_MENU_BAR: AtomicBool = AtomicBool::new(false);
+
 fn relaunch_window_state_path() -> PathBuf {
     localvault_dir().join("relaunch-window-state")
 }
@@ -488,16 +494,49 @@ pub(crate) fn remember_window_for_relaunch(app_handle: &AppHandle) {
     );
 }
 
+/// Drops the saved state when the update did not restart the app after all.
+pub(crate) fn forget_window_for_relaunch() {
+    let _ = std::fs::remove_file(relaunch_window_state_path());
+}
+
 /// The window state saved before an update restart, read once.
 fn take_relaunch_window_hidden() -> Option<bool> {
     let path = relaunch_window_state_path();
     let state = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
+    parse_relaunch_window_hidden(&state)
+}
+
+fn parse_relaunch_window_hidden(state: &str) -> Option<bool> {
     match state.trim() {
         "hidden" => Some(true),
         "visible" => Some(false),
         _ => None,
     }
+}
+
+/// At launch: registers the login item where the app now lives, without overriding a login
+/// item the person switched off in the system (Windows keeps that apart from the entry).
+fn sync_launch_at_login(app_handle: &AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    if enabled && !login_item_location_is_stable() {
+        return Ok(());
+    }
+    if enabled && cfg!(windows) && app_handle.autolaunch().is_enabled().unwrap_or(false) {
+        return Ok(());
+    }
+    set_launch_at_login(app_handle, enabled)
+}
+
+/// A copy run from the disk image or from a translocated folder would register a path that
+/// is gone at the next login.
+fn login_item_location_is_stable() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let path = exe.to_string_lossy();
+    !(cfg!(target_os = "macos")
+        && (path.starts_with("/Volumes/") || path.contains("/AppTranslocation/")))
 }
 
 /// Registers or removes the login item. Development builds never register themselves.
@@ -1518,7 +1557,9 @@ async fn api(
             }
             normalized.save()?;
             if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
-                let _ = tray.set_visible(normalized.keep_in_menu_bar);
+                let _ = tray.set_visible(
+                    normalized.keep_in_menu_bar || STARTED_IN_MENU_BAR.load(Ordering::SeqCst),
+                );
                 let _ = tray.set_show_menu_on_left_click(normalized.menu_bar_click_action == "menu");
             }
             #[cfg(target_os = "macos")]
@@ -8084,6 +8125,14 @@ fn open_browser_export_target(source: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relaunch_window_state_reads_only_known_values() {
+        assert_eq!(parse_relaunch_window_hidden("hidden\n"), Some(true));
+        assert_eq!(parse_relaunch_window_hidden("visible"), Some(false));
+        assert_eq!(parse_relaunch_window_hidden(""), None);
+        assert_eq!(parse_relaunch_window_hidden("open"), None);
+    }
 
     #[test]
     fn browser_unlock_request_settles_once() {
