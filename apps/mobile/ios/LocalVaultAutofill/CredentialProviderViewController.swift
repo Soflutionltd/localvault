@@ -428,7 +428,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         allEntries = loaded
         // Surface all TOTP entries sorted by recency (so the account just used to sign in
         // appears at the very top of the sheet with its live 6-digit code).
-        suggestedEntries = withTotp.sorted { AutofillSearch.compareSuggestions($0, $1, usage: usageStats) }
+        suggestedEntries = deduplicateById(
+            withTotp.sorted { AutofillSearch.compareSuggestions($0, $1, usage: usageStats) }
+        )
         updateNavTitle()
         applySearchFilter()
         updateLockOverlay()
@@ -845,18 +847,24 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
+    private func deduplicateById(_ entries: [AutofillEntry]) -> [AutofillEntry] {
+        var seen = Set<String>()
+        return entries.filter { seen.insert($0.id).inserted }
+    }
+
     private func filter(
         entries: [AutofillEntry],
         serviceIdentifiers: [ASCredentialServiceIdentifier]
     ) -> [AutofillEntry] {
         guard !serviceIdentifiers.isEmpty else { return [] }
-        return entries
+        let matched = entries
             .filter { entry in
                 serviceIdentifiers.contains { ident in
                     domainMatches(serviceIdentifier: ident, entryDomain: entry.domain)
                 }
             }
             .sorted { AutofillSearch.compareSuggestions($0, $1, usage: usageStats) }
+        return deduplicateById(matched)
     }
 
     private func match(identity: any ASCredentialIdentity) -> AutofillEntry? {
@@ -873,37 +881,19 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         serviceIdentifier: ASCredentialServiceIdentifier,
         entryDomain: String
     ) -> Bool {
-        let target = normalizeDomain(entryDomain)
         let host = normalizeServiceHost(serviceIdentifier)
-        guard !target.isEmpty, !host.isEmpty, target.contains("."), host.contains(".") else {
-            return false
-        }
-        return host == target || host.hasSuffix("." + target)
+        return AutofillDomainMatcher.domainsMatch(host, entryDomain)
     }
 
     private func normalizeServiceHost(_ identifier: ASCredentialServiceIdentifier) -> String {
         let raw = identifier.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         if identifier.type == .URL, let url = URL(string: raw), let host = url.host {
-            return normalizeDomain(host)
+            return AutofillDomainMatcher.normalizeHost(host)
         }
         if let url = URL(string: raw), let host = url.host {
-            return normalizeDomain(host)
+            return AutofillDomainMatcher.normalizeHost(host)
         }
-        return normalizeDomain(raw)
-    }
-
-    private func normalizeDomain(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let slash = cleaned.firstIndex(of: "/") {
-            cleaned = String(cleaned[..<slash])
-        }
-        if let colon = cleaned.firstIndex(of: ":") {
-            cleaned = String(cleaned[..<colon])
-        }
-        if cleaned.hasPrefix("www.") {
-            cleaned = String(cleaned.dropFirst(4))
-        }
-        return cleaned
+        return AutofillDomainMatcher.normalizeHost(raw)
     }
 
     private func applySearchFilter() {
@@ -925,7 +915,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             }
             return
         }
-        filteredEntries = AutofillSearch.rank(allEntries, query: q, usage: usageStats)
+        filteredEntries = deduplicateById(
+            AutofillSearch.rank(allEntries, query: q, usage: usageStats)
+        )
         if isViewLoaded {
             tableView.reloadData()
             updateEmptyState()

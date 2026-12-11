@@ -2559,14 +2559,33 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                 if item.password.is_empty() && item.totp_uri.is_none() {
                     continue;
                 }
-                let domains: Vec<String> = item
+                let non_blocked_urls: Vec<&String> = item
                     .urls
                     .iter()
                     .filter(|u| item.autofill_rule_for_url(u) != "never")
-                    .filter_map(|u| normalize_domain(u))
                     .collect();
+                let mut domains: Vec<String> = Vec::new();
+                for url in &non_blocked_urls {
+                    if let Some(domain) = normalize_domain(url) {
+                        if !domains.contains(&domain) {
+                            domains.push(domain);
+                        }
+                    }
+                }
                 if item.urls.is_empty() {
                     if item.autofill_rule_for_url("") == "never" {
+                        continue;
+                    }
+                    out.push(MobileAutofillEntry {
+                        id: item.id.to_string(),
+                        title: item.title.clone(),
+                        domain: String::new(),
+                        username: item.username.clone(),
+                        password: item.password.as_str().to_string(),
+                        totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
+                    });
+                } else if domains.is_empty() {
+                    if non_blocked_urls.is_empty() {
                         continue;
                     }
                     out.push(MobileAutofillEntry {
@@ -2766,7 +2785,7 @@ fn normalize_domain(raw: &str) -> Option<String> {
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(trimmed);
-    let host_port = no_scheme.split('/').next().unwrap_or("");
+    let host_port = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host = host_port
         .split('@')
         .next_back()
@@ -3013,5 +3032,22 @@ mod tests {
 
         lock_vault().unwrap();
         rt.block_on(mac_node.shutdown());
+    }
+
+    #[test]
+    fn normalize_domain_strips_scheme_query_fragment_and_www() {
+        assert_eq!(
+            normalize_domain("https://www.facebook.com?locale=fr_FR"),
+            Some("facebook.com".into())
+        );
+        assert_eq!(
+            normalize_domain("https://m.facebook.com/login#top"),
+            Some("m.facebook.com".into())
+        );
+        assert_eq!(
+            normalize_domain("https://business.facebook.com:443/latest"),
+            Some("business.facebook.com".into())
+        );
+        assert_eq!(normalize_domain("fb://login"), None);
     }
 }

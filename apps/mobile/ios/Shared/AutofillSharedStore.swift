@@ -324,41 +324,31 @@ enum AutofillSharedStore {
         return try JSONDecoder().decode(T.self, from: plain)
     }
 
-    private static func normalizedIdentityDomain(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let schemeRange = cleaned.range(of: "://") {
-            cleaned = String(cleaned[schemeRange.upperBound...])
+    private static func identityRank(
+        for entry: AutofillEntry,
+        usage: [String: AutofillUsageStat],
+        nowMs: Int64,
+        isPromoted: Bool = false
+    ) -> Int {
+        if isPromoted {
+            return 100_000
         }
-        if let slash = cleaned.firstIndex(of: "/") {
-            cleaned = String(cleaned[..<slash])
+        var rank = entry.isFavorite ? 60 : 10
+        if let stat = usage[entry.id] {
+            rank += min(stat.useCount, 100) * 10
+            let ageMs = max(0, nowMs - stat.lastUsedMs)
+            let dayMs: Int64 = 86_400_000
+            if ageMs <= 7 * dayMs {
+                rank += 500
+            } else if ageMs <= 30 * dayMs {
+                rank += 250
+            } else if ageMs <= 180 * dayMs {
+                rank += 100
+            } else {
+                rank += 40
+            }
         }
-        if let colon = cleaned.firstIndex(of: ":") {
-            cleaned = String(cleaned[..<colon])
-        }
-        if cleaned.hasPrefix("www.") {
-            cleaned = String(cleaned.dropFirst(4))
-        }
-        return cleaned
-    }
-
-    /// Registers QuickType identities ONLY for domains that have a single unambiguous account.
-    /// - Single-account sites: iOS immediately offers Face ID / QuickType 1-tap fill.
-    /// - Multi-account sites (e.g. multiple Instagram logins): omitted from QuickType so iOS skips
-    ///   its automatic single-account popup and lets the user tap the key icon to pick directly in
-    ///   LocalVault's branded picker ranked by recency and usage frequency.
-    private static func singleAccountEntriesByDomain(
-        _ entries: [AutofillEntry],
-        where predicate: (AutofillEntry) -> Bool
-    ) -> [AutofillEntry] {
-        var grouped: [String: [AutofillEntry]] = [:]
-        for entry in entries where predicate(entry) {
-            let domain = normalizedIdentityDomain(entry.domain)
-            guard !domain.isEmpty else { continue }
-            grouped[domain, default: []].append(entry)
-        }
-        return grouped.values.compactMap { group in
-            group.count == 1 ? group.first : nil
-        }
+        return rank
     }
 
     private static func registerIdentities(
@@ -367,45 +357,66 @@ enum AutofillSharedStore {
         promotedOtpEntry: AutofillEntry? = nil,
         completion: (() -> Void)? = nil
     ) {
-        let singlePasswords = singleAccountEntriesByDomain(entries) { !$0.password.isEmpty }
-        var otpEntries = singleAccountEntriesByDomain(entries) {
+        let usage = loadUsage()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        let passwordEntries = entries.filter { !$0.password.isEmpty }
+        let otpEntries = entries.filter {
             guard let s = $0.totpSecret else { return false }
             return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        if let promoted = promotedOtpEntry {
-            let promotedDomain = normalizedIdentityDomain(promoted.domain)
-            if !promotedDomain.isEmpty {
-                otpEntries.removeAll { normalizedIdentityDomain($0.domain) == promotedDomain }
-                otpEntries.append(promoted)
-            }
         }
 
         if #available(iOS 17.0, macOS 14.0, *) {
             var identities: [any ASCredentialIdentity] = []
-            for entry in singlePasswords {
-                let domain = normalizedIdentityDomain(entry.domain)
-                let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
+            var seenPasswords = Set<String>()
+            for entry in passwordEntries {
+                let domains = AutofillDomainMatcher.identityDomains(for: entry.domain)
+                guard !domains.isEmpty else { continue }
                 let userLabel = entry.username.isEmpty ? entry.title : entry.username
-                let identity = ASPasswordCredentialIdentity(
-                    serviceIdentifier: service,
-                    user: userLabel,
-                    recordIdentifier: entry.id
-                )
-                identity.rank = entry.isFavorite ? 10 : 1
-                identities.append(identity)
-            }
-            if #available(iOS 18.0, macOS 15.0, *) {
-                for entry in otpEntries {
-                    let domain = normalizedIdentityDomain(entry.domain)
+                let rank = identityRank(for: entry, usage: usage, nowMs: nowMs)
+                for domain in domains {
+                    let key = "\(entry.id)|\(domain)"
+                    guard seenPasswords.insert(key).inserted else { continue }
                     let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
-                    let userLabel = entry.username.isEmpty ? entry.title : entry.username
-                    let identity = ASOneTimeCodeCredentialIdentity(
+                    let identity = ASPasswordCredentialIdentity(
                         serviceIdentifier: service,
-                        label: userLabel,
+                        user: userLabel,
                         recordIdentifier: entry.id
                     )
-                    identity.rank = (entry.id == promotedOtpEntry?.id) ? 100 : (entry.isFavorite ? 10 : 1)
+                    identity.rank = rank
                     identities.append(identity)
+                }
+            }
+            if #available(iOS 18.0, macOS 15.0, *) {
+                var seenOtps = Set<String>()
+                var orderedOtps = otpEntries
+                if let promoted = promotedOtpEntry {
+                    orderedOtps.removeAll { $0.id == promoted.id }
+                    orderedOtps.insert(promoted, at: 0)
+                }
+                for entry in orderedOtps {
+                    let domains = AutofillDomainMatcher.identityDomains(for: entry.domain)
+                    guard !domains.isEmpty else { continue }
+                    let userLabel = entry.username.isEmpty ? entry.title : entry.username
+                    let isPromoted = (entry.id == promotedOtpEntry?.id)
+                    let rank = identityRank(
+                        for: entry,
+                        usage: usage,
+                        nowMs: nowMs,
+                        isPromoted: isPromoted
+                    )
+                    for domain in domains {
+                        let key = "\(entry.id)|\(domain)"
+                        guard seenOtps.insert(key).inserted else { continue }
+                        let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
+                        let identity = ASOneTimeCodeCredentialIdentity(
+                            serviceIdentifier: service,
+                            label: userLabel,
+                            recordIdentifier: entry.id
+                        )
+                        identity.rank = rank
+                        identities.append(identity)
+                    }
                 }
             }
             for pk in passkeys where !pk.rpId.isEmpty {
@@ -429,21 +440,184 @@ enum AutofillSharedStore {
             }
         } else {
             var identities: [ASPasswordCredentialIdentity] = []
-            for entry in singlePasswords {
-                let domain = normalizedIdentityDomain(entry.domain)
-                let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
+            var seenPasswords = Set<String>()
+            for entry in passwordEntries {
+                let domains = AutofillDomainMatcher.identityDomains(for: entry.domain)
+                guard !domains.isEmpty else { continue }
                 let userLabel = entry.username.isEmpty ? entry.title : entry.username
-                let identity = ASPasswordCredentialIdentity(
-                    serviceIdentifier: service,
-                    user: userLabel,
-                    recordIdentifier: entry.id
-                )
-                identity.rank = entry.isFavorite ? 10 : 1
-                identities.append(identity)
+                let rank = identityRank(for: entry, usage: usage, nowMs: nowMs)
+                for domain in domains {
+                    let key = "\(entry.id)|\(domain)"
+                    guard seenPasswords.insert(key).inserted else { continue }
+                    let service = ASCredentialServiceIdentifier(identifier: domain, type: .domain)
+                    let identity = ASPasswordCredentialIdentity(
+                        serviceIdentifier: service,
+                        user: userLabel,
+                        recordIdentifier: entry.id
+                    )
+                    identity.rank = rank
+                    identities.append(identity)
+                }
             }
             ASCredentialIdentityStore.shared.replaceCredentialIdentities(with: identities) { _, _ in
                 completion?()
             }
+        }
+    }
+}
+
+enum AutofillDomainMatcher {
+    private static let multiPartSuffixes: Set<String> = [
+        "co.uk", "org.uk", "ac.uk", "gov.uk",
+        "co.jp", "ne.jp", "or.jp",
+        "com.au", "net.au", "org.au",
+        "com.br", "com.mx", "co.nz", "co.za", "co.in",
+        "com.sg", "com.hk", "com.tw", "co.kr", "com.cn",
+        "com.tr", "com.ar", "com.co", "com.pl", "com.ua",
+        "com.es", "com.fr", "asso.fr", "gouv.fr", "tm.fr",
+    ]
+
+    private static let multiTenantPlatforms: Set<String> = [
+        "github.io", "gitlab.io", "pages.dev", "workers.dev",
+        "vercel.app", "netlify.app", "herokuapp.com", "appspot.com",
+        "firebaseapp.com", "web.app", "cloudfront.net", "azurewebsites.net",
+        "s3.amazonaws.com", "blogspot.com", "wordpress.com", "tumblr.com",
+        "wixsite.com", "myshopify.com", "notion.site", "fly.dev",
+        "onrender.com", "railway.app", "supabase.co",
+    ]
+
+    private static let equivalentDomainGroups: [[String]] = [
+        ["facebook.com", "fb.com", "messenger.com", "meta.com", "workplace.com"],
+        [
+            "google.com", "google.fr", "google.co.uk", "google.de", "google.es",
+            "google.it", "google.ca", "google.be", "google.ch", "gmail.com",
+            "youtube.com", "android.com",
+        ],
+        ["apple.com", "icloud.com", "me.com", "mac.com"],
+        [
+            "microsoft.com", "live.com", "outlook.com", "hotmail.com", "hotmail.fr",
+            "msn.com", "office.com", "office365.com", "microsoftonline.com",
+            "xbox.com", "skype.com",
+        ],
+        [
+            "amazon.com", "amazon.fr", "amazon.co.uk", "amazon.de", "amazon.es",
+            "amazon.it", "amazon.ca", "amazon.co.jp", "audible.com", "audible.fr",
+            "primevideo.com",
+        ],
+        ["x.com", "twitter.com"],
+        ["paypal.com", "paypal.fr", "paypal.me"],
+        ["yahoo.com", "yahoo.fr", "ymail.com"],
+        ["proton.me", "protonmail.com", "protonmail.ch"],
+        ["ebay.com", "ebay.fr", "ebay.co.uk", "ebay.de"],
+    ]
+
+    /// Compact equivalent sets registered directly in Apple's QuickType store so cross-brand
+    /// logins (e.g. saved on fb.com / meta.com, signing in on facebook.com) appear immediately.
+    private static let quickTypeExpansionGroups: [[String]] = [
+        ["facebook.com", "fb.com", "messenger.com", "meta.com"],
+        ["x.com", "twitter.com"],
+        ["apple.com", "icloud.com"],
+        ["proton.me", "protonmail.com"],
+        ["paypal.com", "paypal.fr"],
+    ]
+
+    static func normalizeHost(_ raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let schemeRange = cleaned.range(of: "://") {
+            cleaned = String(cleaned[schemeRange.upperBound...])
+        }
+        if let sepIdx = cleaned.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            cleaned = String(cleaned[..<sepIdx])
+        }
+        if let atIdx = cleaned.lastIndex(of: "@") {
+            cleaned = String(cleaned[cleaned.index(after: atIdx)...])
+        }
+        if let colon = cleaned.firstIndex(of: ":") {
+            cleaned = String(cleaned[..<colon])
+        }
+        while cleaned.hasSuffix(".") {
+            cleaned.removeLast()
+        }
+        if cleaned.hasPrefix("www.") {
+            cleaned = String(cleaned.dropFirst(4))
+        }
+        return cleaned
+    }
+
+    static func registrableDomain(_ rawHost: String) -> String {
+        let host = normalizeHost(rawHost)
+        guard !host.isEmpty, host != "localhost", host.contains(".") else {
+            return host
+        }
+        if isIPAddress(host) {
+            return host
+        }
+        for platform in multiTenantPlatforms {
+            if host == platform || host.hasSuffix("." + platform) {
+                return host
+            }
+        }
+        let labels = host.split(separator: ".").map(String.init)
+        let keep: Int
+        if labels.count >= 3 {
+            let lastTwo = "\(labels[labels.count - 2]).\(labels[labels.count - 1])"
+            keep = multiPartSuffixes.contains(lastTwo) ? 3 : 2
+        } else {
+            keep = 2
+        }
+        guard labels.count > keep else {
+            return host
+        }
+        return labels.suffix(keep).joined(separator: ".")
+    }
+
+    static func identityDomains(for rawDomain: String) -> [String] {
+        let reg = registrableDomain(rawDomain)
+        guard !reg.isEmpty, reg.contains(".") else { return [] }
+        var out: [String] = [reg]
+        for group in quickTypeExpansionGroups where group.contains(reg) {
+            for candidate in group where !out.contains(candidate) {
+                out.append(candidate)
+            }
+            return out
+        }
+        for group in equivalentDomainGroups where group.contains(reg) {
+            if let primary = group.first, !out.contains(primary) {
+                out.append(primary)
+            }
+            break
+        }
+        return out
+    }
+
+    static func domainsMatch(_ rawA: String, _ rawB: String) -> Bool {
+        let a = normalizeHost(rawA)
+        let b = normalizeHost(rawB)
+        guard !a.isEmpty, !b.isEmpty, a.contains("."), b.contains(".") else {
+            return false
+        }
+        if a == b || a.hasSuffix("." + b) || b.hasSuffix("." + a) {
+            return true
+        }
+        let regA = registrableDomain(a)
+        let regB = registrableDomain(b)
+        if regA == regB {
+            return true
+        }
+        for group in equivalentDomainGroups {
+            if group.contains(regA) && group.contains(regB) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isIPAddress(_ host: String) -> Bool {
+        let parts = host.split(separator: ".")
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            guard let n = Int(part), n >= 0, n <= 255 else { return false }
+            return true
         }
     }
 }
