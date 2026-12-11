@@ -2891,6 +2891,22 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn ensure_can_write_vault(&self, vault_id: uuid::Uuid) -> Result<()> {
+        let role = self.role_of(vault_id)?;
+        if !role.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn commit_updated_item(&mut self, mut item: Item) -> Result<Item> {
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        self.commit_item(&item, ts, counter)?;
+        Ok(item)
+    }
+
     fn commit_item(&mut self, item: &Item, ts: u64, counter: u32) -> Result<()> {
         let dek = self.copy_dek(item.vault_id, item.key_version)?;
         let payload = seal_item(&dek, item)?;

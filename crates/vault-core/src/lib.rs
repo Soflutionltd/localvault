@@ -5,6 +5,7 @@ mod hlc;
 mod import_1pux;
 mod import_csv;
 mod import_cxf;
+mod import_gauth;
 mod kdf;
 mod model;
 mod passkey;
@@ -21,6 +22,10 @@ pub use import_1pux::{
 };
 pub use import_cxf::{
     CxfExportResult, CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json,
+};
+pub use import_gauth::{
+    GoogleAuthBatch, GoogleAuthDecision, GoogleAuthEntry, GoogleAuthImportReport, GoogleAuthMatch,
+    MoveTotpReport, normalize_single_totp_qr, parse_google_auth_qr,
 };
 pub use kdf::KdfParams;
 pub use model::{

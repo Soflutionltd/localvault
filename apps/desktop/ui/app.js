@@ -5058,6 +5058,165 @@ function drawCopyToVaultsModal(item, vaults) {
 }
 
 /**
+ * Move the 2FA secret (and optionally recovery codes) from one item to another
+ * @param {any} sourceItem
+ */
+async function openMoveTotpModal(sourceItem) {
+  const allItems = await api({ cmd: "list_all_items" });
+  const candidates = (Array.isArray(allItems) ? allItems : []).filter(
+    (it) =>
+      it.id !== sourceItem.id &&
+      !it.deleted &&
+      (!sourceItem.account_id || !it.account_id || it.account_id === sourceItem.account_id),
+  );
+  const hasRecovery = Array.isArray(sourceItem.custom_fields)
+    && sourceItem.custom_fields.some(
+      (f) => f && f.kind === "recovery_codes" && String(f.value || "").trim().length > 0,
+    );
+
+  const backdrop = el("div", "", "modal-backdrop");
+  const close = () => backdrop.remove();
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) close();
+  });
+
+  const modal = el("div", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Déplacer le code 2FA"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", close);
+  head.append(closeBtn);
+
+  const body = el("div", "", "modal-form-stack");
+  body.append(
+    el(
+      "p",
+      `Choisissez la fiche qui doit recevoir le 2FA de « ${sourceItem.title || "cet élément"} ». La clé sera retirée de cette fiche une fois le transfert enregistré.`,
+      "section-desc",
+    ),
+  );
+
+  const searchInput = document.createElement("input");
+  searchInput.type = "search";
+  searchInput.className = "input";
+  searchInput.placeholder = "Rechercher une fiche (site, e-mail)…";
+  body.append(searchInput);
+
+  let includeRecovery = hasRecovery;
+  if (hasRecovery) {
+    const recLabel = el("label", "", "copy-vault-option");
+    const recCb = document.createElement("input");
+    recCb.type = "checkbox";
+    recCb.checked = true;
+    recCb.addEventListener("change", () => {
+      includeRecovery = recCb.checked;
+    });
+    recLabel.append(recCb, el("span", "Déplacer aussi les codes de secours 2FA"));
+    body.append(recLabel);
+  }
+
+  /** @type {any | null} */
+  let chosen = null;
+  const listWrap = el("div", "", "copy-vault-list");
+  listWrap.style.maxHeight = "260px";
+  listWrap.style.overflowY = "auto";
+
+  const errNode = el("div", "", "form-error");
+  errNode.hidden = true;
+
+  const foot = el("div", "", "compact-modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", close);
+  const confirmBtn = el("button", "Déplacer le 2FA", "btn btn-primary");
+  confirmBtn.type = "button";
+  confirmBtn.disabled = true;
+
+  function renderCandidates() {
+    listWrap.innerHTML = "";
+    const q = searchInput.value.trim().toLowerCase();
+    const filtered = candidates.filter((it) => {
+      if (!q) return true;
+      const hay = `${it.title || ""} ${it.username || ""} ${(it.urls || []).join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    });
+    if (!filtered.length) {
+      listWrap.append(el("p", "Aucune fiche correspondante.", "sec-note"));
+      return;
+    }
+    for (const cand of filtered.slice(0, 60)) {
+      const row = el("label", "", "copy-vault-option");
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "move-totp-target";
+      radio.checked = chosen?.id === cand.id;
+      radio.addEventListener("change", () => {
+        chosen = cand;
+        confirmBtn.disabled = false;
+        errNode.hidden = true;
+      });
+      const meta = el("span", "", "copy-vault-meta");
+      meta.append(
+        el("strong", cand.title || "Sans titre"),
+        el(
+          "span",
+          `${cand.username || "Sans identifiant"}${cand.has_totp ? " · a déjà un 2FA" : ""}`,
+          "sec-note",
+        ),
+      );
+      row.append(radio, meta);
+      listWrap.append(row);
+    }
+  }
+
+  searchInput.addEventListener("input", renderCandidates);
+  renderCandidates();
+
+  confirmBtn.addEventListener("click", async () => {
+    if (!chosen) return;
+    let overwrite = false;
+    if (chosen.has_totp) {
+      const ok = window.confirm(
+        `« ${chosen.title || "Cette fiche"} » possède déjà un code 2FA. Voulez-vous le remplacer ?`,
+      );
+      if (!ok) return;
+      overwrite = true;
+    }
+    confirmBtn.disabled = true;
+    errNode.hidden = true;
+    try {
+      await api({
+        cmd: "move_totp",
+        from_item_id: sourceItem.id,
+        to_item_id: chosen.id,
+        include_recovery_codes: includeRecovery,
+        overwrite_target: overwrite,
+      });
+      close();
+      selectedItem = chosen.id;
+      showToast(`Code 2FA déplacé vers « ${chosen.title || "la fiche"} ».`);
+      await draw();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      confirmBtn.disabled = false;
+    }
+  });
+
+  body.append(listWrap, errNode);
+  foot.append(cancelBtn, confirmBtn);
+  modal.append(head, body, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  searchInput.focus();
+}
+
+/**
  * 1Password-style "Configurer un autre appareil" QR code modal
  */
 function drawPairDeviceModal() {
@@ -6373,6 +6532,12 @@ async function drawItemView(inner, vaults, vaultMap) {
     largeCodeBtn.addEventListener("click", () => {
       openLargeType("Mot de passe à usage unique", formatTotp(currentCode)).catch(() => {});
     });
+    const moveCodeBtn = el("button", "Déplacer", "btn btn-secondary btn-sm");
+    moveCodeBtn.type = "button";
+    moveCodeBtn.title = "Déplacer ce code 2FA vers une autre fiche";
+    moveCodeBtn.addEventListener("click", () => {
+      openMoveTotpModal(item).catch((err) => showToast(errorMessage(err)));
+    });
     const copyCode = el("button", "Copier", "btn btn-secondary btn-sm");
     copyCode.type = "button";
     copyCode.addEventListener("click", async () => {
@@ -6381,7 +6546,7 @@ async function drawItemView(inner, vaults, vaultMap) {
       await api({ cmd: "copy", text: currentCode });
       copiedToast("Code 2FA");
     });
-    right.append(largeCodeBtn, copyCode);
+    right.append(largeCodeBtn, moveCodeBtn, copyCode);
     totpRow.append(totpCopy, right);
     mainCard.append(totpRow);
 

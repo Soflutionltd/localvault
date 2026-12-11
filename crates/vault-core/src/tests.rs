@@ -2229,6 +2229,177 @@ fn security_audit_hibp_and_encrypted_activity_log() {
     assert!(store.list_activity(20).unwrap().is_empty());
 }
 
+fn push_proto_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn push_proto_bytes(out: &mut Vec<u8>, field_num: u64, data: &[u8]) {
+    push_proto_varint(out, (field_num << 3) | 2);
+    push_proto_varint(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+fn push_proto_uint(out: &mut Vec<u8>, field_num: u64, val: u64) {
+    push_proto_varint(out, field_num << 3);
+    push_proto_varint(out, val);
+}
+
+fn build_gauth_otp(
+    secret: &[u8],
+    name: &str,
+    issuer: &str,
+    algo: u64,
+    digits: u64,
+    otp_type: u64,
+) -> Vec<u8> {
+    let mut msg = Vec::new();
+    push_proto_bytes(&mut msg, 1, secret);
+    push_proto_bytes(&mut msg, 2, name.as_bytes());
+    if !issuer.is_empty() {
+        push_proto_bytes(&mut msg, 3, issuer.as_bytes());
+    }
+    push_proto_uint(&mut msg, 4, algo);
+    push_proto_uint(&mut msg, 5, digits);
+    push_proto_uint(&mut msg, 6, otp_type);
+    msg
+}
+
+#[test]
+fn google_auth_migration_parse_match_import_and_move_totp() {
+    use base64::Engine as _;
+
+    let mut payload = Vec::new();
+    // 1. GitHub matching existing login without TOTP
+    push_proto_bytes(
+        &mut payload,
+        1,
+        &build_gauth_otp(b"1234567890", "GitHub:alice@example.com", "GitHub", 1, 1, 2),
+    );
+    // 2. Stripe with same email (must NOT attach to GitHub or Amazon — must create new)
+    push_proto_bytes(
+        &mut payload,
+        1,
+        &build_gauth_otp(b"abcdefghij", "alice@example.com", "Stripe", 2, 2, 2),
+    );
+    // 3. Legacy HOTP counter entry (must be flagged unsupported_hotp)
+    push_proto_bytes(
+        &mut payload,
+        1,
+        &build_gauth_otp(b"hotpsecret", "OldToken:bob", "OldToken", 1, 1, 1),
+    );
+    push_proto_uint(&mut payload, 2, 1); // version
+    push_proto_uint(&mut payload, 3, 2); // batch_size
+    push_proto_uint(&mut payload, 4, 0); // batch_index
+    push_proto_uint(&mut payload, 5, 42); // batch_id
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&payload);
+    let url_encoded = encoded.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+    let qr = format!("otpauth-migration://offline?data={url_encoded}");
+
+    let batch = crate::parse_google_auth_qr(&qr).unwrap();
+    assert_eq!(batch.batch_size, 2);
+    assert_eq!(batch.batch_index, 0);
+    assert_eq!(batch.batch_id, 42);
+    assert_eq!(batch.entries.len(), 3);
+    assert_eq!(batch.entries[0].issuer, "GitHub");
+    assert_eq!(batch.entries[0].account, "alice@example.com");
+    assert!(!batch.entries[0].is_hotp);
+    assert_eq!(batch.entries[1].algorithm, "SHA256");
+    assert_eq!(batch.entries[1].digits, 8);
+    assert!(batch.entries[2].is_hotp);
+
+    // Multi-entry migration QR rejected by single-item scanner helper
+    let single_err = crate::normalize_single_totp_qr(&qr).unwrap_err();
+    assert!(single_err.to_string().contains("Google Authenticator"));
+
+    // Single standard otpauth URI accepted
+    assert!(
+        crate::normalize_single_totp_qr(&batch.entries[0].totp_uri)
+            .unwrap()
+            .starts_with("otpauth://totp/")
+    );
+
+    let (_dir, mut store) = fresh("gauth.db");
+    let vault = store.ensure_personal_vault().unwrap();
+
+    let mut gh_draft = login("GitHub", "https://github.com", "secret-gh");
+    gh_draft.username = "alice@example.com".into();
+    let gh_item = store.put_item(vault, gh_draft).unwrap();
+
+    let mut amz_draft = login("Amazon", "https://amazon.fr", "secret-amz");
+    amz_draft.username = "alice@example.com".into();
+    let amz_item = store.put_item(vault, amz_draft).unwrap();
+
+    let preview = store.preview_google_auth_entries(&batch.entries).unwrap();
+    assert_eq!(preview.len(), 3);
+    assert_eq!(preview[0].suggested_action, "attach");
+    assert_eq!(preview[0].matched_item_id.as_deref(), Some(gh_item.id.to_string().as_str()));
+    // Stripe shares alice@example.com with Amazon/GitHub, must create new instead of cross-attaching
+    assert_eq!(preview[1].suggested_action, "create");
+    assert!(preview[1].matched_item_id.is_none());
+    assert_eq!(preview[2].suggested_action, "unsupported_hotp");
+
+    let decisions: Vec<crate::GoogleAuthDecision> = preview
+        .iter()
+        .map(|m| crate::GoogleAuthDecision {
+            action: match m.suggested_action.as_str() {
+                "attach" => "attach".into(),
+                "create" => "create".into(),
+                _ => "skip".into(),
+            },
+            target_item_id: m.matched_item_id.clone(),
+            vault_id: None,
+            title: m.issuer.clone(),
+            username: m.account.clone(),
+            totp_uri: m.totp_uri.clone(),
+        })
+        .collect();
+
+    let report = store.apply_google_auth_import(decisions, vault).unwrap();
+    assert_eq!(report.attached, 1);
+    assert_eq!(report.created, 1);
+    assert_eq!(report.skipped, 1);
+
+    let gh_after = store.get_item(gh_item.id).unwrap();
+    assert!(gh_after.totp_uri.is_some());
+    assert!(totp_now(gh_after.totp_uri.as_deref().unwrap()).is_ok());
+
+    // Re-previewing the same batch detects duplicates cleanly
+    let preview_again = store.preview_google_auth_entries(&batch.entries).unwrap();
+    assert_eq!(preview_again[0].suggested_action, "skip_duplicate");
+    assert_eq!(preview_again[1].suggested_action, "skip_duplicate");
+
+    // Add recovery codes to GitHub then move 2FA + recovery codes to Amazon
+    let mut gh_with_rec = store.get_item(gh_item.id).unwrap();
+    gh_with_rec.custom_fields.push(crate::CustomField {
+        name: "Codes de secours 2FA".into(),
+        value: Zeroizing::new("ABCD-1234\nEFGH-5678".into()),
+        kind: "recovery_codes".into(),
+        section: String::new(),
+    });
+    store.commit_updated_item(gh_with_rec).unwrap();
+
+    let move_report = store.move_totp(gh_item.id, amz_item.id, true, false).unwrap();
+    assert!(move_report.moved_recovery_codes);
+
+    let gh_final = store.get_item(gh_item.id).unwrap();
+    let amz_final = store.get_item(amz_item.id).unwrap();
+    assert!(gh_final.totp_uri.is_none());
+    assert!(gh_final.custom_fields.is_empty());
+    assert!(amz_final.totp_uri.is_some());
+    assert_eq!(amz_final.custom_fields.len(), 1);
+}
+
 
 
 

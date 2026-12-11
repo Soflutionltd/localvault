@@ -1040,6 +1040,14 @@ enum Command {
         item_id: String,
         credential_id: String,
     },
+    MoveTotp {
+        from_item_id: String,
+        to_item_id: String,
+        #[serde(default = "default_true")]
+        include_recovery_codes: bool,
+        #[serde(default)]
+        overwrite_target: bool,
+    },
     OpenMacosAutofillSettings,
     SyncMacosAutofill,
     PickAttachment {
@@ -2777,6 +2785,23 @@ async fn api(
             sync_macos_autofill_from_sessions(&state);
             let (acc_name, acc_color) = account_meta(&state, &acc_id);
             item_secret_for(&saved, &acc_id, &acc_name, &acc_color)
+        }
+        Command::MoveTotp {
+            from_item_id,
+            to_item_id,
+            include_recovery_codes,
+            overwrite_target,
+        } => {
+            let from_id = parse_uuid(&from_item_id)?;
+            let to_id = parse_uuid(&to_item_id)?;
+            let report = with_item_store_mut_tagged(&state, from_id, |_acc_id, store| {
+                ui(store.move_totp(from_id, to_id, include_recovery_codes, overwrite_target))
+            })?;
+            sync_macos_autofill_from_sessions(&state);
+            Ok(json!({
+                "moved": true,
+                "moved_recovery_codes": report.moved_recovery_codes,
+            }))
         }
         Command::OpenMacosAutofillSettings => {
             macos::open_macos_autofill_settings()?;
@@ -7004,6 +7029,10 @@ fn qr_svg(payload: &str) -> Result<String, String> {
         .render::<qrcode::render::svg::Color>()
         .min_dimensions(220, 220)
         .build())
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn parse_uuid(value: &str) -> Result<Uuid, String> {

@@ -166,6 +166,35 @@ pub fn totp_now(uri: &str) -> Result<TotpCode> {
     })
 }
 
+/// Extracts and normalizes the Base32 secret from a TOTP URI or raw secret for duplicate detection.
+pub(crate) fn extract_totp_secret_normalized(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_secret = if !trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        trimmed.to_string()
+    } else {
+        let mut found = None;
+        if let Some(q_pos) = trimmed.find('?') {
+            for pair in trimmed[q_pos + 1..].split('&') {
+                if let Some((k, v)) = pair.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("secret")
+                {
+                    let val = v.trim().replace("%20", "").replace('+', "");
+                    if !val.is_empty() {
+                        found = Some(val);
+                        break;
+                    }
+                }
+            }
+        }
+        found?
+    };
+    let bytes = decode_base32_lenient(&raw_secret).ok()?;
+    Some(encode_base32(&bytes))
+}
+
 /// Encodes raw bytes into uppercase RFC 4648 Base32 without padding.
 pub fn encode_base32(bytes: &[u8]) -> String {
     let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
