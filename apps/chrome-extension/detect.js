@@ -2030,7 +2030,7 @@
   const API_TOKEN_STRONG =
     /sk-or-v1-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|live|test)-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9_-]{20,}|cfat_[A-Za-z0-9_-]{20,}/;
   const API_TOKEN_CONTEXT =
-    /\b(api[\s_-]?key|api[\s_-]?token|access[\s_-]?token|secret[\s_-]?key|client[\s_-]?secret|nouvelle cl[ée]|your new key|cl[ée] d['’]?api|jeton|bearer token)\b/i;
+    /\b(api[\s_-]?key|api[\s_-]?token|access[\s_-]?token|secret[\s_-]?key|client[\s_-]?secret|bearer token|jeton|your new key)\b|(?:^|[^0-9A-Za-z_])cl[ée](?=[^0-9A-Za-z_]|$)/i;
   const API_TOKEN_GENERIC =
     /\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,128}\b/;
   const API_TOKEN_UUID =
