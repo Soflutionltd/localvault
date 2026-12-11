@@ -41,7 +41,7 @@ use zeroize::Zeroizing;
 
 use crate::settings::{
     AccountRecord, PRIMARY_ACCOUNT_ID, Settings, account_dir, account_peers_path,
-    apply_launch_at_login, primary_db_path,
+    primary_db_path,
 };
 
 const TRAY_ID: &str = "main-tray";
@@ -133,7 +133,14 @@ pub fn run() {
             let _ = save_trusted_hosts(&trusted_hosts_path(), &trusted);
         }
     }
-    let initial_settings = Settings::load().normalized();
+    let mut initial_settings = Settings::load().normalized();
+    if !initial_settings.launch_at_login_default_applied {
+        initial_settings.launch_at_login = true;
+        initial_settings.launch_at_login_default_applied = true;
+        let _ = initial_settings.save();
+    }
+    let initial_launch_at_login = initial_settings.launch_at_login;
+    let start_hidden = std::env::args().any(|arg| arg == HIDDEN_START_ARG);
     let initial_keep_in_menu_bar = initial_settings.keep_in_menu_bar;
     let initial_menu_bar_click_action = initial_settings.menu_bar_click_action.clone();
     let state = Arc::new(AppState {
@@ -171,6 +178,12 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("LocalVault")
+                .args([HIDDEN_START_ARG])
+                .build(),
+        )
         .manage(state)
         .manage(otpauth_link::PendingOtpauthLink::default())
         .on_menu_event(move |app_handle, event| {
@@ -220,12 +233,23 @@ pub fn run() {
             updater::start_background_checks(app.handle().clone());
             otpauth_link::listen(app.handle());
             let _ = build_and_set_app_menu(app.handle(), &menu_state);
+            // Started with the session: only the menu bar icon, the window stays closed.
             setup_tray(
                 app,
                 tray_state.clone(),
-                initial_keep_in_menu_bar,
+                initial_keep_in_menu_bar || start_hidden,
                 &initial_menu_bar_click_action,
             )?;
+            macos::disable_relaunch_on_login();
+            #[cfg(target_os = "macos")]
+            settings::remove_legacy_launch_agent();
+            if let Err(err) = set_launch_at_login(app.handle(), initial_launch_at_login) {
+                eprintln!("LocalVault: ouverture avec la session : {err}");
+            }
+            #[cfg(target_os = "macos")]
+            if start_hidden {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             let handler_state = ipc_state.clone();
             let ipc_handle = app.handle().clone();
             *ipc_state
@@ -287,6 +311,18 @@ pub fn run() {
                 }
             });
             Ok(())
+        })
+        .on_page_load(move |webview, payload| {
+            // The window is created hidden and shown once its page has loaded, so it never
+            // appears empty. A start with the session keeps it hidden.
+            if start_hidden
+                || payload.event() != tauri::webview::PageLoadEvent::Finished
+                || webview.label() != "main"
+                || MAIN_WINDOW_REVEALED.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+            show_main_window(webview.app_handle());
         })
         .on_window_event(move |window, event| {
             match event {
@@ -427,6 +463,26 @@ fn setup_tray(
     let tray = builder.build(app)?;
     let _ = tray.set_visible(visible);
     Ok(())
+}
+
+/// Passed by the login item so the app starts in the menu bar only.
+const HIDDEN_START_ARG: &str = "--hidden";
+
+static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
+
+/// Registers or removes the login item. Development builds never register themselves.
+fn set_launch_at_login(app_handle: &AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let autolaunch = app_handle.autolaunch();
+    let outcome = if enabled {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    };
+    outcome.map_err(|err| format!("ouverture avec la session : {err}"))
 }
 
 fn hide_to_menu_bar(app_handle: &AppHandle) {
@@ -1428,7 +1484,7 @@ async fn api(
                 normalized.browser_hide_page_eye = prev_hide_eye;
             }
             if normalized.launch_at_login != prev_launch {
-                apply_launch_at_login(normalized.launch_at_login)?;
+                set_launch_at_login(&app_handle, normalized.launch_at_login)?;
             }
             normalized.save()?;
             if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {

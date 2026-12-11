@@ -2,11 +2,11 @@ use std::process::{Child, Command};
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use objc2_app_kit::NSPasteboard;
+    use objc2_app_kit::{NSApplication, NSPasteboard};
     use objc2_core_graphics::{
         CGEventSource, CGEventSourceStateID, CGEventType, CGSessionCopyCurrentDictionary,
     };
-    use objc2_foundation::{NSData, NSString};
+    use objc2_foundation::{MainThreadMarker, NSData, NSString};
 
     pub fn system_idle_seconds() -> Option<f64> {
         let seconds = CGEventSource::seconds_since_last_event_type(
@@ -27,6 +27,14 @@ mod imp {
         let description = format!("{dict:?}");
         description.contains("CGSSessionScreenIsLocked = 1")
             || description.contains("CGSSessionScreenIsLocked = true")
+    }
+
+    /// LocalVault starts itself at login; macOS must not also reopen it (window included)
+    /// when the session is restored.
+    pub fn disable_relaunch_on_login() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).disableRelaunchOnLogin();
+        }
     }
 
     pub fn copy_concealed(text: &str) -> Result<(), String> {
@@ -60,6 +68,8 @@ mod imp {
         false
     }
 
+    pub fn disable_relaunch_on_login() {}
+
     pub fn copy_concealed(text: &str) -> Result<(), String> {
         let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
         clipboard.set_text(text).map_err(|err| err.to_string())
@@ -72,6 +82,10 @@ pub fn system_idle_seconds() -> Option<f64> {
 
 pub fn is_screen_locked() -> bool {
     imp::is_screen_locked()
+}
+
+pub fn disable_relaunch_on_login() {
+    imp::disable_relaunch_on_login()
 }
 
 pub fn copy_to_clipboard(text: &str, allow_universal: bool) -> Result<(), String> {

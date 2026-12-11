@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use vault_native_host::localvault_dir;
 
 #[cfg(target_os = "macos")]
-const LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
+#[cfg(target_os = "macos")]
+const LEGACY_LAUNCH_AGENT_LABEL: &str = "com.localvault.desktop";
 
 fn set_private_mode(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(unix)]
@@ -179,7 +180,10 @@ pub struct Settings {
     pub keep_in_menu_bar: bool,
     #[serde(default = "default_menu_bar_click_action")]
     pub menu_bar_click_action: String,
+    #[serde(default = "default_true")]
     pub launch_at_login: bool,
+    /// Set once "open at login" was switched on by default for an install that predates it.
+    pub launch_at_login_default_applied: bool,
     #[serde(default = "default_true")]
     pub auto_update: bool,
     #[serde(default = "default_true")]
@@ -297,7 +301,8 @@ impl Default for Settings {
             active_collection_id: String::new(),
             keep_in_menu_bar: true,
             menu_bar_click_action: default_menu_bar_click_action(),
-            launch_at_login: false,
+            launch_at_login: true,
+            launch_at_login_default_applied: false,
             auto_update: true,
             markdown_notes: true,
             prefill_username_opt_in: false,
@@ -658,86 +663,17 @@ pub fn settings_path() -> PathBuf {
     localvault_dir().join("settings.json")
 }
 
+/// The launch agent older versions wrote themselves; the autostart plugin now owns the login item.
 #[cfg(target_os = "macos")]
-pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("dossier personnel introuvable")?;
-    let agents_dir = home.join("Library/LaunchAgents");
-    let plist_path = agents_dir.join(format!("{LAUNCH_AGENT_LABEL}.plist"));
-    if !enabled {
-        if plist_path.exists() {
-            std::fs::remove_file(&plist_path).map_err(|err| err.to_string())?;
+pub fn remove_legacy_launch_agent() {
+    if let Some(home) = std::env::var_os("HOME") {
+        let plist = PathBuf::from(home).join(format!(
+            "Library/LaunchAgents/{LEGACY_LAUNCH_AGENT_LABEL}.plist"
+        ));
+        if plist.exists() {
+            let _ = std::fs::remove_file(plist);
         }
-        return Ok(());
     }
-    let app_bin = PathBuf::from("/Applications/LocalVault.app/Contents/MacOS/localvault");
-    let legacy_bin = PathBuf::from("/Applications/LocalVault.app/Contents/MacOS/vault-desktop");
-    let exe = if app_bin.is_file() {
-        app_bin
-    } else if legacy_bin.is_file() {
-        legacy_bin
-    } else {
-        std::env::current_exe().map_err(|err| err.to_string())?
-    };
-    let escaped = xml_escape(&exe.display().to_string());
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-         <plist version=\"1.0\">\n\
-         <dict>\n\
-           <key>Label</key>\n\
-           <string>{LAUNCH_AGENT_LABEL}</string>\n\
-           <key>ProgramArguments</key>\n\
-           <array>\n\
-             <string>{escaped}</string>\n\
-           </array>\n\
-           <key>RunAtLoad</key>\n\
-           <true/>\n\
-         </dict>\n\
-         </plist>\n"
-    );
-    std::fs::create_dir_all(&agents_dir).map_err(|err| err.to_string())?;
-    std::fs::write(&plist_path, plist).map_err(|err| err.to_string())?;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("dossier personnel introuvable")?;
-    let autostart_dir = home.join(".config/autostart");
-    let desktop_path = autostart_dir.join("localvault.desktop");
-    if !enabled {
-        if desktop_path.exists() {
-            std::fs::remove_file(&desktop_path).map_err(|err| err.to_string())?;
-        }
-        return Ok(());
-    }
-    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=LocalVault\nExec={}\nX-GNOME-Autostart-enabled=true\n",
-        exe.display()
-    );
-    std::fs::create_dir_all(&autostart_dir).map_err(|err| err.to_string())?;
-    std::fs::write(&desktop_path, entry).map_err(|err| err.to_string())?;
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn apply_launch_at_login(_enabled: bool) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
 }
 
 #[cfg(test)]

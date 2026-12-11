@@ -11595,12 +11595,12 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     grp.append(clickRow);
 
     const loginStart = makeSettingCheckBlock(
-      "Démarrer à la connexion",
-      "",
+      "Ouvrir avec la session",
+      "LocalVault démarre avec votre ordinateur, discrètement dans la barre des menus, sans ouvrir de fenêtre.",
       Boolean(settings.launch_at_login),
       async (next) => {
         await updateSettings({ launch_at_login: next });
-        showToast("Démarrage à la connexion mis à jour.");
+        showToast(next ? "LocalVault s'ouvrira avec la session." : "LocalVault ne s'ouvrira plus avec la session.");
       },
     );
     grp.append(loginStart.wrap);
