@@ -355,6 +355,7 @@ function renderBrowser(main) {
   );
 
   if (browserOverride.supported) {
+    const card = el("div", "", "dm-browser-card");
     const overrideLine = el("div", "", "status-line");
     const overrideLabel =
       prefs.defaultPasswordManager === false
@@ -362,7 +363,7 @@ function renderBrowser(main) {
         : browserOverride.controlled
           ? "Gestionnaire intégré du navigateur : Contrôlé par LocalVault"
           : browserOverride.blockedByOther
-            ? "Gestionnaire intégré du navigateur : Contrôlé par une autre extension"
+            ? "Conflit détecté : une autre extension (ex. 1Password, Bitwarden…) contrôle encore le remplissage"
             : browserOverride.blockedByPolicy
               ? "Gestionnaire intégré du navigateur : Verrouillé par stratégie système"
               : "Gestionnaire intégré du navigateur : Non contrôlé";
@@ -370,7 +371,58 @@ function renderBrowser(main) {
       el("span", overrideLabel),
       el("span", "", `dot${browserOverride.controlled ? "" : " warn"}`),
     );
-    main.append(overrideLine);
+    card.append(overrideLine);
+
+    if (browserOverride.blockedByOther) {
+      card.append(
+        el(
+          "p",
+          "Ouvrez la page des extensions de votre navigateur pour désactiver ou supprimer votre ancien gestionnaire (1Password, Bitwarden, Dashlane…), puis cliquez sur « Vérifier ».",
+          "row-desc",
+        ),
+      );
+    }
+
+    const actions = el("div", "", "lock-actions-row");
+    if (!browserOverride.controlled && !browserOverride.blockedByPolicy) {
+      const applyBtn = el(
+        "button",
+        browserOverride.blockedByOther ? "Vérifier à nouveau" : "Définir par défaut maintenant",
+        "btn",
+      );
+      applyBtn.type = "button";
+      applyBtn.addEventListener("click", async () => {
+        const res = await send({ cmd: "enable-default-password-manager" });
+        if (res) browserOverride = res;
+        prefs.defaultPasswordManager = true;
+        draw();
+      });
+      actions.append(applyBtn);
+    }
+
+    const extBtn = el(
+      "button",
+      "Désactiver 1Password / autres extensions",
+      "btn btn-secondary",
+    );
+    extBtn.type = "button";
+    extBtn.addEventListener("click", () => {
+      send({ cmd: "open-browser-page", target: "extensions" });
+    });
+
+    const pwdBtn = el(
+      "button",
+      `Mots de passe intégrés (${browserOverride.browserName || "navigateur"})`,
+      "btn btn-secondary",
+    );
+    pwdBtn.type = "button";
+    pwdBtn.addEventListener("click", () => {
+      send({ cmd: "open-browser-page", target: "passwords" });
+    });
+
+    actions.append(extBtn, pwdBtn);
+    card.append(actions);
+    main.append(card);
   }
 }
 

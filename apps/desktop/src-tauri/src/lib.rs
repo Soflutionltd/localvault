@@ -1,3 +1,4 @@
+mod default_manager;
 mod emergency_kit_pdf;
 mod favicons;
 mod macos;
@@ -1318,6 +1319,12 @@ enum Command {
         item_id: Option<String>,
     },
     CaptureQrScreen,
+    InspectDefaultManagerEnvironment,
+    OpenDefaultManagerTarget {
+        action: String,
+        #[serde(default)]
+        target: Option<String>,
+    },
 }
 
 #[tauri::command]
@@ -3954,6 +3961,19 @@ async fn api(
                     Ok(json!({ "ok": true, "cancelled": true }))
                 }
             }
+        }
+        Command::InspectDefaultManagerEnvironment => {
+            let env = tokio::task::spawn_blocking(default_manager::inspect_environment)
+                .await
+                .map_err(|err| format!("Erreur d'analyse de l'environnement : {err}"))?;
+            serde_json::to_value(env).map_err(|err| err.to_string())
+        }
+        Command::OpenDefaultManagerTarget { action, target } => {
+            tokio::task::spawn_blocking(move || {
+                default_manager::open_target(&action, target.as_deref())
+            })
+            .await
+            .map_err(|err| format!("Erreur d'ouverture : {err}"))?
         }
     }
 }

@@ -443,6 +443,12 @@ let currentStatus = null;
 /** @type {boolean} */
 let accountsModalOpen = false;
 /** @type {boolean} */
+let defaultManagerModalOpen = false;
+/** @type {any} */
+let defaultManagerEnv = null;
+let defaultManagerEnvLoading = false;
+let defaultManagerEnvRequested = false;
+/** @type {boolean} */
 let addAccountModalOpen = false;
 /** @type {"create" | "join"} */
 let addAccountTab = "create";
@@ -3573,6 +3579,9 @@ async function drawShell(status, gen = drawGeneration) {
   if (settingsOpen) {
     drawSettingsModal(status, vaults);
   }
+  if (defaultManagerModalOpen) {
+    drawDefaultManagerModal(status);
+  }
   if (recoveryModalOpen) {
     drawRecoveryModal(status);
   }
@@ -3589,6 +3598,7 @@ async function drawShell(status, gen = drawGeneration) {
     addAccountModalOpen ||
     Boolean(unlockAccountId) ||
     settingsOpen ||
+    defaultManagerModalOpen ||
     recoveryModalOpen ||
     pairDeviceModalOpen ||
     accountsModalOpen ||
@@ -5922,6 +5932,27 @@ async function drawItemsColumn(
     await hydrateCachedFavicons(items);
 
     list.replaceChildren();
+    if (
+      navSection === "all" &&
+      !q &&
+      !inlineQ &&
+      categoryFilter === "all" &&
+      !isDefaultManagerBannerDismissed()
+    ) {
+      if (!defaultManagerEnvRequested) {
+        defaultManagerEnvRequested = true;
+        refreshDefaultManagerEnv(false)
+          .then(() => {
+            if (defaultManagerHasRecommendations(defaultManagerEnv)) {
+              renderList().catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+      if (defaultManagerHasRecommendations(defaultManagerEnv)) {
+        list.append(buildDefaultManagerQuickBanner(defaultManagerEnv));
+      }
+    }
     if (!items.length) {
       list.append(
         el(
@@ -11932,6 +11963,42 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   }
 
   if (settingsTab === "browser") {
+    if (!defaultManagerEnvRequested) {
+      defaultManagerEnvRequested = true;
+      refreshDefaultManagerEnv(false)
+        .then(() => {
+          if (settingsOpen && settingsTab === "browser") {
+            draw().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+
+    const defaultMgrGrp = el("div", "", "setting-group");
+    defaultMgrGrp.append(
+      el("h3", "Gestionnaire par défaut et anciens outils"),
+      el(
+        "p",
+        buildDefaultManagerSummaryText(defaultManagerEnv),
+        "section-desc",
+      ),
+    );
+    const defaultMgrRow = el("div", "", "actions-row");
+    const openDefaultMgrBtn = el("button", "Configurer LocalVault par défaut…", "btn btn-primary");
+    openDefaultMgrBtn.type = "button";
+    openDefaultMgrBtn.addEventListener("click", () => {
+      openDefaultManagerModal();
+    });
+    const refreshEnvBtn = el("button", "Réanalyser", "btn btn-secondary");
+    refreshEnvBtn.type = "button";
+    refreshEnvBtn.disabled = defaultManagerEnvLoading;
+    refreshEnvBtn.addEventListener("click", async () => {
+      await refreshDefaultManagerEnv(true);
+      await draw();
+    });
+    defaultMgrRow.append(openDefaultMgrBtn, refreshEnvBtn);
+    defaultMgrGrp.append(defaultMgrRow);
+
     const iconGrp = el("div", "", "setting-group");
     iconGrp.append(el("h3", "Icône et affichage dans le navigateur"));
     const badgeToggle = makeSettingCheckBlock(
@@ -12144,6 +12211,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     );
 
     pane.append(
+      defaultMgrGrp,
+      el("div", "", "sec-divider"),
       iconGrp,
       el("div", "", "sec-divider"),
       grp,
@@ -13129,7 +13198,13 @@ function drawWelcomeOnboardingModal(status) {
       "Communication locale chiffrée via Native Messaging · aucun serveur HTTP.",
       "welcome-ext-hint",
     );
-    extCard.append(extHint);
+    const defaultBtn = el("button", "Définir par défaut (Mac / Windows / Navigateurs)", "btn btn-ghost btn-sm");
+    defaultBtn.type = "button";
+    defaultBtn.addEventListener("click", () => {
+      welcomeModalState = null;
+      openDefaultManagerModal();
+    });
+    extCard.append(extHint, defaultBtn);
   }
 
   grid.append(mobileCard, extCard);
@@ -13176,6 +13251,408 @@ function drawWelcomeOnboardingModal(status) {
   foot.append(brandWrap, okBtn);
 
   modal.append(hero, grid, foot);
+  backdrop.append(modal);
+  app.append(backdrop);
+}
+
+const DEFAULT_MANAGER_BANNER_KEY = "lv_default_mgr_banner_dismissed";
+
+function isDefaultManagerBannerDismissed() {
+  try {
+    return localStorage.getItem(DEFAULT_MANAGER_BANNER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function dismissDefaultManagerBanner() {
+  try {
+    localStorage.setItem(DEFAULT_MANAGER_BANNER_KEY, "1");
+  } catch {}
+}
+
+/** @param {any} env */
+function defaultManagerHasRecommendations(env) {
+  if (!env) return false;
+  const apps = Array.isArray(env.competing_apps) ? env.competing_apps.length : 0;
+  const activeExt = Number(env.active_competing_extensions_count || 0);
+  const builtin = Number(env.browsers_with_builtin_enabled_count || 0);
+  return apps > 0 || activeExt > 0 || builtin > 0;
+}
+
+/** @param {any} env */
+function buildDefaultManagerSummaryText(env) {
+  if (!env) {
+    return "Définissez LocalVault comme remplissage par défaut sur cet ordinateur et désactivez les anciens gestionnaires (1Password, mots de passe intégrés des navigateurs, etc.).";
+  }
+  const parts = [];
+  const apps = Array.isArray(env.competing_apps) ? env.competing_apps : [];
+  if (apps.length > 0) {
+    const names = apps.slice(0, 3).map((/** @type {any} */ a) => a.name).join(", ");
+    parts.push(`${apps.length} ancien(s) gestionnaire(s) détecté(s) (${names})`);
+  }
+  const activeExt = Number(env.active_competing_extensions_count || 0);
+  if (activeExt > 0) {
+    parts.push(`${activeExt} extension(s) concurrente(s) active(s) dans vos navigateurs`);
+  }
+  const builtin = Number(env.browsers_with_builtin_enabled_count || 0);
+  if (builtin > 0) {
+    parts.push(`gestionnaire intégré encore actif dans ${builtin} navigateur(s)`);
+  }
+  if (!parts.length) {
+    return "Aucun conflit détecté dans vos navigateurs ou applications. Vous pouvez vérifier à tout moment vos réglages système et navigateurs ici.";
+  }
+  return `${parts.join(" · ")}.`;
+}
+
+/** @param {boolean} [force] */
+async function refreshDefaultManagerEnv(force = false) {
+  if (defaultManagerEnvLoading) return defaultManagerEnv;
+  if (defaultManagerEnv && !force) return defaultManagerEnv;
+  defaultManagerEnvLoading = true;
+  try {
+    defaultManagerEnv = await api({ cmd: "inspect_default_manager_environment" });
+  } catch {
+    defaultManagerEnv = null;
+  } finally {
+    defaultManagerEnvLoading = false;
+  }
+  return defaultManagerEnv;
+}
+
+function openDefaultManagerModal() {
+  defaultManagerModalOpen = true;
+  draw().catch(() => {});
+  refreshDefaultManagerEnv(true)
+    .then(() => {
+      if (defaultManagerModalOpen) draw().catch(() => {});
+    })
+    .catch(() => {});
+}
+
+/** @param {any} env */
+function buildDefaultManagerQuickBanner(env) {
+  const card = el("div", "", "dm-quick-banner");
+  const head = el("div", "", "dm-quick-head");
+  const copy = el("div");
+  copy.append(
+    el("div", "Définir LocalVault par défaut", "dm-quick-title"),
+    el("div", buildDefaultManagerSummaryText(env), "dm-quick-desc"),
+  );
+  const closeBtn = el("button", "×", "dm-quick-dismiss");
+  closeBtn.type = "button";
+  closeBtn.title = "Masquer";
+  closeBtn.setAttribute("aria-label", "Masquer");
+  closeBtn.addEventListener("click", () => {
+    dismissDefaultManagerBanner();
+    card.remove();
+  });
+  head.append(copy, closeBtn);
+
+  const actions = el("div", "", "dm-quick-actions");
+  const btn = el("button", "Configurer", "btn btn-primary btn-sm");
+  btn.type = "button";
+  btn.addEventListener("click", () => openDefaultManagerModal());
+  actions.append(btn);
+
+  card.append(head, actions);
+  return card;
+}
+
+/** @param {any} status */
+function drawDefaultManagerModal(status) {
+  if (!app) return;
+  const backdrop = el("div", "", "modal-backdrop");
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) {
+      defaultManagerModalOpen = false;
+      draw().catch(() => {});
+    }
+  });
+
+  const modal = el("div", "", "modal dm-modal");
+  const head = el("div", "", "modal-head");
+  head.append(el("h2", "Définir LocalVault par défaut"));
+  const headActions = el("div", "", "dm-row-actions");
+  const refreshBtn = el(
+    "button",
+    defaultManagerEnvLoading ? "Analyse…" : "Actualiser",
+    "btn btn-secondary btn-sm",
+  );
+  refreshBtn.type = "button";
+  refreshBtn.disabled = defaultManagerEnvLoading;
+  refreshBtn.addEventListener("click", async () => {
+    await refreshDefaultManagerEnv(true);
+    await draw();
+  });
+  const closeBtn = el("button", "×", "btn btn-ghost btn-sm");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.addEventListener("click", () => {
+    defaultManagerModalOpen = false;
+    draw().catch(() => {});
+  });
+  headActions.append(refreshBtn, closeBtn);
+  head.append(headActions);
+
+  const body = el("div", "", "dm-body");
+  const env = defaultManagerEnv;
+  const platform = env?.platform || (status?.macos_autofill_available ? "macos" : "macos");
+
+  // Step 1: System AutoFill (macOS / Windows)
+  const step1 = el("section", "", "dm-step");
+  const s1Head = el("div", "", "dm-step-head");
+  s1Head.append(
+    el("span", "1", "dm-step-num"),
+    el(
+      "div",
+      platform === "windows"
+        ? "Remplissage système et clés d'accès Windows"
+        : platform === "macos"
+          ? "Remplissage automatique système macOS"
+          : "Remplissage automatique système",
+      "dm-step-title",
+    ),
+  );
+  step1.append(s1Head);
+  if (platform === "macos") {
+    step1.append(
+      el(
+        "p",
+        "Ouvrez Réglages Système > Général > Remplissage automatique et mots de passe : activez LocalVault, puis décochez Mots de passe Apple et votre ancien gestionnaire (ex. 1Password).",
+        "dm-step-desc",
+      ),
+    );
+    const row = el("div", "", "actions-row");
+    const openSysBtn = el("button", "Ouvrir Réglages Système", "btn btn-primary");
+    openSysBtn.type = "button";
+    openSysBtn.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "open_default_manager_target", action: "open_system_autofill" });
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    row.append(openSysBtn);
+    if (status?.macos_autofill_available) {
+      const syncBtn = el("button", "Synchroniser mes identifiants", "btn btn-secondary");
+      syncBtn.type = "button";
+      syncBtn.addEventListener("click", async () => {
+        try {
+          const res = await api({ cmd: "sync_macos_autofill" });
+          showToast(`${res?.synced || 0} identifiant(s) et clé(s) d'accès synchronisé(s).`);
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      });
+      row.append(syncBtn);
+    }
+    step1.append(row);
+  } else if (platform === "windows") {
+    step1.append(
+      el(
+        "p",
+        "Dans Windows 11, ouvrez Paramètres > Comptes > Clés d'accès pour choisir votre gestionnaire par défaut. Pour les mots de passe classiques dans les navigateurs, passez à l'étape 2 ci-dessous.",
+        "dm-step-desc",
+      ),
+    );
+    const row = el("div", "", "actions-row");
+    const openWinBtn = el("button", "Ouvrir Paramètres Clés d'accès", "btn btn-primary");
+    openWinBtn.type = "button";
+    openWinBtn.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "open_default_manager_target", action: "open_system_autofill" });
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    row.append(openWinBtn);
+    step1.append(row);
+  } else {
+    step1.append(
+      el(
+        "p",
+        "Sur Linux, le remplissage automatique est géré directement par l'extension navigateur (étape 2 ci-dessous).",
+        "dm-step-desc",
+      ),
+    );
+  }
+  body.append(step1);
+
+  // Step 2: Browsers (disable built-in password manager & competing extensions)
+  const step2 = el("section", "", "dm-step");
+  const s2Head = el("div", "", "dm-step-head");
+  s2Head.append(
+    el("span", "2", "dm-step-num"),
+    el("div", "Navigateurs : couper les anciens gestionnaires", "dm-step-title"),
+  );
+  step2.append(
+    s2Head,
+    el(
+      "p",
+      "Dans chaque navigateur, désactivez ou supprimez l'ancienne extension (1Password, Bitwarden…) et coupez l'enregistrement intégré du navigateur. L'extension LocalVault coupe automatiquement le gestionnaire intégré dès qu'elle est seule active.",
+      "dm-step-desc",
+    ),
+  );
+
+  const browsers = Array.isArray(env?.browsers) ? env.browsers : [];
+  if (defaultManagerEnvLoading && !env) {
+    step2.append(el("p", "Analyse des navigateurs installés…", "dm-step-desc"));
+  } else if (!browsers.length) {
+    step2.append(el("p", "Aucun navigateur Chromium ou Firefox détecté.", "dm-step-desc"));
+  } else {
+    const bList = el("div", "", "dm-list");
+    for (const browser of browsers) {
+      const row = el("div", "", "dm-row");
+      const info = el("div", "", "dm-row-info");
+      info.append(el("div", browser.name, "dm-row-name"));
+      const pills = el("div", "", "dm-pills");
+      const activeCompeting = (browser.competing_extensions || []).filter(
+        (/** @type {any} */ e) => e.enabled,
+      );
+      for (const extItem of activeCompeting) {
+        const profSuffix =
+          extItem.profile && extItem.profile !== "Default" ? ` (${extItem.profile})` : "";
+        pills.append(el("span", `${extItem.name} actif${profSuffix}`, "dm-pill dm-pill-warn"));
+      }
+      if (browser.built_in_password_manager_enabled === true) {
+        pills.append(el("span", "Mots de passe intégrés actifs", "dm-pill dm-pill-warn"));
+      } else if (browser.built_in_password_manager_enabled === false) {
+        pills.append(el("span", "Mots de passe intégrés coupés", "dm-pill dm-pill-ok"));
+      }
+      if (browser.localvault_installed) {
+        pills.append(el("span", "LocalVault installé", "dm-pill dm-pill-ok"));
+      }
+      if (!pills.childElementCount) {
+        pills.append(el("span", "Aucun conflit détecté", "dm-pill dm-pill-muted"));
+      }
+      info.append(pills);
+
+      const acts = el("div", "", "dm-row-actions");
+      const extBtn = el("button", "Extensions", "btn btn-secondary btn-sm");
+      extBtn.type = "button";
+      extBtn.addEventListener("click", async () => {
+        try {
+          const res = await api({
+            cmd: "open_default_manager_target",
+            action: "open_browser_extensions",
+            target: browser.id,
+          });
+          showToast(
+            `${browser.name} ouvert · ${res?.url || browser.extensions_url} copié dans le presse-papiers (collez dans la barre d'adresse si besoin).`,
+          );
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      });
+      const pwdBtn = el("button", "Mots de passe", "btn btn-ghost btn-sm");
+      pwdBtn.type = "button";
+      pwdBtn.addEventListener("click", async () => {
+        try {
+          const res = await api({
+            cmd: "open_default_manager_target",
+            action: "open_browser_passwords",
+            target: browser.id,
+          });
+          showToast(
+            `${browser.name} ouvert · ${res?.url || browser.passwords_url} copié dans le presse-papiers.`,
+          );
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      });
+      acts.append(extBtn, pwdBtn);
+      row.append(info, acts);
+      bList.append(row);
+    }
+    step2.append(bList);
+  }
+  body.append(step2);
+
+  // Step 3: Uninstall competing desktop apps (after import)
+  const step3 = el("section", "", "dm-step");
+  const s3Head = el("div", "", "dm-step-head");
+  s3Head.append(
+    el("span", "3", "dm-step-num"),
+    el("div", "Supprimer votre ancien gestionnaire (après import)", "dm-step-title"),
+  );
+  step3.append(s3Head);
+
+  const competingApps = Array.isArray(env?.competing_apps) ? env.competing_apps : [];
+  if (!competingApps.length) {
+    step3.append(
+      el(
+        "p",
+        "Aucun autre gestionnaire de mots de passe (1Password, Bitwarden, Dashlane, LastPass…) détecté sur cet ordinateur.",
+        "dm-step-desc",
+      ),
+    );
+  } else {
+    const warn = el("div", "", "dm-warning-box");
+    warn.append(
+      el(
+        "span",
+        "Ne supprimez votre ancien outil qu'après avoir importé tous vos coffres dans LocalVault.",
+      ),
+    );
+    const goImportBtn = el("button", "Ouvrir l'import", "btn btn-secondary btn-sm");
+    goImportBtn.type = "button";
+    goImportBtn.addEventListener("click", () => {
+      defaultManagerModalOpen = false;
+      settingsOpen = false;
+      activeView = "import";
+      draw().catch(() => {});
+    });
+    warn.append(goImportBtn);
+    step3.append(warn);
+
+    const aList = el("div", "", "dm-list");
+    for (const oldApp of competingApps) {
+      const row = el("div", "", "dm-row");
+      const info = el("div", "", "dm-row-info");
+      info.append(
+        el("div", oldApp.name, "dm-row-name"),
+        el("div", oldApp.path, "dm-row-sub"),
+      );
+      const actBtn = el(
+        "button",
+        platform === "windows" ? "Désinstaller dans Windows" : "Afficher dans le Finder",
+        "btn btn-secondary btn-sm",
+      );
+      actBtn.type = "button";
+      actBtn.addEventListener("click", async () => {
+        try {
+          await api({
+            cmd: "open_default_manager_target",
+            action: "open_system_apps",
+            target: oldApp.id,
+          });
+          showToast(
+            platform === "windows"
+              ? "Paramètres Applications installées ouverts."
+              : `${oldApp.name} affiché dans le Finder : déplacez-le vers la Corbeille si l'import est terminé.`,
+          );
+        } catch (err) {
+          showToast(errorMessage(err));
+        }
+      });
+      row.append(info, actBtn);
+      aList.append(row);
+    }
+    step3.append(aList);
+  }
+  body.append(step3);
+
+  const foot = el("div", "", "modal-foot");
+  const doneBtn = el("button", "Terminé", "btn btn-primary");
+  doneBtn.type = "button";
+  doneBtn.addEventListener("click", () => {
+    defaultManagerModalOpen = false;
+    draw().catch(() => {});
+  });
+  foot.append(doneBtn);
+
+  modal.append(head, body, foot);
   backdrop.append(modal);
   app.append(backdrop);
 }
@@ -13705,6 +14182,9 @@ document.addEventListener("keydown", (event) => {
     } else if (itemModalMode !== "closed") {
       itemModalMode = "closed";
       editorDraft = null;
+      draw().catch(() => {});
+    } else if (defaultManagerModalOpen) {
+      defaultManagerModalOpen = false;
       draw().catch(() => {});
     } else if (settingsOpen) {
       settingsOpen = false;

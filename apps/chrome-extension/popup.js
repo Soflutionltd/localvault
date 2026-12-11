@@ -28,6 +28,7 @@ let unlockError = "";
 let unlockShowPassword = false;
 let autoTouchTriggered = false;
 let showMasterForm = false;
+let browserOverrideState = null;
 let unlockWatchTimer = null;
 let liveSyncTimer = null;
 let lastSyncRevision = null;
@@ -819,14 +820,22 @@ async function loadState(preloadedSession = null) {
 
   let status = null;
   let prefsRes = null;
+  let overrideRes = null;
   try {
-    [status, prefsRes] = await Promise.all([send({ cmd: "status" }), send({ cmd: "get-prefs" })]);
+    [status, prefsRes, overrideRes] = await Promise.all([
+      send({ cmd: "status" }),
+      send({ cmd: "get-prefs" }),
+      send({ cmd: "get-browser-override-status" }),
+    ]);
   } catch (err) {
     status = { ok: false, offline: true, error: String(err && err.message ? err.message : err) };
   } finally {
     clearTimeout(approvalHintTimer);
   }
   if (currentLoadSeq !== loadSeq) return;
+  if (overrideRes) {
+    browserOverrideState = overrideRes;
+  }
 
   enabledVaultIds =
     prefsRes && Array.isArray(prefsRes.enabledVaultIds) ? prefsRes.enabledVaultIds : [];
@@ -3568,6 +3577,9 @@ function renderAccountsDrawer() {
   addFooterAction("settings", "Paramètres", () => {
     ext.runtime.openOptionsPage();
   });
+  addFooterAction("shield", "Définir par défaut dans ce navigateur", () => {
+    ext.tabs.create({ url: ext.runtime.getURL("options.html#browser") });
+  });
   addFooterAction("help", "Besoin d'aide ?", () => {
     ext.tabs.create({ url: ext.runtime.getURL("options.html#about") });
   });
@@ -3578,6 +3590,75 @@ function renderAccountsDrawer() {
   rightCol.append(notifPane, footerMenu);
   overlay.append(leftCol, rightCol);
   return overlay;
+}
+
+function renderDefaultManagerBanner() {
+  const bo = browserOverrideState;
+  if (!bo || !bo.supported || bo.dismissedBanner) return null;
+  if (bo.controlled || bo.blockedByPolicy) return null;
+
+  const banner = el("div", "", `default-mgr-banner${bo.blockedByOther ? " warn" : ""}`);
+  const head = el("div", "", "default-mgr-head");
+  const copy = el("div", "", "default-mgr-copy");
+  if (bo.blockedByOther) {
+    copy.append(
+      el("strong", "Autre gestionnaire détecté (1Password, Bitwarden…)"),
+      el(
+        "span",
+        `Désactivez l'ancienne extension dans ${bo.browserName || "votre navigateur"} pour que LocalVault soit par défaut.`,
+      ),
+    );
+  } else {
+    copy.append(
+      el("strong", `Définir LocalVault par défaut dans ${bo.browserName || "ce navigateur"}`),
+      el("span", "Désactive les popups de mots de passe intégrées du navigateur."),
+    );
+  }
+
+  const dismissBtn = el("button", "×", "default-mgr-dismiss");
+  dismissBtn.type = "button";
+  dismissBtn.title = "Masquer";
+  dismissBtn.setAttribute("aria-label", "Masquer");
+  dismissBtn.addEventListener("click", async () => {
+    if (browserOverrideState) browserOverrideState.dismissedBanner = true;
+    await send({ cmd: "dismiss-default-manager-banner" });
+    draw();
+  });
+  head.append(copy, dismissBtn);
+
+  const actions = el("div", "", "default-mgr-actions");
+  if (bo.blockedByOther) {
+    const extBtn = el("button", "Ouvrir les extensions", "btn btn-sm");
+    extBtn.type = "button";
+    extBtn.addEventListener("click", () => {
+      send({ cmd: "open-browser-page", target: "extensions" });
+    });
+    const retryBtn = el("button", "Vérifier", "btn btn-sm btn-ghost");
+    retryBtn.type = "button";
+    retryBtn.addEventListener("click", async () => {
+      const next = await send({ cmd: "enable-default-password-manager" });
+      if (next) browserOverrideState = next;
+      draw();
+    });
+    actions.append(extBtn, retryBtn);
+  } else {
+    const activateBtn = el("button", "Activer par défaut", "btn btn-sm");
+    activateBtn.type = "button";
+    activateBtn.addEventListener("click", async () => {
+      const next = await send({ cmd: "enable-default-password-manager" });
+      if (next) browserOverrideState = next;
+      draw();
+    });
+    const pwdBtn = el("button", "Mots de passe", "btn btn-sm btn-ghost");
+    pwdBtn.type = "button";
+    pwdBtn.addEventListener("click", () => {
+      send({ cmd: "open-browser-page", target: "passwords" });
+    });
+    actions.append(activateBtn, pwdBtn);
+  }
+
+  banner.append(head, actions);
+  return banner;
 }
 
 function draw() {
@@ -3591,6 +3672,11 @@ function draw() {
     showLockMenu = false;
     renderOffline(root);
     return;
+  }
+
+  const dmBanner = renderDefaultManagerBanner();
+  if (dmBanner) {
+    root.append(dmBanner);
   }
 
   const split = el("div", "", "split");

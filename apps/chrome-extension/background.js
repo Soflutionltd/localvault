@@ -30,6 +30,7 @@ const DEFAULT_PREFS = {
   defaultAutosubmit: true,
   defaultAutosubmitExplicit: false,
   browserAutoLockMinutes: 0,
+  defaultManagerBannerDismissed: false,
   enabledVaultIds: [],
   excludedDomains: [],
 };
@@ -233,9 +234,52 @@ async function applyBrowserPasswordManagerOverride(enabled) {
   };
 }
 
+function getBrowserManagementInfo() {
+  const ua = typeof navigator !== "undefined" && navigator.userAgent ? navigator.userAgent : "";
+  if (typeof navigator !== "undefined" && navigator.brave) {
+    return {
+      browserName: "Brave",
+      extensionsUrl: "brave://extensions",
+      passwordsUrl: "brave://password-manager/settings",
+    };
+  }
+  if (/\bEdg\//.test(ua)) {
+    return {
+      browserName: "Microsoft Edge",
+      extensionsUrl: "edge://extensions",
+      passwordsUrl: "edge://wallet/passwords",
+    };
+  }
+  if (/\bOPR\//.test(ua)) {
+    return {
+      browserName: "Opera",
+      extensionsUrl: "opera://extensions",
+      passwordsUrl: "opera://password-manager/settings",
+    };
+  }
+  if (/\bVivaldi\//.test(ua)) {
+    return {
+      browserName: "Vivaldi",
+      extensionsUrl: "vivaldi://extensions",
+      passwordsUrl: "vivaldi://settings/privacy",
+    };
+  }
+  return {
+    browserName: "Chrome",
+    extensionsUrl: "chrome://extensions",
+    passwordsUrl: "chrome://password-manager/settings",
+  };
+}
+
 async function syncBrowserDefaultManager() {
   const prefs = await getPrefs();
-  return applyBrowserPasswordManagerOverride(prefs.defaultPasswordManager !== false);
+  const state = await applyBrowserPasswordManagerOverride(prefs.defaultPasswordManager !== false);
+  return {
+    ...state,
+    enabled: prefs.defaultPasswordManager !== false,
+    dismissedBanner: Boolean(prefs.defaultManagerBannerDismissed),
+    ...getBrowserManagementInfo(),
+  };
 }
 
 const LOGIN_FLOW_TTL_MS = 90_000;
@@ -942,6 +986,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.cmd === "get-browser-override-status") {
     syncBrowserDefaultManager().then(sendResponse);
+    return true;
+  }
+
+  if (message.cmd === "enable-default-password-manager") {
+    getPrefs().then(async (current) => {
+      const next = {
+        ...current,
+        defaultPasswordManager: true,
+        defaultManagerBannerDismissed: false,
+      };
+      await chrome.storage.local.set({ lv_prefs: next });
+      const res = await syncBrowserDefaultManager();
+      sendResponse(res);
+    });
+    return true;
+  }
+
+  if (message.cmd === "dismiss-default-manager-banner") {
+    getPrefs().then(async (current) => {
+      await chrome.storage.local.set({
+        lv_prefs: { ...current, defaultManagerBannerDismissed: true },
+      });
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  if (message.cmd === "open-browser-page") {
+    const info = getBrowserManagementInfo();
+    const url =
+      message.target === "passwords"
+        ? info.passwordsUrl
+        : message.target === "extensions"
+          ? info.extensionsUrl
+          : "";
+    if (!url) {
+      sendResponse({ ok: false, error: "unsupported_target" });
+      return false;
+    }
+    chrome.tabs.create({ url }, () => {
+      sendResponse({ ok: !chrome.runtime.lastError, url });
+    });
     return true;
   }
 
