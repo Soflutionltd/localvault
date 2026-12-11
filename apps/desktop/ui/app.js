@@ -7685,23 +7685,15 @@ function drawItemModal(vaults) {
     };
 
     /**
-     * Decode a 2FA QR code locally from an imported/pasted/dropped screenshot image.
-     * Uses FileReader data URLs (compatible with strict CSP img-src 'self' data:) + bundled jsQR.
-     * @param {File} file
+     * Decode a 2FA QR code locally from a PNG/image data URL using bundled jsQR.
+     * @param {string} dataUrl
      * @returns {Promise<{ ok: boolean, value?: string, error?: string }>}
      */
-    const decodeTotpQrFromImageFile = async (file) => {
+    const decodeTotpQrFromDataUrl = async (dataUrl) => {
       const jsQrFn = /** @type {any} */ (window).jsQR;
       if (typeof jsQrFn !== "function") {
         return { ok: false, error: "Décodeur QR indisponible." };
       }
-      /** @type {string} */
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error("Impossible de lire le fichier image."));
-        reader.readAsDataURL(file);
-      });
       /** @type {HTMLImageElement} */
       const img = await new Promise((resolve, reject) => {
         const image = new Image();
@@ -7758,6 +7750,23 @@ function drawItemModal(vaults) {
         return { ok: true, value: compact };
       }
       return { ok: false, error: "Ce QR code ne contient pas de clé 2FA valide." };
+    };
+
+    /**
+     * Decode a 2FA QR code locally from an imported/pasted/dropped screenshot image.
+     * Uses FileReader data URLs (compatible with strict CSP img-src 'self' data:) + bundled jsQR.
+     * @param {File} file
+     * @returns {Promise<{ ok: boolean, value?: string, error?: string }>}
+     */
+    const decodeTotpQrFromImageFile = async (file) => {
+      /** @type {string} */
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Impossible de lire le fichier image."));
+        reader.readAsDataURL(file);
+      });
+      return decodeTotpQrFromDataUrl(dataUrl);
     };
 
     /* Core Login fields card (for login or if already populated) */
@@ -7888,26 +7897,60 @@ function drawItemModal(vaults) {
           tStatus.hidden = true;
         });
 
+        /** @param {{ ok: boolean, value?: string, error?: string }} res */
+        const applyDecodedQrResult = (res) => {
+          if (res.ok && res.value) {
+            draft.totp_uri = res.value;
+            tInput.value = res.value;
+            tStatus.className = "editor-field-status is-ok";
+            tStatus.textContent = "Clé 2FA extraite de la capture d'écran.";
+            showToast("QR code 2FA importé.");
+          } else {
+            tStatus.className = "editor-field-status is-error";
+            tStatus.textContent = res.error || "Aucun QR code 2FA détecté.";
+          }
+        };
+
         /** @param {File} file */
         const handleQrImageFile = async (file) => {
           tStatus.hidden = false;
           tStatus.className = "editor-field-status";
           tStatus.textContent = "Lecture du QR code…";
           try {
-            const res = await decodeTotpQrFromImageFile(file);
-            if (res.ok && res.value) {
-              draft.totp_uri = res.value;
-              tInput.value = res.value;
-              tStatus.className = "editor-field-status is-ok";
-              tStatus.textContent = "Clé 2FA extraite de la capture d'écran.";
-              showToast("QR code 2FA importé.");
+            applyDecodedQrResult(await decodeTotpQrFromImageFile(file));
+          } catch (err) {
+            tStatus.className = "editor-field-status is-error";
+            tStatus.textContent = errorMessage(err);
+          }
+        };
+
+        let captureInFlight = false;
+        const handleInteractiveScreenQrCapture = async () => {
+          if (captureInFlight) return;
+          captureInFlight = true;
+          importQrBtn.disabled = true;
+          tStatus.hidden = false;
+          tStatus.className = "editor-field-status";
+          tStatus.textContent = "Sélectionnez la zone du QR code à l'écran… (Échap pour annuler)";
+          try {
+            const cap = await api({ cmd: "capture_qr_screen" });
+            if (cap && cap.cancelled) {
+              tStatus.hidden = true;
+              return;
+            }
+            if (cap && typeof cap.data_url === "string" && cap.data_url) {
+              tStatus.textContent = "Lecture du QR code…";
+              applyDecodedQrResult(await decodeTotpQrFromDataUrl(cap.data_url));
             } else {
               tStatus.className = "editor-field-status is-error";
-              tStatus.textContent = res.error || "Aucun QR code 2FA détecté.";
+              tStatus.textContent = "Aucune image capturée.";
             }
           } catch (err) {
             tStatus.className = "editor-field-status is-error";
             tStatus.textContent = errorMessage(err);
+          } finally {
+            captureInFlight = false;
+            importQrBtn.disabled = false;
           }
         };
 
@@ -7958,10 +8001,20 @@ function drawItemModal(vaults) {
         const tActs = el("div", "", "editor-field-actions");
         const importQrBtn = el("button", "", "btn btn-ghost btn-sm editor-qr-import-btn");
         importQrBtn.type = "button";
-        importQrBtn.title = "Importer une capture d'écran de QR code 2FA (PNG, JPG, WebP…)";
+        importQrBtn.title = "Capturer directement une zone d'écran contenant un QR code 2FA (multi-écrans)";
         importQrBtn.append(icon(ICONS.qr, 14), document.createTextNode("Capture QR"));
-        importQrBtn.addEventListener("click", () => fileInput.click());
-        tActs.append(importQrBtn, fileInput);
+        importQrBtn.addEventListener("click", () => {
+          handleInteractiveScreenQrCapture().catch(() => {});
+        });
+
+        const importQrFileBtn = el("button", "", "btn-icon");
+        importQrFileBtn.type = "button";
+        importQrFileBtn.title = "Importer un fichier image contenant un QR code 2FA (PNG, JPG, WebP…)";
+        importQrFileBtn.setAttribute("aria-label", "Importer un fichier image QR");
+        importQrFileBtn.append(icon(ICONS.importIcon, 14));
+        importQrFileBtn.addEventListener("click", () => fileInput.click());
+
+        tActs.append(importQrBtn, importQrFileBtn, fileInput);
 
         tMain.append(tInput, tStatus);
         tRow.append(tMain, tActs);

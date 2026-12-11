@@ -1,6 +1,7 @@
 mod emergency_kit_pdf;
 mod favicons;
 mod macos;
+mod screen_capture;
 mod settings;
 mod touch;
 mod touch_embedded;
@@ -1316,6 +1317,7 @@ enum Command {
         #[serde(default)]
         item_id: Option<String>,
     },
+    CaptureQrScreen,
 }
 
 #[tauri::command]
@@ -3935,6 +3937,23 @@ async fn api(
                 favicons::delete_item_icon(id)?;
             }
             Ok(json!({ "ok": true }))
+        }
+        Command::CaptureQrScreen => {
+            let outcome = tokio::task::spawn_blocking(screen_capture::capture_interactive_region)
+                .await
+                .map_err(|err| format!("Erreur interne de capture : {err}"))??;
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            match outcome {
+                screen_capture::CaptureOutcome::Captured(data_url) => {
+                    Ok(json!({ "ok": true, "cancelled": false, "data_url": data_url }))
+                }
+                screen_capture::CaptureOutcome::Cancelled => {
+                    Ok(json!({ "ok": true, "cancelled": true }))
+                }
+            }
         }
     }
 }
