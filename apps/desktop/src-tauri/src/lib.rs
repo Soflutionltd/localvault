@@ -78,6 +78,50 @@ struct AppState {
     hibp_last_checked_epoch: Mutex<u64>,
     tfa_overlay: Mutex<Option<HashMap<String, String>>>,
     pending_failed_unlocks: Mutex<HashMap<String, Vec<(u64, String)>>>,
+    browser_unlocks: Mutex<HashMap<String, BrowserUnlock>>,
+}
+
+/// A browser extension asked the desktop app to unlock an account for it. The person approves
+/// in the app: by unlocking the account, or with Touch ID / the master password when it is
+/// already unlocked.
+struct BrowserUnlock {
+    account_id: String,
+    created: Instant,
+    needs_verify: bool,
+    approved: Option<bool>,
+}
+
+const BROWSER_UNLOCK_TTL: Duration = Duration::from_secs(120);
+
+#[derive(Debug, PartialEq)]
+enum BrowserUnlockPoll {
+    Pending,
+    Unlocked(String),
+    Denied,
+    Expired,
+}
+
+/// Reads, and consumes once settled, the outcome of a browser unlock request.
+fn poll_browser_unlock(
+    requests: &mut HashMap<String, BrowserUnlock>,
+    request_id: &str,
+    now: Instant,
+    is_unlocked: impl Fn(&str) -> bool,
+) -> BrowserUnlockPoll {
+    requests.retain(|_, req| now.saturating_duration_since(req.created) < BROWSER_UNLOCK_TTL);
+    let Some(req) = requests.get(request_id) else {
+        return BrowserUnlockPoll::Expired;
+    };
+    let outcome = match req.approved {
+        Some(true) => BrowserUnlockPoll::Unlocked(req.account_id.clone()),
+        Some(false) => BrowserUnlockPoll::Denied,
+        None if !req.needs_verify && is_unlocked(&req.account_id) => {
+            BrowserUnlockPoll::Unlocked(req.account_id.clone())
+        }
+        None => return BrowserUnlockPoll::Pending,
+    };
+    requests.remove(request_id);
+    outcome
 }
 
 pub fn run() {
@@ -112,6 +156,7 @@ pub fn run() {
         hibp_last_checked_epoch: Mutex::new(0),
         tfa_overlay: Mutex::new(watchtower::load_tfa_overlay()),
         pending_failed_unlocks: Mutex::new(HashMap::new()),
+        browser_unlocks: Mutex::new(HashMap::new()),
     });
     let ipc_state = state.clone();
     let lock_state = state.clone();
@@ -935,6 +980,14 @@ enum Command {
         account_id: Option<String>,
         #[serde(default)]
         path: Option<String>,
+    },
+    BrowserUnlockApprove {
+        request_id: String,
+        #[serde(default)]
+        password: Option<String>,
+    },
+    BrowserUnlockDeny {
+        request_id: String,
     },
     StartEmbeddedTouchId {
         #[serde(default)]
@@ -1951,6 +2004,85 @@ async fn api(
                 true,
             )
             .await
+        }
+        Command::BrowserUnlockApprove {
+            request_id,
+            password,
+        } => {
+            let account_id = {
+                let requests = state
+                    .browser_unlocks
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                match requests.get(&request_id) {
+                    Some(req)
+                        if req.needs_verify
+                            && req.approved.is_none()
+                            && req.created.elapsed() < BROWSER_UNLOCK_TTL =>
+                    {
+                        req.account_id.clone()
+                    }
+                    _ => return Err("Cette demande du navigateur a expiré.".into()),
+                }
+            };
+            let password = password.map(Zeroizing::new).filter(|pw| !pw.is_empty());
+            if let Some(password) = password {
+                let now = Instant::now();
+                {
+                    let mut failures = state
+                        .ipc_unlock_failures
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    failures.retain(|t| now.saturating_duration_since(*t) < IPC_UNLOCK_WINDOW);
+                    if failures.len() >= IPC_UNLOCK_MAX_ATTEMPTS {
+                        return Err("Trop de tentatives. Réessayez dans quelques minutes.".into());
+                    }
+                }
+                let verified = with_account_store(&state, &account_id, |store| {
+                    ui(store.verify_master_password(&password))
+                })?;
+                if !verified {
+                    state
+                        .ipc_unlock_failures
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .push(now);
+                    return Err("Mot de passe maître incorrect.".into());
+                }
+            } else {
+                let policy = device_unlock_policy_for(&state, &account_id);
+                if !policy.allowed || !(policy.allow_biometrics || policy.allow_mac_password) {
+                    return Err(policy
+                        .reason
+                        .unwrap_or_else(|| "Saisissez votre mot de passe maître.".into()));
+                }
+                touch::load_password_for(
+                    &account_id,
+                    policy.allow_biometrics,
+                    policy.allow_mac_password,
+                )
+                .await?;
+            }
+            if let Some(req) = state
+                .browser_unlocks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .get_mut(&request_id)
+            {
+                req.approved = Some(true);
+            }
+            Ok(json!({ "approved": true }))
+        }
+        Command::BrowserUnlockDeny { request_id } => {
+            if let Some(req) = state
+                .browser_unlocks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .get_mut(&request_id)
+            {
+                req.approved = Some(false);
+            }
+            Ok(json!({ "denied": true }))
         }
         Command::StartEmbeddedTouchId {
             account_id,
@@ -4015,6 +4147,104 @@ async fn handle_ipc_async(
                         let _ = handle.emit("focus-unlock-account", account_id);
                     }
                 }
+            }
+            return Ok(json!({ "id": id, "ok": true }));
+        }
+        "unlock_via_app" => {
+            if is_mcp {
+                return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
+            }
+            let Some(handle) = app_handle.as_ref() else {
+                return Ok(json!({ "id": id, "ok": false, "error": "Ouvrez LocalVault sur cet ordinateur." }));
+            };
+            let account_id = {
+                let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                let requested = request
+                    .get("account_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                match requested {
+                    Some(acc) if settings.accounts.iter().any(|a| a.id == acc) => acc.to_string(),
+                    Some(_) => {
+                        return Ok(json!({ "id": id, "ok": false, "error": "Compte introuvable dans LocalVault." }));
+                    }
+                    None => settings
+                        .accounts
+                        .first()
+                        .map(|a| a.id.clone())
+                        .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string()),
+                }
+            };
+            let needs_verify = state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .contains_key(&account_id);
+            let request_id = Uuid::new_v4().to_string();
+            {
+                let mut requests = state
+                    .browser_unlocks
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                requests.retain(|_, req| req.created.elapsed() < BROWSER_UNLOCK_TTL);
+                requests.insert(
+                    request_id.clone(),
+                    BrowserUnlock {
+                        account_id: account_id.clone(),
+                        created: Instant::now(),
+                        needs_verify,
+                        approved: None,
+                    },
+                );
+            }
+            show_main_window(handle);
+            let _ = handle.emit(
+                "browser-unlock-request",
+                json!({ "request_id": request_id, "account_id": account_id, "needs_verify": needs_verify }),
+            );
+            return Ok(json!({ "id": id, "ok": true, "pending": true, "request_id": request_id }));
+        }
+        "browser_unlock_poll" => {
+            if is_mcp {
+                return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
+            }
+            let request_id = request.get("request_id").and_then(Value::as_str).unwrap_or("");
+            let outcome = {
+                let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+                let mut requests = state
+                    .browser_unlocks
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                poll_browser_unlock(&mut requests, request_id, Instant::now(), |acc| {
+                    sessions.contains_key(acc)
+                })
+            };
+            return Ok(match outcome {
+                BrowserUnlockPoll::Pending => json!({ "id": id, "ok": true, "pending": true }),
+                BrowserUnlockPoll::Unlocked(account_id) => {
+                    json!({ "id": id, "ok": true, "unlocked": true, "account_id": account_id })
+                }
+                BrowserUnlockPoll::Denied => {
+                    json!({ "id": id, "ok": false, "denied": true, "error": "Refusé dans LocalVault." })
+                }
+                BrowserUnlockPoll::Expired => {
+                    json!({ "id": id, "ok": false, "expired": true, "error": "La demande a expiré. Réessayez." })
+                }
+            });
+        }
+        "browser_unlock_cancel" => {
+            if is_mcp {
+                return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
+            }
+            let request_id = request.get("request_id").and_then(Value::as_str).unwrap_or("");
+            state
+                .browser_unlocks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(request_id);
+            if let Some(handle) = app_handle.as_ref() {
+                let _ = handle.emit("browser-unlock-request-ended", request_id);
             }
             return Ok(json!({ "id": id, "ok": true }));
         }
@@ -7767,6 +7997,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_unlock_request_settles_once() {
+        let now = Instant::now();
+        let request = |needs_verify: bool, approved: Option<bool>| BrowserUnlock {
+            account_id: "acc".into(),
+            created: now,
+            needs_verify,
+            approved,
+        };
+        let mut requests = HashMap::new();
+        requests.insert("locked".to_string(), request(false, None));
+        requests.insert("verify".to_string(), request(true, None));
+        requests.insert("denied".to_string(), request(true, Some(false)));
+
+        // A locked account settles as soon as the person unlocks it in the app.
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "locked", now, |_| false),
+            BrowserUnlockPoll::Pending
+        );
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "locked", now, |_| true),
+            BrowserUnlockPoll::Unlocked("acc".into())
+        );
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "locked", now, |_| true),
+            BrowserUnlockPoll::Expired
+        );
+
+        // An unlocked account still needs an explicit approval.
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "verify", now, |_| true),
+            BrowserUnlockPoll::Pending
+        );
+        requests.get_mut("verify").expect("request").approved = Some(true);
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "verify", now, |_| true),
+            BrowserUnlockPoll::Unlocked("acc".into())
+        );
+
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "denied", now, |_| true),
+            BrowserUnlockPoll::Denied
+        );
+
+        requests.insert("old".to_string(), request(false, None));
+        let later = now + BROWSER_UNLOCK_TTL;
+        assert_eq!(
+            poll_browser_unlock(&mut requests, "old", later, |_| true),
+            BrowserUnlockPoll::Expired
+        );
+    }
+
+    #[test]
     fn api_key_and_token_fields_are_never_used_as_login_password() {
         let field_in = |name: &str, section: &str| {
             json!({ "name": name, "value": "secret", "kind": "password", "section": section })
@@ -7820,6 +8102,7 @@ mod tests {
             hibp_last_checked_epoch: Mutex::new(0),
             tfa_overlay: Mutex::new(None),
             pending_failed_unlocks: Mutex::new(HashMap::new()),
+            browser_unlocks: Mutex::new(HashMap::new()),
         }
     }
 

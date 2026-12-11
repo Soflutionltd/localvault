@@ -454,6 +454,13 @@ let addAccountModalOpen = false;
 let addAccountTab = "create";
 /** @type {string} */
 let unlockAccountId = "";
+/**
+ * Unlock asked by the browser extension, approved here.
+ * @type {{ requestId: string, accountId: string, needsVerify: boolean } | null}
+ */
+let browserUnlockRequest = null;
+/** @type {number | null} */
+let browserUnlockTimer = null;
 let unlockAccountTouchBusy = false;
 /**
  * @typedef {{
@@ -1986,6 +1993,9 @@ function drawGate(status) {
       "gate-subtitle",
     ),
   );
+  if (browserUnlockRequest && !browserUnlockRequest.needsVerify && status.exists && !gateRecoveryMode) {
+    head.append(el("p", "Votre navigateur attend ce déverrouillage pour ouvrir LocalVault.", "gate-browser-note"));
+  }
 
   const errorBox = el("p", "", "gate-error");
   errorBox.hidden = true;
@@ -3588,6 +3598,15 @@ async function drawShell(status, gen = drawGeneration) {
       unlockAccountId = "";
     }
   }
+  if (browserUnlockRequest) {
+    const request = browserUnlockRequest;
+    const requestAcc = accounts.find((/** @type {any} */ a) => a.id === request.accountId);
+    if (!requestAcc || (!request.needsVerify && requestAcc.unlocked)) {
+      clearBrowserUnlockRequest();
+    } else if (request.needsVerify) {
+      drawBrowserUnlockModal(requestAcc, request);
+    }
+  }
   if (copyItemState) {
     drawCopyToVaultsModal(copyItemState.item, vaults);
   }
@@ -3615,6 +3634,7 @@ async function drawShell(status, gen = drawGeneration) {
     Boolean(welcomeModalState) ||
     addAccountModalOpen ||
     Boolean(unlockAccountId) ||
+    Boolean(browserUnlockRequest?.needsVerify) ||
     settingsOpen ||
     defaultManagerModalOpen ||
     recoveryModalOpen ||
@@ -3627,6 +3647,112 @@ async function drawShell(status, gen = drawGeneration) {
   if (welcomeTourState && !hasBlockingModal) {
     renderWelcomeTourOverlay();
   }
+}
+
+function clearBrowserUnlockRequest() {
+  browserUnlockRequest = null;
+  if (browserUnlockTimer) {
+    window.clearTimeout(browserUnlockTimer);
+    browserUnlockTimer = null;
+  }
+}
+
+/**
+ * The account is already open here: the person confirms with Touch ID or the master password
+ * before the browser extension may use it.
+ * @param {any} acc
+ * @param {{ requestId: string, accountId: string, needsVerify: boolean }} request
+ */
+function drawBrowserUnlockModal(acc, request) {
+  const finish = () => {
+    clearBrowserUnlockRequest();
+    draw().catch(() => {});
+  };
+  const deny = async () => {
+    try {
+      await api({ cmd: "browser_unlock_deny", request_id: request.requestId });
+    } finally {
+      finish();
+    }
+  };
+
+  const backdrop = el("div", "", "modal-backdrop");
+  const modal = el("form", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  const titleWrap = el("div", "", "actions-row");
+  titleWrap.append(accountAvatarNode(acc, "md"), el("h2", "Autoriser le navigateur"));
+  head.append(titleWrap);
+
+  const body = el("div", "", "modal-form-stack");
+  body.append(
+    el(
+      "p",
+      `Votre navigateur demande à ouvrir le compte « ${acc.name || "LocalVault"} ». Confirmez que c'est bien vous.`,
+      "sec-note",
+    ),
+  );
+  const errNode = el("p", "", "gate-error");
+  errNode.hidden = true;
+
+  /** @param {string} [password] */
+  const approve = async (password) => {
+    errNode.hidden = true;
+    for (const control of Array.from(modal.querySelectorAll("button, input"))) {
+      /** @type {HTMLButtonElement | HTMLInputElement} */ (control).disabled = true;
+    }
+    try {
+      await api({ cmd: "browser_unlock_approve", request_id: request.requestId, password });
+      showToast("Navigateur autorisé.");
+      finish();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      for (const control of Array.from(modal.querySelectorAll("button, input"))) {
+        /** @type {HTMLButtonElement | HTMLInputElement} */ (control).disabled = false;
+      }
+    }
+  };
+
+  const bioUi = getBiometricUi();
+  if (bioUi.supported && acc.touch_id && acc.can_device_unlock) {
+    const touchBtn = el("button", `Autoriser avec ${bioUi.shortLabel}`, "btn btn-primary");
+    touchBtn.type = "button";
+    touchBtn.addEventListener("click", () => {
+      void approve();
+    });
+    body.append(touchBtn, el("p", "ou avec votre mot de passe maître", "sec-note"));
+  }
+
+  const pwInput = document.createElement("input");
+  pwInput.type = "password";
+  pwInput.className = "input";
+  pwInput.placeholder = "Mot de passe maître";
+  pwInput.autocomplete = "current-password";
+  const pwBtn = el("button", "Autoriser", "btn btn-secondary");
+  pwBtn.type = "submit";
+  modal.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!pwInput.value) {
+      errNode.textContent = "Saisissez votre mot de passe maître.";
+      errNode.hidden = false;
+      pwInput.focus();
+      return;
+    }
+    void approve(pwInput.value);
+  });
+
+  const denyBtn = el("button", "Refuser", "btn btn-ghost");
+  denyBtn.type = "button";
+  denyBtn.addEventListener("click", () => {
+    void deny();
+  });
+
+  body.append(pwInput, errNode, pwBtn, denyBtn);
+  modal.append(head, body);
+  backdrop.append(modal);
+  document.body.append(backdrop);
 }
 
 /**
@@ -4970,6 +5096,9 @@ function drawUnlockAccountModal(acc) {
   head.append(titleWrap, closeBtn);
 
   const body = el("div", "", "modal-form-stack");
+  if (browserUnlockRequest && !browserUnlockRequest.needsVerify && browserUnlockRequest.accountId === acc.id) {
+    body.append(el("p", "Votre navigateur attend ce déverrouillage pour ouvrir LocalVault.", "gate-browser-note"));
+  }
   const errNode = el("p", "", "gate-error");
   errNode.hidden = true;
 
@@ -14431,6 +14560,45 @@ if (tauriEvent?.listen) {
   tauriEvent.listen("vault-unlocked", () => {
     initialViewApplied = false;
     draw().catch(() => {});
+  });
+
+  tauriEvent.listen("browser-unlock-request", async (/** @type {any} */ event) => {
+    const payload = event?.payload || {};
+    const requestId = typeof payload.request_id === "string" ? payload.request_id : "";
+    const accountId = typeof payload.account_id === "string" ? payload.account_id : "";
+    if (!requestId || !accountId) return;
+    clearBrowserUnlockRequest();
+    browserUnlockRequest = { requestId, accountId, needsVerify: Boolean(payload.needs_verify) };
+    // The app forgets a request after two minutes; drop the prompt at the same time.
+    browserUnlockTimer = window.setTimeout(() => {
+      clearBrowserUnlockRequest();
+      draw().catch(() => {});
+    }, 120_000);
+    try {
+      const st = await api({ cmd: "status" });
+      const accounts = Array.isArray(st?.accounts) ? st.accounts : [];
+      const acc = accounts.find((/** @type {any} */ a) => a.id === accountId);
+      if (acc) {
+        settingsOpen = false;
+        defaultManagerModalOpen = false;
+        if (acc.unlocked) {
+          unlockAccountId = "";
+          await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+        } else if (st?.unlocked) {
+          unlockAccountId = acc.id;
+        }
+      }
+    } catch {
+      // The prompt still shows on the next draw.
+    }
+    await draw();
+  });
+
+  tauriEvent.listen("browser-unlock-request-ended", (/** @type {any} */ event) => {
+    if (browserUnlockRequest && event?.payload === browserUnlockRequest.requestId) {
+      clearBrowserUnlockRequest();
+      draw().catch(() => {});
+    }
   });
 
   tauriEvent.listen("focus-unlock-account", async (/** @type {any} */ event) => {

@@ -429,6 +429,15 @@ textarea.input {
   max-width: 310px;
 }
 
+/* Shown while the browser extension waits for this unlock. */
+.gate-browser-note {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  max-width: 310px;
+}
+
 .field {
   display: flex;
   flex-direction: column;
