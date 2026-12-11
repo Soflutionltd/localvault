@@ -185,7 +185,7 @@ const List<BrandEntry> kBrandCatalog = [
   BrandEntry(
     id: 'cloudflare',
     name: 'Cloudflare',
-    domains: ['cloudflare.com', 'dash.cloudflare.com', 'workers.dev'],
+    domains: ['cloudflare.com', 'dash.cloudflare.com'],
     keywords: ['cloudflare'],
     bgColor: Color(0xFFFFFFFF),
     isLightBg: true,
@@ -210,7 +210,7 @@ const List<BrandEntry> kBrandCatalog = [
   BrandEntry(
     id: 'github',
     name: 'GitHub',
-    domains: ['github.com', 'github.io'],
+    domains: ['github.com'],
     keywords: ['github'],
     bgColor: Color(0xFF161B22),
     svg: '''<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -295,7 +295,7 @@ const List<BrandEntry> kBrandCatalog = [
   BrandEntry(
     id: 'notion',
     name: 'Notion',
-    domains: ['notion.so', 'notion.site'],
+    domains: ['notion.so'],
     keywords: ['notion'],
     bgColor: Color(0xFFFFFFFF),
     isLightBg: true,
@@ -321,7 +321,7 @@ const List<BrandEntry> kBrandCatalog = [
   BrandEntry(
     id: 'vercel',
     name: 'Vercel',
-    domains: ['vercel.com', 'vercel.app'],
+    domains: ['vercel.com'],
     keywords: ['vercel'],
     bgColor: Color(0xFF000000),
     svg: '''<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -331,7 +331,7 @@ const List<BrandEntry> kBrandCatalog = [
   BrandEntry(
     id: 'supabase',
     name: 'Supabase',
-    domains: ['supabase.com', 'supabase.co'],
+    domains: ['supabase.com'],
     keywords: ['supabase'],
     bgColor: Color(0xFF1C1C1C),
     svg: '''<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -410,7 +410,7 @@ const List<BrandEntry> kBrandCatalog = [
   BrandEntry(
     id: 'shopify',
     name: 'Shopify',
-    domains: ['shopify.com', 'myshopify.com'],
+    domains: ['shopify.com'],
     keywords: ['shopify'],
     bgColor: Color(0xFF95BF47),
     svg: '''<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
