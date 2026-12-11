@@ -56,6 +56,7 @@ class BiometricStore {
   static const _setupDoneKey = 'localvault_post_setup_done_v1';
   static const _icloudAutoBackupKey = 'localvault_icloud_auto_backup_v1';
   static const _showWebsiteIconsKey = 'localvault_show_website_icons_v1';
+  static const _hibpEnabledKey = 'localvault_hibp_enabled_v1';
   static const _storage = FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   );
@@ -231,6 +232,18 @@ class BiometricStore {
 
   static Future<void> saveShowWebsiteIcons(bool enabled) async {
     await _writeSafely(_showWebsiteIconsKey, enabled ? '1' : '0');
+  }
+
+  static Future<bool> readHibpEnabled() async {
+    try {
+      return await _storage.read(key: _hibpEnabledKey) == '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> saveHibpEnabled(bool enabled) async {
+    await _writeSafely(_hibpEnabledKey, enabled ? '1' : '0');
   }
 
   static Future<bool> isPostSetupDone() async {

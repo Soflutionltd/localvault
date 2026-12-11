@@ -7,6 +7,7 @@ import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/recovery_codes.dart';
 import 'package:mobile/widgets/brand_badge.dart';
+import 'package:mobile/widgets/watchtower_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class ItemDetailScreen extends StatefulWidget {
@@ -27,6 +28,7 @@ class ItemDetailScreen extends StatefulWidget {
 
 class _ItemDetailScreenState extends State<ItemDetailScreen> {
   MobileItemDetail? _item;
+  List<MobileSecurityAlert> _itemAlerts = [];
   bool _loading = true;
   String? _error;
   bool _revealPassword = false;
@@ -56,9 +58,17 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     });
     try {
       final detail = await getItem(itemId: widget.itemId);
+      List<MobileSecurityAlert> alerts = [];
+      if (!detail.deleted && !detail.archived) {
+        try {
+          final audit = await securityAudit();
+          alerts = audit.alerts.where((a) => a.itemId == detail.id).toList();
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _item = detail;
+        _itemAlerts = alerts;
         _totpCode = detail.totpCode;
         _totpSeconds = detail.totpSeconds.toInt();
         _totpPeriod = detail.totpPeriod.toInt() > 0 ? detail.totpPeriod.toInt() : 30;
@@ -245,6 +255,34 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                   children: [
                     _buildHeader(item, scheme),
+                    if (!item.deleted && !item.archived && _itemAlerts.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      ItemSecurityBanner(
+                        alerts: _itemAlerts,
+                        onEditItem: _openEdit,
+                        onDismiss: (alertKey) async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          await dismissSecurityAlert(alertKey: alertKey);
+                          if (!mounted) return;
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text('Rappel ignoré pour cet élément.'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                          await _load();
+                        },
+                        onFeedback: (msg) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(msg),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                     if (item.deleted) ...[
                       const SizedBox(height: 12),
                       _buildTrashActions(item),

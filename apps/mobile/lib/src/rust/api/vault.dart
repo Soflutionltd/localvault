@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `build_mobile_account`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `is_weak_password`, `normalize_domain`, `parse_uuid`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `shared_runtime`, `state_lock`, `to_summary`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `normalize_domain`, `now_ms`, `now_secs`, `parse_uuid`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
 Future<bool> vaultExists({required String path}) =>
@@ -349,6 +349,24 @@ Future<void> deleteGuardedVault({required String ownerEd25519Hex}) => RustLib
 Future<MobileSecurityAudit> securityAudit() =>
     RustLib.instance.api.crateApiVaultSecurityAudit();
 
+Future<void> dismissSecurityAlert({required String alertKey}) =>
+    RustLib.instance.api.crateApiVaultDismissSecurityAlert(alertKey: alertKey);
+
+Future<BigInt> restoreAllSecurityAlerts() =>
+    RustLib.instance.api.crateApiVaultRestoreAllSecurityAlerts();
+
+Future<List<MobileActivityEvent>> listActivityLog({required int limit}) =>
+    RustLib.instance.api.crateApiVaultListActivityLog(limit: limit);
+
+Future<void> clearActivityLog() =>
+    RustLib.instance.api.crateApiVaultClearActivityLog();
+
+Future<MobileHibpCheckResult> checkBreachedPasswords() =>
+    RustLib.instance.api.crateApiVaultCheckBreachedPasswords();
+
+Future<int> refreshTfaDirectory() =>
+    RustLib.instance.api.crateApiVaultRefreshTfaDirectory();
+
 Future<List<MobileAutofillEntry>> listAutofillEntries() =>
     RustLib.instance.api.crateApiVaultListAutofillEntries();
 
@@ -512,6 +530,45 @@ class MobileAccount {
           active == other.active &&
           vaultCount == other.vaultCount &&
           itemCount == other.itemCount;
+}
+
+class MobileActivityEvent {
+  final String id;
+  final BigInt tsMs;
+  final String kind;
+  final String title;
+  final String detail;
+  final String? itemId;
+
+  const MobileActivityEvent({
+    required this.id,
+    required this.tsMs,
+    required this.kind,
+    required this.title,
+    required this.detail,
+    this.itemId,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      tsMs.hashCode ^
+      kind.hashCode ^
+      title.hashCode ^
+      detail.hashCode ^
+      itemId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileActivityEvent &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          tsMs == other.tsMs &&
+          kind == other.kind &&
+          title == other.title &&
+          detail == other.detail &&
+          itemId == other.itemId;
 }
 
 class MobileAutofillEntry {
@@ -869,6 +926,30 @@ class MobileGuardianSummary {
           lastError == other.lastError;
 }
 
+class MobileHibpCheckResult {
+  final int checked;
+  final int breached;
+  final BigInt checkedAt;
+
+  const MobileHibpCheckResult({
+    required this.checked,
+    required this.breached,
+    required this.checkedAt,
+  });
+
+  @override
+  int get hashCode => checked.hashCode ^ breached.hashCode ^ checkedAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileHibpCheckResult &&
+          runtimeType == other.runtimeType &&
+          checked == other.checked &&
+          breached == other.breached &&
+          checkedAt == other.checkedAt;
+}
+
 class MobileItemDetail {
   final String id;
   final String vaultId;
@@ -1174,12 +1255,76 @@ class MobilePeer {
           endpointId == other.endpointId;
 }
 
+class MobileSecurityAlert {
+  final String key;
+  final String kind;
+  final String severity;
+  final String? itemId;
+  final String title;
+  final String subtitle;
+  final String detail;
+  final String? actionUrl;
+  final BigInt? breachCount;
+
+  const MobileSecurityAlert({
+    required this.key,
+    required this.kind,
+    required this.severity,
+    this.itemId,
+    required this.title,
+    required this.subtitle,
+    required this.detail,
+    this.actionUrl,
+    this.breachCount,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      kind.hashCode ^
+      severity.hashCode ^
+      itemId.hashCode ^
+      title.hashCode ^
+      subtitle.hashCode ^
+      detail.hashCode ^
+      actionUrl.hashCode ^
+      breachCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileSecurityAlert &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          kind == other.kind &&
+          severity == other.severity &&
+          itemId == other.itemId &&
+          title == other.title &&
+          subtitle == other.subtitle &&
+          detail == other.detail &&
+          actionUrl == other.actionUrl &&
+          breachCount == other.breachCount;
+}
+
 class MobileSecurityAudit {
   final int totalLogins;
   final int score;
   final List<String> weakIds;
   final List<String> reusedIds;
   final List<String> noTotpIds;
+  final int breachedCount;
+  final int twoFaAvailableCount;
+  final int insecureHttpCount;
+  final int accountAlertCount;
+  final int criticalCount;
+  final int warningCount;
+  final int noticeCount;
+  final int totalAlerts;
+  final int dismissedCount;
+  final List<MobileSecurityAlert> alerts;
+  final Map<String, String> itemSeverities;
+  final BigInt hibpLastCheckedEpoch;
+  final int tfaDomainCount;
 
   const MobileSecurityAudit({
     required this.totalLogins,
@@ -1187,6 +1332,19 @@ class MobileSecurityAudit {
     required this.weakIds,
     required this.reusedIds,
     required this.noTotpIds,
+    required this.breachedCount,
+    required this.twoFaAvailableCount,
+    required this.insecureHttpCount,
+    required this.accountAlertCount,
+    required this.criticalCount,
+    required this.warningCount,
+    required this.noticeCount,
+    required this.totalAlerts,
+    required this.dismissedCount,
+    required this.alerts,
+    required this.itemSeverities,
+    required this.hibpLastCheckedEpoch,
+    required this.tfaDomainCount,
   });
 
   @override
@@ -1195,7 +1353,20 @@ class MobileSecurityAudit {
       score.hashCode ^
       weakIds.hashCode ^
       reusedIds.hashCode ^
-      noTotpIds.hashCode;
+      noTotpIds.hashCode ^
+      breachedCount.hashCode ^
+      twoFaAvailableCount.hashCode ^
+      insecureHttpCount.hashCode ^
+      accountAlertCount.hashCode ^
+      criticalCount.hashCode ^
+      warningCount.hashCode ^
+      noticeCount.hashCode ^
+      totalAlerts.hashCode ^
+      dismissedCount.hashCode ^
+      alerts.hashCode ^
+      itemSeverities.hashCode ^
+      hibpLastCheckedEpoch.hashCode ^
+      tfaDomainCount.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1206,7 +1377,20 @@ class MobileSecurityAudit {
           score == other.score &&
           weakIds == other.weakIds &&
           reusedIds == other.reusedIds &&
-          noTotpIds == other.noTotpIds;
+          noTotpIds == other.noTotpIds &&
+          breachedCount == other.breachedCount &&
+          twoFaAvailableCount == other.twoFaAvailableCount &&
+          insecureHttpCount == other.insecureHttpCount &&
+          accountAlertCount == other.accountAlertCount &&
+          criticalCount == other.criticalCount &&
+          warningCount == other.warningCount &&
+          noticeCount == other.noticeCount &&
+          totalAlerts == other.totalAlerts &&
+          dismissedCount == other.dismissedCount &&
+          alerts == other.alerts &&
+          itemSeverities == other.itemSeverities &&
+          hibpLastCheckedEpoch == other.hibpLastCheckedEpoch &&
+          tfaDomainCount == other.tfaDomainCount;
 }
 
 class MobileStatus {

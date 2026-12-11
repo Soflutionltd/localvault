@@ -24,6 +24,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   });
 
   @protected
+  Map<String, String> dco_decode_Map_String_String_None(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -50,6 +53,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileAccount> dco_decode_list_mobile_account(dynamic raw);
+
+  @protected
+  List<MobileActivityEvent> dco_decode_list_mobile_activity_event(dynamic raw);
 
   @protected
   List<MobileAutofillEntry> dco_decode_list_mobile_autofill_entry(dynamic raw);
@@ -92,6 +98,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobilePeer> dco_decode_list_mobile_peer(dynamic raw);
 
   @protected
+  List<MobileSecurityAlert> dco_decode_list_mobile_security_alert(dynamic raw);
+
+  @protected
   List<MobileVault> dco_decode_list_mobile_vault(dynamic raw);
 
   @protected
@@ -99,6 +108,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
 
   @protected
   Mobile1PuxPreview dco_decode_mobile_1_pux_preview(dynamic raw);
@@ -111,6 +123,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileAccount dco_decode_mobile_account(dynamic raw);
+
+  @protected
+  MobileActivityEvent dco_decode_mobile_activity_event(dynamic raw);
 
   @protected
   MobileAutofillEntry dco_decode_mobile_autofill_entry(dynamic raw);
@@ -145,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileGuardianSummary dco_decode_mobile_guardian_summary(dynamic raw);
 
   @protected
+  MobileHibpCheckResult dco_decode_mobile_hibp_check_result(dynamic raw);
+
+  @protected
   MobileItemDetail dco_decode_mobile_item_detail(dynamic raw);
 
   @protected
@@ -161,6 +179,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobilePeer dco_decode_mobile_peer(dynamic raw);
+
+  @protected
+  MobileSecurityAlert dco_decode_mobile_security_alert(dynamic raw);
 
   @protected
   MobileSecurityAudit dco_decode_mobile_security_audit(dynamic raw);
@@ -185,6 +206,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
+  (String, String) dco_decode_record_string_string(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
 
   @protected
@@ -198,6 +222,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  Map<String, String> sse_decode_Map_String_String_None(
+    SseDeserializer deserializer,
+  );
 
   @protected
   String sse_decode_String(SseDeserializer deserializer);
@@ -228,6 +257,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileAccount> sse_decode_list_mobile_account(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileActivityEvent> sse_decode_list_mobile_activity_event(
     SseDeserializer deserializer,
   );
 
@@ -280,6 +314,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobilePeer> sse_decode_list_mobile_peer(SseDeserializer deserializer);
 
   @protected
+  List<MobileSecurityAlert> sse_decode_list_mobile_security_alert(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MobileVault> sse_decode_list_mobile_vault(SseDeserializer deserializer);
 
   @protected
@@ -287,6 +326,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<(String, String)> sse_decode_list_record_string_string(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Mobile1PuxPreview sse_decode_mobile_1_pux_preview(
@@ -303,6 +347,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileAccount sse_decode_mobile_account(SseDeserializer deserializer);
+
+  @protected
+  MobileActivityEvent sse_decode_mobile_activity_event(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MobileAutofillEntry sse_decode_mobile_autofill_entry(
@@ -349,6 +398,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobileHibpCheckResult sse_decode_mobile_hibp_check_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MobileItemDetail sse_decode_mobile_item_detail(SseDeserializer deserializer);
 
   @protected
@@ -369,6 +423,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobilePeer sse_decode_mobile_peer(SseDeserializer deserializer);
+
+  @protected
+  MobileSecurityAlert sse_decode_mobile_security_alert(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MobileSecurityAudit sse_decode_mobile_security_audit(
@@ -397,6 +456,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  (String, String) sse_decode_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -413,6 +477,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
+  void sse_encode_Map_String_String_None(
+    Map<String, String> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_String(String self, SseSerializer serializer);
@@ -447,6 +517,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_mobile_account(
     List<MobileAccount> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_activity_event(
+    List<MobileActivityEvent> self,
     SseSerializer serializer,
   );
 
@@ -511,6 +587,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_mobile_security_alert(
+    List<MobileSecurityAlert> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_mobile_vault(
     List<MobileVault> self,
     SseSerializer serializer,
@@ -522,6 +604,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_record_string_string(
+    List<(String, String)> self,
     SseSerializer serializer,
   );
 
@@ -545,6 +633,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_mobile_account(MobileAccount self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mobile_activity_event(
+    MobileActivityEvent self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_mobile_autofill_entry(
@@ -607,6 +701,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mobile_hibp_check_result(
+    MobileHibpCheckResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_item_detail(
     MobileItemDetail self,
     SseSerializer serializer,
@@ -637,6 +737,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_mobile_peer(MobilePeer self, SseSerializer serializer);
 
   @protected
+  void sse_encode_mobile_security_alert(
+    MobileSecurityAlert self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_security_audit(
     MobileSecurityAudit self,
     SseSerializer serializer,
@@ -662,6 +768,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_record_string_string(
+    (String, String) self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

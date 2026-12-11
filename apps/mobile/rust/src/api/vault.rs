@@ -1,15 +1,24 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vault_core::{
-    CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode, PasswordOptions, Store,
-    VaultKind, generate_password as core_generate_password, preview_1password_1pux_file, totp_now,
+    AlertSeverity, CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode,
+    PasswordOptions, SecurityAlert, SecurityAlertKind, Store, VaultKind, audit_items,
+    bundled_domain_count, compute_alert_counts, compute_security_score,
+    generate_password as core_generate_password, hibp_prefix_and_suffix,
+    parse_hibp_range_response, parse_tfa_directory_v4_totp_json, preview_1password_1pux_file,
+    totp_now,
 };
 use vault_sync::{Node, NodeOptions, SyncMode};
 use zeroize::Zeroizing;
+
+const HIBP_RANGE_URL: &str = "https://api.pwnedpasswords.com/range/";
+const TFA_DIRECTORY_V4_TOTP_URL: &str = "https://api.2fa.directory/v4/totp.json";
+const MOBILE_USER_AGENT: &str = "LocalVault-Mobile/1.0";
 
 const PRIMARY_ACCOUNT_ID: &str = "primary";
 
@@ -51,6 +60,10 @@ struct MultiSessionState {
     active_account_id: String,
     manifest: AccountsManifest,
     sessions: HashMap<String, AccountSession>,
+    breached_counts: HashMap<String, HashMap<Uuid, u64>>,
+    hibp_last_checked: HashMap<String, u64>,
+    tfa_overlay: Option<HashMap<String, String>>,
+    pending_failed_unlocks: HashMap<String, Vec<(u64, String)>>,
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -251,12 +264,55 @@ pub struct MobileItemSummary {
 }
 
 #[derive(Debug, Clone)]
+pub struct MobileSecurityAlert {
+    pub key: String,
+    pub kind: String,
+    pub severity: String,
+    pub item_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub detail: String,
+    pub action_url: Option<String>,
+    pub breach_count: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
 pub struct MobileSecurityAudit {
     pub total_logins: u32,
     pub score: u32,
     pub weak_ids: Vec<String>,
     pub reused_ids: Vec<String>,
     pub no_totp_ids: Vec<String>,
+    pub breached_count: u32,
+    pub two_fa_available_count: u32,
+    pub insecure_http_count: u32,
+    pub account_alert_count: u32,
+    pub critical_count: u32,
+    pub warning_count: u32,
+    pub notice_count: u32,
+    pub total_alerts: u32,
+    pub dismissed_count: u32,
+    pub alerts: Vec<MobileSecurityAlert>,
+    pub item_severities: HashMap<String, String>,
+    pub hibp_last_checked_epoch: u64,
+    pub tfa_domain_count: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileActivityEvent {
+    pub id: String,
+    pub ts_ms: u64,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub item_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileHibpCheckResult {
+    pub checked: u32,
+    pub breached: u32,
+    pub checked_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -759,7 +815,25 @@ pub fn unlock_or_create(
     let store = if create {
         Store::create(&db_path, &password, &KdfParams::default())
     } else {
-        Store::open(&db_path, &password)
+        match Store::open(&db_path, &password) {
+            Ok(s) => Ok(s),
+            Err(err) => {
+                let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let entry = guard
+                    .pending_failed_unlocks
+                    .entry(PRIMARY_ACCOUNT_ID.to_string())
+                    .or_default();
+                entry.push((
+                    now_secs(),
+                    "Mot de passe maître incorrect sur cet appareil.".into(),
+                ));
+                if entry.len() > 25 {
+                    let drop_n = entry.len() - 25;
+                    entry.drain(0..drop_n);
+                }
+                Err(err)
+            }
+        }
     }
     .map_err(|err| err.to_string())?;
     activate_session(store, db_path, device_name)
@@ -774,6 +848,13 @@ pub fn recover_with_code(
     let db_path = PathBuf::from(&path);
     let store = Store::recover_with_code(&db_path, &recovery_code, &new_password)
         .map_err(|err| err.to_string())?;
+    let _ = store.record_activity(
+        "recovery_used",
+        "Récupération d'urgence",
+        "Accès rétabli avec la clé de secours.",
+        None,
+        None,
+    );
     activate_session(store, db_path, device_name)
 }
 
@@ -918,6 +999,33 @@ fn activate_session(
         guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.save_manifest();
+        if guard.tfa_overlay.is_none() {
+            guard.tfa_overlay = load_mobile_tfa_overlay(guard.root_dir.as_deref());
+        }
+        let pending_fails = guard
+            .pending_failed_unlocks
+            .remove(PRIMARY_ACCOUNT_ID)
+            .unwrap_or_default();
+        {
+            let locked_store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+            for (ts_secs, detail) in pending_fails {
+                let _ = locked_store.record_activity_at(
+                    ts_secs,
+                    "unlock_failed",
+                    "Tentative de déverrouillage refusée",
+                    &detail,
+                    None,
+                    None,
+                );
+            }
+            let _ = locked_store.record_activity(
+                "unlock_success",
+                "Coffre déverrouillé",
+                "Déverrouillage local sur cet appareil.",
+                None,
+                None,
+            );
+        }
         guard.sessions.insert(
             PRIMARY_ACCOUNT_ID.to_string(),
             AccountSession {
@@ -942,6 +1050,8 @@ fn activate_session(
 pub fn lock_vault() -> Result<(), String> {
     let sessions: Vec<AccountSession> = {
         let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.breached_counts.clear();
+        guard.hibp_last_checked.clear();
         guard.sessions.drain().map(|(_, sess)| sess).collect()
     };
     if let Ok(rt) = shared_runtime() {
@@ -972,10 +1082,18 @@ pub fn current_status() -> Result<MobileStatus, String> {
 
 pub fn create_recovery_code() -> Result<String, String> {
     with_store_mut(|store| {
-        store
+        let code = store
             .create_recovery_code()
             .map(|code| code.to_string())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        let _ = store.record_activity(
+            "recovery_created",
+            "Clé de secours générée",
+            "Nouvelle clé d'urgence créée sur cet appareil.",
+            None,
+            None,
+        );
+        Ok(code)
     })
 }
 
@@ -1548,6 +1666,13 @@ pub fn export_cxf_json() -> Result<MobileCxfExport, String> {
         let exported = store
             .export_cxf_json(None, None)
             .map_err(|e| e.to_string())?;
+        let _ = store.record_activity(
+            "export",
+            "Export FIDO CXF",
+            &format!("{} élément(s) exporté(s).", exported.items_exported),
+            None,
+            None,
+        );
         Ok(MobileCxfExport {
             json: exported.json,
             items_exported: exported.items_exported,
@@ -1761,66 +1886,365 @@ pub fn delete_guarded_vault(owner_ed25519_hex: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_mobile_tfa_overlay(root_dir: Option<&Path>) -> Option<HashMap<String, String>> {
+    let path = root_dir?.join("tfa_directory_cache.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn severity_to_str(sev: AlertSeverity) -> String {
+    match sev {
+        AlertSeverity::Critical => "critical".to_string(),
+        AlertSeverity::Warning => "warning".to_string(),
+        AlertSeverity::Notice => "notice".to_string(),
+    }
+}
+
+fn alert_kind_to_str(kind: SecurityAlertKind) -> String {
+    kind.as_str().to_string()
+}
+
 pub fn security_audit() -> Result<MobileSecurityAudit, String> {
-    with_store(|store, _| {
-        let items = store.list_all_items().map_err(|e| e.to_string())?;
-        let mut pw_counts: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let mut total_logins = 0u32;
-        let mut weak_ids = Vec::new();
-        let mut no_totp_ids = Vec::new();
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active_id = if !guard.active_account_id.is_empty()
+        && guard.sessions.contains_key(&guard.active_account_id)
+    {
+        guard.active_account_id.clone()
+    } else {
+        PRIMARY_ACCOUNT_ID.to_string()
+    };
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
+    let store = active
+        .node
+        .store()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let items = store.list_all_items().map_err(|e| e.to_string())?;
+    let dismissed: HashSet<String> = store
+        .list_dismissed_alerts()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let has_recovery = store.has_recovery_code().ok().flatten().is_some();
+    drop(store);
 
-        for item in items {
-            if item.archived || item.deleted {
-                continue;
-            }
-            if item.kind != ItemKind::Login && item.password.is_empty() {
-                continue;
-            }
-            total_logins += 1;
-            let id = item.id.to_string();
-            let pw = item.password.as_str();
-            if !pw.is_empty() {
-                if is_weak_password(pw) {
-                    weak_ids.push(id.clone());
-                }
-                pw_counts.entry(pw.to_string()).or_default().push(id.clone());
-            } else {
-                weak_ids.push(id.clone());
-            }
-            if item.kind == ItemKind::Login && item.totp_uri.is_none() {
-                no_totp_ids.push(id);
-            }
+    let acc_name = guard
+        .manifest
+        .accounts
+        .iter()
+        .find(|a| a.id == active_id)
+        .map(|a| a.name.clone())
+        .unwrap_or_else(|| "Compte principal".to_string());
+    let empty_breached = HashMap::new();
+    let breached = guard
+        .breached_counts
+        .get(&active_id)
+        .unwrap_or(&empty_breached);
+    let hibp_last_checked_epoch = guard
+        .hibp_last_checked
+        .get(&active_id)
+        .copied()
+        .unwrap_or(0);
+    let overlay_ref = guard.tfa_overlay.as_ref();
+    let tfa_domain_count = overlay_ref
+        .map(|m| m.len().max(bundled_domain_count()))
+        .unwrap_or_else(bundled_domain_count) as u32;
+
+    let mut report = audit_items(&items, breached, overlay_ref, &dismissed);
+
+    if !has_recovery {
+        let key = SecurityAlertKind::AccountNoRecoveryKit.alert_key(&active_id);
+        if dismissed.contains(&key) {
+            report.dismissed_count += 1;
+        } else {
+            report.alerts.push(SecurityAlert {
+                key,
+                kind: SecurityAlertKind::AccountNoRecoveryKit,
+                severity: AlertSeverity::Notice,
+                item_id: None,
+                vault_id: None,
+                account_id: Some(active_id.clone()),
+                title: format!("Clé de secours absente ({acc_name})"),
+                detail: "Générez une clé de secours imprimable pour retrouver votre coffre en cas d'oubli du mot de passe maître.".to_string(),
+                action_url: None,
+                count: None,
+            });
         }
+    }
 
-        let mut reused_ids = Vec::new();
-        for ids in pw_counts.values() {
-            if ids.len() > 1 {
-                reused_ids.extend(ids.iter().cloned());
-            }
-        }
-        reused_ids.sort();
-        reused_ids.dedup();
+    report.counts = compute_alert_counts(&report.alerts);
+    report.score = compute_security_score(
+        report.total_logins,
+        report.breached_ids.len() as u32,
+        report.weak_ids.len() as u32,
+        report.reused_ids.len() as u32,
+        report.two_fa_available_ids.len() as u32,
+    );
 
-        let weak_pen = (weak_ids.len() as u32 * 45)
-            .checked_div(total_logins)
-            .unwrap_or(0);
-        let reuse_pen = (reused_ids.len() as u32 * 40)
-            .checked_div(total_logins)
-            .unwrap_or(0);
-        let totp_pen = (no_totp_ids.len() as u32 * 15)
-            .checked_div(total_logins)
-            .unwrap_or(0);
-        let score = 100u32.saturating_sub(weak_pen + reuse_pen + totp_pen);
-
-        Ok(MobileSecurityAudit {
-            total_logins,
-            score,
-            weak_ids,
-            reused_ids,
-            no_totp_ids,
+    let item_severities = report
+        .item_severities
+        .into_iter()
+        .map(|(k, v)| (k, severity_to_str(v)))
+        .collect();
+    let alerts = report
+        .alerts
+        .into_iter()
+        .map(|a| MobileSecurityAlert {
+            key: a.key,
+            kind: alert_kind_to_str(a.kind),
+            severity: severity_to_str(a.severity),
+            item_id: a.item_id,
+            title: a.title,
+            subtitle: String::new(),
+            detail: a.detail,
+            action_url: a.action_url,
+            breach_count: a.count,
         })
+        .collect();
+
+    Ok(MobileSecurityAudit {
+        total_logins: report.total_logins,
+        score: report.score,
+        weak_ids: report.weak_ids,
+        reused_ids: report.reused_ids,
+        no_totp_ids: report.no_totp_ids,
+        breached_count: report.counts.breached,
+        two_fa_available_count: report.counts.two_fa_available,
+        insecure_http_count: report.counts.insecure_http,
+        account_alert_count: report.counts.account,
+        critical_count: report.counts.critical,
+        warning_count: report.counts.warning,
+        notice_count: report.counts.notice,
+        total_alerts: report.counts.total,
+        dismissed_count: report.dismissed_count,
+        alerts,
+        item_severities,
+        hibp_last_checked_epoch,
+        tfa_domain_count,
     })
+}
+
+pub fn dismiss_security_alert(alert_key: String) -> Result<(), String> {
+    with_store(|store, _| {
+        store
+            .dismiss_alert(alert_key.trim())
+            .map_err(|e| e.to_string())
+    })
+}
+
+pub fn restore_all_security_alerts() -> Result<u64, String> {
+    with_store(|store, _| {
+        let count = store
+            .list_dismissed_alerts()
+            .map(|list| list.len() as u64)
+            .unwrap_or(0);
+        store.restore_all_alerts().map_err(|e| e.to_string())?;
+        Ok(count)
+    })
+}
+
+pub fn list_activity_log(limit: u32) -> Result<Vec<MobileActivityEvent>, String> {
+    with_store(|store, _| {
+        let events = store
+            .list_activity(limit.clamp(1, 300) as usize)
+            .map_err(|e| e.to_string())?;
+        Ok(events
+            .into_iter()
+            .map(|e| MobileActivityEvent {
+                id: e.id.to_string(),
+                ts_ms: e.created_at.saturating_mul(1000),
+                kind: e.kind,
+                title: e.title,
+                detail: e.detail,
+                item_id: e.item_id,
+            })
+            .collect())
+    })
+}
+
+pub fn clear_activity_log() -> Result<(), String> {
+    with_store(|store, _| store.clear_activity().map_err(|e| e.to_string()))
+}
+
+pub fn check_breached_passwords() -> Result<MobileHibpCheckResult, String> {
+    let (active_id, items) = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let active_id = if !guard.active_account_id.is_empty()
+            && guard.sessions.contains_key(&guard.active_account_id)
+        {
+            guard.active_account_id.clone()
+        } else {
+            PRIMARY_ACCOUNT_ID.to_string()
+        };
+        let active = guard.active_session().ok_or("coffre verrouillé")?;
+        let store = active
+            .node
+            .store()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let items = store.list_all_items().map_err(|e| e.to_string())?;
+        (active_id, items)
+    };
+
+    let mut targets: Vec<(Uuid, String, String)> = Vec::new();
+    let mut unique_prefixes: HashSet<String> = HashSet::new();
+    for item in &items {
+        if item.archived || item.deleted {
+            continue;
+        }
+        let pw = item.password.as_str();
+        if pw.is_empty() {
+            continue;
+        }
+        let (prefix, suffix) = hibp_prefix_and_suffix(pw);
+        unique_prefixes.insert(prefix.clone());
+        targets.push((item.id, prefix, suffix));
+    }
+
+    let checked = targets.len() as u32;
+    let rt = shared_runtime()?;
+    let prefix_bodies: HashMap<String, String> = rt.block_on(async move {
+        if unique_prefixes.is_empty() {
+            return Ok::<_, String>(HashMap::new());
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .user_agent(MOBILE_USER_AGENT)
+            .build()
+            .map_err(|e| format!("client HTTP indisponible : {e}"))?;
+
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+        let mut handles = Vec::with_capacity(unique_prefixes.len());
+        for prefix in unique_prefixes {
+            let client = client.clone();
+            let sem = semaphore.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| format!("erreur interne : {e}"))?;
+                let url = format!("{HIBP_RANGE_URL}{prefix}");
+                let resp = client
+                    .get(&url)
+                    .header("Add-Padding", "true")
+                    .send()
+                    .await
+                    .map_err(|e| format!("impossible de joindre Have I Been Pwned : {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("Have I Been Pwned a répondu {}", resp.status()));
+                }
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("lecture réponse HIBP impossible : {e}"))?;
+                Ok::<_, String>((prefix, body))
+            }));
+        }
+
+        let mut map = HashMap::new();
+        for handle in handles {
+            let (prefix, body) = handle
+                .await
+                .map_err(|e| format!("tâche interrompue : {e}"))??;
+            map.insert(prefix, body);
+        }
+        Ok(map)
+    })?;
+
+    let mut breached_map: HashMap<Uuid, u64> = HashMap::new();
+    for (item_id, prefix, suffix) in targets {
+        if let Some(body) = prefix_bodies.get(&prefix)
+            && let Some(count) = parse_hibp_range_response(body, &suffix)
+        {
+            breached_map.insert(item_id, count);
+        }
+    }
+
+    let breached = breached_map.len() as u32;
+    let checked_at = now_secs();
+    {
+        let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.breached_counts.insert(active_id.clone(), breached_map);
+        guard.hibp_last_checked.insert(active_id, checked_at);
+        if let Some(active) = guard.active_session() {
+            let store = active
+                .node
+                .store()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let _ = store.record_activity(
+                "hibp_check",
+                "Vérification des fuites (HIBP)",
+                &format!(
+                    "{checked} mot(s) de passe vérifié(s), {breached} fuite(s) détectée(s)."
+                ),
+                None,
+                None,
+            );
+        }
+    }
+
+    Ok(MobileHibpCheckResult {
+        checked,
+        breached,
+        checked_at,
+    })
+}
+
+pub fn refresh_tfa_directory() -> Result<u32, String> {
+    let rt = shared_runtime()?;
+    let entries = rt.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent(MOBILE_USER_AGENT)
+            .build()
+            .map_err(|e| format!("client HTTP indisponible : {e}"))?;
+        let resp = client
+            .get(TFA_DIRECTORY_V4_TOTP_URL)
+            .send()
+            .await
+            .map_err(|e| format!("impossible de joindre 2fa.directory : {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("2fa.directory a répondu {}", resp.status()));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("lecture réponse impossible : {e}"))?;
+        parse_tfa_directory_v4_totp_json(&body)
+            .map_err(|e| format!("format 2FA Directory invalide : {e}"))
+    })?;
+
+    let count = entries.len().max(bundled_domain_count()) as u32;
+    let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(root) = &guard.root_dir
+        && let Ok(json) = serde_json::to_string(&entries)
+    {
+        let _ = std::fs::write(root.join("tfa_directory_cache.json"), json);
+    }
+    guard.tfa_overlay = Some(entries);
+    if let Some(active) = guard.active_session() {
+        let store = active
+            .node
+            .store()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let _ = store.record_activity(
+            "tfa_refresh",
+            "Annuaire 2FA actualisé",
+            &format!("{count} services compatibles 2FA disponibles hors ligne."),
+            None,
+            None,
+        );
+    }
+    Ok(count)
 }
 
 pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
@@ -2027,21 +2451,6 @@ fn find_mobile_field<'a>(item: &'a Item, patterns: &[&str], exclude: &[&str]) ->
         })
         .map(|f| f.value.as_str().trim())
         .filter(|v| !v.is_empty())
-}
-
-fn is_weak_password(pw: &str) -> bool {
-    if pw.chars().count() < 12 {
-        return true;
-    }
-    let has_lower = pw.chars().any(|c| c.is_ascii_lowercase());
-    let has_upper = pw.chars().any(|c| c.is_ascii_uppercase());
-    let has_digit = pw.chars().any(|c| c.is_ascii_digit());
-    let has_symbol = pw.chars().any(|c| !c.is_ascii_alphanumeric());
-    let classes = [has_lower, has_upper, has_digit, has_symbol]
-        .into_iter()
-        .filter(|b| *b)
-        .count();
-    classes < 3
 }
 
 fn normalize_domain(raw: &str) -> Option<String> {

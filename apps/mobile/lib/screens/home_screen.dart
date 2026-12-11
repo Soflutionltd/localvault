@@ -15,6 +15,7 @@ import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/item_search.dart';
 import 'package:mobile/widgets/brand_badge.dart';
+import 'package:mobile/widgets/watchtower_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -55,6 +56,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _biometricLabel = 'Face ID';
   LockPolicy _lockPolicy = LockPolicy.balanced;
   bool _showWebsiteIcons = true;
+  bool _hibpEnabled = false;
 
   bool _showFavorites = true;
   bool _showRecent = true;
@@ -331,6 +333,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final guardians = await listGuardians();
       final guardedVaults = await listGuardedVaults();
       final audit = await securityAudit();
+      final hibpEnabled = await BiometricStore.readHibpEnabled();
       final policy = await BiometricStore.readLockPolicy();
       final bioSupported = await BiometricStore.canUseBiometrics();
       final bioLabel = bioSupported ? await BiometricStore.biometricLabel() : 'Face ID';
@@ -352,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
         _folderBackups = folderBackups;
         _audit = audit;
+        _hibpEnabled = hibpEnabled;
         _lockPolicy = policy;
         _biometricSupported = bioSupported;
         _biometricLabel = bioLabel;
@@ -629,6 +633,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _vaults.where((v) => v.id == _selectedVaultId).map((v) => v.name).firstOrNull ?? 'LocalVault';
   }
 
+  Future<void> _openWatchtowerSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => WatchtowerSheet(
+        initialAudit: _audit,
+        hibpEnabled: _hibpEnabled,
+        onSetHibpEnabled: (enabled) async {
+          await BiometricStore.saveHibpEnabled(enabled);
+          if (mounted) setState(() => _hibpEnabled = enabled);
+        },
+        onAuditMutated: () async {
+          final fresh = await securityAudit();
+          if (mounted) setState(() => _audit = fresh);
+        },
+        onOpenItem: (itemId) => _openItem(itemId),
+        onOpenSecurityTab: () {
+          if (mounted) setState(() => _tab = 2);
+        },
+        onFeedback: _snack,
+      ),
+    );
+    try {
+      final fresh = await securityAudit();
+      if (mounted) setState(() => _audit = fresh);
+    } catch (_) {}
+  }
+
   Future<void> _openItem(String itemId) async {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -639,7 +672,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ),
     );
-    if (changed == true) await _refreshAll();
+    if (changed == true) {
+      await _refreshAll();
+    } else {
+      try {
+        final fresh = await securityAudit();
+        if (mounted) setState(() => _audit = fresh);
+      } catch (_) {}
+    }
   }
 
   Future<void> _createNewItem() async {
@@ -1241,6 +1281,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
             ),
           ),
+          _BellHeaderButton(
+            count: _audit?.totalAlerts ?? 0,
+            severity: (_audit?.criticalCount ?? 0) > 0
+                ? 'critical'
+                : (_audit?.warningCount ?? 0) > 0
+                    ? 'warning'
+                    : 'notice',
+            isDark: isDark,
+            onTap: _openWatchtowerSheet,
+          ),
+          const SizedBox(width: 8),
           _CircleHeaderButton(
             icon: Icons.lock_outline_rounded,
             tooltip: 'Verrouiller',
@@ -1316,6 +1367,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
               ),
             ),
+            if (_section != 'trash' && _section != 'archived')
+              WatchtowerSeverityBadge(severity: _audit?.itemSeverities[item.id]),
             if (item.hasTotp)
               Container(
                 margin: const EdgeInsets.only(right: 6),
@@ -1747,6 +1800,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ],
                     ),
                     const SizedBox(height: 12),
+                    if (audit.breachedCount > 0)
+                      _AuditRow(
+                        icon: Icons.gpp_bad_rounded,
+                        color: const Color(0xFFE11D48),
+                        label: 'Mots de passe compromis (fuite)',
+                        count: audit.breachedCount,
+                        onTap: _openWatchtowerSheet,
+                      ),
                     _AuditRow(
                       icon: Icons.warning_amber_rounded,
                       color: Colors.red.shade600,
@@ -1766,13 +1827,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           : () => _showAuditItemsSheet('Mots de passe réutilisés', audit.reusedIds),
                     ),
                     _AuditRow(
-                      icon: Icons.timer_off_outlined,
+                      icon: Icons.verified_user_outlined,
                       color: scheme.primary,
-                      label: 'Connexions sans code 2FA',
-                      count: audit.noTotpIds.length,
-                      onTap: audit.noTotpIds.isEmpty
+                      label: '2FA disponible (annuaire ${audit.tfaDomainCount} sites)',
+                      count: audit.twoFaAvailableCount,
+                      onTap: audit.twoFaAvailableCount == 0
                           ? null
-                          : () => _showAuditItemsSheet('Sans code 2FA', audit.noTotpIds),
+                          : () {
+                              final ids = audit.alerts
+                                  .where((a) => a.kind == 'two_fa_available' && a.itemId != null)
+                                  .map((a) => a.itemId!)
+                                  .toList();
+                              _showAuditItemsSheet('2FA disponible', ids);
+                            },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: _openWatchtowerSheet,
+                            icon: const Icon(Icons.notifications_outlined, size: 18),
+                            label: Text(
+                              audit.totalAlerts > 0
+                                  ? 'Alertes (${audit.totalAlerts}) & Journal'
+                                  : 'Alertes & Journal',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -2592,6 +2677,67 @@ class _CircleHeaderButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BellHeaderButton extends StatelessWidget {
+  final int count;
+  final String severity;
+  final bool isDark;
+  final VoidCallback onTap;
+
+  const _BellHeaderButton({
+    required this.count,
+    required this.severity,
+    required this.isDark,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeColor = watchtowerSeverityColor(severity);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        _CircleHeaderButton(
+          icon: Icons.notifications_outlined,
+          tooltip: count > 0
+              ? 'Centre de sécurité · $count alerte${count > 1 ? 's' : ''}'
+              : 'Centre de sécurité & Journal',
+          isDark: isDark,
+          onTap: onTap,
+        ),
+        if (count > 0)
+          Positioned(
+            right: -2,
+            top: -2,
+            child: IgnorePointer(
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: badgeColor,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: isDark ? const Color(0xFF14161C) : const Color(0xFFF6F7FB),
+                    width: 1.5,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  count > 99 ? '99+' : '$count',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
