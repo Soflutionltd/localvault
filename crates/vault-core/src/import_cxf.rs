@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,57 @@ use crate::error::{Error, Result};
 use crate::model::{CustomField, ItemDraft, ItemKind, Passkey};
 
 const MAX_CXF_BYTES: u64 = 128 * 1024 * 1024;
+
+fn read_cxf_or_zip_file(path: &Path) -> Result<String> {
+    let meta = fs::metadata(path)
+        .map_err(|err| Error::Message(format!("impossible de lire le fichier CXF : {err}")))?;
+    if meta.len() > MAX_CXF_BYTES {
+        return Err(Error::Message("fichier CXF trop volumineux (> 128 Mo)".into()));
+    }
+    let is_zip = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    if !is_zip {
+        return fs::read_to_string(path)
+            .map_err(|err| Error::Message(format!("lecture du fichier CXF impossible : {err}")));
+    }
+
+    let file = fs::File::open(path)
+        .map_err(|err| Error::Message(format!("ouverture de l'archive CXF impossible : {err}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|err| Error::Message(format!("archive ZIP CXF invalide : {err}")))?;
+    for idx in 0..archive.len() {
+        let entry = archive
+            .by_index(idx)
+            .map_err(|err| Error::Message(format!("entrée ZIP illisible : {err}")))?;
+        let lower = entry
+            .name()
+            .map_err(|err| Error::Message(format!("nom d'entrée ZIP illisible : {err}")))?
+            .to_ascii_lowercase();
+        if entry.is_dir()
+            || lower.starts_with("__macosx/")
+            || (!lower.ends_with(".json") && !lower.ends_with(".cxf"))
+        {
+            continue;
+        }
+        if entry.size() > MAX_CXF_BYTES {
+            return Err(Error::Message("fichier CXF dans l'archive trop volumineux (> 128 Mo)".into()));
+        }
+        let mut out = String::new();
+        entry
+            .take(MAX_CXF_BYTES + 1)
+            .read_to_string(&mut out)
+            .map_err(|err| Error::Message(format!("lecture du JSON CXF impossible : {err}")))?;
+        if out.len() as u64 > MAX_CXF_BYTES {
+            return Err(Error::Message("fichier CXF dans l'archive trop volumineux (> 128 Mo)".into()));
+        }
+        return Ok(out);
+    }
+    Err(Error::Message(
+        "aucun fichier .json ou .cxf trouvé dans cette archive ZIP".into(),
+    ))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfPreview {
@@ -48,13 +100,7 @@ pub(crate) struct ParsedCxfItem {
 }
 
 pub fn preview_cxf_file(path: &Path) -> Result<CxfPreview> {
-    let meta = fs::metadata(path)
-        .map_err(|err| Error::Message(format!("impossible de lire le fichier CXF : {err}")))?;
-    if meta.len() > MAX_CXF_BYTES {
-        return Err(Error::Message("fichier CXF trop volumineux (> 128 Mo)".into()));
-    }
-    let raw = fs::read_to_string(path)
-        .map_err(|err| Error::Message(format!("lecture du fichier CXF impossible : {err}")))?;
+    let raw = read_cxf_or_zip_file(path)?;
     preview_cxf_json(&raw)
 }
 
@@ -74,13 +120,7 @@ pub fn preview_cxf_json(json_str: &str) -> Result<CxfPreview> {
 }
 
 pub(crate) fn parse_cxf_file(path: &Path) -> Result<ParsedCxf> {
-    let meta = fs::metadata(path)
-        .map_err(|err| Error::Message(format!("impossible de lire le fichier CXF : {err}")))?;
-    if meta.len() > MAX_CXF_BYTES {
-        return Err(Error::Message("fichier CXF trop volumineux (> 128 Mo)".into()));
-    }
-    let raw = fs::read_to_string(path)
-        .map_err(|err| Error::Message(format!("lecture du fichier CXF impossible : {err}")))?;
+    let raw = read_cxf_or_zip_file(path)?;
     parse_cxf_json(&raw)
 }
 

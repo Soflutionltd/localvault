@@ -25,7 +25,7 @@ use vault_core::{
     PasswordOptions, Role, SecurityAlert, SecurityAlertKind, Store, TFA_DIRECTORY_ATTRIBUTION,
     VaultKind, audit_items, build_totp_otpauth_uri, bundled_domain_count, compute_alert_counts,
     encode_public_key, generate_password, generate_totp_secret, preview_1password_1pux_file,
-    preview_cxf_file, totp_now,
+    preview_csv_file, preview_csv_text, preview_cxf_file, read_csv_or_zip_file, totp_now,
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
@@ -571,7 +571,7 @@ fn build_and_set_app_menu(app: &AppHandle, state: &AppState) -> tauri::Result<()
     let import_item = MenuItem::with_id(
         app,
         "menu_import",
-        "Importer (.1pux / CSV)…",
+        "Importer des mots de passe…",
         true,
         Some("CmdOrCtrl+Shift+I"),
     )?;
@@ -1061,6 +1061,19 @@ enum Command {
         vault_id: String,
         csv: String,
     },
+    PreviewCsv {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        csv: Option<String>,
+    },
+    ScanDownloadsImports {
+        #[serde(default)]
+        since_ms: Option<u64>,
+    },
+    OpenBrowserExport {
+        source: String,
+    },
     PickImportFile,
     #[serde(rename = "preview_1pux")]
     Preview1Pux {
@@ -1120,6 +1133,8 @@ enum Command {
     ImportCsvFile {
         vault_id: String,
         path: String,
+        #[serde(default)]
+        delete_source: bool,
     },
     ExportBackup {
         #[serde(default)]
@@ -2629,9 +2644,64 @@ async fn api(
         Command::ImportCsv { vault_id, csv } => {
             let vid = parse_uuid(&vault_id)?;
             with_vault_store_mut(&state, vid, |store| {
-                let count = ui(store.import_1password_csv(vid, &csv))?;
-                Ok(json!({ "count": count }))
+                let rep = ui(store.import_csv_smart(vid, &csv))?;
+                Ok(json!({
+                    "count": rep.imported + rep.items_updated,
+                    "source_id": rep.source_id,
+                    "source_label": rep.source_label,
+                    "imported": rep.imported,
+                    "items_updated": rep.items_updated,
+                    "items_skipped": rep.items_skipped,
+                    "with_totp": rep.with_totp,
+                    "source_deleted": false,
+                    "delete_error": null,
+                }))
             })
+        }
+        Command::PreviewCsv { path, csv } => {
+            if state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty()
+            {
+                return Err("coffre verrouillé".into());
+            }
+            let preview = if let Some(path_str) = path.filter(|s| !s.trim().is_empty()) {
+                let file_path = PathBuf::from(path_str);
+                tokio::task::spawn_blocking(move || preview_csv_file(&file_path))
+                    .await
+                    .map_err(|err| err.to_string())?
+            } else if let Some(csv_text) = csv.filter(|s| !s.trim().is_empty()) {
+                tokio::task::spawn_blocking(move || preview_csv_text(&csv_text))
+                    .await
+                    .map_err(|err| err.to_string())?
+            } else {
+                return Err("aucun fichier ou texte CSV fourni".into());
+            };
+            let preview = ui(preview)?;
+            Ok(json!(preview))
+        }
+        Command::ScanDownloadsImports { since_ms } => {
+            if state
+                .sessions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .is_empty()
+            {
+                return Err("coffre verrouillé".into());
+            }
+            let downloads_dir = resolve_downloads_dir(&app_handle);
+            let result = tokio::task::spawn_blocking(move || {
+                scan_downloads_for_imports(downloads_dir.as_deref(), since_ms)
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+            Ok(result)
+        }
+        Command::OpenBrowserExport { source } => {
+            let reply = open_browser_export_target(&source);
+            Ok(reply)
         }
         Command::PickImportFile => {
             if state
@@ -2646,8 +2716,11 @@ async fn api(
             app_handle
                 .dialog()
                 .file()
-                .set_title("Choisir un export 1Password")
-                .add_filter("Export 1Password (.1pux, .csv)", &["1pux", "csv"])
+                .set_title("Choisir un export de mots de passe")
+                .add_filter(
+                    "Exports de mots de passe (.csv, .1pux, .cxf, .json, .zip)",
+                    &["csv", "1pux", "cxf", "json", "zip"],
+                )
                 .pick_file(move |picked| {
                     let path = picked
                         .and_then(|file| file.into_path().ok())
@@ -2764,8 +2837,8 @@ async fn api(
             app_handle
                 .dialog()
                 .file()
-                .set_title("Choisir un export FIDO CXF (passkeys)")
-                .add_filter("Credential Exchange (CXF / JSON)", &["cxf", "json"])
+                .set_title("Choisir un export Apple / FIDO CXF")
+                .add_filter("Credential Exchange (.cxf, .json, .zip)", &["cxf", "json", "zip"])
                 .pick_file(move |file| {
                     let chosen = file
                         .and_then(|f| f.into_path().ok())
@@ -2822,7 +2895,9 @@ async fn api(
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("cxf") || ext.eq_ignore_ascii_case("json")
+                        ext.eq_ignore_ascii_case("cxf")
+                            || ext.eq_ignore_ascii_case("json")
+                            || ext.eq_ignore_ascii_case("zip")
                     })
             {
                 match std::fs::remove_file(&file_path) {
@@ -3024,20 +3099,50 @@ async fn api(
                 }
             })
         }
-        Command::ImportCsvFile { vault_id, path } => {
+        Command::ImportCsvFile {
+            vault_id,
+            path,
+            delete_source,
+        } => {
             let vid = parse_uuid(&vault_id)?;
             let file_path = PathBuf::from(&path);
-            let metadata = std::fs::metadata(&file_path)
-                .map_err(|err| format!("fichier CSV introuvable : {err}"))?;
-            if metadata.len() > 64 * 1024 * 1024 {
-                return Err("fichier CSV trop volumineux (> 64 Mo)".into());
+            let read_path = file_path.clone();
+            let csv = tokio::task::spawn_blocking(move || read_csv_or_zip_file(&read_path))
+                .await
+                .map_err(|err| err.to_string())?;
+            let csv = ui(csv)?;
+            let mut report = with_vault_store_mut(&state, vid, |store| {
+                let rep = ui(store.import_csv_smart(vid, &csv))?;
+                Ok(json!({
+                    "count": rep.imported + rep.items_updated,
+                    "source_id": rep.source_id,
+                    "source_label": rep.source_label,
+                    "imported": rep.imported,
+                    "items_updated": rep.items_updated,
+                    "items_skipped": rep.items_skipped,
+                    "with_totp": rep.with_totp,
+                }))
+            })?;
+            let mut source_deleted = false;
+            let mut delete_error: Option<String> = None;
+            if delete_source
+                && file_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("zip")
+                    })
+            {
+                match std::fs::remove_file(&file_path) {
+                    Ok(()) => source_deleted = true,
+                    Err(err) => delete_error = Some(err.to_string()),
+                }
             }
-            let csv = std::fs::read_to_string(&file_path)
-                .map_err(|err| format!("lecture du CSV impossible : {err}"))?;
-            with_vault_store_mut(&state, vid, |store| {
-                let count = ui(store.import_1password_csv(vid, &csv))?;
-                Ok(json!({ "count": count }))
-            })
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("source_deleted".into(), json!(source_deleted));
+                obj.insert("delete_error".into(), json!(delete_error));
+            }
+            Ok(report)
         }
         Command::ExportBackup {
             account_id,
@@ -7136,6 +7241,320 @@ fn autolock_due(idle: Duration, auto_lock_minutes: u64) -> bool {
     idle >= Duration::from_secs(auto_lock_minutes.saturating_mul(60))
 }
 
+fn resolve_downloads_dir(app_handle: &AppHandle) -> Option<PathBuf> {
+    if let Ok(dir) = app_handle.path().download_dir()
+        && dir.is_dir()
+    {
+        return Some(dir);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    let fallback = home.join("Downloads");
+    fallback.is_dir().then_some(fallback)
+}
+
+fn scan_downloads_for_imports(downloads_dir: Option<&Path>, since_ms: Option<u64>) -> Value {
+    let Some(dir) = downloads_dir else {
+        return json!({ "downloads_dir": null, "candidates": [] });
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    // Default lookback: 30 minutes so recently exported files appear immediately without surfacing old files.
+    let cutoff_ms = since_ms.unwrap_or_else(|| now_ms.saturating_sub(30 * 60 * 1000));
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return json!({
+            "downloads_dir": dir.display().to_string(),
+            "candidates": [],
+        });
+    };
+
+    let mut recent_files: Vec<(u64, PathBuf, String, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 25 * 1024 * 1024 {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some(ext) = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !matches!(ext.as_str(), "csv" | "1pux" | "cxf" | "json" | "zip") {
+            continue;
+        }
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        if modified_ms < cutoff_ms {
+            continue;
+        }
+        recent_files.push((modified_ms, path, name, ext));
+    }
+
+    recent_files.sort_by(|a, b| b.0.cmp(&a.0));
+    recent_files.truncate(24);
+
+    let mut candidates = Vec::new();
+    for (modified_ms, path, name, ext) in recent_files {
+        match ext.as_str() {
+            "1pux" => {
+                if let Ok(prev) = preview_1password_1pux_file(&path)
+                    && prev.total_items > 0
+                {
+                    candidates.push(json!({
+                        "kind": "1pux",
+                        "path": path.display().to_string(),
+                        "name": name,
+                        "modified_ms": modified_ms,
+                        "source_id": "1password",
+                        "source_label": "1Password (.1pux)",
+                        "total_items": prev.total_items,
+                        "with_totp": 0,
+                        "passkeys_count": 0,
+                    }));
+                }
+            }
+            "cxf" | "json" => {
+                if let Ok(prev) = preview_cxf_file(&path)
+                    && prev.total_items > 0
+                {
+                    let label = if prev.exporter.trim().is_empty() {
+                        "Apple / Passkeys (CXF)".to_string()
+                    } else {
+                        format!("{} (CXF)", prev.exporter)
+                    };
+                    candidates.push(json!({
+                        "kind": "cxf",
+                        "path": path.display().to_string(),
+                        "name": name,
+                        "modified_ms": modified_ms,
+                        "source_id": "cxf",
+                        "source_label": label,
+                        "total_items": prev.total_items,
+                        "with_totp": 0,
+                        "passkeys_count": prev.passkeys_count,
+                    }));
+                }
+            }
+            "csv" => {
+                if let Ok(prev) = preview_csv_file(&path)
+                    && prev.total_items > 0
+                {
+                    candidates.push(json!({
+                        "kind": "csv",
+                        "path": path.display().to_string(),
+                        "name": name,
+                        "modified_ms": modified_ms,
+                        "source_id": prev.source_id,
+                        "source_label": prev.source_label,
+                        "total_items": prev.total_items,
+                        "with_totp": prev.with_totp,
+                        "passkeys_count": 0,
+                    }));
+                }
+            }
+            "zip" => {
+                if let Ok(prev) = preview_cxf_file(&path)
+                    && prev.total_items > 0
+                {
+                    let label = if prev.exporter.trim().is_empty() {
+                        "Apple / Passkeys (CXF)".to_string()
+                    } else {
+                        format!("{} (CXF)", prev.exporter)
+                    };
+                    candidates.push(json!({
+                        "kind": "cxf",
+                        "path": path.display().to_string(),
+                        "name": name,
+                        "modified_ms": modified_ms,
+                        "source_id": "cxf",
+                        "source_label": label,
+                        "total_items": prev.total_items,
+                        "with_totp": 0,
+                        "passkeys_count": prev.passkeys_count,
+                    }));
+                } else if let Ok(prev) = preview_csv_file(&path)
+                    && prev.total_items > 0
+                {
+                    candidates.push(json!({
+                        "kind": "csv",
+                        "path": path.display().to_string(),
+                        "name": name,
+                        "modified_ms": modified_ms,
+                        "source_id": prev.source_id,
+                        "source_label": prev.source_label,
+                        "total_items": prev.total_items,
+                        "with_totp": prev.with_totp,
+                        "passkeys_count": 0,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    json!({
+        "downloads_dir": dir.display().to_string(),
+        "candidates": candidates,
+    })
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut cb| cb.set_text(text.to_string()))
+        .is_ok()
+}
+
+fn open_browser_export_target(source: &str) -> Value {
+    let key = source.trim().to_ascii_lowercase();
+    let (clipboard_url, launched) = match key.as_str() {
+        "apple" | "safari" => {
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "Passwords"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+                || std::process::Command::new("open")
+                    .arg("x-apple.systempreferences:com.apple.Passwords-Settings.extension")
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+            #[cfg(not(target_os = "macos"))]
+            let ok = false;
+            (None, ok)
+        }
+        "chrome" => {
+            let url = "chrome://password-manager/settings";
+            let _ = copy_text_to_clipboard(url);
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "Google Chrome"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(target_os = "windows")]
+            let ok = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "chrome"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let ok = std::process::Command::new("google-chrome")
+                .spawn()
+                .is_ok();
+            (Some(url), ok)
+        }
+        "brave" => {
+            let url = "brave://password-manager/settings";
+            let _ = copy_text_to_clipboard(url);
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "Brave Browser"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(target_os = "windows")]
+            let ok = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "brave"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let ok = std::process::Command::new("brave-browser")
+                .spawn()
+                .is_ok();
+            (Some(url), ok)
+        }
+        "edge" => {
+            let url = "edge://wallet/passwords";
+            let _ = copy_text_to_clipboard(url);
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "Microsoft Edge"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(target_os = "windows")]
+            let ok = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "msedge"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let ok = std::process::Command::new("microsoft-edge")
+                .spawn()
+                .is_ok();
+            (Some(url), ok)
+        }
+        "arc" => {
+            let url = "arc://settings/passwords";
+            let _ = copy_text_to_clipboard(url);
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "Arc"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(not(target_os = "macos"))]
+            let ok = false;
+            (Some(url), ok)
+        }
+        "firefox" => {
+            let url = "about:logins";
+            let _ = copy_text_to_clipboard(url);
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "Firefox"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(target_os = "windows")]
+            let ok = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "firefox"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let ok = std::process::Command::new("firefox").spawn().is_ok();
+            (Some(url), ok)
+        }
+        "1password" => {
+            #[cfg(target_os = "macos")]
+            let ok = std::process::Command::new("open")
+                .args(["-a", "1Password"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            #[cfg(not(target_os = "macos"))]
+            let ok = false;
+            (None, ok)
+        }
+        _ => (None, false),
+    };
+
+    json!({
+        "launched": launched,
+        "clipboard_url": clipboard_url,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7252,13 +7671,39 @@ mod tests {
             json!({
                 "cmd": "import_csv_file",
                 "vault_id": "00000000-0000-0000-0000-000000000000",
-                "path": "/tmp/export.csv"
+                "path": "/tmp/export.csv",
+                "delete_source": true
             }),
+            json!({ "cmd": "preview_csv", "path": "/tmp/export.csv" }),
+            json!({ "cmd": "preview_csv", "csv": "name,url,username,password\nA,https://a.com,u,p" }),
+            json!({ "cmd": "scan_downloads_imports", "since_ms": 1700000000000u64 }),
+            json!({ "cmd": "open_browser_export", "source": "chrome" }),
         ];
         for payload in payloads {
             serde_json::from_value::<Command>(payload.clone())
                 .unwrap_or_else(|err| panic!("échec désérialisation {payload}: {err}"));
         }
+
+        // Verify scan_downloads_for_imports detects password CSVs and ignores random CSVs.
+        let tmp = std::env::temp_dir().join(format!("localvault-dl-scan-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("chrome-passwords.csv"),
+            "name,url,username,password,note\nStripe,https://stripe.com,me@example.com,pass123,\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("releve-banque.csv"),
+            "Date,Montant,Libelle\n2026-12-01,-12.00,Cafe\n",
+        )
+        .unwrap();
+        let scanned = scan_downloads_for_imports(Some(&tmp), Some(0));
+        let candidates = scanned["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["name"], "chrome-passwords.csv");
+        assert_eq!(candidates[0]["source_id"], "chrome");
+        assert_eq!(candidates[0]["total_items"], 1);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::hlc::Hlc;
 use crate::import_1pux::{
     OnePuxImportMode, OnePuxImportReport, Parsed1Pux, parse_1pux_bytes, parse_1pux_file,
 };
-use crate::import_csv::parse_1password_csv;
+use crate::import_csv::{CsvImportReport, parse_1password_csv, parse_csv_universal};
 use crate::import_cxf::{
     CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
     parse_cxf_json,
@@ -2004,6 +2004,65 @@ impl Store {
             count += 1;
         }
         Ok(count)
+    }
+
+    pub fn import_csv_smart(
+        &mut self,
+        vault_id: uuid::Uuid,
+        csv_text: &str,
+    ) -> Result<CsvImportReport> {
+        let parsed = parse_csv_universal(csv_text)?;
+        let mut existing = self.list_items(vault_id)?;
+        for arch in self.list_archived_items()? {
+            if arch.vault_id == vault_id && !existing.iter().any(|it| it.id == arch.id) {
+                existing.push(arch);
+            }
+        }
+
+        let mut imported = 0u64;
+        let mut items_updated = 0u64;
+        let mut items_skipped = 0u64;
+        let mut with_totp = 0u64;
+
+        for draft in parsed.items {
+            let draft_has_totp = draft.totp_uri.is_some();
+            if let Some(match_idx) =
+                find_matching_1pux_item_index(&existing, &draft, Some(vault_id), false)
+            {
+                let existing_id = existing[match_idx].id;
+                let current = self.get_item(existing_id)?;
+                let had_totp = current.totp_uri.is_some();
+                let (updated_item, changed, _, _) =
+                    self.merge_missing_1pux_fields(current, draft)?;
+                let now_has_totp = updated_item.totp_uri.is_some();
+                existing[match_idx] = updated_item;
+                if changed {
+                    items_updated += 1;
+                    if !had_totp && now_has_totp {
+                        with_totp += 1;
+                    }
+                } else {
+                    items_skipped += 1;
+                }
+                continue;
+            }
+
+            let saved = self.put_item(vault_id, draft)?;
+            existing.push(saved);
+            imported += 1;
+            if draft_has_totp {
+                with_totp += 1;
+            }
+        }
+
+        Ok(CsvImportReport {
+            source_id: parsed.source_id.to_string(),
+            source_label: parsed.source_label.to_string(),
+            imported,
+            items_updated,
+            items_skipped,
+            with_totp,
+        })
     }
 
     pub fn import_1password_1pux_file(

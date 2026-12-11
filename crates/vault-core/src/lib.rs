@@ -20,6 +20,9 @@ pub use import_1pux::{
     OnePuxImportMode, OnePuxImportReport, OnePuxPreview, OnePuxVaultPreview,
     preview_1password_1pux_bytes, preview_1password_1pux_file,
 };
+pub use import_csv::{
+    CsvImportReport, CsvPreview, preview_csv_file, preview_csv_text, read_csv_or_zip_file,
+};
 pub use import_cxf::{
     CxfExportResult, CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json,
 };

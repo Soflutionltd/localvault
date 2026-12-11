@@ -2400,6 +2400,81 @@ fn google_auth_migration_parse_match_import_and_move_totp() {
     assert_eq!(amz_final.custom_fields.len(), 1);
 }
 
+#[test]
+fn universal_csv_imports_browsers_and_deduplicates_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(&dir.path().join("v.db"), "master-pass-1234", &KdfParams::testing()).unwrap();
+    let vault = store.ensure_personal_vault().unwrap();
+
+    // 1. Firefox CSV (no title column! Must derive clean titles from URL)
+    let firefox_csv = "\
+\"url\",\"username\",\"password\",\"httpRealm\",\"formActionOrigin\",\"guid\",\"timeCreated\",\"timeLastUsed\",\"timePasswordChanged\"
+\"https://accounts.google.com/signin\",\"alice@example.com\",\"secret-1\",\"\",\"https://accounts.google.com\",\"{1}\",\"1700000000000\",\"1700000000000\",\"1700000000000\"
+\"https://github.com/login\",\"alice-dev\",\"secret-2\",\"\",\"https://github.com\",\"{2}\",\"1700000000000\",\"1700000000000\",\"1700000000000\"
+";
+    let ff_preview = crate::preview_csv_text(firefox_csv).unwrap();
+    assert_eq!(ff_preview.source_id, "firefox");
+    assert_eq!(ff_preview.total_items, 2);
+    assert_eq!(ff_preview.sample_titles, vec!["Google", "Github"]);
+
+    let ff_rep = store.import_csv_smart(vault, firefox_csv).unwrap();
+    assert_eq!(ff_rep.source_id, "firefox");
+    assert_eq!(ff_rep.imported, 2);
+    assert_eq!(ff_rep.items_skipped, 0);
+
+    // 2. Re-importing the exact same Firefox CSV skips duplicates
+    let ff_rep_again = store.import_csv_smart(vault, firefox_csv).unwrap();
+    assert_eq!(ff_rep_again.imported, 0);
+    assert_eq!(ff_rep_again.items_updated, 0);
+    assert_eq!(ff_rep_again.items_skipped, 2);
+
+    // 3. Safari / Apple Passwords CSV enriches the existing GitHub login with TOTP + note
+    let apple_csv = "\
+Title,URL,Username,Password,Notes,OTPAuth
+Github,https://github.com/login,alice-dev,secret-2,Compte principal,otpauth://totp/GitHub:alice-dev?secret=JBSWY3DPEHPK3PXP&issuer=GitHub
+Apple,https://account.apple.com,alice@icloud.com,apple-secret,,
+";
+    let apple_prev = crate::preview_csv_text(apple_csv).unwrap();
+    assert_eq!(apple_prev.source_id, "apple");
+    assert_eq!(apple_prev.with_totp, 1);
+
+    let apple_rep = store.import_csv_smart(vault, apple_csv).unwrap();
+    assert_eq!(apple_rep.imported, 1); // Apple
+    assert_eq!(apple_rep.items_updated, 1); // GitHub enriched with TOTP + note
+    assert_eq!(apple_rep.with_totp, 1);
+
+    // 4. Chrome CSV
+    let chrome_csv = "\
+name,url,username,password,note
+Stripe,https://dashboard.stripe.com,billing@example.com,stripe-secret,Facturation
+";
+    let chrome_prev = crate::preview_csv_text(chrome_csv).unwrap();
+    assert_eq!(chrome_prev.source_id, "chrome");
+    let chrome_rep = store.import_csv_smart(vault, chrome_csv).unwrap();
+    assert_eq!(chrome_rep.imported, 1);
+
+    // 5. Bitwarden CSV (folder -> tag, favorite -> true, login_totp -> totp_uri)
+    let bitwarden_csv = "\
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Travail,1,login,Cloudflare,DNS prod,,0,https://dash.cloudflare.com,ops@example.com,cf-secret,JBSWY3DPEHPK3PXP
+";
+    let bw_prev = crate::preview_csv_text(bitwarden_csv).unwrap();
+    assert_eq!(bw_prev.source_id, "bitwarden");
+    assert_eq!(bw_prev.favorites_count, 1);
+    assert_eq!(bw_prev.with_totp, 1);
+    let bw_rep = store.import_csv_smart(vault, bitwarden_csv).unwrap();
+    assert_eq!(bw_rep.imported, 1);
+
+    // 6. Semicolon European CSV
+    let semi_csv = "Titre;URL;Nom d'utilisateur;Mot de passe;Notes\nImpots;https://impots.gouv.fr;123456;gouv-pass;Fiscal\n";
+    let semi_rep = store.import_csv_smart(vault, semi_csv).unwrap();
+    assert_eq!(semi_rep.imported, 1);
+
+    // 7. Random non-password CSV (e.g. bank statement) must be rejected cleanly
+    let bank_csv = "Date,Montant,Libelle\n2026-12-01,-42.50,Boulangerie\n";
+    assert!(crate::preview_csv_text(bank_csv).is_err());
+}
+
 
 
 

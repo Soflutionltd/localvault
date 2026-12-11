@@ -535,6 +535,8 @@ let toastTimer;
 
 /**
  * @typedef {{
+ *   source: "chrome" | "apple" | "firefox" | "1password" | "managers" | "cxf",
+ *   browserVariant: "chrome" | "brave" | "edge" | "arc",
  *   tab: "1pux" | "csv" | "cxf",
  *   filePath: string,
  *   preview: any,
@@ -544,32 +546,46 @@ let toastTimer;
  *   targetVaultId: string,
  *   deleteSource: boolean,
  *   csvText: string,
+ *   showPasteCsv: boolean,
  *   error: string,
  *   report: any,
  *   dragActive: boolean,
+ *   detectedFiles: any[],
+ *   dismissedPaths: string[],
+ *   clipboardUrlHint: string,
  * }} ImportViewState
  */
 
 /** @returns {ImportViewState} */
 function createInitialImportState() {
   return {
-    tab: "1pux",
+    source: "chrome",
+    browserVariant: "chrome",
+    tab: "csv",
     filePath: "",
     preview: null,
     loading: false,
     importing: false,
     mode: "preserve",
     targetVaultId: "",
-    deleteSource: false,
+    deleteSource: true,
     csvText: "",
+    showPasteCsv: false,
     error: "",
     report: null,
     dragActive: false,
+    detectedFiles: [],
+    dismissedPaths: [],
+    clipboardUrlHint: "",
   };
 }
 
 /** @type {ImportViewState} */
 let importState = createInitialImportState();
+/** @type {number | null} */
+let importWatchTimer = null;
+/** @type {boolean} */
+let importWatchBusy = false;
 
 /** @param {Record<string, unknown>} command */
 /**
@@ -1771,6 +1787,7 @@ async function draw() {
   syncPendingHostBanner(status.pending_host);
   if (!status.unlocked) {
     if (totpTimer) window.clearInterval(totpTimer);
+    syncImportDownloadsWatcher(false);
     secretRowUpdaters = [];
     app.replaceChildren();
     drawGate(status);
@@ -1780,6 +1797,7 @@ async function draw() {
   await drawShell(status, gen);
   applyPendingPostUpdateScroll();
   syncUpdateIndicators();
+  syncImportDownloadsWatcher(true);
 }
 
 /** @param {any} status */
@@ -4357,8 +4375,8 @@ function drawAccountsModal(status, vaults, allItems) {
       },
     },
     {
-      title: "Importer depuis 1Password",
-      desc: "Importer un fichier .1pux ou CSV dans vos coffres locaux.",
+      title: "Importer des mots de passe",
+      desc: "Chrome, Safari, Apple Mots de passe, Firefox, 1Password, Bitwarden…",
       ic: ICONS.importIcon,
       onClick: () => {
         accountsModalOpen = false;
@@ -7141,7 +7159,7 @@ function drawItemModal(vaults) {
     const footer = el("div", "", "picker-footer");
     const importBtn = el("button", "", "picker-import-link");
     importBtn.type = "button";
-    importBtn.append(icon(ICONS.importIcon, 15), el("span", "Importer depuis 1Password"));
+    importBtn.append(icon(ICONS.importIcon, 15), el("span", "Importer depuis un navigateur ou gestionnaire"));
     importBtn.addEventListener("click", () => {
       itemModalMode = "closed";
       activeView = "import";
@@ -8663,6 +8681,52 @@ function fileBaseName(path) {
   return parts[parts.length - 1] || path;
 }
 
+/** @param {boolean} unlocked */
+function syncImportDownloadsWatcher(unlocked) {
+  const shouldWatch =
+    unlocked &&
+    activeView === "import" &&
+    !importState.importing &&
+    !importState.preview &&
+    !importState.report;
+  if (!shouldWatch) {
+    if (importWatchTimer !== null) {
+      window.clearInterval(importWatchTimer);
+      importWatchTimer = null;
+    }
+    return;
+  }
+  if (importWatchTimer !== null) return;
+  const runScan = async () => {
+    if (importWatchBusy || activeView !== "import" || importState.importing || importState.preview) {
+      return;
+    }
+    importWatchBusy = true;
+    try {
+      const res = await api({ cmd: "scan_downloads_imports" });
+      const incoming = Array.isArray(res?.candidates) ? res.candidates : [];
+      const dismissed = new Set(importState.dismissedPaths || []);
+      const filtered = incoming.filter((/** @type {any} */ c) => c?.path && !dismissed.has(c.path));
+      const sig = (/** @type {any[]} */ list) =>
+        list.map((c) => `${c.path}|${c.modified_ms}|${c.total_items}`).join(";");
+      if (sig(filtered) !== sig(importState.detectedFiles || [])) {
+        importState.detectedFiles = filtered;
+        if (activeView === "import" && !importState.importing && !importState.preview) {
+          await draw();
+        }
+      }
+    } catch {
+      /* Ignore transient scan errors while browser finishes writing file */
+    } finally {
+      importWatchBusy = false;
+    }
+  };
+  void runScan();
+  importWatchTimer = window.setInterval(() => {
+    void runScan();
+  }, 2000);
+}
+
 /** @param {string} path */
 async function handleImportFileSelected(path) {
   if (!path) return;
@@ -8672,6 +8736,7 @@ async function handleImportFileSelected(path) {
   importState.dragActive = false;
 
   if (lower.endsWith(".1pux")) {
+    importState.source = "1password";
     importState.tab = "1pux";
     importState.filePath = path;
     importState.preview = null;
@@ -8707,18 +8772,69 @@ async function handleImportFileSelected(path) {
     return;
   }
 
+  if (lower.endsWith(".zip")) {
+    importState.filePath = path;
+    importState.preview = null;
+    importState.loading = true;
+    await draw();
+    try {
+      const cxfPreview = await api({ cmd: "preview_cxf", path });
+      importState.tab = "cxf";
+      importState.preview = cxfPreview;
+    } catch {
+      try {
+        const csvPreview = await api({ cmd: "preview_csv", path });
+        importState.tab = "csv";
+        importState.preview = csvPreview;
+      } catch (error) {
+        importState.error = errorMessage(error);
+        importState.preview = null;
+      }
+    } finally {
+      importState.loading = false;
+      await draw();
+    }
+    return;
+  }
+
   if (lower.endsWith(".csv")) {
     importState.tab = "csv";
     importState.filePath = path;
     importState.preview = null;
+    importState.loading = true;
     await draw();
+    try {
+      importState.preview = await api({ cmd: "preview_csv", path });
+    } catch (error) {
+      importState.error = errorMessage(error);
+      importState.preview = null;
+    } finally {
+      importState.loading = false;
+      await draw();
+    }
     return;
   }
 
   importState.error =
-    "Format non reconnu. Sélectionnez un fichier .1pux, .cxf / .json (passkeys) ou .csv.";
+    "Format non reconnu. Sélectionnez un fichier .csv, .1pux, .cxf, .json ou .zip.";
   await draw();
 }
+
+const IMPORT_SOURCE_CARDS = [
+  { id: "chrome", label: "Chrome & Chromium", sub: "Chrome, Brave, Edge, Arc" },
+  { id: "apple", label: "Safari & Apple", sub: "Apple Mots de passe (CSV / CXF)" },
+  { id: "firefox", label: "Firefox", sub: "Export about:logins" },
+  { id: "1password", label: "1Password", sub: ".1pux complet ou CSV" },
+  { id: "managers", label: "Autres gestionnaires", sub: "Bitwarden, Proton, KeePass, Dashlane" },
+  { id: "cxf", label: "Passkeys (CXF)", sub: "FIDO / Apple / 1Password" },
+];
+
+const CHROMIUM_VARIANTS = [
+  { id: "chrome", label: "Google Chrome", url: "chrome://password-manager/settings" },
+  { id: "brave", label: "Brave", url: "brave://password-manager/settings" },
+  { id: "edge", label: "Edge", url: "edge://wallet/passwords" },
+  { id: "arc", label: "Arc", url: "arc://settings/passwords" },
+];
 
 /**
  * @param {HTMLElement} inner
@@ -8726,8 +8842,8 @@ async function handleImportFileSelected(path) {
  */
 function drawImportView(inner, vaults) {
   const head = toolHeader(
-    "Import 1Password",
-    "Importez vos coffres et éléments en local sur ce Mac, chiffrés immédiatement dans LocalVault.",
+    "Importer des mots de passe",
+    "Import express depuis Chrome, Safari, Apple Mots de passe, Firefox ou un autre gestionnaire. Tout est chiffré en local.",
   );
 
   const defaultVaultId =
@@ -8738,57 +8854,94 @@ function drawImportView(inner, vaults) {
     "";
   importState.targetVaultId = defaultVaultId;
 
-  /* Format selector segmented bar */
-  const tabsRow = el("div", "", "import-tabs");
-  const tab1pux = el(
-    "button",
-    "Export complet (.1pux) · Recommandé",
-    `import-tab${importState.tab === "1pux" ? " active" : ""}`,
-  );
-  tab1pux.type = "button";
-  tab1pux.addEventListener("click", () => {
-    importState.tab = "1pux";
-    importState.error = "";
-    draw().catch(() => {});
-  });
-  const tabCxf = el(
-    "button",
-    "Passkeys (CXF)",
-    `import-tab${importState.tab === "cxf" ? " active" : ""}`,
-  );
-  tabCxf.type = "button";
-  tabCxf.addEventListener("click", () => {
-    importState.tab = "cxf";
-    importState.error = "";
-    importState.preview = null;
-    importState.report = null;
-    importState.filePath = "";
-    draw().catch(() => {});
-  });
-  const tabCsv = el(
-    "button",
-    "Fichier ou texte CSV (.csv)",
-    `import-tab${importState.tab === "csv" ? " active" : ""}`,
-  );
-  tabCsv.type = "button";
-  tabCsv.addEventListener("click", () => {
-    importState.tab = "csv";
-    importState.error = "";
-    draw().catch(() => {});
-  });
-  tabsRow.append(tab1pux, tabCxf, tabCsv);
+  /* Express source picker grid */
+  const sourceGrid = el("div", "", "import-source-grid");
+  for (const src of IMPORT_SOURCE_CARDS) {
+    const btn = el(
+      "button",
+      "",
+      `import-source-card${importState.source === src.id ? " active" : ""}`,
+    );
+    btn.type = "button";
+    btn.append(el("strong", src.label), el("span", src.sub));
+    btn.addEventListener("click", () => {
+      importState.source = /** @type {any} */ (src.id);
+      importState.error = "";
+      importState.report = null;
+      importState.preview = null;
+      importState.filePath = "";
+      importState.clipboardUrlHint = "";
+      if (src.id === "1password") {
+        importState.tab = "1pux";
+      } else if (src.id === "cxf") {
+        importState.tab = "cxf";
+      } else {
+        importState.tab = "csv";
+      }
+      draw().catch(() => {});
+    });
+    sourceGrid.append(btn);
+  }
 
   const card = el("div", "", "section-card import-card");
 
+  /* Live Downloads auto-detection banner (shown when waiting for an export file) */
+  const detected = (importState.detectedFiles || []).filter(
+    (c) => c?.path && !(importState.dismissedPaths || []).includes(c.path),
+  );
+  if (detected.length > 0 && !importState.preview && !importState.report && !importState.loading) {
+    const topFile = detected[0];
+    const banner = el("div", "", "import-detected-banner");
+    const info = el("div", "", "import-detected-info");
+    const badgeText = topFile.source_label || "Export détecté";
+    const metaParts = [
+      badgeText,
+      `${topFile.total_items} élément(s)`,
+      topFile.with_totp > 0 ? `${topFile.with_totp} code(s) 2FA` : "",
+      topFile.passkeys_count > 0 ? `${topFile.passkeys_count} passkey(s)` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    info.append(
+      el("span", "Fichier détecté dans Téléchargements", "import-detected-kicker"),
+      el("strong", topFile.name || fileBaseName(topFile.path)),
+      el("span", metaParts, "sec-note"),
+    );
+    const acts = el("div", "", "import-detected-actions");
+    const useBtn = el("button", "Importer ce fichier", "btn btn-primary btn-sm");
+    useBtn.type = "button";
+    useBtn.addEventListener("click", () => {
+      handleImportFileSelected(topFile.path).catch(() => {});
+    });
+    const dismissBtn = el("button", "Ignorer", "btn btn-secondary btn-sm");
+    dismissBtn.type = "button";
+    dismissBtn.addEventListener("click", () => {
+      importState.dismissedPaths = [...(importState.dismissedPaths || []), topFile.path];
+      draw().catch(() => {});
+    });
+    acts.append(useBtn, dismissBtn);
+    banner.append(info, acts);
+    card.append(banner);
+  }
+
   if (importState.tab === "1pux") {
     const guide = el("div", "", "import-guide");
-    guide.append(
-      el("strong", "Comment exporter depuis 1Password sur Mac :"),
+    const guideHead = el("div", "", "import-guide-head");
+    const guideText = el("div", "");
+    guideText.append(
+      el("strong", "Exporter depuis 1Password (.1pux)"),
       el(
         "p",
-        "Ouvrez 1Password > menu Fichier > Exporter > choisissez votre compte > format « 1Password Unencrypted Export (.1pux) ». Vos coffres, catégories, champs personnalisés, codes 2FA, tags, favoris, éléments archivés et pièces jointes chiffrées sont conservés.",
+        "Menu Fichier > Exporter > choisissez votre compte > « 1Password Unencrypted Export (.1pux) ». Coffres, 2FA, tags, favoris, archives et pièces jointes chiffrées sont conservés.",
       ),
     );
+    const open1pBtn = el("button", "Ouvrir 1Password", "btn btn-secondary btn-sm");
+    open1pBtn.type = "button";
+    open1pBtn.addEventListener("click", async () => {
+      await api({ cmd: "open_browser_export", source: "1password" }).catch(() => {});
+    });
+    guideHead.append(guideText, open1pBtn);
+    guide.append(guideHead);
     card.append(guide);
 
     if (importState.report) {
@@ -9278,117 +9431,436 @@ function drawImportView(inner, vaults) {
       card.append(row);
     }
   } else {
-    /* CSV tab: supports native file picker, drag-drop, OR direct paste */
-    const vaultLabel = el("label", "Coffre de destination", "field-label");
-    const vaultSelect = document.createElement("select");
-    vaultSelect.className = "input";
-    for (const v of vaults) {
-      const opt = document.createElement("option");
-      opt.value = v.id;
-      opt.textContent = v.name;
-      opt.selected = v.id === importState.targetVaultId;
-      vaultSelect.append(opt);
-    }
-    vaultSelect.addEventListener("change", () => {
-      importState.targetVaultId = vaultSelect.value;
-    });
+    /* Express browser & universal CSV import (Chrome, Safari/Apple, Firefox, Bitwarden, Proton Pass, KeePass, Dashlane, LastPass…) */
+    const guide = el("div", "", "import-guide");
 
-    const fileRow = el("div", "", "import-csv-file-row");
-    const pickCsvBtn = el(
-      "button",
-      importState.filePath && importState.filePath.toLowerCase().endsWith(".csv")
-        ? `Fichier : ${fileBaseName(importState.filePath)}`
-        : "Choisir un fichier .csv…",
-      "btn btn-secondary",
-    );
-    pickCsvBtn.type = "button";
-    pickCsvBtn.addEventListener("click", async () => {
-      try {
-        const picked = await api({ cmd: "pick_import_file" });
-        if (picked?.path) {
-          await handleImportFileSelected(picked.path);
-        }
-      } catch (error) {
-        importState.error = errorMessage(error);
-        await draw();
+    if (importState.source === "chrome") {
+      const variantsRow = el("div", "", "import-variant-pills");
+      for (const variant of CHROMIUM_VARIANTS) {
+        const pill = el(
+          "button",
+          variant.label,
+          `import-variant-pill${importState.browserVariant === variant.id ? " active" : ""}`,
+        );
+        pill.type = "button";
+        pill.addEventListener("click", () => {
+          importState.browserVariant = /** @type {any} */ (variant.id);
+          importState.clipboardUrlHint = "";
+          draw().catch(() => {});
+        });
+        variantsRow.append(pill);
       }
-    });
-    fileRow.append(pickCsvBtn);
-    if (importState.filePath && importState.filePath.toLowerCase().endsWith(".csv")) {
-      const clearCsvBtn = el("button", "Retirer", "btn btn-secondary btn-sm");
-      clearCsvBtn.type = "button";
-      clearCsvBtn.addEventListener("click", () => {
-        importState.filePath = "";
+      const activeVar =
+        CHROMIUM_VARIANTS.find((v) => v.id === importState.browserVariant) || CHROMIUM_VARIANTS[0];
+      const guideHead = el("div", "", "import-guide-head");
+      const guideText = el("div", "");
+      guideText.append(
+        el("strong", `Importer depuis ${activeVar.label} (2 étapes)`),
+        el(
+          "p",
+          `1. Cliquez sur « Ouvrir ${activeVar.label} » puis collez l'adresse copiée (${activeVar.url}) dans la barre d'adresse (⌘L, ⌘V, Entrée). 2. Cliquez sur « Exporter les mots de passe » et enregistrez dans Téléchargements : LocalVault le détecte tout seul.`,
+        ),
+      );
+      const launchBtn = el("button", `Ouvrir ${activeVar.label}`, "btn btn-primary btn-sm");
+      launchBtn.type = "button";
+      launchBtn.addEventListener("click", async () => {
+        try {
+          const res = await api({ cmd: "open_browser_export", source: activeVar.id });
+          importState.clipboardUrlHint = res?.clipboard_url || activeVar.url;
+          showToast(`Adresse copiée (${activeVar.url}) : collez-la avec ⌘L puis ⌘V.`);
+          await draw();
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      guideHead.append(guideText, launchBtn);
+      guide.append(variantsRow, guideHead);
+    } else if (importState.source === "apple") {
+      const guideHead = el("div", "", "import-guide-head");
+      const guideText = el("div", "");
+      guideText.append(
+        el("strong", "Importer depuis Safari et Apple Mots de passe (2 étapes)"),
+        el(
+          "p",
+          "1. Ouvrez Apple Mots de passe > menu Fichier > « Exporter tous les mots de passe… » (CSV) ou « Exporter des données vers une autre app… » (ZIP / CXF avec passkeys). 2. Enregistrez dans Téléchargements : LocalVault le détecte automatiquement.",
+        ),
+      );
+      const launchBtn = el("button", "Ouvrir Apple Mots de passe", "btn btn-primary btn-sm");
+      launchBtn.type = "button";
+      launchBtn.addEventListener("click", async () => {
+        try {
+          await api({ cmd: "open_browser_export", source: "apple" });
+          showToast("Apple Mots de passe ouvert : menu Fichier > Exporter.");
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      guideHead.append(guideText, launchBtn);
+      guide.append(guideHead);
+    } else if (importState.source === "firefox") {
+      const guideHead = el("div", "", "import-guide-head");
+      const guideText = el("div", "");
+      guideText.append(
+        el("strong", "Importer depuis Firefox (2 étapes)"),
+        el(
+          "p",
+          "1. Cliquez sur « Ouvrir Firefox » puis collez about:logins dans la barre d'adresse (⌘L, ⌘V, Entrée). 2. Menu « … » en haut à droite > « Exporter les identifiants… » > enregistrez dans Téléchargements.",
+        ),
+      );
+      const launchBtn = el("button", "Ouvrir Firefox", "btn btn-primary btn-sm");
+      launchBtn.type = "button";
+      launchBtn.addEventListener("click", async () => {
+        try {
+          const res = await api({ cmd: "open_browser_export", source: "firefox" });
+          importState.clipboardUrlHint = res?.clipboard_url || "about:logins";
+          showToast("about:logins copié : collez-le dans Firefox avec ⌘L puis ⌘V.");
+          await draw();
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      guideHead.append(guideText, launchBtn);
+      guide.append(guideHead);
+    } else {
+      guide.append(
+        el("strong", "Bitwarden, Proton Pass, KeePassXC, Dashlane, LastPass, NordPass…"),
+        el(
+          "p",
+          "Exportez vos mots de passe au format CSV (ou archive ZIP) dans Téléchargements : LocalVault reconnaît automatiquement la source, récupère vos codes 2FA, dossiers et favoris, et dédoublonne à la volée.",
+        ),
+      );
+    }
+
+    if (importState.clipboardUrlHint) {
+      const hintRow = el("div", "", "import-url-hint");
+      hintRow.append(
+        el("span", "Adresse copiée dans le presse-papiers :"),
+        el("code", importState.clipboardUrlHint),
+      );
+      guide.append(hintRow);
+    }
+
+    card.append(guide);
+
+    if (importState.report) {
+      const rep = importState.report;
+      const done = el("div", "", "import-report");
+      const titleRow = el("div", "", "import-report-head");
+      titleRow.append(
+        icon(ICONS.check, 18),
+        el("strong", `Import terminé${rep.source_label ? ` (${rep.source_label})` : ""}`),
+      );
+      done.append(titleRow);
+
+      const summary = [
+        rep.imported > 0 ? `${rep.imported} nouveau(x) élément(s)` : "",
+        rep.items_updated > 0 ? `${rep.items_updated} fiche(s) complétée(s)` : "",
+        rep.items_skipped > 0 ? `${rep.items_skipped} doublon(s) ignoré(s)` : "",
+        rep.with_totp > 0 ? `${rep.with_totp} code(s) 2FA` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      done.append(el("p", summary || "Tout était déjà à jour dans ce coffre.", "sec-note"));
+
+      if (rep.source_deleted) {
+        done.append(
+          el("p", "Le fichier d'export en clair a été supprimé du disque.", "import-ok-note"),
+        );
+      } else if (rep.delete_error) {
+        done.append(
+          el(
+            "p",
+            `Impossible de supprimer automatiquement le fichier (${rep.delete_error}). Supprimez-le manuellement.`,
+            "import-warn-note",
+          ),
+        );
+      } else if (importState.filePath) {
+        done.append(
+          el(
+            "p",
+            "Pensez à supprimer votre fichier CSV de Téléchargements : il contient vos mots de passe en clair.",
+            "import-warn-note",
+          ),
+        );
+      }
+
+      const doneActions = el("div", "", "actions-row");
+      const viewBtn = el("button", "Voir mes éléments", "btn btn-primary");
+      viewBtn.type = "button";
+      viewBtn.addEventListener("click", () => {
+        importState = createInitialImportState();
+        navSection = "all";
+        activeView = "item";
         draw().catch(() => {});
       });
-      fileRow.append(clearCsvBtn);
-    }
-
-    const hasSelectedCsvFile = Boolean(
-      importState.filePath && importState.filePath.toLowerCase().endsWith(".csv"),
-    );
-    const csv = document.createElement("textarea");
-    csv.className = "input input-mono";
-    csv.placeholder = hasSelectedCsvFile
-      ? "Un fichier .csv est sélectionné ci-dessus (retirez-le pour coller du texte)."
-      : "Ou collez ici le contenu CSV exporté depuis 1Password…";
-    csv.value = hasSelectedCsvFile ? "" : importState.csvText;
-    csv.disabled = hasSelectedCsvFile || importState.importing;
-    csv.addEventListener("input", () => {
-      importState.csvText = csv.value;
-    });
-
-    const runBtn = el(
-      "button",
-      importState.importing ? "Import en cours…" : "Importer dans ce coffre",
-      "btn btn-primary",
-    );
-    runBtn.type = "button";
-    runBtn.disabled = importState.importing;
-    runBtn.addEventListener("click", async () => {
-      const target = vaultSelect.value || importState.targetVaultId;
-      const hasCsvFile =
-        importState.filePath && importState.filePath.toLowerCase().endsWith(".csv");
-      if (!target || (!hasCsvFile && !csv.value.trim())) return;
-      importState.error = "";
-      importState.importing = true;
-      await draw();
-      try {
-        const result = hasCsvFile
-          ? await api({ cmd: "import_csv_file", vault_id: target, path: importState.filePath })
-          : await api({ cmd: "import_csv", vault_id: target, csv: csv.value });
+      const againBtn = el("button", "Importer une autre source", "btn btn-secondary");
+      againBtn.type = "button";
+      againBtn.addEventListener("click", () => {
+        const keepSource = importState.source;
         importState = createInitialImportState();
-        showToast(`${result.count} élément(s) importé(s).`);
-        activeView = "item";
-      } catch (error) {
-        importState.error = errorMessage(error);
-      } finally {
-        importState.importing = false;
-        await draw();
-      }
-    });
+        importState.source = keepSource;
+        draw().catch(() => {});
+      });
+      doneActions.append(viewBtn, againBtn);
+      done.append(doneActions);
+      card.append(done);
+    } else if (importState.loading) {
+      const loadingBox = el("div", "", "import-loading");
+      loadingBox.append(el("p", `Analyse de ${fileBaseName(importState.filePath)}…`, "sec-note"));
+      card.append(loadingBox);
+    } else if (importState.preview) {
+      const prev = importState.preview;
+      const fileHead = el("div", "", "import-file-head");
+      const fileMeta = el("div", "", "import-file-meta");
+      const metaBits = [
+        prev.source_label ? `Source : ${prev.source_label}` : "",
+        `${prev.total_items || 0} élément(s)`,
+        prev.with_totp > 0 ? `${prev.with_totp} code(s) 2FA` : "",
+        prev.favorites_count > 0 ? `${prev.favorites_count} favori(s)` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      fileMeta.append(
+        el("strong", fileBaseName(importState.filePath)),
+        el("span", metaBits, "sec-note"),
+      );
+      const changeBtn = el("button", "Changer de fichier", "btn btn-secondary btn-sm");
+      changeBtn.type = "button";
+      changeBtn.disabled = importState.importing;
+      changeBtn.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_import_file" });
+          if (picked?.path) await handleImportFileSelected(picked.path);
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      fileHead.append(fileMeta, changeBtn);
+      card.append(fileHead);
 
-    const row = el("div", "", "actions-row");
-    row.append(runBtn);
-    card.append(
-      vaultLabel,
-      vaultSelect,
-      fileRow,
-      csv,
-      el(
-        "p",
-        "Le format CSV ne conserve pas les coffres séparés, les tags, ni les champs personnalisés. Utilisez l'onglet .1pux pour une migration complète.",
-        "sec-note",
-      ),
-      row,
-    );
+      if (Array.isArray(prev.sample_titles) && prev.sample_titles.length > 0) {
+        const sampleRow = el("div", "", "import-sample-row");
+        sampleRow.append(el("span", "Aperçu :", "sec-note"));
+        for (const title of prev.sample_titles) {
+          sampleRow.append(el("span", title, "import-sample-chip"));
+        }
+        if (Number(prev.total_items || 0) > prev.sample_titles.length) {
+          sampleRow.append(
+            el(
+              "span",
+              `+${Number(prev.total_items) - prev.sample_titles.length} autres`,
+              "sec-note",
+            ),
+          );
+        }
+        card.append(sampleRow);
+      }
+
+      const vaultLabel = el("label", "Coffre de destination", "field-label");
+      const vaultSelect = document.createElement("select");
+      vaultSelect.className = "input";
+      vaultSelect.disabled = importState.importing;
+      for (const v of vaults) {
+        const opt = document.createElement("option");
+        opt.value = v.id;
+        opt.textContent = v.name;
+        opt.selected = v.id === importState.targetVaultId;
+        vaultSelect.append(opt);
+      }
+      vaultSelect.addEventListener("change", () => {
+        importState.targetVaultId = vaultSelect.value;
+      });
+      card.append(vaultLabel, vaultSelect);
+
+      const deleteLabel = document.createElement("label");
+      deleteLabel.className = "import-radio import-delete-opt";
+      const deleteCheck = document.createElement("input");
+      deleteCheck.type = "checkbox";
+      deleteCheck.checked = importState.deleteSource;
+      deleteCheck.disabled = importState.importing;
+      deleteCheck.addEventListener("change", () => {
+        importState.deleteSource = deleteCheck.checked;
+      });
+      deleteLabel.append(
+        deleteCheck,
+        el(
+          "span",
+          "Supprimer automatiquement le fichier en clair après l'import (recommandé)",
+        ),
+      );
+      card.append(deleteLabel);
+
+      const runBtn = el(
+        "button",
+        importState.importing
+          ? "Import et chiffrement en cours…"
+          : `Importer ${prev.total_items || 0} élément(s)`,
+        "btn btn-primary",
+      );
+      runBtn.type = "button";
+      runBtn.disabled = importState.importing || Number(prev.total_items || 0) === 0;
+      runBtn.addEventListener("click", async () => {
+        const target = vaultSelect.value || importState.targetVaultId;
+        if (!target || !importState.filePath) return;
+        importState.error = "";
+        importState.importing = true;
+        await draw();
+        try {
+          const result = await api({
+            cmd: "import_csv_file",
+            vault_id: target,
+            path: importState.filePath,
+            delete_source: importState.deleteSource,
+          });
+          importState.report = result;
+          importState.preview = null;
+          showToast(
+            `${result.imported || 0} importé(s)${result.items_updated ? ` · ${result.items_updated} complété(s)` : ""}.`,
+          );
+        } catch (error) {
+          importState.error = errorMessage(error);
+        } finally {
+          importState.importing = false;
+          await draw();
+        }
+      });
+      const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+      cancelBtn.type = "button";
+      cancelBtn.disabled = importState.importing;
+      cancelBtn.addEventListener("click", () => {
+        importState.filePath = "";
+        importState.preview = null;
+        importState.error = "";
+        draw().catch(() => {});
+      });
+      const row = el("div", "", "actions-row");
+      row.append(runBtn, cancelBtn);
+      card.append(row);
+    } else {
+      const dropzone = el(
+        "button",
+        "",
+        `import-dropzone${importState.dragActive ? " drag-active" : ""}`,
+      );
+      dropzone.type = "button";
+      dropzone.append(
+        icon(ICONS.importIcon, 26),
+        el("strong", "Déposer votre fichier d'export ici ou cliquer pour choisir"),
+        el(
+          "span",
+          "Formats acceptés : .csv, .1pux, .cxf, .json, .zip · Surveillance automatique de Téléchargements active.",
+          "sec-note",
+        ),
+      );
+      dropzone.addEventListener("click", async () => {
+        try {
+          const picked = await api({ cmd: "pick_import_file" });
+          if (picked?.path) {
+            await handleImportFileSelected(picked.path);
+          }
+        } catch (error) {
+          importState.error = errorMessage(error);
+          await draw();
+        }
+      });
+      card.append(dropzone);
+
+      const watchNote = el("div", "", "import-watch-status");
+      watchNote.append(
+        el("span", "", "import-watch-dot"),
+        el(
+          "span",
+          "Détection automatique active dans Téléchargements : dès que le navigateur enregistre le fichier, il apparaît ici.",
+        ),
+      );
+      card.append(watchNote);
+
+      const togglePasteBtn = el(
+        "button",
+        importState.showPasteCsv
+          ? "Masquer le collage manuel CSV"
+          : "Ou coller un texte CSV manuellement…",
+        "btn btn-secondary btn-sm import-paste-toggle",
+      );
+      togglePasteBtn.type = "button";
+      togglePasteBtn.addEventListener("click", () => {
+        importState.showPasteCsv = !importState.showPasteCsv;
+        draw().catch(() => {});
+      });
+      card.append(togglePasteBtn);
+
+      if (importState.showPasteCsv) {
+        const vaultLabel = el("label", "Coffre de destination", "field-label");
+        const vaultSelect = document.createElement("select");
+        vaultSelect.className = "input";
+        for (const v of vaults) {
+          const opt = document.createElement("option");
+          opt.value = v.id;
+          opt.textContent = v.name;
+          opt.selected = v.id === importState.targetVaultId;
+          vaultSelect.append(opt);
+        }
+        vaultSelect.addEventListener("change", () => {
+          importState.targetVaultId = vaultSelect.value;
+        });
+
+        const csv = document.createElement("textarea");
+        csv.className = "input input-mono";
+        csv.placeholder = "Collez ici le contenu CSV (Chrome, Firefox, Safari, Bitwarden, 1Password…)";
+        csv.value = importState.csvText;
+        csv.disabled = importState.importing;
+        csv.addEventListener("input", () => {
+          importState.csvText = csv.value;
+        });
+
+        const runBtn = el(
+          "button",
+          importState.importing ? "Import en cours…" : "Importer ce texte CSV",
+          "btn btn-primary",
+        );
+        runBtn.type = "button";
+        runBtn.disabled = importState.importing;
+        runBtn.addEventListener("click", async () => {
+          const target = vaultSelect.value || importState.targetVaultId;
+          if (!target || !csv.value.trim()) return;
+          importState.error = "";
+          importState.importing = true;
+          await draw();
+          try {
+            const result = await api({
+              cmd: "import_csv",
+              vault_id: target,
+              csv: csv.value,
+            });
+            importState.report = result;
+            importState.csvText = "";
+            importState.showPasteCsv = false;
+            showToast(
+              `${result.imported || 0} importé(s)${result.items_updated ? ` · ${result.items_updated} complété(s)` : ""}.`,
+            );
+          } catch (error) {
+            importState.error = errorMessage(error);
+          } finally {
+            importState.importing = false;
+            await draw();
+          }
+        });
+        const row = el("div", "", "actions-row");
+        row.append(runBtn);
+        card.append(vaultLabel, vaultSelect, csv, row);
+      }
+    }
   }
 
   if (importState.error) {
     card.append(el("p", importState.error, "gate-error"));
   }
 
-  inner.append(head, tabsRow, card);
+  inner.append(head, sourceGrid, card);
 }
 
 /**
@@ -11700,7 +12172,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       recoveryModalOpen = true;
       draw().catch(() => {});
     });
-    const impBtn = el("button", "Importer (.1pux / CSV)…", "btn btn-secondary btn-sm");
+    const impBtn = el("button", "Importer des mots de passe…", "btn btn-secondary btn-sm");
     impBtn.type = "button";
     impBtn.addEventListener("click", () => {
       settingsOpen = false;
@@ -13041,7 +13513,13 @@ if (tauriEvent?.listen) {
     const candidate = paths.find((/** @type {unknown} */ p) => {
       if (typeof p !== "string") return false;
       const lower = p.toLowerCase();
-      return lower.endsWith(".1pux") || lower.endsWith(".csv");
+      return (
+        lower.endsWith(".csv") ||
+        lower.endsWith(".1pux") ||
+        lower.endsWith(".cxf") ||
+        lower.endsWith(".json") ||
+        lower.endsWith(".zip")
+      );
     });
     if (candidate && activeView === "import") {
       handleImportFileSelected(candidate).catch(() => {});
