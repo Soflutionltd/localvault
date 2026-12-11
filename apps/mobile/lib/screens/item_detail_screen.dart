@@ -1180,23 +1180,29 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                         : (entry.code.length >= 4
                             ? '${entry.code.substring(0, 2)}••••${entry.code.substring(entry.code.length - 2)}'
                             : '••••••');
-                    return Opacity(
-                      opacity: entry.used ? 0.45 : 1.0,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: scheme.outlineVariant),
+                    return Container(
+                      decoration: BoxDecoration(
+                        color: entry.used
+                            ? scheme.error.withValues(alpha: 0.06)
+                            : scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: entry.used
+                              ? scheme.error.withValues(alpha: 0.32)
+                              : scheme.outlineVariant,
                         ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: InkWell(
-                                borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
-                                onTap: () => _copy(entry.code, 'Code de secours'),
-                                child: Center(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: const BorderRadius.horizontal(left: Radius.circular(10)),
+                              onTap: () => _copy(entry.code, 'Code de secours'),
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  child: Opacity(
+                                    opacity: entry.used ? 0.52 : 1.0,
                                     child: Text(
                                       display,
                                       maxLines: 1,
@@ -1212,20 +1218,33 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                                 ),
                               ),
                             ),
-                            InkWell(
-                              borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
+                          ),
+                          Container(
+                            decoration: BoxDecoration(
+                              color: entry.used ? scheme.error.withValues(alpha: 0.12) : Colors.transparent,
+                              borderRadius: const BorderRadius.horizontal(right: Radius.circular(9)),
+                              border: Border(
+                                left: BorderSide(
+                                  color: entry.used
+                                      ? scheme.error.withValues(alpha: 0.25)
+                                      : scheme.outlineVariant,
+                                ),
+                              ),
+                            ),
+                            child: InkWell(
+                              borderRadius: const BorderRadius.horizontal(right: Radius.circular(9)),
                               onTap: () => _toggleRecoveryCodeUsed(item, idx, entries, i),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                                 child: Icon(
-                                  entry.used ? Icons.replay_rounded : Icons.check_rounded,
+                                  entry.used ? Icons.close_rounded : Icons.check_rounded,
                                   size: 16,
-                                  color: entry.used ? scheme.onSurfaceVariant : scheme.primary,
+                                  color: entry.used ? scheme.error : scheme.onSurfaceVariant,
                                 ),
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     );
                   },

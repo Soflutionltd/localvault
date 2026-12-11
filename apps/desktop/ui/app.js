@@ -6926,9 +6926,19 @@ async function drawItemView(inner, vaults, vaultMap) {
           await api({ cmd: "copy", text: entry.code });
           showToast("Code de secours copié.");
         });
-        const usedBtn = el("button", entry.used ? "↺" : "✓", "recovery-pill-toggle");
+        const usedBtn = el(
+          "button",
+          entry.used ? "✕" : "✓",
+          `recovery-pill-toggle${entry.used ? " is-used" : ""}`,
+        );
         usedBtn.type = "button";
-        usedBtn.title = entry.used ? "Marquer comme disponible" : "Marquer comme utilisé";
+        usedBtn.title = entry.used
+          ? "Déjà utilisé · Cliquer pour marquer comme disponible"
+          : "Marquer comme utilisé";
+        usedBtn.setAttribute(
+          "aria-label",
+          entry.used ? "Code déjà utilisé, marquer comme disponible" : "Marquer ce code comme utilisé",
+        );
         usedBtn.addEventListener("click", () => {
           const next = entries.map((e, i) => (i === idx ? { ...e, used: !e.used } : e));
           persistEntries(next);

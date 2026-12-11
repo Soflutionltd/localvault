@@ -4129,11 +4129,13 @@ textarea.input {
 }
 
 .recovery-pill.is-used {
-  opacity: 0.48;
+  background: rgba(220, 38, 38, 0.05);
+  border-color: rgba(220, 38, 38, 0.28);
 }
 
 .recovery-pill.is-used .recovery-pill-code {
   text-decoration: line-through;
+  opacity: 0.52;
 }
 
 .recovery-pill-code {
@@ -4162,12 +4164,23 @@ textarea.input {
   color: var(--text-muted, #8e8e93);
   padding: 9px 10px;
   font-size: 12px;
+  font-weight: 700;
   cursor: pointer;
 }
 
 .recovery-pill-toggle:hover {
-  color: #1a6dff;
-  background: rgba(26, 109, 255, 0.08);
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.recovery-pill-toggle.is-used {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.1);
+  border-left-color: rgba(220, 38, 38, 0.24);
+}
+
+.recovery-pill-toggle.is-used:hover {
+  background: rgba(220, 38, 38, 0.18);
 }
 
 .editor-recovery-area {

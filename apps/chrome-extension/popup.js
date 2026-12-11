@@ -2414,9 +2414,15 @@ function renderRecoveryCodesCard(right, item, entries) {
 
     const toggleUsed = document.createElement("button");
     toggleUsed.type = "button";
-    toggleUsed.className = "recovery-used-btn";
-    toggleUsed.textContent = entry.used ? "↺" : "✓";
-    toggleUsed.title = entry.used ? "Marquer comme disponible" : "Marquer comme utilisé";
+    toggleUsed.className = `recovery-used-btn${entry.used ? " is-used" : ""}`;
+    toggleUsed.textContent = entry.used ? "✕" : "✓";
+    toggleUsed.title = entry.used
+      ? "Déjà utilisé · Cliquer pour marquer comme disponible"
+      : "Marquer comme utilisé";
+    toggleUsed.setAttribute(
+      "aria-label",
+      entry.used ? "Code déjà utilisé, marquer comme disponible" : "Marquer ce code comme utilisé",
+    );
     toggleUsed.addEventListener("click", async () => {
       const next = entries.map((itemEntry, idx) =>
         idx === i ? { ...itemEntry, used: !itemEntry.used } : itemEntry,
