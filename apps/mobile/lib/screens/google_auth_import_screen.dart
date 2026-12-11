@@ -59,9 +59,10 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
 
   // Collected QR batches before preview
   final List<String> _payloads = [];
-  final Set<String> _batchKeys = {};
-  int _expectedBatchSize = 0;
-  int _activeBatchId = 0;
+  final Set<String> _seenPayloads = {};
+  final Map<int, Set<int>> _batchIndexes = {};
+  final Map<int, int> _batchSizes = {};
+  int? _activeBatchId;
   int _detectedEntriesCount = 0;
   String? _lastScanFeedback;
   DateTime _lastScanAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -84,58 +85,77 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
     );
   }
 
-  Future<void> _ingestRawQr(String raw, {required bool fromImage}) async {
+  int get _activeBatchExpectedSize {
+    final id = _activeBatchId;
+    if (id == null) return 0;
+    return _batchSizes[id] ?? 0;
+  }
+
+  int get _activeBatchScannedCount {
+    final id = _activeBatchId;
+    if (id == null) return 0;
+    return _batchIndexes[id]?.length ?? 0;
+  }
+
+  bool get _hasIncompleteMultiBatch {
+    final expected = _activeBatchExpectedSize;
+    return expected > 1 && _activeBatchScannedCount < expected;
+  }
+
+  Future<bool> _ingestRawQr(String raw, {required bool fromImage}) async {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) return false;
     try {
       final batch = await parseGoogleAuthQrBatch(raw: trimmed);
-      final key = '${batch.batchId}:${batch.batchIndex}:${batch.entries.length}:${trimmed.hashCode}';
-      final indexKey = '${batch.batchId}:${batch.batchIndex}';
-      if (_batchKeys.contains(indexKey) || _batchKeys.contains(key)) {
+      if (_seenPayloads.contains(trimmed)) {
         if (!fromImage && mounted) {
           setState(() {
-            _lastScanFeedback =
-                'QR ${batch.batchIndex + 1}/${batch.batchSize} déjà scanné. Passez au suivant.';
+            _lastScanFeedback = batch.batchSize > 1
+                ? 'QR ${batch.batchIndex + 1}/${batch.batchSize} déjà scanné. Passez au suivant.'
+                : 'Ce QR code est déjà ajouté. Scannez le suivant ou touchez Vérifier.';
           });
         }
-        return;
+        return false;
       }
 
-      _batchKeys.add(indexKey);
-      _batchKeys.add(key);
+      _seenPayloads.add(trimmed);
       _payloads.add(trimmed);
       if (fromImage) _usedScreenshot = true;
       _detectedEntriesCount += batch.entries.length;
       if (batch.batchSize > 1) {
-        _expectedBatchSize = batch.batchSize;
         _activeBatchId = batch.batchId;
+        _batchSizes[batch.batchId] = batch.batchSize;
+        (_batchIndexes[batch.batchId] ??= <int>{}).add(batch.batchIndex);
       }
 
       HapticFeedback.mediumImpact();
-      if (!mounted) return;
-      final scannedForBatch = _batchKeys
-          .where((k) => k.startsWith('$_activeBatchId:') && k.split(':').length == 2)
-          .length;
+      if (!mounted) return true;
 
       setState(() {
         if (batch.batchSize > 1) {
-          _lastScanFeedback =
-              'QR ${batch.batchIndex + 1}/${batch.batchSize} ajouté (${batch.entries.length} codes).';
+          final scanned = _batchIndexes[batch.batchId]?.length ?? 1;
+          final remaining = batch.batchSize - scanned;
+          _lastScanFeedback = remaining > 0
+              ? 'QR ${batch.batchIndex + 1}/${batch.batchSize} ajouté (${batch.entries.length} codes, $_detectedEntriesCount au total). Encore $remaining QR.'
+              : 'QR ${batch.batchIndex + 1}/${batch.batchSize} ajouté ($_detectedEntriesCount codes au total).';
         } else {
-          _lastScanFeedback = '${batch.entries.length} code(s) 2FA détecté(s).';
+          _lastScanFeedback =
+              '${batch.entries.length} code(s) ajouté(s) ($_detectedEntriesCount au total).';
         }
       });
 
       final batchComplete =
-          (batch.batchSize <= 1 && !fromImage) ||
-          (batch.batchSize > 1 && scannedForBatch >= batch.batchSize);
+          batch.batchSize <= 1 ||
+          (_batchIndexes[batch.batchId]?.length ?? 0) >= batch.batchSize;
       if (batchComplete && !fromImage) {
         await _openPreview();
       }
+      return true;
     } catch (err) {
       if (mounted) {
         setState(() => _lastScanFeedback = err.toString());
       }
+      return false;
     }
   }
 
@@ -160,7 +180,8 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
       final picked = await FilePicker.pickFiles(type: FileType.image);
       if (picked.isEmpty || !mounted) return;
 
-      var foundAny = false;
+      var addedCount = 0;
+      var duplicateCount = 0;
       for (final file in picked) {
         final path = file.path;
         if (path == null) continue;
@@ -172,19 +193,28 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
         for (final barcode in barcodes) {
           final raw = barcode.rawValue?.trim();
           if (raw != null && raw.isNotEmpty) {
-            await _ingestRawQr(raw, fromImage: true);
-            foundAny = true;
+            final wasSeen = _seenPayloads.contains(raw);
+            final ok = await _ingestRawQr(raw, fromImage: true);
+            if (ok) {
+              addedCount += 1;
+            } else if (wasSeen) {
+              duplicateCount += 1;
+            }
           }
         }
       }
 
       if (!mounted) return;
-      if (!foundAny) {
-        _snack('Aucun QR code Google Authenticator détecté sur ces images.');
+      if (addedCount == 0) {
+        _snack(
+          duplicateCount > 0
+              ? 'Ces QR codes ont déjà été ajoutés.'
+              : 'Aucun QR code Google Authenticator détecté sur ces images.',
+        );
         return;
       }
-      if (_payloads.isNotEmpty) {
-        await _openPreview();
+      if (_payloads.isNotEmpty && !_hasIncompleteMultiBatch) {
+        await _loadPreview();
       }
     } catch (err) {
       _snack('Lecture des captures impossible : $err');
@@ -193,39 +223,43 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
     }
   }
 
+  Future<void> _loadPreview() async {
+    final results = await previewGoogleAuthImport(qrPayloads: List<String>.from(_payloads));
+    final items = await listItems(vaultId: null, section: 'all');
+    if (!mounted) return;
+    final rows = results.map((m) {
+      final initialAction = switch (m.suggestedAction) {
+        'attach' => 'attach',
+        'create' => 'create',
+        _ => 'skip',
+      };
+      return _EditableImportRow(
+        issuer: m.issuer,
+        account: m.account,
+        totpUri: m.totpUri,
+        isHotp: m.isHotp,
+        action: initialAction,
+        targetItemId: m.matchedItemId,
+        targetItemTitle: m.matchedItemTitle,
+        targetItemUsername: m.matchedItemUsername,
+        originalReason: m.suggestedAction,
+      );
+    }).toList();
+
+    await _scanner.stop();
+    if (!mounted) return;
+    setState(() {
+      _rows = rows;
+      _allItems = items;
+      _inPreview = true;
+    });
+  }
+
   Future<void> _openPreview() async {
     if (_payloads.isEmpty || _busy) return;
     setState(() => _busy = true);
     try {
-      final results = await previewGoogleAuthImport(qrPayloads: List<String>.from(_payloads));
-      final items = await listItems(vaultId: null, section: 'all');
-      if (!mounted) return;
-      final rows = results.map((m) {
-        final initialAction = switch (m.suggestedAction) {
-          'attach' => 'attach',
-          'create' => 'create',
-          _ => 'skip',
-        };
-        return _EditableImportRow(
-          issuer: m.issuer,
-          account: m.account,
-          totpUri: m.totpUri,
-          isHotp: m.isHotp,
-          action: initialAction,
-          targetItemId: m.matchedItemId,
-          targetItemTitle: m.matchedItemTitle,
-          targetItemUsername: m.matchedItemUsername,
-          originalReason: m.suggestedAction,
-        );
-      }).toList();
-
-      await _scanner.stop();
-      if (!mounted) return;
-      setState(() {
-        _rows = rows;
-        _allItems = items;
-        _inPreview = true;
-      });
+      await _loadPreview();
     } catch (err) {
       _snack('Analyse impossible : $err');
     } finally {
@@ -461,7 +495,7 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Dans Google Authenticator : Menu > Transférer les comptes > Exporter des comptes. Scannez chaque QR code affiché, ou sélectionnez vos captures d\'écran si l\'app est sur cet iPhone.',
+                'Dans Google Authenticator : Menu > Transférer les comptes > Exporter des comptes. Google Authenticator découpe l\'export par lots de 10 comptes : scannez chaque QR code à la suite ou sélectionnez toutes vos captures d\'écran en une fois.',
                 style: TextStyle(fontSize: 13.5, color: scheme.onSurfaceVariant, height: 1.35),
               ),
               if (_lastScanFeedback != null) ...[
@@ -496,9 +530,9 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
                   onPressed: _busy ? null : _openPreview,
                   icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
                   label: Text(
-                    _expectedBatchSize > 1
-                        ? 'Vérifier $_detectedEntriesCount codes (${_payloads.length}/$_expectedBatchSize QR)'
-                        : 'Vérifier $_detectedEntriesCount code(s)',
+                    _hasIncompleteMultiBatch
+                        ? 'Vérifier $_detectedEntriesCount codes ($_activeBatchScannedCount/$_activeBatchExpectedSize QR)'
+                        : 'Vérifier $_detectedEntriesCount code${_detectedEntriesCount > 1 ? 's' : ''} (${_payloads.length} QR)',
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -663,7 +697,11 @@ class _GoogleAuthImportScreenState extends State<GoogleAuthImportScreen> {
               onPressed: _busy
                   ? null
                   : () async {
-                      setState(() => _inPreview = false);
+                      setState(() {
+                        _inPreview = false;
+                        _lastScanFeedback =
+                            '${_payloads.length} QR en mémoire ($_detectedEntriesCount codes). Scannez ou ajoutez les suivants.';
+                      });
                       await _scanner.start();
                     },
               child: const Text('+ QR'),
