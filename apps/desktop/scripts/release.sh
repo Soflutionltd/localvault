@@ -17,8 +17,6 @@
 set -euo pipefail
 
 REPO="Soflutionltd/localvault"
-KEY_PATH="$HOME/.tauri/localvault_updater.key"
-NOTARY_ENV="$HOME/.tauri/apple_notary.env"
 SIGNING_ID="${APPLE_SIGNING_IDENTITY:-Developer ID Application: Soflution ltd (TB8CC687M3)}"
 TARGET_TRIPLE="universal-apple-darwin"
 
@@ -37,50 +35,19 @@ DESKTOP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$DESKTOP_DIR/../.." && pwd)"
 cd "$REPO_ROOT"
 
-# Clé de signature updater (minisign)
-if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-  if [[ -f "$KEY_PATH" ]]; then
-    export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_PATH")"
-    export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
-  else
-    echo "ERREUR : clé de signature absente ($KEY_PATH) et TAURI_SIGNING_PRIVATE_KEY non défini." >&2
-    exit 1
-  fi
-fi
-
-# Identifiants de notarisation Apple (obligatoires par défaut)
-if [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
-  if [[ -f "$NOTARY_ENV" ]]; then
-    set -a
-    # shellcheck source=/dev/null
-    source "$NOTARY_ENV"
-    set +a
-  fi
-  if [[ -n "${APPLE_API_KEY:-}" && -z "${APPLE_API_KEY_PATH:-}" ]]; then
-    CANDIDATE_KEY="$HOME/.appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY}.p8"
-    if [[ -f "$CANDIDATE_KEY" ]]; then
-      export APPLE_API_KEY_PATH="$CANDIDATE_KEY"
-    fi
-  fi
-  if [[ ( -z "${APPLE_API_KEY_PATH:-}" || -z "${APPLE_API_KEY:-}" || -z "${APPLE_API_ISSUER:-}" ) && ( -z "${APPLE_ID:-}" || -z "${APPLE_PASSWORD:-}" || -z "${APPLE_TEAM_ID:-}" ) ]]; then
-    echo "ERREUR : aucun identifiant de notarisation ($NOTARY_ENV absent et variables APPLE_API_* / APPLE_ID non définies)." >&2
-    echo "Utilisez --skip-notarize uniquement pour un test interne." >&2
-    exit 1
-  fi
-else
-  unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-fi
+# shellcheck source=release-env.sh
+source "$DESKTOP_DIR/scripts/release-env.sh"
 
 VERSION="$(grep -m1 '"version"' "$DESKTOP_DIR/src-tauri/tauri.conf.json" | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')"
 TAG="v${VERSION}"
 echo "▶ Release LocalVault ${TAG} (${TARGET_TRIPLE}) -> ${REPO}"
 
-# Validation frontend rapide avant de compiler
-node --check "$DESKTOP_DIR/ui/app.js"
-
-# Build Tauri universel signé + artefacts updater (.app.tar.gz + .sig)
-export TAURI_ENV_TARGET_TRIPLE="$TARGET_TRIPLE"
-(cd "$DESKTOP_DIR/src-tauri" && cargo tauri build --target "$TARGET_TRIPLE" --bundles app)
+# App universelle signée et notarisée, extension de remplissage automatique macOS incluse
+if [[ "$SKIP_NOTARIZE" -eq 1 ]]; then
+  "$DESKTOP_DIR/scripts/build-macos-app.sh" --skip-notarize
+else
+  "$DESKTOP_DIR/scripts/build-macos-app.sh"
+fi
 
 BUNDLE_DIR="$REPO_ROOT/target/${TARGET_TRIPLE}/release/bundle"
 APP_BUNDLE="${BUNDLE_DIR}/macos/LocalVault.app"
@@ -91,27 +58,6 @@ DMG_FILE="${BUNDLE_DIR}/dmg/LocalVault.dmg"
 if [[ ! -d "$APP_BUNDLE" || ! -f "$TAR_FILE" || ! -f "$SIG_FILE" ]]; then
   echo "ERREUR : artefacts updater manquants ($TAR_FILE + .sig)." >&2
   exit 1
-fi
-
-# Vérification des deux tranches arm64 + x86_64 sur tous les binaires du bundle
-for bin_file in "$APP_BUNDLE"/Contents/MacOS/*; do
-  archs="$(lipo -archs "$bin_file")"
-  if [[ "$archs" != *arm64* || "$archs" != *x86_64* ]]; then
-    echo "ERREUR : $bin_file n'est pas universel ($archs)." >&2
-    exit 1
-  fi
-done
-codesign --verify --deep --strict "$APP_BUNDLE"
-echo "   LocalVault.app universel (arm64 + x86_64) et signé."
-
-if [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
-  SPCTL_OUT="$(spctl -a -vv -t exec "$APP_BUNDLE" 2>&1 || true)"
-  if ! grep -q 'source=Notarized Developer ID' <<<"$SPCTL_OUT"; then
-    echo "ERREUR : $APP_BUNDLE n'est pas notarisé (spctl)." >&2
-    echo "$SPCTL_OUT" >&2
-    exit 1
-  fi
-  echo "   LocalVault.app notarisé (Gatekeeper OK)."
 fi
 
 # Création du DMG pour les nouvelles installations
@@ -126,15 +72,7 @@ codesign --force --timestamp --sign "$SIGNING_ID" "$DMG_FILE"
 
 if [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
   echo "▶ Notarisation de LocalVault.dmg…"
-  if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
-    xcrun notarytool submit "$DMG_FILE" \
-      --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
-      --wait
-  else
-    xcrun notarytool submit "$DMG_FILE" \
-      --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
-      --wait
-  fi
+  notarize "$DMG_FILE"
   xcrun stapler staple "$DMG_FILE"
   DMG_SPCTL_OUT="$(spctl -a -vv -t open --context context:primary-signature "$DMG_FILE" 2>&1 || true)"
   if ! grep -q 'source=Notarized Developer ID' <<<"$DMG_SPCTL_OUT"; then

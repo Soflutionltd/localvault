@@ -15,12 +15,13 @@ On the first launch, create the vault with a master password of at least 8 chara
 
 The main screen creates a personal or shared vault, searches items, saves a login with a TOTP secret, generates a password, imports a 1Password CSV, shows a Wi-Fi pairing QR code, and prepares a vault invitation from someone else's card.
 
-A signed disk image:
+A signed and notarized app, with the macOS AutoFill extension (Soflution certificate and profiles required):
 
 ```bash
-cd apps/desktop
-cargo tauri build
+./apps/desktop/scripts/build-macos-app.sh
 ```
+
+`cargo tauri build` also works for a local test, but the app it makes has no macOS AutoFill extension.
 
 ## Chrome
 

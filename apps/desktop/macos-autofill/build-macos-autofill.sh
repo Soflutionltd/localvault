@@ -22,14 +22,24 @@ rm -rf "$OUT_DIR"
 mkdir -p "$APPEX_DIR/Contents/MacOS"
 
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
-ARCH="$(uname -m)"
-TARGET="${ARCH}-apple-macos14.0"
+ARCHS=(arm64 x86_64)
+MIN_MACOS="14.0"
+APP_VERSION="$(plutil -extract version raw "$SCRIPT_DIR/../src-tauri/tauri.conf.json")"
 
-echo "==> Compiling LocalVaultAutofill.appex ($TARGET)..."
-swiftc \
-  -O \
-  -sdk "$SDK_PATH" \
-  -target "$TARGET" \
+# build_universal <output> <swiftc arguments...>
+build_universal() {
+  local output="$1" slices=() arch
+  shift
+  for arch in "${ARCHS[@]}"; do
+    swiftc -O -sdk "$SDK_PATH" -target "${arch}-apple-macos${MIN_MACOS}" "$@" -o "$OUT_DIR/slice-$arch"
+    slices+=("$OUT_DIR/slice-$arch")
+  done
+  lipo -create "${slices[@]}" -output "$output"
+  rm -f "${slices[@]}"
+}
+
+echo "==> Compiling LocalVaultAutofill.appex (${ARCHS[*]}, macOS $MIN_MACOS)..."
+build_universal "$APPEX_DIR/Contents/MacOS/LocalVaultAutofill" \
   -application-extension \
   -framework AppKit \
   -framework AuthenticationServices \
@@ -38,22 +48,19 @@ swiftc \
   -framework Security \
   -Xlinker -e -Xlinker _NSExtensionMain \
   "$SCRIPT_DIR/Shared/MacAutofillStore.swift" \
-  "$SCRIPT_DIR/Extension/CredentialProviderViewController.swift" \
-  -o "$APPEX_DIR/Contents/MacOS/LocalVaultAutofill"
+  "$SCRIPT_DIR/Extension/CredentialProviderViewController.swift"
 
 cp "$SCRIPT_DIR/Extension/Info.plist" "$APPEX_DIR/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APPEX_DIR/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$APP_VERSION" "$APPEX_DIR/Contents/Info.plist"
 
-echo "==> Compiling localvault-autofill-sync helper ($TARGET)..."
-swiftc \
-  -O \
-  -sdk "$SDK_PATH" \
-  -target "$TARGET" \
+echo "==> Compiling localvault-autofill-sync helper (${ARCHS[*]}, macOS $MIN_MACOS)..."
+build_universal "$HELPER_BIN" \
   -framework AuthenticationServices \
   -framework CryptoKit \
   -framework Security \
   "$SCRIPT_DIR/Shared/MacAutofillStore.swift" \
-  "$SCRIPT_DIR/Helper/main.swift" \
-  -o "$HELPER_BIN"
+  "$SCRIPT_DIR/Helper/main.swift"
 
 if [[ -z "$APP_BUNDLE" ]]; then
   echo "Built artifacts in $OUT_DIR (pass a LocalVault.app path to embed and sign)."
