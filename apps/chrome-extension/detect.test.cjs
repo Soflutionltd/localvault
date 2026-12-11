@@ -868,6 +868,8 @@ test("finds a generated API key and ignores ordinary text", () => {
   assert.equal(detect.findApiToken("bonjour le monde", "clé api"), "");
   const cloudflare = "YQSn-xWAQiiEh9qM58wZNnyQS7FUdoqGIUAbrh7T";
   assert.equal(detect.findApiToken(cloudflare, "Votre jeton API"), cloudflare);
+  assert.equal(detect.findApiToken(cloudflare, "Clé API"), cloudflare);
+  assert.equal(detect.findApiToken(cloudflare, "Votre clé"), cloudflare);
   assert.equal(detect.findApiToken(cloudflare, "Bienvenue sur le tableau de bord"), "");
   assert.equal(detect.findApiToken("550e8400-e29b-41d4-a716-446655440000", "api token"), "");
   assert.equal(detect.findApiToken(`ghp_${"a".repeat(36)}`, ""), `ghp_${"a".repeat(36)}`);
