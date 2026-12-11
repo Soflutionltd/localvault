@@ -161,6 +161,24 @@ function el(tag, text = "", className = "") {
   return node;
 }
 
+/** @param {HTMLInputElement} inp a secret, hidden until the user asks to see it */
+function maskedInputRow(inp) {
+  inp.autocomplete = "off";
+  inp.style.flex = "1";
+  const row = el("div");
+  row.style.display = "flex";
+  row.style.gap = "8px";
+  const toggle = el("button", "Afficher", "btn btn-secondary btn-sm");
+  toggle.type = "button";
+  toggle.addEventListener("click", () => {
+    const isHidden = inp.type === "password";
+    inp.type = isHidden ? "text" : "password";
+    toggle.textContent = isHidden ? "Masquer" : "Afficher";
+  });
+  row.append(inp, toggle);
+  return row;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_PATHS = {
   "chevrons-right": [
@@ -2464,7 +2482,7 @@ function renderEditItemPane(right, item) {
     inp.value = value;
     inp.placeholder = placeholder;
     inputs[key] = inp;
-    wrap.append(inp);
+    wrap.append(type === "password" ? maskedInputRow(inp) : inp);
     form.append(wrap);
   }
 
@@ -2473,8 +2491,8 @@ function renderEditItemPane(right, item) {
   if (!item.kind || item.kind === "login") {
     addField("url", "Site web", item.urls?.[0] || "", "url");
     addField("username", "Nom d'utilisateur", item.username || "");
-    addField("password", "Mot de passe", item.password || "");
-    addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "");
+    addField("password", "Mot de passe", item.password || "", "password");
+    addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "", "password");
     const strictWrap = el("label", "", "edit-field");
     strictWrap.style.display = "flex";
     strictWrap.style.flexDirection = "row";
@@ -2507,8 +2525,9 @@ function renderEditItemPane(right, item) {
     : [];
   const customFieldInputs = editableCustomFields.map((field, index) => {
     const key = `cf_${index}`;
-    addField(key, field.name || `Champ ${index + 1}`, field.value || "", "text");
-    return { field, input: inputs[key] };
+    const isSecret = field.kind === "password" || field.kind === "security";
+    addField(key, field.name || `Champ ${index + 1}`, field.value || "", isSecret ? "password" : "text");
+    return { field, input: inputs[key], shownValue: inputs[key].value };
   });
   addField("notes", "Notes", item.notes || "", "textarea");
 
@@ -2525,9 +2544,10 @@ function renderEditItemPane(right, item) {
       notes: inputs.notes.value,
     };
     const nextCustomFields = [
-      ...customFieldInputs.map(({ field, input }) => ({
+      ...customFieldInputs.map(({ field, input, shownValue }) => ({
         name: field.name,
-        value: input.value,
+        // A one-line input drops line breaks: keep the stored value (an SSH key) unless it was edited.
+        value: input.value === shownValue ? field.value || "" : input.value,
         kind: field.kind || "text",
         section: field.section || "",
       })),
