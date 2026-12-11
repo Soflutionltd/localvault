@@ -355,7 +355,7 @@ let tagsSectionOpen = (() => {
 })();
 /** @type {string} */
 let selectedItem = "";
-/** @type {"item" | "share" | "wifi" | "chrome" | "generator" | "import"} */
+/** @type {"item" | "share" | "wifi" | "chrome" | "generator" | "mcp" | "cli" | "import"} */
 let activeView = "item";
 /** @type {"closed" | "picker" | "editor"} */
 let itemModalMode = "closed";
