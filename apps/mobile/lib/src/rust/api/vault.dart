@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `normalize_domain`, `now_ms`, `now_secs`, `parse_uuid`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `normalize_domain`, `now_secs`, `parse_uuid`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
 Future<bool> vaultExists({required String path}) =>
@@ -235,6 +235,38 @@ Future<void> removePasskey({
 }) => RustLib.instance.api.crateApiVaultRemovePasskey(
   itemId: itemId,
   credentialId: credentialId,
+);
+
+Future<String> validateTotpQr({required String raw}) =>
+    RustLib.instance.api.crateApiVaultValidateTotpQr(raw: raw);
+
+Future<MobileGoogleAuthBatch> parseGoogleAuthQrBatch({required String raw}) =>
+    RustLib.instance.api.crateApiVaultParseGoogleAuthQrBatch(raw: raw);
+
+Future<List<MobileGoogleAuthMatch>> previewGoogleAuthImport({
+  required List<String> qrPayloads,
+}) => RustLib.instance.api.crateApiVaultPreviewGoogleAuthImport(
+  qrPayloads: qrPayloads,
+);
+
+Future<MobileGoogleAuthReport> applyGoogleAuthImport({
+  required List<MobileGoogleAuthDecision> decisions,
+  required String defaultVaultId,
+}) => RustLib.instance.api.crateApiVaultApplyGoogleAuthImport(
+  decisions: decisions,
+  defaultVaultId: defaultVaultId,
+);
+
+Future<bool> moveTotpToItem({
+  required String fromItemId,
+  required String toItemId,
+  required bool includeRecoveryCodes,
+  required bool overwriteTarget,
+}) => RustLib.instance.api.crateApiVaultMoveTotpToItem(
+  fromItemId: fromItemId,
+  toItemId: toItemId,
+  includeRecoveryCodes: includeRecoveryCodes,
+  overwriteTarget: overwriteTarget,
 );
 
 Future<String> getPairingPayload() =>
@@ -854,6 +886,197 @@ class MobileFolderBackupEntry {
           path == other.path &&
           sizeBytes == other.sizeBytes &&
           modifiedUnix == other.modifiedUnix;
+}
+
+class MobileGoogleAuthBatch {
+  final int batchSize;
+  final int batchIndex;
+  final int batchId;
+  final List<MobileGoogleAuthEntry> entries;
+
+  const MobileGoogleAuthBatch({
+    required this.batchSize,
+    required this.batchIndex,
+    required this.batchId,
+    required this.entries,
+  });
+
+  @override
+  int get hashCode =>
+      batchSize.hashCode ^
+      batchIndex.hashCode ^
+      batchId.hashCode ^
+      entries.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGoogleAuthBatch &&
+          runtimeType == other.runtimeType &&
+          batchSize == other.batchSize &&
+          batchIndex == other.batchIndex &&
+          batchId == other.batchId &&
+          entries == other.entries;
+}
+
+class MobileGoogleAuthDecision {
+  final String action;
+  final String? targetItemId;
+  final String? vaultId;
+  final String title;
+  final String username;
+  final String totpUri;
+
+  const MobileGoogleAuthDecision({
+    required this.action,
+    this.targetItemId,
+    this.vaultId,
+    required this.title,
+    required this.username,
+    required this.totpUri,
+  });
+
+  @override
+  int get hashCode =>
+      action.hashCode ^
+      targetItemId.hashCode ^
+      vaultId.hashCode ^
+      title.hashCode ^
+      username.hashCode ^
+      totpUri.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGoogleAuthDecision &&
+          runtimeType == other.runtimeType &&
+          action == other.action &&
+          targetItemId == other.targetItemId &&
+          vaultId == other.vaultId &&
+          title == other.title &&
+          username == other.username &&
+          totpUri == other.totpUri;
+}
+
+class MobileGoogleAuthEntry {
+  final String issuer;
+  final String account;
+  final String totpUri;
+  final bool isHotp;
+  final int digits;
+  final String algorithm;
+
+  const MobileGoogleAuthEntry({
+    required this.issuer,
+    required this.account,
+    required this.totpUri,
+    required this.isHotp,
+    required this.digits,
+    required this.algorithm,
+  });
+
+  @override
+  int get hashCode =>
+      issuer.hashCode ^
+      account.hashCode ^
+      totpUri.hashCode ^
+      isHotp.hashCode ^
+      digits.hashCode ^
+      algorithm.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGoogleAuthEntry &&
+          runtimeType == other.runtimeType &&
+          issuer == other.issuer &&
+          account == other.account &&
+          totpUri == other.totpUri &&
+          isHotp == other.isHotp &&
+          digits == other.digits &&
+          algorithm == other.algorithm;
+}
+
+class MobileGoogleAuthMatch {
+  final String issuer;
+  final String account;
+  final String totpUri;
+  final bool isHotp;
+  final String suggestedAction;
+  final String? matchedItemId;
+  final String? matchedItemTitle;
+  final String? matchedItemUsername;
+  final String? matchedVaultId;
+
+  const MobileGoogleAuthMatch({
+    required this.issuer,
+    required this.account,
+    required this.totpUri,
+    required this.isHotp,
+    required this.suggestedAction,
+    this.matchedItemId,
+    this.matchedItemTitle,
+    this.matchedItemUsername,
+    this.matchedVaultId,
+  });
+
+  @override
+  int get hashCode =>
+      issuer.hashCode ^
+      account.hashCode ^
+      totpUri.hashCode ^
+      isHotp.hashCode ^
+      suggestedAction.hashCode ^
+      matchedItemId.hashCode ^
+      matchedItemTitle.hashCode ^
+      matchedItemUsername.hashCode ^
+      matchedVaultId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGoogleAuthMatch &&
+          runtimeType == other.runtimeType &&
+          issuer == other.issuer &&
+          account == other.account &&
+          totpUri == other.totpUri &&
+          isHotp == other.isHotp &&
+          suggestedAction == other.suggestedAction &&
+          matchedItemId == other.matchedItemId &&
+          matchedItemTitle == other.matchedItemTitle &&
+          matchedItemUsername == other.matchedItemUsername &&
+          matchedVaultId == other.matchedVaultId;
+}
+
+class MobileGoogleAuthReport {
+  final int attached;
+  final int replaced;
+  final int created;
+  final int skipped;
+
+  const MobileGoogleAuthReport({
+    required this.attached,
+    required this.replaced,
+    required this.created,
+    required this.skipped,
+  });
+
+  @override
+  int get hashCode =>
+      attached.hashCode ^
+      replaced.hashCode ^
+      created.hashCode ^
+      skipped.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileGoogleAuthReport &&
+          runtimeType == other.runtimeType &&
+          attached == other.attached &&
+          replaced == other.replaced &&
+          created == other.created &&
+          skipped == other.skipped;
 }
 
 class MobileGuardedVaultSummary {

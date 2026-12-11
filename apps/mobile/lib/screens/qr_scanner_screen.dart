@@ -1,3 +1,4 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -6,12 +7,14 @@ class QrScannerScreen extends StatefulWidget {
   final String title;
   final String stepOne;
   final String stepTwo;
+  final bool allowImagePick;
 
   const QrScannerScreen({
     super.key,
     this.title = 'Scanner le code QR',
     this.stepOne = 'Ouvrez LocalVault sur votre Mac > Réglages > Appareillage.',
     this.stepTwo = 'Utilisez cet appareil photo pour scanner le code QR affiché.',
+    this.allowImagePick = false,
   });
 
   @override
@@ -41,6 +44,37 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
         Navigator.of(context).pop(raw);
         return;
       }
+    }
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final picked = await FilePicker.pickFiles(type: FileType.image);
+      final path = picked.firstOrNull?.path;
+      if (path == null || !mounted) return;
+      final capture = await _controller.analyzeImage(
+        path,
+        formats: const [BarcodeFormat.qrCode],
+      );
+      final raw = capture?.barcodes
+          .map((b) => b.rawValue?.trim())
+          .whereType<String>()
+          .firstWhere((v) => v.isNotEmpty, orElse: () => '');
+      if (!mounted) return;
+      if (raw == null || raw.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Aucun QR code détecté sur cette image.')),
+        );
+        return;
+      }
+      _handled = true;
+      HapticFeedback.mediumImpact();
+      Navigator.of(context).pop(raw);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Lecture de l\'image impossible : $err')),
+      );
     }
   }
 
@@ -208,6 +242,16 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                     const SizedBox(height: 12),
                     _StepRow(number: '2', text: widget.stepTwo, scheme: scheme),
                     const SizedBox(height: 20),
+                    if (widget.allowImagePick) ...[
+                      Center(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _pickImage,
+                          icon: const Icon(Icons.photo_library_outlined, size: 18),
+                          label: const Text('Choisir une capture d\'écran'),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     Center(
                       child: TextButton.icon(
                         onPressed: _pasteManually,

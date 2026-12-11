@@ -1,9 +1,9 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
+import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/recovery_codes.dart';
 import 'package:mobile/widgets/brand_badge.dart';
@@ -96,7 +96,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   }
 
   Future<void> _copy(String value, String label) async {
-    await Clipboard.setData(ClipboardData(text: value));
+    await BiometricStore.copySecretWithAutoClear(value);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -191,6 +191,201 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     }
   }
 
+  Future<void> _showMoveTotpSheet(MobileItemDetail source) async {
+    List<MobileItemSummary> all;
+    try {
+      all = await listItems(vaultId: null, section: 'all');
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Impossible de lister les fiches : $err')),
+      );
+      return;
+    }
+    if (!mounted) return;
+    final candidates = all.where((it) => it.id != source.id).toList();
+    if (candidates.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Aucune autre fiche disponible dans ce compte.')),
+      );
+      return;
+    }
+    final hasRecovery = source.customFields.any(
+      (f) => f.kind == 'recovery_codes' && f.value.trim().isNotEmpty,
+    );
+
+    final searchCtrl = TextEditingController();
+    var query = '';
+    var includeRecovery = hasRecovery;
+    final picked = await showModalBottomSheet<({MobileItemSummary item, bool includeRecovery})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final scheme = Theme.of(ctx).colorScheme;
+          final q = query.trim().toLowerCase();
+          final filtered = candidates.where((it) {
+            if (q.isEmpty) return true;
+            final hay = '${it.title} ${it.username} ${it.urls.join(' ')}'.toLowerCase();
+            return hay.contains(q);
+          }).toList();
+
+          return SafeArea(
+            child: DraggableScrollableSheet(
+              expand: false,
+              initialChildSize: 0.78,
+              maxChildSize: 0.94,
+              builder: (_, scrollCtrl) => Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Déplacer le code 2FA',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Choisissez la fiche qui doit recevoir ce double facteur.',
+                          style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: searchCtrl,
+                          decoration: const InputDecoration(
+                            hintText: 'Rechercher un site ou un e-mail…',
+                            prefixIcon: Icon(Icons.search_rounded),
+                            isDense: true,
+                          ),
+                          onChanged: (v) => setSheetState(() => query = v),
+                        ),
+                        if (hasRecovery) ...[
+                          const SizedBox(height: 4),
+                          SwitchListTile.adaptive(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Déplacer aussi les codes de secours 2FA',
+                              style: TextStyle(fontSize: 13.5),
+                            ),
+                            value: includeRecovery,
+                            onChanged: (v) => setSheetState(() => includeRecovery = v),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              'Aucune fiche correspondante.',
+                              style: TextStyle(color: scheme.onSurfaceVariant),
+                            ),
+                          )
+                        : ListView.separated(
+                            controller: scrollCtrl,
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, _) => const Divider(height: 1, indent: 68),
+                            itemBuilder: (_, idx) {
+                              final cand = filtered[idx];
+                              return ListTile(
+                                leading: ItemBrandBadge(
+                                  kind: cand.kind,
+                                  title: cand.title,
+                                  urls: cand.urls,
+                                  showWebsiteIcons: widget.showWebsiteIcons,
+                                  size: 38,
+                                  borderRadius: 10,
+                                ),
+                                title: Text(
+                                  cand.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontWeight: FontWeight.w600),
+                                ),
+                                subtitle: Text(
+                                  cand.username.isEmpty ? 'Sans identifiant' : cand.username,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: cand.hasTotp
+                                    ? Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: Colors.orange.withValues(alpha: 0.16),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          'A déjà 2FA',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.orange.shade800,
+                                          ),
+                                        ),
+                                      )
+                                    : const Icon(Icons.chevron_right_rounded),
+                                onTap: () => Navigator.of(ctx).pop(
+                                  (item: cand, includeRecovery: includeRecovery),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    searchCtrl.dispose();
+    if (picked == null || !mounted) return;
+
+    var overwrite = false;
+    if (picked.item.hasTotp) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Remplacer le code 2FA ?'),
+          content: Text(
+            '« ${picked.item.title} » possède déjà un code 2FA. Voulez-vous le remplacer par celui-ci ?',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Remplacer')),
+          ],
+        ),
+      );
+      if (confirm != true || !mounted) return;
+      overwrite = true;
+    }
+
+    try {
+      await moveTotpToItem(
+        fromItemId: source.id,
+        toItemId: picked.item.id,
+        includeRecoveryCodes: picked.includeRecovery,
+        overwriteTarget: overwrite,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Code 2FA déplacé vers « ${picked.item.title} ».')),
+      );
+      await _load();
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(err.toString())),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = _item;
@@ -215,7 +410,9 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
             ),
             PopupMenuButton<String>(
               onSelected: (action) async {
-                if (action == 'archive') {
+                if (action == 'move_totp') {
+                  await _showMoveTotpSheet(item);
+                } else if (action == 'archive') {
                   await archiveItem(itemId: item.id, archived: !item.archived);
                   if (context.mounted) Navigator.of(context).pop(true);
                 } else if (action == 'delete') {
@@ -224,6 +421,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 }
               },
               itemBuilder: (_) => [
+                if (item.totpUri != null && item.totpUri!.isNotEmpty)
+                  const PopupMenuItem(
+                    value: 'move_totp',
+                    child: Text('Déplacer le code 2FA'),
+                  ),
                 PopupMenuItem(
                   value: 'archive',
                   child: Text(item.archived ? 'Désarchiver' : 'Archiver'),
@@ -385,6 +587,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                   ],
                 ),
               ),
+              if (_item != null && !_item!.deleted)
+                IconButton(
+                  tooltip: 'Déplacer vers une autre fiche',
+                  icon: Icon(Icons.drive_file_move_outlined, size: 20, color: scheme.onSurfaceVariant),
+                  onPressed: () => _showMoveTotpSheet(_item!),
+                ),
               SizedBox(
                 width: 38,
                 height: 38,

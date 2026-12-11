@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/recovery_codes.dart';
 
@@ -104,6 +105,43 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
       f.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _scanTotpQr() async {
+    final scanned = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => const QrScannerScreen(
+          title: 'Scanner un QR code 2FA',
+          stepOne: 'Visez le QR code d\'authentification affiché sur le site.',
+          stepTwo: 'Ou choisissez une capture d\'écran ci-dessous.',
+          allowImagePick: true,
+        ),
+      ),
+    );
+    if (scanned == null || scanned.trim().isEmpty || !mounted) return;
+    try {
+      final normalized = await validateTotpQr(raw: scanned.trim());
+      if (!mounted) return;
+      setState(() {
+        _totpCtrl.text = normalized;
+        _error = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Code 2FA scanné et prêt à être enregistré.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(err.toString()),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    }
   }
 
   void _changeKind(String nextKind) {
@@ -294,7 +332,14 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             const SizedBox(height: 12),
             TextField(
               controller: _totpCtrl,
-              decoration: const InputDecoration(labelText: 'URI 2FA (otpauth://… ou clé Base32)'),
+              decoration: InputDecoration(
+                labelText: 'URI 2FA (otpauth://… ou clé Base32)',
+                suffixIcon: IconButton(
+                  tooltip: 'Scanner un QR code 2FA',
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                  onPressed: _scanTotpQr,
+                ),
+              ),
               autocorrect: false,
             ),
             const SizedBox(height: 12),

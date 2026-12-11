@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
+import 'package:mobile/screens/google_auth_import_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
@@ -14,9 +15,13 @@ import 'package:qr_flutter/qr_flutter.dart';
 const _kAppVersion = '1.0.3';
 
 class SettingsScreen extends StatefulWidget {
-  final String accountName;
-  final String accountEmail;
-  final String accountColorKey;
+  final List<MobileAccount> accounts;
+  final MobileAccount? activeAccount;
+  final List<MobileVault> vaults;
+  final String? defaultVaultId;
+  final Future<void> Function(String? vaultId) onDefaultVaultChanged;
+  final Future<void> Function() onCreateVault;
+  final Future<void> Function() onManageAccounts;
   final String biometricLabel;
   final bool biometricSupported;
   final bool biometricEnabled;
@@ -25,7 +30,10 @@ class SettingsScreen extends StatefulWidget {
   final ValueChanged<LockPolicy> onLockPolicyChanged;
   final bool hasRecovery;
   final Future<bool> Function() onCreateRecovery;
+  final bool autoClearClipboard;
+  final Future<void> Function(bool enabled) onAutoClearClipboardChanged;
   final VoidCallback onLock;
+  final Future<void> Function() onLockAndSuspendBiometrics;
   final bool autofillSupported;
   final bool autofillEnabled;
   final Future<bool> Function() onAutofillClosed;
@@ -33,6 +41,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function(bool value) onShowWebsiteIcons;
   final bool hibpEnabled;
   final Future<void> Function(bool value) onHibpChanged;
+  final int tfaDomainCount;
   final bool icloudAutoBackup;
   final bool icloudAvailable;
   final Future<bool> Function(bool enable) onToggleIcloud;
@@ -43,9 +52,13 @@ class SettingsScreen extends StatefulWidget {
 
   const SettingsScreen({
     super.key,
-    required this.accountName,
-    required this.accountEmail,
-    required this.accountColorKey,
+    required this.accounts,
+    required this.activeAccount,
+    required this.vaults,
+    required this.defaultVaultId,
+    required this.onDefaultVaultChanged,
+    required this.onCreateVault,
+    required this.onManageAccounts,
     required this.biometricLabel,
     required this.biometricSupported,
     required this.biometricEnabled,
@@ -54,7 +67,10 @@ class SettingsScreen extends StatefulWidget {
     required this.onLockPolicyChanged,
     required this.hasRecovery,
     required this.onCreateRecovery,
+    required this.autoClearClipboard,
+    required this.onAutoClearClipboardChanged,
     required this.onLock,
+    required this.onLockAndSuspendBiometrics,
     required this.autofillSupported,
     required this.autofillEnabled,
     required this.onAutofillClosed,
@@ -62,6 +78,7 @@ class SettingsScreen extends StatefulWidget {
     required this.onShowWebsiteIcons,
     required this.hibpEnabled,
     required this.onHibpChanged,
+    required this.tfaDomainCount,
     required this.icloudAutoBackup,
     required this.icloudAvailable,
     required this.onToggleIcloud,
@@ -79,10 +96,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _biometricEnabled;
   late LockPolicy _lockPolicy;
   late bool _hasRecovery;
+  late bool _autoClearClipboard;
   late bool _autofillEnabled;
   late bool _showWebsiteIcons;
   late bool _hibpEnabled;
   late bool _icloudAutoBackup;
+  String? _defaultVaultId;
+  late List<MobileVault> _vaults;
 
   @override
   void initState() {
@@ -90,16 +110,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _biometricEnabled = widget.biometricEnabled;
     _lockPolicy = widget.lockPolicy;
     _hasRecovery = widget.hasRecovery;
+    _autoClearClipboard = widget.autoClearClipboard;
     _autofillEnabled = widget.autofillEnabled;
     _showWebsiteIcons = widget.showWebsiteIcons;
     _hibpEnabled = widget.hibpEnabled;
     _icloudAutoBackup = widget.icloudAutoBackup;
+    _defaultVaultId = widget.defaultVaultId;
+    _vaults = List<MobileVault>.from(widget.vaults);
   }
 
-  Future<bool> _toggleIcloud(bool enable) async {
-    final now = await widget.onToggleIcloud(enable);
-    if (mounted) setState(() => _icloudAutoBackup = now);
-    return now;
+  void _closeAllSettings() {
+    Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
   void _snack(String message) {
@@ -109,28 +130,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _openLockPolicy() async {
-    await Navigator.of(context).push(
+  String get _effectiveDefaultVaultId {
+    if (_defaultVaultId != null && _vaults.any((v) => v.id == _defaultVaultId)) {
+      return _defaultVaultId!;
+    }
+    return _vaults.isNotEmpty ? _vaults.first.id : '';
+  }
+
+  Future<void> _openGoogleAuthImport() async {
+    final targetVault = _effectiveDefaultVaultId;
+    if (targetVault.isEmpty) {
+      _snack('Aucun coffre disponible.');
+      return;
+    }
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (ctx) => LockPolicyScreen(
-          initialPolicy: _lockPolicy,
-          onSaved: (policy) {
-            setState(() => _lockPolicy = policy);
-            widget.onLockPolicyChanged(policy);
-            Navigator.of(ctx).pop();
-            _snack('Mode de verrouillage enregistré.');
-          },
+        builder: (_) => GoogleAuthImportScreen(
+          defaultVaultId: targetVault,
+          showWebsiteIcons: _showWebsiteIcons,
         ),
       ),
     );
   }
 
-  Future<void> _openAutofill() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const AutofillSetupScreen()),
-    );
-    final enabled = await widget.onAutofillClosed();
-    if (mounted) setState(() => _autofillEnabled = enabled);
+  Future<void> _exportLvbk() async {
+    try {
+      final bytes = await exportAutoBackupBytes();
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final saved = await FilePicker.saveFile(
+        dialogTitle: 'Enregistrer la sauvegarde chiffrée (.lvbk)',
+        fileName: 'localvault-$stamp.lvbk',
+        bytes: bytes,
+      );
+      if (saved != null) _snack('Sauvegarde chiffrée .lvbk enregistrée.');
+    } catch (err) {
+      _snack(err.toString());
+    }
   }
 
   Future<void> _exportCxf() async {
@@ -197,245 +232,322 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  void _lock() {
-    Navigator.of(context).pop();
-    widget.onLock();
+  Future<void> _openAutofill() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const AutofillSetupScreen()),
+    );
+    final enabled = await widget.onAutofillClosed();
+    if (mounted) setState(() => _autofillEnabled = enabled);
+  }
+
+  Future<bool> _toggleBiometric(bool enable) async {
+    final now = await widget.onToggleBiometric(enable);
+    if (mounted) setState(() => _biometricEnabled = now);
+    return now;
+  }
+
+  Future<bool> _createRecovery() async {
+    final created = await widget.onCreateRecovery();
+    if (created && mounted) setState(() => _hasRecovery = true);
+    return created;
+  }
+
+  Future<bool> _toggleIcloud(bool enable) async {
+    final now = await widget.onToggleIcloud(enable);
+    if (mounted) setState(() => _icloudAutoBackup = now);
+    return now;
+  }
+
+  void _openAccountsPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _AccountDetailPage(
+          account: widget.activeAccount,
+          accountsCount: widget.accounts.length,
+          hasRecovery: _hasRecovery,
+          onDone: _closeAllSettings,
+          onCreateRecovery: _createRecovery,
+          onOpenDevices: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => _DevicesPage(onDone: _closeAllSettings)),
+            );
+          },
+          onManageAccounts: () async {
+            _closeAllSettings();
+            await widget.onManageAccounts();
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openVaultsPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _VaultsPage(
+          vaults: _vaults,
+          defaultVaultId: _defaultVaultId,
+          onDone: _closeAllSettings,
+          onSelectDefault: (id) async {
+            setState(() => _defaultVaultId = id);
+            await widget.onDefaultVaultChanged(id);
+          },
+          onCreateVault: () async {
+            await widget.onCreateVault();
+            try {
+              final fresh = await listVaults();
+              if (mounted) setState(() => _vaults = fresh);
+            } catch (_) {}
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openGeneralPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _GeneralPage(
+          vaults: _vaults,
+          defaultVaultId: _defaultVaultId,
+          onDone: _closeAllSettings,
+          onDefaultVaultChanged: (id) async {
+            setState(() => _defaultVaultId = id);
+            await widget.onDefaultVaultChanged(id);
+          },
+          onOpenGenerator: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => _GeneratorPage(onDone: _closeAllSettings)),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openSecurityPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _SecuritySettingsPage(
+          biometricLabel: widget.biometricLabel,
+          biometricSupported: widget.biometricSupported,
+          biometricEnabled: _biometricEnabled,
+          lockPolicy: _lockPolicy,
+          hasRecovery: _hasRecovery,
+          autoClearClipboard: _autoClearClipboard,
+          onDone: _closeAllSettings,
+          onToggleBiometric: _toggleBiometric,
+          onLockPolicyChanged: (policy) {
+            if (mounted) setState(() => _lockPolicy = policy);
+            widget.onLockPolicyChanged(policy);
+          },
+          onCreateRecovery: _createRecovery,
+          onAutoClearClipboardChanged: (enabled) async {
+            if (mounted) setState(() => _autoClearClipboard = enabled);
+            await widget.onAutoClearClipboardChanged(enabled);
+          },
+          onLockAndSuspendBiometrics: () async {
+            _closeAllSettings();
+            await widget.onLockAndSuspendBiometrics();
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openPrivacyPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _PrivacySettingsPage(
+          showWebsiteIcons: _showWebsiteIcons,
+          hibpEnabled: _hibpEnabled,
+          tfaDomainCount: widget.tfaDomainCount,
+          onDone: _closeAllSettings,
+          onShowWebsiteIcons: (value) async {
+            if (mounted) setState(() => _showWebsiteIcons = value);
+            await widget.onShowWebsiteIcons(value);
+          },
+          onHibpChanged: (value) async {
+            if (mounted) setState(() => _hibpEnabled = value);
+            await widget.onHibpChanged(value);
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openBackupAndDevicesPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _BackupAndDevicesPage(
+          icloudAutoBackup: _icloudAutoBackup,
+          icloudAvailable: widget.icloudAvailable,
+          onDone: _closeAllSettings,
+          onToggleIcloud: _toggleIcloud,
+          onAddGuardian: widget.onAddGuardian,
+          onShowGuardianRestoreQr: widget.onShowGuardianRestoreQr,
+          onCopyIdentityCard: _copyIdentityCard,
+          onExportLvbk: _exportLvbk,
+          onOpenDevices: () {
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => _DevicesPage(onDone: _closeAllSettings)),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openAdvancedPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _AdvancedSettingsPage(
+          onDone: _closeAllSettings,
+          onImportGoogleAuth: _openGoogleAuthImport,
+          onImport1Pux: widget.onImport1Pux,
+          onImportCxf: widget.onImportCxf,
+          onExportLvbk: _exportLvbk,
+          onExportCxf: _exportCxf,
+          onTransferToOtherApp: _transferToOtherApp,
+        ),
+      ),
+    );
+  }
+
+  void _openAboutPage() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => _AboutPage(onDone: _closeAllSettings)),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final lockLabel = _lockPolicy == LockPolicy.strict ? 'Strict, immédiat' : 'Équilibré, 10 minutes';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
 
     return Scaffold(
+      backgroundColor: bg,
       appBar: AppBar(
-        title: const Text('Réglages', style: TextStyle(fontWeight: FontWeight.w700)),
-        centerTitle: true,
+        backgroundColor: bg,
+        automaticallyImplyLeading: false,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: () => Navigator.of(context).pop()),
+          ),
+        ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 36),
         children: [
-          _SettingsGroup(
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: accountColorFromKey(widget.accountColorKey),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        widget.accountName.isNotEmpty ? widget.accountName.substring(0, 1).toUpperCase() : 'L',
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 20),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.accountName.isEmpty ? 'LocalVault' : widget.accountName,
-                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.accountEmail.isEmpty ? 'Compte local' : widget.accountEmail,
-                            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const _SectionLabel('Sécurité'),
-          _SettingsGroup(
-            children: [
-              if (widget.biometricSupported)
-                SwitchListTile.adaptive(
-                  secondary: const Icon(Icons.face_rounded),
-                  title: Text('Déverrouillage par ${widget.biometricLabel}'),
-                  subtitle: Text(
-                    _biometricEnabled
-                        ? 'Activé dès que LocalVault se verrouille'
-                        : 'Mot de passe maître à chaque ouverture',
-                  ),
-                  value: _biometricEnabled,
-                  onChanged: (value) async {
-                    final now = await widget.onToggleBiometric(value);
-                    if (mounted) setState(() => _biometricEnabled = now);
-                  },
-                ),
-              ListTile(
-                leading: const Icon(Icons.lock_clock_rounded),
-                title: const Text('Verrouillage automatique'),
-                subtitle: Text(lockLabel),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _openLockPolicy,
-              ),
-              ListTile(
-                leading: const Icon(Icons.vpn_key_outlined),
-                title: const Text('Code de récupération'),
-                subtitle: Text(_hasRecovery ? 'Actif' : 'Non généré'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () async {
-                  final created = await widget.onCreateRecovery();
-                  if (created && mounted) setState(() => _hasRecovery = true);
-                },
-              ),
-            ],
-          ),
-          if (widget.autofillSupported) ...[
-            const _SectionLabel('Remplissage automatique'),
-            _SettingsGroup(
-              children: [
-                ListTile(
-                  leading: Icon(
-                    Icons.password_rounded,
-                    color: _autofillEnabled ? Colors.green.shade700 : scheme.primary,
-                  ),
-                  title: const Text('Mots de passe et passkeys'),
-                  subtitle: Text(
-                    _autofillEnabled ? 'Activé dans Safari et les apps' : 'À configurer dans Réglages iOS',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _openAutofill,
-                ),
-              ],
+          const Padding(
+            padding: EdgeInsets.fromLTRB(4, 2, 4, 16),
+            child: Text(
+              'Réglages',
+              style: TextStyle(fontSize: 32, fontWeight: FontWeight.w800, letterSpacing: -0.5),
             ),
-          ],
-          const _SectionLabel('Apparence'),
+          ),
           _SettingsGroup(
             children: [
-              SwitchListTile.adaptive(
-                secondary: const Icon(Icons.language_rounded),
-                title: const Text('Logos des sites'),
-                subtitle: const Text('Logos locaux et initiales colorées, hors ligne'),
-                value: _showWebsiteIcons,
-                onChanged: (value) async {
-                  setState(() => _showWebsiteIcons = value);
-                  await widget.onShowWebsiteIcons(value);
-                },
+              _SettingsNavRow(
+                icon: Icons.person_outline_rounded,
+                iconBg: const Color(0xFFDCFCE7),
+                iconColor: const Color(0xFF15803D),
+                title: 'Comptes',
+                onTap: _openAccountsPage,
+              ),
+              _SettingsNavRow(
+                icon: Icons.folder_copy_outlined,
+                iconBg: const Color(0xFFF3E8FF),
+                iconColor: const Color(0xFF7E22CE),
+                title: 'Coffres',
+                onTap: _openVaultsPage,
               ),
             ],
           ),
-          const _SectionLabel('Confidentialité'),
+          const SizedBox(height: 16),
           _SettingsGroup(
             children: [
-              SwitchListTile.adaptive(
-                secondary: const Icon(Icons.shield_outlined),
-                title: const Text('Vérification des fuites'),
-                subtitle: const Text(
-                  'Compare vos mots de passe à une base de fuites. Désactivé par défaut, rien n\'est envoyé.',
-                ),
-                value: _hibpEnabled,
-                onChanged: (value) async {
-                  setState(() => _hibpEnabled = value);
-                  await widget.onHibpChanged(value);
-                },
+              _SettingsNavRow(
+                icon: Icons.settings_outlined,
+                iconBg: const Color(0xFFDBEAFE),
+                iconColor: const Color(0xFF1D4ED8),
+                title: 'Général',
+                onTap: _openGeneralPage,
               ),
-            ],
-          ),
-          const _SectionLabel('Sauvegarde'),
-          _SettingsGroup(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.cloud_outlined),
-                title: const Text('Sauvegarde et proches gardiens'),
-                subtitle: const Text('iCloud Drive, export .lvbk, copie chiffrée'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => _BackupPage(
-                        icloudAutoBackup: _icloudAutoBackup,
-                        icloudAvailable: widget.icloudAvailable,
-                        onToggleIcloud: _toggleIcloud,
-                        onAddGuardian: widget.onAddGuardian,
-                        onShowGuardianRestoreQr: widget.onShowGuardianRestoreQr,
-                        onCopyIdentityCard: _copyIdentityCard,
-                      ),
-                    ),
-                  );
-                },
+              _SettingsNavRow(
+                icon: Icons.lock_outline_rounded,
+                iconBg: const Color(0xFFFEF3C7),
+                iconColor: const Color(0xFFB45309),
+                title: 'Sécurité',
+                onTap: _openSecurityPage,
               ),
-            ],
-          ),
-          const _SectionLabel('Appareils'),
-          _SettingsGroup(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.devices_rounded),
-                title: const Text('Appareils et synchronisation'),
-                subtitle: const Text('Mac et iPhone, sans serveur'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const _DevicesPage()),
-                  );
-                },
-              ),
-            ],
-          ),
-          const _SectionLabel('Avancé'),
-          _SettingsGroup(
-            children: [
-              ListTile(
-                leading: const Icon(Icons.file_upload_outlined),
-                title: const Text('Importer un fichier 1Password'),
-                subtitle: const Text('Fichier .1pux'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: widget.onImport1Pux,
-              ),
-              ListTile(
-                leading: const Icon(Icons.key_rounded),
-                title: const Text('Importer des passkeys'),
-                subtitle: const Text('Fichier .cxf ou transfert depuis une autre app'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: widget.onImportCxf,
-              ),
-              ListTile(
-                leading: const Icon(Icons.key_outlined),
-                title: const Text('Exporter en FIDO CXF'),
-                subtitle: const Text('Fichier .cxf, mots de passe en clair'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: _exportCxf,
+              _SettingsNavRow(
+                icon: Icons.verified_user_outlined,
+                iconBg: const Color(0xFFD1FAE5),
+                iconColor: const Color(0xFF047857),
+                title: 'Confidentialité',
+                onTap: _openPrivacyPage,
               ),
               if (Platform.isIOS)
-                ListTile(
-                  leading: const Icon(Icons.swap_horiz_rounded),
-                  title: const Text('Transférer vers une autre app'),
-                  subtitle: const Text('Transfert direct, iOS 26'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _transferToOtherApp,
+                _SettingsNavRow(
+                  icon: Icons.explore_outlined,
+                  iconBg: const Color(0xFFCFFAFE),
+                  iconColor: const Color(0xFF0E7490),
+                  title: 'Extension Safari',
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => _SafariExtensionPage(onDone: _closeAllSettings),
+                      ),
+                    );
+                  },
                 ),
-              ListTile(
-                leading: const Icon(Icons.password_rounded),
-                title: const Text('Générateur de mot de passe'),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const _GeneratorPage()),
-                  );
-                },
+              if (widget.autofillSupported)
+                _SettingsNavRow(
+                  icon: Icons.password_rounded,
+                  iconBg: const Color(0xFFE5E7EB),
+                  iconColor: const Color(0xFF374151),
+                  title: 'Remplissage automatique',
+                  trailingValue: _autofillEnabled ? 'Activé' : null,
+                  onTap: _openAutofill,
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _SettingsGroup(
+            children: [
+              _SettingsNavRow(
+                icon: Icons.cloud_sync_outlined,
+                iconBg: const Color(0xFFE0E7FF),
+                iconColor: const Color(0xFF4338CA),
+                title: 'Sauvegarde et appareils',
+                onTap: _openBackupAndDevicesPage,
               ),
             ],
           ),
-          const _SectionLabel('À propos'),
+          const SizedBox(height: 14),
           _SettingsGroup(
             children: [
-              const ListTile(
-                leading: Icon(Icons.info_outline_rounded),
-                title: Text('LocalVault'),
-                subtitle: Text('Version $_kAppVersion · coffre chiffré sur cet appareil'),
+              _SettingsNavRow(
+                icon: Icons.tune_rounded,
+                iconBg: const Color(0xFFCFFAFE),
+                iconColor: const Color(0xFF0369A1),
+                title: 'Avancé',
+                onTap: _openAdvancedPage,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _SettingsGroup(
+            children: [
+              _SettingsNavRow(
+                icon: Icons.shield_outlined,
+                iconBg: const Color(0xFFDBEAFE),
+                iconColor: const Color(0xFF1A6DFF),
+                title: 'À propos',
+                onTap: _openAboutPage,
               ),
             ],
           ),
@@ -448,7 +560,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   'Verrouiller LocalVault',
                   style: TextStyle(color: scheme.error, fontWeight: FontWeight.w600),
                 ),
-                onTap: _lock,
+                onTap: () {
+                  Navigator.of(context).pop();
+                  widget.onLock();
+                },
               ),
             ],
           ),
@@ -458,8 +573,1267 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
+class _DonePillButton extends StatelessWidget {
+  final VoidCallback onPressed;
+
+  const _DonePillButton({required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Material(
+      color: isDark ? const Color(0xFF23262F) : Colors.white,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onPressed,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08),
+            ),
+          ),
+          child: const Text(
+            'Terminé',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsNavRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconBg;
+  final Color iconColor;
+  final String title;
+  final String? trailingValue;
+  final VoidCallback onTap;
+
+  const _SettingsNavRow({
+    required this.icon,
+    required this.iconBg,
+    required this.iconColor,
+    required this.title,
+    this.trailingValue,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      leading: Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          color: isDark ? iconColor.withValues(alpha: 0.22) : iconBg,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(icon, size: 18, color: isDark ? iconBg : iconColor),
+      ),
+      title: Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (trailingValue != null) ...[
+            Text(
+              trailingValue!,
+              style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(width: 4),
+          ],
+          Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant, size: 22),
+        ],
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+class _AccountDetailPage extends StatefulWidget {
+  final MobileAccount? account;
+  final int accountsCount;
+  final bool hasRecovery;
+  final VoidCallback onDone;
+  final Future<bool> Function() onCreateRecovery;
+  final VoidCallback onOpenDevices;
+  final Future<void> Function() onManageAccounts;
+
+  const _AccountDetailPage({
+    required this.account,
+    required this.accountsCount,
+    required this.hasRecovery,
+    required this.onDone,
+    required this.onCreateRecovery,
+    required this.onOpenDevices,
+    required this.onManageAccounts,
+  });
+
+  @override
+  State<_AccountDetailPage> createState() => _AccountDetailPageState();
+}
+
+class _AccountDetailPageState extends State<_AccountDetailPage> {
+  late bool _hasRecovery;
+
+  @override
+  void initState() {
+    super.initState();
+    _hasRecovery = widget.hasRecovery;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+    final acc = widget.account;
+    final accent = accountColorFromKey(acc?.color ?? 'blue');
+    final name = (acc?.name.isNotEmpty ?? false) ? acc!.name : 'LocalVault';
+    final email = (acc?.email.isNotEmpty ?? false) ? acc!.email : 'Compte local sur cet appareil';
+    final initials = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .take(2)
+        .map((s) => s[0].toUpperCase())
+        .join();
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: accent.withValues(alpha: isDark ? 0.22 : 0.16),
+        title: const Text('Compte', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 32),
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  accent.withValues(alpha: isDark ? 0.22 : 0.16),
+                  accent.withValues(alpha: isDark ? 0.06 : 0.05),
+                ],
+              ),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 60,
+                  height: 60,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    initials.isEmpty ? 'LV' : initials,
+                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  name,
+                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Column(
+              children: [
+                _SettingsGroup(
+                  children: [
+                    ListTile(
+                      title: Text('Adresse e-mail', style: TextStyle(fontSize: 12.5, color: scheme.primary)),
+                      subtitle: Text(email, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+                    ),
+                    ListTile(
+                      title: Text('Stockage', style: TextStyle(fontSize: 12.5, color: scheme.primary)),
+                      subtitle: const Text(
+                        'Chiffré en local (Argon2id + XChaCha20)',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                _SettingsGroup(
+                  children: [
+                    _SettingsNavRow(
+                      icon: Icons.vpn_key_outlined,
+                      iconBg: const Color(0xFFFCE7F3),
+                      iconColor: const Color(0xFFDB2777),
+                      title: 'Code de récupération',
+                      trailingValue: _hasRecovery ? 'Actif' : 'Non généré',
+                      onTap: () async {
+                        final created = await widget.onCreateRecovery();
+                        if (created && mounted) setState(() => _hasRecovery = true);
+                      },
+                    ),
+                    _SettingsNavRow(
+                      icon: Icons.devices_rounded,
+                      iconBg: const Color(0xFFDCFCE7),
+                      iconColor: const Color(0xFF15803D),
+                      title: 'Appareils liés à ce compte',
+                      onTap: widget.onOpenDevices,
+                    ),
+                    _SettingsNavRow(
+                      icon: Icons.switch_account_outlined,
+                      iconBg: const Color(0xFFDBEAFE),
+                      iconColor: const Color(0xFF1D4ED8),
+                      title: widget.accountsCount > 1
+                          ? 'Changer ou ajouter un compte (${widget.accountsCount})'
+                          : 'Ajouter un autre compte',
+                      onTap: widget.onManageAccounts,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VaultsPage extends StatefulWidget {
+  final List<MobileVault> vaults;
+  final String? defaultVaultId;
+  final VoidCallback onDone;
+  final Future<void> Function(String? vaultId) onSelectDefault;
+  final Future<void> Function() onCreateVault;
+
+  const _VaultsPage({
+    required this.vaults,
+    required this.defaultVaultId,
+    required this.onDone,
+    required this.onSelectDefault,
+    required this.onCreateVault,
+  });
+
+  @override
+  State<_VaultsPage> createState() => _VaultsPageState();
+}
+
+class _VaultsPageState extends State<_VaultsPage> {
+  late List<MobileVault> _vaults;
+  String? _defaultId;
+
+  @override
+  void initState() {
+    super.initState();
+    _vaults = List<MobileVault>.from(widget.vaults);
+    _defaultId = widget.defaultVaultId;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Coffres', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
+        children: [
+          const _SectionLabel('Vos coffres'),
+          _SettingsGroup(
+            children: [
+              for (final vault in _vaults)
+                ListTile(
+                  leading: Icon(
+                    vault.kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded,
+                    color: scheme.primary,
+                  ),
+                  title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    '${vault.itemCount} élément(s)${vault.id == _defaultId ? ' · Par défaut' : ''}',
+                  ),
+                  trailing: vault.id == _defaultId
+                      ? Icon(Icons.check_rounded, color: scheme.primary)
+                      : null,
+                  onTap: () async {
+                    setState(() => _defaultId = vault.id);
+                    await widget.onSelectDefault(vault.id);
+                  },
+                ),
+            ],
+          ),
+          const _Caption('Touchez un coffre pour en faire le coffre par défaut des nouveaux éléments.'),
+          const SizedBox(height: 16),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                leading: Icon(Icons.create_new_folder_outlined, color: scheme.primary),
+                title: Text('Nouveau coffre', style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600)),
+                onTap: () async {
+                  await widget.onCreateVault();
+                  try {
+                    final fresh = await listVaults();
+                    if (mounted) setState(() => _vaults = fresh);
+                  } catch (_) {}
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GeneralPage extends StatefulWidget {
+  final List<MobileVault> vaults;
+  final String? defaultVaultId;
+  final VoidCallback onDone;
+  final Future<void> Function(String? vaultId) onDefaultVaultChanged;
+  final VoidCallback onOpenGenerator;
+
+  const _GeneralPage({
+    required this.vaults,
+    required this.defaultVaultId,
+    required this.onDone,
+    required this.onDefaultVaultChanged,
+    required this.onOpenGenerator,
+  });
+
+  @override
+  State<_GeneralPage> createState() => _GeneralPageState();
+}
+
+class _GeneralPageState extends State<_GeneralPage> {
+  String? _defaultVaultId;
+
+  @override
+  void initState() {
+    super.initState();
+    _defaultVaultId = widget.defaultVaultId;
+  }
+
+  String get _defaultVaultName {
+    if (_defaultVaultId == null) return 'Coffre actif';
+    for (final v in widget.vaults) {
+      if (v.id == _defaultVaultId) return v.name;
+    }
+    return 'Coffre actif';
+  }
+
+  Future<void> _pickDefaultVault() async {
+    final chosen = await showModalBottomSheet<String?>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(18, 4, 18, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Coffre par défaut',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+            ListTile(
+              title: const Text('Coffre actif (automatique)'),
+              trailing: _defaultVaultId == null ? const Icon(Icons.check_rounded) : null,
+              onTap: () => Navigator.of(ctx).pop(''),
+            ),
+            for (final v in widget.vaults)
+              ListTile(
+                title: Text(v.name),
+                subtitle: Text('${v.itemCount} élément(s)'),
+                trailing: _defaultVaultId == v.id ? const Icon(Icons.check_rounded) : null,
+                onTap: () => Navigator.of(ctx).pop(v.id),
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    final normalized = chosen.isEmpty ? null : chosen;
+    setState(() => _defaultVaultId = normalized);
+    await widget.onDefaultVaultChanged(normalized);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Général', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        children: [
+          const _SectionLabel('Coffre par défaut'),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                title: const Text('Enregistrer les nouveaux éléments dans :'),
+                trailing: Text(
+                  _defaultVaultName,
+                  style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+                onTap: _pickDefaultVault,
+              ),
+            ],
+          ),
+          const _SectionLabel('Outils'),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.password_rounded),
+                title: const Text('Générateur de mot de passe'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: widget.onOpenGenerator,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SecuritySettingsPage extends StatefulWidget {
+  final String biometricLabel;
+  final bool biometricSupported;
+  final bool biometricEnabled;
+  final LockPolicy lockPolicy;
+  final bool hasRecovery;
+  final bool autoClearClipboard;
+  final VoidCallback onDone;
+  final Future<bool> Function(bool enable) onToggleBiometric;
+  final ValueChanged<LockPolicy> onLockPolicyChanged;
+  final Future<bool> Function() onCreateRecovery;
+  final Future<void> Function(bool enabled) onAutoClearClipboardChanged;
+  final Future<void> Function() onLockAndSuspendBiometrics;
+
+  const _SecuritySettingsPage({
+    required this.biometricLabel,
+    required this.biometricSupported,
+    required this.biometricEnabled,
+    required this.lockPolicy,
+    required this.hasRecovery,
+    required this.autoClearClipboard,
+    required this.onDone,
+    required this.onToggleBiometric,
+    required this.onLockPolicyChanged,
+    required this.onCreateRecovery,
+    required this.onAutoClearClipboardChanged,
+    required this.onLockAndSuspendBiometrics,
+  });
+
+  @override
+  State<_SecuritySettingsPage> createState() => _SecuritySettingsPageState();
+}
+
+class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
+  late bool _biometricEnabled;
+  late LockPolicy _lockPolicy;
+  late bool _hasRecovery;
+  late bool _autoClearClipboard;
+
+  @override
+  void initState() {
+    super.initState();
+    _biometricEnabled = widget.biometricEnabled;
+    _lockPolicy = widget.lockPolicy;
+    _hasRecovery = widget.hasRecovery;
+    _autoClearClipboard = widget.autoClearClipboard;
+  }
+
+  Future<void> _openLockPolicy() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => LockPolicyScreen(
+          initialPolicy: _lockPolicy,
+          onSaved: (policy) {
+            setState(() => _lockPolicy = policy);
+            widget.onLockPolicyChanged(policy);
+            Navigator.of(ctx).pop();
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+    final policyLabel = _lockPolicy == LockPolicy.strict ? 'Strict' : 'Équilibré';
+    final policyDelay = _lockPolicy == LockPolicy.strict ? 'Immédiat' : '10 minutes';
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Sécurité', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+        children: [
+          _SettingsGroup(
+            children: [
+              ListTile(
+                title: const Text('Préréglage de déverrouillage de l\'application'),
+                subtitle: Text(policyLabel, style: TextStyle(color: scheme.onSurfaceVariant)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _openLockPolicy,
+              ),
+            ],
+          ),
+          const _Caption('Ces paramètres s\'appliquent uniquement à cet appareil.'),
+          const _SectionLabel('Déverrouiller'),
+          _SettingsGroup(
+            children: [
+              if (widget.biometricSupported)
+                SwitchListTile.adaptive(
+                  title: Text('Déverrouiller avec ${widget.biometricLabel}'),
+                  value: _biometricEnabled,
+                  onChanged: (value) async {
+                    final now = await widget.onToggleBiometric(value);
+                    if (mounted) setState(() => _biometricEnabled = now);
+                  },
+                ),
+              ListTile(
+                title: const Text('Configurer le code de récupération'),
+                subtitle: Text(_hasRecovery ? 'Actif' : 'Non généré'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () async {
+                  final created = await widget.onCreateRecovery();
+                  if (created && mounted) setState(() => _hasRecovery = true);
+                },
+              ),
+            ],
+          ),
+          const _SectionLabel('Verrouillage auto'),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                title: const Text('Verrouillage automatique à la fermeture'),
+                trailing: Text(
+                  policyDelay,
+                  style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+                onTap: _openLockPolicy,
+              ),
+            ],
+          ),
+          const _SectionLabel('Presse-papiers'),
+          _SettingsGroup(
+            children: [
+              SwitchListTile.adaptive(
+                title: const Text('Vider le presse-papiers'),
+                value: _autoClearClipboard,
+                onChanged: (value) async {
+                  setState(() => _autoClearClipboard = value);
+                  await widget.onAutoClearClipboardChanged(value);
+                },
+              ),
+            ],
+          ),
+          const _Caption('Supprime tout ce que vous avez copié après environ 90 secondes.'),
+          const _SectionLabel('Suspendre la biométrie'),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFCC4425),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: widget.onLockAndSuspendBiometrics,
+              child: const Text(
+                'Verrouiller LocalVault et suspendre la biométrie',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          const _Caption(
+            'La biométrie sera suspendue jusqu\'à ce que vous saisissiez votre mot de passe maître.',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PrivacySettingsPage extends StatefulWidget {
+  final bool showWebsiteIcons;
+  final bool hibpEnabled;
+  final int tfaDomainCount;
+  final VoidCallback onDone;
+  final Future<void> Function(bool value) onShowWebsiteIcons;
+  final Future<void> Function(bool value) onHibpChanged;
+
+  const _PrivacySettingsPage({
+    required this.showWebsiteIcons,
+    required this.hibpEnabled,
+    required this.tfaDomainCount,
+    required this.onDone,
+    required this.onShowWebsiteIcons,
+    required this.onHibpChanged,
+  });
+
+  @override
+  State<_PrivacySettingsPage> createState() => _PrivacySettingsPageState();
+}
+
+class _PrivacySettingsPageState extends State<_PrivacySettingsPage> {
+  late bool _showWebsiteIcons;
+  late bool _hibpEnabled;
+
+  @override
+  void initState() {
+    super.initState();
+    _showWebsiteIcons = widget.showWebsiteIcons;
+    _hibpEnabled = widget.hibpEnabled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Confidentialité', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+        children: [
+          _SettingsGroup(
+            children: [
+              SwitchListTile.adaptive(
+                title: const Text('Afficher les icônes des applications et des sites web'),
+                value: _showWebsiteIcons,
+                onChanged: (value) async {
+                  setState(() => _showWebsiteIcons = value);
+                  await widget.onShowWebsiteIcons(value);
+                },
+              ),
+            ],
+          ),
+          const _Caption(
+            'Affiche les logos locaux intégrés à l\'app et des initiales colorées. Aucun téléchargement externe.',
+          ),
+          const _SectionLabel('Watchtower'),
+          _SettingsGroup(
+            children: [
+              SwitchListTile.adaptive(
+                title: const Text('Rechercher des mots de passe vulnérables'),
+                value: _hibpEnabled,
+                onChanged: (value) async {
+                  setState(() => _hibpEnabled = value);
+                  await widget.onHibpChanged(value);
+                },
+              ),
+            ],
+          ),
+          const _Caption(
+            'Compare vos mots de passe à la base haveibeenpwned.com en envoyant uniquement les 5 premiers caractères du hash (k-anonymat). Désactivé par défaut.',
+          ),
+          const SizedBox(height: 14),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                title: const Text('Authentifications à deux facteurs'),
+                subtitle: Text(
+                  'Annuaire local intégré (${widget.tfaDomainCount} sites). Aucune information sur vos éléments ne sort de votre appareil.',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SafariExtensionPage extends StatelessWidget {
+  final VoidCallback onDone;
+
+  const _SafariExtensionPage({required this.onDone});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Extension Safari', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          _SettingsGroup(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Configurer LocalVault pour Safari',
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '1. Ouvrez Réglages iOS > Apps > Safari > Extensions.\n'
+                      '2. Touchez LocalVault puis activez l\'extension.\n'
+                      '3. Autorisez l\'accès sur « Tous les sites web » pour remplir vos identifiants et codes 2FA directement dans Safari.',
+                      style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant, height: 1.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdvancedSettingsPage extends StatelessWidget {
+  final VoidCallback onDone;
+  final Future<void> Function() onImportGoogleAuth;
+  final Future<void> Function() onImport1Pux;
+  final Future<void> Function() onImportCxf;
+  final Future<void> Function() onExportLvbk;
+  final Future<void> Function() onExportCxf;
+  final Future<void> Function() onTransferToOtherApp;
+
+  const _AdvancedSettingsPage({
+    required this.onDone,
+    required this.onImportGoogleAuth,
+    required this.onImport1Pux,
+    required this.onImportCxf,
+    required this.onExportLvbk,
+    required this.onExportCxf,
+    required this.onTransferToOtherApp,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Avancé', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
+        children: [
+          const _SectionLabel('Importer les données'),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.qr_code_scanner_rounded),
+                title: const Text('Importer depuis Google Authenticator'),
+                subtitle: const Text('Scanner des QR codes en masse ou choisir des captures'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onImportGoogleAuth,
+              ),
+              ListTile(
+                leading: const Icon(Icons.file_upload_outlined),
+                title: const Text('Importer depuis 1Password (.1pux)'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onImport1Pux,
+              ),
+              ListTile(
+                leading: const Icon(Icons.key_rounded),
+                title: const Text('Importer des passkeys (.cxf)'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onImportCxf,
+              ),
+            ],
+          ),
+          const _Caption(
+            'L\'import Google Authenticator associe automatiquement les 2FA à vos fiches existantes et crée celles qui manquent après votre validation.',
+          ),
+          const _SectionLabel('Exporter les données'),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.cloud_upload_outlined),
+                title: const Text('Exporter une sauvegarde chiffrée (.lvbk)'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onExportLvbk,
+              ),
+              ListTile(
+                leading: const Icon(Icons.key_outlined),
+                title: const Text('Exporter en FIDO CXF (.cxf)'),
+                subtitle: const Text('Mots de passe, 2FA et passkeys en clair'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onExportCxf,
+              ),
+              if (Platform.isIOS)
+                ListTile(
+                  leading: const Icon(Icons.swap_horiz_rounded),
+                  title: const Text('Transférer vers une autre app'),
+                  subtitle: const Text('Transfert direct iOS 26'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: onTransferToOtherApp,
+                ),
+            ],
+          ),
+          const _Caption('Exportez vos données depuis LocalVault.'),
+        ],
+      ),
+    );
+  }
+}
+
+class _AboutPage extends StatelessWidget {
+  final VoidCallback onDone;
+
+  const _AboutPage({required this.onDone});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('À propos', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: onDone),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 36),
+        children: [
+          Center(
+            child: Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Icon(Icons.shield_rounded, color: Colors.white, size: 40),
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text(
+            'LocalVault',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'LocalVault pour iOS $_kAppVersion',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 22),
+          _SettingsGroup(
+            children: [
+              const ListTile(
+                title: Text('Version', style: TextStyle(fontWeight: FontWeight.w600)),
+                trailing: Text(_kAppVersion, style: TextStyle(fontSize: 15)),
+              ),
+              ListTile(
+                title: const Text('Chiffrement', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  'Coffre local Argon2id + XChaCha20-Poly1305, synchro chiffrée de bout en bout sans serveur.',
+                  style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BackupAndDevicesPage extends StatefulWidget {
+  final bool icloudAutoBackup;
+  final bool icloudAvailable;
+  final VoidCallback onDone;
+  final Future<bool> Function(bool enable) onToggleIcloud;
+  final Future<void> Function() onAddGuardian;
+  final Future<void> Function(MobileGuardedVaultSummary vault) onShowGuardianRestoreQr;
+  final Future<void> Function() onCopyIdentityCard;
+  final Future<void> Function() onExportLvbk;
+  final VoidCallback onOpenDevices;
+
+  const _BackupAndDevicesPage({
+    required this.icloudAutoBackup,
+    required this.icloudAvailable,
+    required this.onDone,
+    required this.onToggleIcloud,
+    required this.onAddGuardian,
+    required this.onShowGuardianRestoreQr,
+    required this.onCopyIdentityCard,
+    required this.onExportLvbk,
+    required this.onOpenDevices,
+  });
+
+  @override
+  State<_BackupAndDevicesPage> createState() => _BackupAndDevicesPageState();
+}
+
+class _BackupAndDevicesPageState extends State<_BackupAndDevicesPage> {
+  late bool _auto;
+  bool _busy = false;
+  List<MobileFolderBackupEntry> _snapshots = [];
+  List<MobileGuardianSummary> _guardians = [];
+  List<MobileGuardedVaultSummary> _hosted = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _auto = widget.icloudAutoBackup;
+    _reload();
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
+    );
+  }
+
+  Future<void> _reload() async {
+    try {
+      final snapshots = await listFolderBackups();
+      final guardians = await listGuardians();
+      final hosted = await listGuardedVaults();
+      if (!mounted) return;
+      setState(() {
+        _snapshots = snapshots;
+        _guardians = guardians;
+        _hosted = hosted;
+      });
+    } catch (err) {
+      _snack(err.toString());
+    }
+  }
+
+  Future<void> _backupNow() async {
+    setState(() => _busy = true);
+    try {
+      await backupFolderNow();
+      _snack('Instantané chiffré enregistré dans iCloud Drive.');
+      await _reload();
+    } catch (err) {
+      _snack('Erreur sauvegarde iCloud : $err');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
+    return Scaffold(
+      backgroundColor: bg,
+      appBar: AppBar(
+        backgroundColor: bg,
+        title: const Text('Sauvegarde et appareils', style: TextStyle(fontWeight: FontWeight.w700)),
+        centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _reload,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
+          children: [
+            const _SectionLabel('Synchronisation'),
+            _SettingsGroup(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.devices_rounded),
+                  title: const Text('Appareils connectés et QR'),
+                  subtitle: const Text('Synchroniser Mac et iPhone sans serveur'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: widget.onOpenDevices,
+                ),
+              ],
+            ),
+            const _SectionLabel('iCloud Drive'),
+            _SettingsGroup(
+              children: [
+                SwitchListTile.adaptive(
+                  secondary: const Icon(Icons.cloud_outlined),
+                  title: const Text('Sauvegarde auto iCloud Drive'),
+                  subtitle: Text(
+                    !widget.icloudAvailable
+                        ? 'Activez iCloud Drive dans Réglages iOS.'
+                        : (_auto ? 'Activée (5 instantanés chiffrés)' : 'Désactivée'),
+                  ),
+                  value: _auto,
+                  onChanged: (!widget.icloudAvailable || _busy)
+                      ? null
+                      : (value) async {
+                          setState(() => _busy = true);
+                          final now = await widget.onToggleIcloud(value);
+                          if (!mounted) return;
+                          setState(() {
+                            _auto = now;
+                            _busy = false;
+                          });
+                          await _reload();
+                        },
+                ),
+                if (_auto)
+                  ListTile(
+                    leading: const Icon(Icons.backup_rounded),
+                    title: const Text('Sauvegarder maintenant'),
+                    subtitle: Text(
+                      _snapshots.isEmpty ? 'Aucun instantané' : '${_snapshots.length} instantané(s) sur 5',
+                    ),
+                    enabled: !_busy,
+                    onTap: _backupNow,
+                  ),
+              ],
+            ),
+            if (_auto && _snapshots.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              for (final snap in _snapshots.take(5))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6, left: 6, right: 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.cloud_done_outlined, size: 16, color: scheme.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          snap.fileName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${(snap.sizeBytes.toInt() / 1024).round()} Ko · ${_formatBackupTimestamp(snap.modifiedUnix)}',
+                        style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            const _SectionLabel('Proches gardiens et fichier hors ligne'),
+            _SettingsGroup(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.cloud_upload_outlined),
+                  title: const Text('Exporter une sauvegarde .lvbk'),
+                  onTap: widget.onExportLvbk,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.badge_outlined),
+                  title: const Text('Copier ma carte d\'identité'),
+                  subtitle: const Text('À donner à un proche gardien'),
+                  onTap: widget.onCopyIdentityCard,
+                ),
+                ListTile(
+                  leading: const Icon(Icons.shield_outlined),
+                  title: const Text('Ajouter un proche gardien'),
+                  onTap: () async {
+                    await widget.onAddGuardian();
+                    await _reload();
+                  },
+                ),
+              ],
+            ),
+            if (_guardians.isNotEmpty) ...[
+              const _SectionLabel('Mes proches gardiens'),
+              _SettingsGroup(
+                children: [
+                  for (final guardian in _guardians)
+                    ListTile(
+                      leading: const Icon(Icons.person_outline_rounded),
+                      title: Text('${guardian.label} (${guardian.deviceName})'),
+                      subtitle: Text(
+                        guardian.lastPushedUnix != null
+                            ? 'Copie déposée (${((guardian.lastBlobBytes ?? BigInt.zero).toInt() / 1024).round()} Ko)'
+                            : (guardian.lastError ?? 'En attente du premier dépôt'),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          try {
+                            await revokeGuardian(endpointId: guardian.endpointId);
+                            _snack('Proche gardien révoqué.');
+                            await _reload();
+                          } catch (err) {
+                            _snack(err.toString());
+                          }
+                        },
+                        child: Text('Révoquer', style: TextStyle(color: scheme.error)),
+                      ),
+                    ),
+                  ListTile(
+                    leading: const Icon(Icons.refresh_rounded),
+                    title: const Text('Mettre les copies à jour'),
+                    onTap: () async {
+                      try {
+                        final updated = await pushToGuardians();
+                        _snack('$updated/${_guardians.length} gardien(s) mis à jour.');
+                        await _reload();
+                      } catch (err) {
+                        _snack(err.toString());
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+            if (_hosted.isNotEmpty) ...[
+              const _SectionLabel('Coffres que j\'héberge'),
+              _SettingsGroup(
+                children: [
+                  for (final vault in _hosted)
+                    ListTile(
+                      leading: const Icon(Icons.inventory_2_outlined),
+                      title: Text(vault.ownerLabel),
+                      subtitle: Text('${(vault.sizeBytes.toInt() / 1024).round()} Ko'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            onPressed: () => widget.onShowGuardianRestoreQr(vault),
+                            child: const Text('Aider'),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.delete_outline_rounded, size: 20, color: scheme.error),
+                            onPressed: () async {
+                              try {
+                                await deleteGuardedVault(ownerEd25519Hex: vault.ownerEd25519Hex);
+                                _snack('Sauvegarde hébergée supprimée.');
+                                await _reload();
+                              } catch (err) {
+                                _snack(err.toString());
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _DevicesPage extends StatefulWidget {
-  const _DevicesPage();
+  final VoidCallback onDone;
+
+  const _DevicesPage({required this.onDone});
 
   @override
   State<_DevicesPage> createState() => _DevicesPageState();
@@ -561,21 +1935,27 @@ class _DevicesPageState extends State<_DevicesPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
     return Scaffold(
+      backgroundColor: bg,
       appBar: AppBar(
+        backgroundColor: bg,
         title: const Text('Appareils', style: TextStyle(fontWeight: FontWeight.w700)),
         centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: _reload,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
           children: [
-            Text(
-              'Synchronisez votre Mac et votre iPhone en Wi-Fi, ou à distance via un relais chiffré, sans serveur.',
-              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant, height: 1.35),
-            ),
-            const SizedBox(height: 14),
             _SettingsGroup(
               children: [
                 ListTile(
@@ -620,9 +2000,12 @@ class _DevicesPageState extends State<_DevicesPage> {
                 child: Center(child: CircularProgressIndicator()),
               )
             else if (_peers.isEmpty)
-              Text(
-                'Aucun appareil. Scannez le QR de votre Mac pour le relier.',
-                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  'Aucun appareil connecté. Scannez le QR code de votre Mac pour le relier.',
+                  style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                ),
               )
             else
               _SettingsGroup(
@@ -645,279 +2028,10 @@ class _DevicesPageState extends State<_DevicesPage> {
   }
 }
 
-class _BackupPage extends StatefulWidget {
-  final bool icloudAutoBackup;
-  final bool icloudAvailable;
-  final Future<bool> Function(bool enable) onToggleIcloud;
-  final Future<void> Function() onAddGuardian;
-  final Future<void> Function(MobileGuardedVaultSummary vault) onShowGuardianRestoreQr;
-  final Future<void> Function() onCopyIdentityCard;
-
-  const _BackupPage({
-    required this.icloudAutoBackup,
-    required this.icloudAvailable,
-    required this.onToggleIcloud,
-    required this.onAddGuardian,
-    required this.onShowGuardianRestoreQr,
-    required this.onCopyIdentityCard,
-  });
-
-  @override
-  State<_BackupPage> createState() => _BackupPageState();
-}
-
-class _BackupPageState extends State<_BackupPage> {
-  late bool _auto;
-  bool _busy = false;
-  List<MobileFolderBackupEntry> _snapshots = [];
-  List<MobileGuardianSummary> _guardians = [];
-  List<MobileGuardedVaultSummary> _hosted = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _auto = widget.icloudAutoBackup;
-    _reload();
-  }
-
-  void _snack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
-    );
-  }
-
-  Future<void> _reload() async {
-    try {
-      final snapshots = await listFolderBackups();
-      final guardians = await listGuardians();
-      final hosted = await listGuardedVaults();
-      if (!mounted) return;
-      setState(() {
-        _snapshots = snapshots;
-        _guardians = guardians;
-        _hosted = hosted;
-      });
-    } catch (err) {
-      _snack(err.toString());
-    }
-  }
-
-  Future<void> _backupNow() async {
-    setState(() => _busy = true);
-    try {
-      await backupFolderNow();
-      _snack('Instantané chiffré enregistré dans iCloud Drive.');
-      await _reload();
-    } catch (err) {
-      _snack('Erreur sauvegarde iCloud : $err');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _exportLvbk() async {
-    try {
-      final bytes = await exportAutoBackupBytes();
-      final stamp = DateTime.now().millisecondsSinceEpoch;
-      final saved = await FilePicker.saveFile(
-        dialogTitle: 'Enregistrer la sauvegarde chiffrée (.lvbk)',
-        fileName: 'localvault-$stamp.lvbk',
-        bytes: bytes,
-      );
-      if (saved != null) _snack('Sauvegarde chiffrée .lvbk enregistrée.');
-    } catch (err) {
-      _snack(err.toString());
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Sauvegarde', style: TextStyle(fontWeight: FontWeight.w700)),
-        centerTitle: true,
-      ),
-      body: RefreshIndicator(
-        onRefresh: _reload,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-          children: [
-            Text(
-              'Cinq instantanés chiffrés tournent dans iCloud Drive. Un proche gardien ne reçoit qu\'une copie illisible.',
-              style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant, height: 1.35),
-            ),
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              children: [
-                SwitchListTile.adaptive(
-                  secondary: const Icon(Icons.cloud_outlined),
-                  title: const Text('Sauvegarde auto iCloud Drive'),
-                  subtitle: Text(
-                    !widget.icloudAvailable
-                        ? 'Activez iCloud Drive dans Réglages iOS.'
-                        : (_auto ? 'Activée' : 'Désactivée'),
-                  ),
-                  value: _auto,
-                  onChanged: (!widget.icloudAvailable || _busy)
-                      ? null
-                      : (value) async {
-                          setState(() => _busy = true);
-                          final now = await widget.onToggleIcloud(value);
-                          if (!mounted) return;
-                          setState(() {
-                            _auto = now;
-                            _busy = false;
-                          });
-                          await _reload();
-                        },
-                ),
-                if (_auto)
-                  ListTile(
-                    leading: const Icon(Icons.backup_rounded),
-                    title: const Text('Sauvegarder maintenant'),
-                    subtitle: Text(
-                      _snapshots.isEmpty
-                          ? 'Aucun instantané'
-                          : '${_snapshots.length} instantané(s) sur 5',
-                    ),
-                    enabled: !_busy,
-                    onTap: _backupNow,
-                  ),
-              ],
-            ),
-            if (_auto && _snapshots.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              for (final snap in _snapshots.take(5))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6, left: 4, right: 4),
-                  child: Row(
-                    children: [
-                      Icon(Icons.cloud_done_outlined, size: 16, color: scheme.primary),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(snap.fileName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${(snap.sizeBytes.toInt() / 1024).round()} Ko · ${_formatBackupTimestamp(snap.modifiedUnix)}',
-                        style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-            const SizedBox(height: 14),
-            _SettingsGroup(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.cloud_upload_outlined),
-                  title: const Text('Exporter une sauvegarde .lvbk'),
-                  subtitle: const Text('Fichier chiffré, à garder hors ligne'),
-                  onTap: _exportLvbk,
-                ),
-                ListTile(
-                  leading: const Icon(Icons.badge_outlined),
-                  title: const Text('Copier ma carte d\'identité'),
-                  subtitle: const Text('À donner à un proche gardien'),
-                  onTap: widget.onCopyIdentityCard,
-                ),
-                ListTile(
-                  leading: const Icon(Icons.shield_outlined),
-                  title: const Text('Ajouter un proche gardien'),
-                  onTap: () async {
-                    await widget.onAddGuardian();
-                    await _reload();
-                  },
-                ),
-              ],
-            ),
-            if (_guardians.isNotEmpty) ...[
-              const _SectionLabel('Mes proches gardiens'),
-              _SettingsGroup(
-                children: [
-                  for (final guardian in _guardians)
-                    ListTile(
-                      leading: const Icon(Icons.person_outline_rounded),
-                      title: Text('${guardian.label} (${guardian.deviceName})'),
-                      subtitle: Text(
-                        guardian.lastPushedUnix != null
-                            ? 'Copie déposée (${((guardian.lastBlobBytes ?? BigInt.zero).toInt() / 1024).round()} Ko)'
-                            : (guardian.lastError ?? 'En attente du premier dépôt'),
-                      ),
-                      trailing: TextButton(
-                        onPressed: () async {
-                          try {
-                            await revokeGuardian(endpointId: guardian.endpointId);
-                            _snack('Proche gardien révoqué.');
-                            await _reload();
-                          } catch (err) {
-                            _snack(err.toString());
-                          }
-                        },
-                        child: Text('Révoquer', style: TextStyle(color: scheme.error)),
-                      ),
-                    ),
-                  ListTile(
-                    leading: const Icon(Icons.refresh_rounded),
-                    title: const Text('Mettre les copies à jour'),
-                    onTap: () async {
-                      try {
-                        final updated = await pushToGuardians();
-                        _snack('$updated/${_guardians.length} gardien(s) mis à jour.');
-                        await _reload();
-                      } catch (err) {
-                        _snack(err.toString());
-                      }
-                    },
-                  ),
-                ],
-              ),
-            ],
-            if (_hosted.isNotEmpty) ...[
-              const _SectionLabel('Coffres que j\'héberge'),
-              _SettingsGroup(
-                children: [
-                  for (final vault in _hosted)
-                    ListTile(
-                      leading: const Icon(Icons.inventory_2_outlined),
-                      title: Text(vault.ownerLabel),
-                      subtitle: Text('${(vault.sizeBytes.toInt() / 1024).round()} Ko'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextButton(
-                            onPressed: () => widget.onShowGuardianRestoreQr(vault),
-                            child: const Text('Aider'),
-                          ),
-                          IconButton(
-                            icon: Icon(Icons.delete_outline_rounded, size: 20, color: scheme.error),
-                            onPressed: () async {
-                              try {
-                                await deleteGuardedVault(ownerEd25519Hex: vault.ownerEd25519Hex);
-                                _snack('Sauvegarde hébergée supprimée.');
-                                await _reload();
-                              } catch (err) {
-                                _snack(err.toString());
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _GeneratorPage extends StatefulWidget {
-  const _GeneratorPage();
+  final VoidCallback onDone;
+
+  const _GeneratorPage({required this.onDone});
 
   @override
   State<_GeneratorPage> createState() => _GeneratorPageState();
@@ -958,10 +2072,21 @@ class _GeneratorPageState extends State<_GeneratorPage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
+
     return Scaffold(
+      backgroundColor: bg,
       appBar: AppBar(
+        backgroundColor: bg,
         title: const Text('Générateur', style: TextStyle(fontWeight: FontWeight.w700)),
         centerTitle: true,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _DonePillButton(onPressed: widget.onDone),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -970,7 +2095,7 @@ class _GeneratorPageState extends State<_GeneratorPage> {
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+              color: isDark ? const Color(0xFF1C1E24) : Colors.white,
               borderRadius: BorderRadius.circular(14),
             ),
             child: _password.isEmpty
@@ -984,53 +2109,48 @@ class _GeneratorPageState extends State<_GeneratorPage> {
                     style: const TextStyle(fontFamily: 'monospace', fontSize: 16, fontWeight: FontWeight.w600),
                   ),
           ),
-          const SizedBox(height: 8),
-          Row(
+          const SizedBox(height: 12),
+          _SettingsGroup(
             children: [
-              Text('Longueur : $_length', style: const TextStyle(fontSize: 13)),
-              Expanded(
-                child: Slider(
-                  value: _length.toDouble(),
-                  min: 12,
-                  max: 40,
-                  divisions: 28,
-                  onChanged: (value) {
-                    setState(() => _length = value.round());
-                    _regenerate();
-                  },
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 12, 4),
+                child: Row(
+                  children: [
+                    Text('Longueur : $_length', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                    Expanded(
+                      child: Slider(
+                        value: _length.toDouble(),
+                        min: 12,
+                        max: 40,
+                        divisions: 28,
+                        onChanged: (value) {
+                          setState(() => _length = value.round());
+                          _regenerate();
+                        },
+                      ),
+                    ),
+                  ],
                 ),
+              ),
+              SwitchListTile.adaptive(
+                title: const Text('Chiffres'),
+                value: _digits,
+                onChanged: (value) {
+                  setState(() => _digits = value);
+                  _regenerate();
+                },
+              ),
+              SwitchListTile.adaptive(
+                title: const Text('Symboles'),
+                value: _symbols,
+                onChanged: (value) {
+                  setState(() => _symbols = value);
+                  _regenerate();
+                },
               ),
             ],
           ),
-          Row(
-            children: [
-              Expanded(
-                child: CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Chiffres', style: TextStyle(fontSize: 13)),
-                  value: _digits,
-                  onChanged: (value) {
-                    setState(() => _digits = value ?? true);
-                    _regenerate();
-                  },
-                ),
-              ),
-              Expanded(
-                child: CheckboxListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Symboles', style: TextStyle(fontSize: 13)),
-                  value: _symbols,
-                  onChanged: (value) {
-                    setState(() => _symbols = value ?? true);
-                    _regenerate();
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
@@ -1045,8 +2165,8 @@ class _GeneratorPageState extends State<_GeneratorPage> {
                 child: FilledButton.icon(
                   onPressed: _password.isEmpty
                       ? null
-                      : () {
-                          Clipboard.setData(ClipboardData(text: _password));
+                      : () async {
+                          await BiometricStore.copySecretWithAutoClear(_password);
                           _snack('Mot de passe copié.');
                         },
                   icon: const Icon(Icons.copy_rounded, size: 18),
@@ -1054,6 +2174,12 @@ class _GeneratorPageState extends State<_GeneratorPage> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Généré localement sur cet appareil.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ],
       ),
@@ -1069,13 +2195,34 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
+      padding: const EdgeInsets.fromLTRB(12, 20, 12, 6),
       child: Text(
         label.toUpperCase(),
         style: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.4,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+class _Caption extends StatelessWidget {
+  final String text;
+
+  const _Caption(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12.5,
+          height: 1.35,
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
       ),
@@ -1097,7 +2244,7 @@ class _SettingsGroup extends StatelessWidget {
       if (i != children.length - 1) {
         rows.add(Divider(
           height: 1,
-          indent: 56,
+          indent: 58,
           color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.06),
         ));
       }

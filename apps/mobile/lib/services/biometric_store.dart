@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -57,6 +58,8 @@ class BiometricStore {
   static const _icloudAutoBackupKey = 'localvault_icloud_auto_backup_v1';
   static const _showWebsiteIconsKey = 'localvault_show_website_icons_v1';
   static const _hibpEnabledKey = 'localvault_hibp_enabled_v1';
+  static const _autoClearClipboardKey = 'localvault_auto_clear_clipboard_v1';
+  static const _defaultVaultIdKey = 'localvault_default_vault_id_v1';
   static const _storage = FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   );
@@ -244,6 +247,58 @@ class BiometricStore {
 
   static Future<void> saveHibpEnabled(bool enabled) async {
     await _writeSafely(_hibpEnabledKey, enabled ? '1' : '0');
+  }
+
+  static Future<bool> readAutoClearClipboard() async {
+    try {
+      final raw = await _storage.read(key: _autoClearClipboardKey);
+      if (raw == '0') return false;
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveAutoClearClipboard(bool enabled) async {
+    await _writeSafely(_autoClearClipboardKey, enabled ? '1' : '0');
+  }
+
+  static Future<String?> readDefaultVaultId() async {
+    try {
+      final raw = await _storage.read(key: _defaultVaultIdKey);
+      if (raw == null || raw.trim().isEmpty) return null;
+      return raw.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveDefaultVaultId(String? vaultId) async {
+    if (vaultId == null || vaultId.trim().isEmpty) {
+      try {
+        await _storage.delete(key: _defaultVaultIdKey);
+      } catch (_) {}
+      return;
+    }
+    await _writeSafely(_defaultVaultIdKey, vaultId.trim());
+  }
+
+  static Timer? _clipboardClearTimer;
+
+  /// Copies a secret to the clipboard and clears it after 90 seconds if enabled and unchanged.
+  static Future<void> copySecretWithAutoClear(String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    _clipboardClearTimer?.cancel();
+    final shouldClear = await readAutoClearClipboard();
+    if (!shouldClear) return;
+    _clipboardClearTimer = Timer(const Duration(seconds: 90), () async {
+      try {
+        final current = await Clipboard.getData(Clipboard.kTextPlain);
+        if (current?.text == value) {
+          await Clipboard.setData(const ClipboardData(text: ''));
+        }
+      } catch (_) {}
+    });
   }
 
   static Future<bool> isPostSetupDone() async {

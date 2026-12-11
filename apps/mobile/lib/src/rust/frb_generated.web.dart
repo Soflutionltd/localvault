@@ -44,6 +44,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  int dco_decode_i_32(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -75,6 +78,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileFolderBackupEntry> dco_decode_list_mobile_folder_backup_entry(
+    dynamic raw,
+  );
+
+  @protected
+  List<MobileGoogleAuthDecision> dco_decode_list_mobile_google_auth_decision(
+    dynamic raw,
+  );
+
+  @protected
+  List<MobileGoogleAuthEntry> dco_decode_list_mobile_google_auth_entry(
+    dynamic raw,
+  );
+
+  @protected
+  List<MobileGoogleAuthMatch> dco_decode_list_mobile_google_auth_match(
     dynamic raw,
   );
 
@@ -150,6 +168,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileFolderBackupEntry dco_decode_mobile_folder_backup_entry(dynamic raw);
+
+  @protected
+  MobileGoogleAuthBatch dco_decode_mobile_google_auth_batch(dynamic raw);
+
+  @protected
+  MobileGoogleAuthDecision dco_decode_mobile_google_auth_decision(dynamic raw);
+
+  @protected
+  MobileGoogleAuthEntry dco_decode_mobile_google_auth_entry(dynamic raw);
+
+  @protected
+  MobileGoogleAuthMatch dco_decode_mobile_google_auth_match(dynamic raw);
+
+  @protected
+  MobileGoogleAuthReport dco_decode_mobile_google_auth_report(dynamic raw);
 
   @protected
   MobileGuardedVaultSummary dco_decode_mobile_guarded_vault_summary(
@@ -248,6 +281,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -287,6 +323,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileFolderBackupEntry> sse_decode_list_mobile_folder_backup_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileGoogleAuthDecision> sse_decode_list_mobile_google_auth_decision(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileGoogleAuthEntry> sse_decode_list_mobile_google_auth_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileGoogleAuthMatch> sse_decode_list_mobile_google_auth_match(
     SseDeserializer deserializer,
   );
 
@@ -388,6 +439,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobileGoogleAuthBatch sse_decode_mobile_google_auth_batch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileGoogleAuthDecision sse_decode_mobile_google_auth_decision(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileGoogleAuthEntry sse_decode_mobile_google_auth_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileGoogleAuthMatch sse_decode_mobile_google_auth_match(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileGoogleAuthReport sse_decode_mobile_google_auth_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MobileGuardedVaultSummary sse_decode_mobile_guarded_vault_summary(
     SseDeserializer deserializer,
   );
@@ -476,9 +552,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
-  int sse_decode_i_32(SseDeserializer deserializer);
-
-  @protected
   void sse_encode_Map_String_String_None(
     Map<String, String> self,
     SseSerializer serializer,
@@ -504,6 +577,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
@@ -553,6 +629,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_mobile_folder_backup_entry(
     List<MobileFolderBackupEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_google_auth_decision(
+    List<MobileGoogleAuthDecision> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_google_auth_entry(
+    List<MobileGoogleAuthEntry> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_google_auth_match(
+    List<MobileGoogleAuthMatch> self,
     SseSerializer serializer,
   );
 
@@ -689,6 +783,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mobile_google_auth_batch(
+    MobileGoogleAuthBatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_google_auth_decision(
+    MobileGoogleAuthDecision self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_google_auth_entry(
+    MobileGoogleAuthEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_google_auth_match(
+    MobileGoogleAuthMatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_google_auth_report(
+    MobileGoogleAuthReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mobile_guarded_vault_summary(
     MobileGuardedVaultSummary self,
     SseSerializer serializer,
@@ -789,9 +913,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer);
 }
 
 // Section: wire_class

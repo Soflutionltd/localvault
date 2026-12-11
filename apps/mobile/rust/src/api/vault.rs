@@ -6,12 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vault_core::{
-    AlertSeverity, CustomField, Item, ItemDraft, ItemKind, KdfParams, OnePuxImportMode,
-    PasswordOptions, SecurityAlert, SecurityAlertKind, Store, VaultKind, audit_items,
-    bundled_domain_count, compute_alert_counts, compute_security_score,
-    generate_password as core_generate_password, hibp_prefix_and_suffix,
-    parse_hibp_range_response, parse_tfa_directory_v4_totp_json, preview_1password_1pux_file,
-    totp_now,
+    AlertSeverity, CustomField, GoogleAuthDecision, Item, ItemDraft, ItemKind, KdfParams,
+    OnePuxImportMode, PasswordOptions, SecurityAlert, SecurityAlertKind, Store, VaultKind,
+    audit_items, bundled_domain_count, compute_alert_counts, compute_security_score,
+    generate_password as core_generate_password, hibp_prefix_and_suffix, normalize_single_totp_qr,
+    parse_google_auth_qr, parse_hibp_range_response, parse_tfa_directory_v4_totp_json,
+    preview_1password_1pux_file, totp_now,
 };
 use vault_sync::{Node, NodeOptions, SyncMode};
 use zeroize::Zeroizing;
@@ -414,6 +414,55 @@ pub struct Mobile1PuxReport {
 pub struct MobilePeer {
     pub device_name: String,
     pub endpoint_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileGoogleAuthEntry {
+    pub issuer: String,
+    pub account: String,
+    pub totp_uri: String,
+    pub is_hotp: bool,
+    pub digits: u8,
+    pub algorithm: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileGoogleAuthBatch {
+    pub batch_size: i32,
+    pub batch_index: i32,
+    pub batch_id: i32,
+    pub entries: Vec<MobileGoogleAuthEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileGoogleAuthMatch {
+    pub issuer: String,
+    pub account: String,
+    pub totp_uri: String,
+    pub is_hotp: bool,
+    pub suggested_action: String,
+    pub matched_item_id: Option<String>,
+    pub matched_item_title: Option<String>,
+    pub matched_item_username: Option<String>,
+    pub matched_vault_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileGoogleAuthDecision {
+    pub action: String,
+    pub target_item_id: Option<String>,
+    pub vault_id: Option<String>,
+    pub title: String,
+    pub username: String,
+    pub totp_uri: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileGoogleAuthReport {
+    pub attached: u32,
+    pub replaced: u32,
+    pub created: u32,
+    pub skipped: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1473,6 +1522,105 @@ pub fn remove_passkey(item_id: String, credential_id: String) -> Result<(), Stri
             .remove_passkey(id, &credential_id)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    })
+}
+
+pub fn validate_totp_qr(raw: String) -> Result<String, String> {
+    normalize_single_totp_qr(&raw).map_err(|e| e.to_string())
+}
+
+pub fn parse_google_auth_qr_batch(raw: String) -> Result<MobileGoogleAuthBatch, String> {
+    let batch = parse_google_auth_qr(&raw).map_err(|e| e.to_string())?;
+    Ok(MobileGoogleAuthBatch {
+        batch_size: batch.batch_size,
+        batch_index: batch.batch_index,
+        batch_id: batch.batch_id,
+        entries: batch
+            .entries
+            .into_iter()
+            .map(|e| MobileGoogleAuthEntry {
+                issuer: e.issuer,
+                account: e.account,
+                totp_uri: e.totp_uri,
+                is_hotp: e.is_hotp,
+                digits: e.digits,
+                algorithm: e.algorithm,
+            })
+            .collect(),
+    })
+}
+
+pub fn preview_google_auth_import(
+    qr_payloads: Vec<String>,
+) -> Result<Vec<MobileGoogleAuthMatch>, String> {
+    let mut all_entries = Vec::new();
+    for raw in qr_payloads {
+        let batch = parse_google_auth_qr(&raw).map_err(|e| e.to_string())?;
+        all_entries.extend(batch.entries);
+    }
+    with_store(|store, _| {
+        let matched = store
+            .preview_google_auth_entries(&all_entries)
+            .map_err(|e| e.to_string())?;
+        Ok(matched
+            .into_iter()
+            .map(|m| MobileGoogleAuthMatch {
+                issuer: m.issuer,
+                account: m.account,
+                totp_uri: m.totp_uri,
+                is_hotp: m.is_hotp,
+                suggested_action: m.suggested_action,
+                matched_item_id: m.matched_item_id,
+                matched_item_title: m.matched_item_title,
+                matched_item_username: m.matched_item_username,
+                matched_vault_id: m.matched_vault_id,
+            })
+            .collect())
+    })
+}
+
+pub fn apply_google_auth_import(
+    decisions: Vec<MobileGoogleAuthDecision>,
+    default_vault_id: String,
+) -> Result<MobileGoogleAuthReport, String> {
+    let default_vid = parse_uuid(&default_vault_id)?;
+    let core_decisions: Vec<GoogleAuthDecision> = decisions
+        .into_iter()
+        .map(|d| GoogleAuthDecision {
+            action: d.action,
+            target_item_id: d.target_item_id,
+            vault_id: d.vault_id,
+            title: d.title,
+            username: d.username,
+            totp_uri: d.totp_uri,
+        })
+        .collect();
+    with_store_mut(|store| {
+        let report = store
+            .apply_google_auth_import(core_decisions, default_vid)
+            .map_err(|e| e.to_string())?;
+        Ok(MobileGoogleAuthReport {
+            attached: report.attached,
+            replaced: report.replaced,
+            created: report.created,
+            skipped: report.skipped,
+        })
+    })
+}
+
+pub fn move_totp_to_item(
+    from_item_id: String,
+    to_item_id: String,
+    include_recovery_codes: bool,
+    overwrite_target: bool,
+) -> Result<bool, String> {
+    let from_id = parse_uuid(&from_item_id)?;
+    let to_id = parse_uuid(&to_item_id)?;
+    with_store_mut(|store| {
+        let report = store
+            .move_totp(from_id, to_id, include_recovery_codes, overwrite_target)
+            .map_err(|e| e.to_string())?;
+        Ok(report.moved_recovery_codes)
     })
 }
 

@@ -51,6 +51,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   LockPolicy _lockPolicy = LockPolicy.balanced;
   bool _showWebsiteIcons = true;
   bool _hibpEnabled = false;
+  bool _autoClearClipboard = true;
+  String? _defaultVaultId;
 
   bool _showFavorites = true;
   bool _showRecent = true;
@@ -304,6 +306,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Phase 2: security score and device preferences. Peer and backup lists load in Settings.
       final audit = await securityAudit();
       final hibpEnabled = await BiometricStore.readHibpEnabled();
+      final autoClearClipboard = await BiometricStore.readAutoClearClipboard();
+      final defaultVaultId = await BiometricStore.readDefaultVaultId();
       final policy = await BiometricStore.readLockPolicy();
       final bioSupported = await BiometricStore.canUseBiometrics();
       final bioLabel = bioSupported ? await BiometricStore.biometricLabel() : 'Face ID';
@@ -321,6 +325,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
         _audit = audit;
         _hibpEnabled = hibpEnabled;
+        _autoClearClipboard = autoClearClipboard;
+        _defaultVaultId = defaultVaultId;
         _lockPolicy = policy;
         _biometricSupported = bioSupported;
         _biometricLabel = bioLabel;
@@ -617,13 +623,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openSettings() async {
-    final account = _activeAccount;
     await Navigator.of(context).push(
       MaterialPageRoute(
+        fullscreenDialog: true,
         builder: (_) => SettingsScreen(
-          accountName: account?.name ?? '',
-          accountEmail: account?.email ?? '',
-          accountColorKey: account?.color ?? 'blue',
+          accounts: _accounts,
+          activeAccount: _activeAccount,
+          vaults: _vaults,
+          defaultVaultId: _defaultVaultId,
+          onDefaultVaultChanged: (vaultId) async {
+            if (mounted) setState(() => _defaultVaultId = vaultId);
+            await BiometricStore.saveDefaultVaultId(vaultId);
+          },
+          onCreateVault: _showCreateVaultDialog,
+          onManageAccounts: _showVaultSwitcher,
           biometricLabel: _biometricLabel,
           biometricSupported: _biometricSupported,
           biometricEnabled: _biometricEnabled,
@@ -634,7 +647,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
           hasRecovery: _hasRecovery,
           onCreateRecovery: _showRecoveryDialog,
+          autoClearClipboard: _autoClearClipboard,
+          onAutoClearClipboardChanged: (enabled) async {
+            if (mounted) setState(() => _autoClearClipboard = enabled);
+            await BiometricStore.saveAutoClearClipboard(enabled);
+          },
           onLock: () => _lockNow(clearAutofill: true),
+          onLockAndSuspendBiometrics: () async {
+            await BiometricStore.clearSecret(disablePreference: false);
+            await _lockNow(clearAutofill: true);
+          },
           autofillSupported: _autofillSupported,
           autofillEnabled: _autofillEnabled,
           onAutofillClosed: _refreshAutofillState,
@@ -650,6 +672,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             await BiometricStore.saveHibpEnabled(value);
             if (mounted) setState(() => _hibpEnabled = value);
           },
+          tfaDomainCount: _audit?.tfaDomainCount ?? 1654,
           icloudAutoBackup: _icloudAutoBackup,
           icloudAvailable: _icloudBackupPath != null,
           onToggleIcloud: _toggleIcloudAutoBackup,
@@ -685,7 +708,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _createNewItem() async {
     if (_vaults.isEmpty) return;
-    final targetVault = _selectedVaultId ?? _vaults.first.id;
+    final defaultValid = _defaultVaultId != null && _vaults.any((v) => v.id == _defaultVaultId)
+        ? _defaultVaultId
+        : null;
+    final targetVault = _selectedVaultId ?? defaultValid ?? _vaults.first.id;
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => ItemEditorScreen(initialVaultId: targetVault, vaults: _vaults),
