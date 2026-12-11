@@ -54,7 +54,7 @@ function setActionLockIcon(state) {
       normalized === "unlocked"
         ? "LocalVault"
         : normalized === "browser_locked"
-          ? "LocalVault (Chrome verrouillé)"
+          ? "LocalVault (extension verrouillée)"
           : normalized === "offline"
             ? "LocalVault (hors ligne)"
             : "LocalVault (verrouillé)";

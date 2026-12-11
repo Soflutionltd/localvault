@@ -167,6 +167,7 @@ function isForeignFrame(rulesText = "") {
   let quickPreferredUsername = "";
   let quickActiveIndex = 0;
   let quickDismissedKey = "";
+  let suggestionDismissedKey = "";
   let quickCheckTimer = null;
   let flowCheckTimer = null;
   const completedFlowSteps = new Set();
@@ -769,7 +770,7 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       inputEl.focus();
-      openSuggestionsForField(inputEl, { quickFillIfSingle: true });
+      openSuggestionsForField(inputEl, { quickFillIfSingle: true, userAsked: true });
     });
 
     caretBtn.addEventListener("mousedown", (event) => {
@@ -780,7 +781,7 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       inputEl.focus();
-      openSuggestionsForField(inputEl, { quickFillIfSingle: false, forceOpen: true });
+      openSuggestionsForField(inputEl, { quickFillIfSingle: false, forceOpen: true, userAsked: true });
     });
 
     return pill;
@@ -961,6 +962,7 @@ function isForeignFrame(rulesText = "") {
 
     const quickFillIfSingle = Boolean(options.quickFillIfSingle);
     const forceOpen = Boolean(options.forceOpen);
+    const userAsked = Boolean(options.userAsked);
 
     currentField = target;
     currentDetailedKind = detailedKind;
@@ -1002,6 +1004,11 @@ function isForeignFrame(rulesText = "") {
         });
         return;
       }
+    }
+
+    if (!userAsked && suggestionDismissedKey === `${location.origin}${location.pathname}`) {
+      closePopup();
+      return;
     }
 
     const isLockedResponse = (res) =>
@@ -1141,6 +1148,42 @@ function isForeignFrame(rulesText = "") {
 
       finalizeLoginPopup(loginSuggestions);
     });
+  }
+
+  function dismissSuggestionPopup() {
+    suggestionDismissedKey = `${location.origin}${location.pathname}`;
+    closePopup();
+  }
+
+  function buildPopupDismissButton(color) {
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "×";
+    closeBtn.title = "Fermer et ne plus afficher sur cette page";
+    closeBtn.setAttribute("aria-label", "Fermer");
+    closeBtn.style.cssText = [
+      "border:0",
+      "background:transparent",
+      `color:${color}`,
+      "font-size:16px",
+      "line-height:1",
+      "width:20px",
+      "height:20px",
+      "margin:0",
+      "padding:0",
+      "border-radius:999px",
+      "cursor:pointer",
+      "display:flex",
+      "align-items:center",
+      "justify-content:center",
+      "flex:0 0 auto",
+    ].join(";");
+    closeBtn.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissSuggestionPopup();
+    });
+    return closeBtn;
   }
 
   function closePopup() {
@@ -1413,10 +1456,10 @@ function isForeignFrame(rulesText = "") {
       lockedImg.style.cssText = "width:16px;height:16px;border-radius:4px;";
       const titleText = document.createElement("span");
       titleText.textContent = popupLockedState.browserLocked
-        ? "LocalVault · Chrome verrouillé"
+        ? "LocalVault · Extension verrouillée"
         : "LocalVault · Verrouillé";
       titleWrap.append(lockedImg, titleText);
-      header.append(titleWrap);
+      header.append(titleWrap, buildPopupDismissButton(sub));
       popup.append(header);
 
       const lockBody = document.createElement("div");
@@ -1454,7 +1497,7 @@ function isForeignFrame(rulesText = "") {
             if (res && res.ok && res.unlocked) {
               popupLockedState = null;
               if (currentField) {
-                openForField(currentField, true, false);
+                openSuggestionsForField(currentField, { forceOpen: true, userAsked: true });
               } else {
                 closePopup();
               }
@@ -1501,7 +1544,10 @@ function isForeignFrame(rulesText = "") {
       });
       const titleSpan = document.createElement("span");
       titleSpan.textContent = "Outils LocalVault";
-      header.append(backBtn, titleSpan);
+      const toolsLeft = document.createElement("span");
+      toolsLeft.style.cssText = "display:inline-flex;align-items:center;gap:8px;min-width:0;";
+      toolsLeft.append(backBtn, titleSpan);
+      header.append(toolsLeft, buildPopupDismissButton(sub));
       popup.append(header);
 
       const toolsBody = document.createElement("div");
@@ -1658,7 +1704,10 @@ function isForeignFrame(rulesText = "") {
     const headCount = document.createElement("span");
     headCount.style.cssText = `font-size:11px;font-weight:500;color:${sub};`;
     headCount.textContent = suggestions.length ? `${suggestions.length}` : "";
-    header.append(headLeft, headCount);
+    const headRight = document.createElement("span");
+    headRight.style.cssText = "display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;";
+    headRight.append(headCount, buildPopupDismissButton(sub));
+    header.append(headLeft, headRight);
     popup.append(header);
 
     const prevSearch = popupShadow.querySelector("input[data-lv-popup-search]");
