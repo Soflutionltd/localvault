@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -10,7 +8,7 @@ import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
-import 'package:mobile/screens/qr_scanner_screen.dart';
+import 'package:mobile/screens/settings_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/item_search.dart';
@@ -35,10 +33,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<MobileItemSummary> _filteredItems = [];
   final _itemsSearchCtrl = TextEditingController();
   String _itemsSearchQuery = '';
-  List<MobilePeer> _peers = [];
-  List<MobileGuardianSummary> _guardians = [];
-  List<MobileGuardedVaultSummary> _guardedVaults = [];
-  List<MobileFolderBackupEntry> _folderBackups = [];
   String? _icloudBackupPath;
   bool _icloudAutoBackup = false;
   bool _icloudBusy = false;
@@ -62,16 +56,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _showRecent = true;
   bool _showVaults = true;
 
-  // Password generator state
-  int _genLength = 20;
-  bool _genDigits = true;
-  bool _genSymbols = true;
-  String _generatedPassword = '';
-
-  // Pairing state (generated strictly on demand)
-  String _pairingPayload = '';
-  final _pairInputCtrl = TextEditingController();
-
   DateTime? _pausedAt;
   Timer? _syncWatchTimer;
   BigInt? _lastSyncRevision;
@@ -88,7 +72,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       },
     );
     _refreshAll();
-    _regenPassword();
     _startSyncWatch();
     unawaited(_autoUnlockSavedSecondaryAccounts());
     unawaited(_drainCredentialExchange());
@@ -100,7 +83,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _syncWatchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _itemsSearchCtrl.dispose();
-    _pairInputCtrl.dispose();
     super.dispose();
   }
 
@@ -252,8 +234,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return containerPath;
   }
 
-  Future<void> _toggleIcloudAutoBackup(bool enable) async {
-    if (_icloudBusy) return;
+  Future<bool> _toggleIcloudAutoBackup(bool enable) async {
+    if (_icloudBusy) return _icloudAutoBackup;
     setState(() => _icloudBusy = true);
     try {
       await BiometricStore.saveIcloudAutoBackup(enable);
@@ -261,7 +243,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final path = _icloudBackupPath ?? await ICloudBackupBridge.getContainerPath();
         if (path == null) {
           _snack('iCloud Drive indisponible : activez iCloud Drive dans Réglages iOS.');
-          return;
+          return false;
         }
         await setSyncFolder(path: path);
         await setAutoBackupEnabled(enabled: true);
@@ -277,27 +259,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => _icloudBusy = false);
     }
+    return _icloudAutoBackup;
   }
 
-  String _formatBackupTimestamp(BigInt unixSeconds) {
-    final sec = unixSeconds.toInt();
-    if (sec <= 0) return '';
-    final dt = DateTime.fromMillisecondsSinceEpoch(sec * 1000).toLocal();
-    final day = dt.day.toString().padLeft(2, '0');
-    final month = dt.month.toString().padLeft(2, '0');
-    final hour = dt.hour.toString().padLeft(2, '0');
-    final minute = dt.minute.toString().padLeft(2, '0');
-    return '$day/$month/${dt.year} $hour:$minute';
-  }
-
-  Future<void> _refreshAutofillState() async {
+  Future<bool> _refreshAutofillState() async {
     final supported = await AutofillBridge.isSupported();
     final enabled = supported ? await AutofillBridge.isEnabled() : false;
-    if (!mounted) return;
+    if (!mounted) return enabled;
     setState(() {
       _autofillSupported = supported;
       _autofillEnabled = enabled;
     });
+    return enabled;
   }
 
   Future<void> _refreshAll({bool silent = false}) async {
@@ -328,10 +301,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       unawaited(AutofillBridge.syncFromVault());
 
-      // Phase 2: secondary security, backup & device status data loaded in background.
-      final peers = await listPeers();
-      final guardians = await listGuardians();
-      final guardedVaults = await listGuardedVaults();
+      // Phase 2: security score and device preferences. Peer and backup lists load in Settings.
       final audit = await securityAudit();
       final hibpEnabled = await BiometricStore.readHibpEnabled();
       final policy = await BiometricStore.readLockPolicy();
@@ -343,17 +313,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
       final icloudPath = await _syncIcloudAutoBackupState();
-      final folderBackups = await listFolderBackups();
       final autoBackupEnabled = await getAutoBackupEnabled();
 
       if (!mounted) return;
       setState(() {
-        _peers = peers;
-        _guardians = guardians;
-        _guardedVaults = guardedVaults;
         _icloudBackupPath = icloudPath;
         _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
-        _folderBackups = folderBackups;
         _audit = audit;
         _hibpEnabled = hibpEnabled;
         _lockPolicy = policy;
@@ -389,19 +354,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _regenPassword() async {
-    try {
-      final pw = await generatePassword(
-        length: BigInt.from(_genLength),
-        digits: _genDigits,
-        symbols: _genSymbols,
-      );
-      if (mounted) setState(() => _generatedPassword = pw);
-    } catch (err) {
-      if (mounted) _snack('Erreur générateur : $err');
-    }
-  }
-
   Future<void> _lockNow({bool clearAutofill = false}) async {
     if (clearAutofill) {
       await AutofillBridge.clearIndex();
@@ -412,14 +364,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) widget.onLocked();
   }
 
-  Future<void> _toggleBiometricUnlock(bool enable) async {
+  Future<bool> _toggleBiometricUnlock(bool enable) async {
     if (!enable) {
       await BiometricStore.clearSecret(disablePreference: true);
       if (mounted) {
         setState(() => _biometricEnabled = false);
         _snack('Déverrouillage par $_biometricLabel désactivé.');
       }
-      return;
+      return false;
     }
 
     if (await BiometricStore.hasSavedSecret()) {
@@ -428,9 +380,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         setState(() => _biometricEnabled = true);
         _snack('Déverrouillage par $_biometricLabel activé.');
       }
-      return;
+      return true;
     }
-    if (!mounted) return;
+    if (!mounted) return false;
 
     final passCtrl = TextEditingController();
     String? dialogError;
@@ -524,7 +476,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (saved == true && mounted) {
       setState(() => _biometricEnabled = true);
       _snack('Déverrouillage par $_biometricLabel activé.');
+      return true;
     }
+    return _biometricEnabled;
   }
 
   void _snack(String message) {
@@ -660,6 +614,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final fresh = await securityAudit();
       if (mounted) setState(() => _audit = fresh);
     } catch (_) {}
+  }
+
+  Future<void> _openSettings() async {
+    final account = _activeAccount;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(
+          accountName: account?.name ?? '',
+          accountEmail: account?.email ?? '',
+          accountColorKey: account?.color ?? 'blue',
+          biometricLabel: _biometricLabel,
+          biometricSupported: _biometricSupported,
+          biometricEnabled: _biometricEnabled,
+          onToggleBiometric: _toggleBiometricUnlock,
+          lockPolicy: _lockPolicy,
+          onLockPolicyChanged: (policy) {
+            if (mounted) setState(() => _lockPolicy = policy);
+          },
+          hasRecovery: _hasRecovery,
+          onCreateRecovery: _showRecoveryDialog,
+          onLock: () => _lockNow(clearAutofill: true),
+          autofillSupported: _autofillSupported,
+          autofillEnabled: _autofillEnabled,
+          onAutofillClosed: _refreshAutofillState,
+          showWebsiteIcons: _showWebsiteIcons,
+          onShowWebsiteIcons: (value) async {
+            if (mounted) setState(() => _showWebsiteIcons = value);
+            try {
+              await BiometricStore.saveShowWebsiteIcons(value);
+            } catch (_) {}
+          },
+          hibpEnabled: _hibpEnabled,
+          onHibpChanged: (value) async {
+            await BiometricStore.saveHibpEnabled(value);
+            if (mounted) setState(() => _hibpEnabled = value);
+          },
+          icloudAutoBackup: _icloudAutoBackup,
+          icloudAvailable: _icloudBackupPath != null,
+          onToggleIcloud: _toggleIcloudAutoBackup,
+          onAddGuardian: _showAddGuardianDialog,
+          onShowGuardianRestoreQr: _showGuardianRestoreQr,
+          onImport1Pux: _import1Pux,
+          onImportCxf: _importPasskeysCxf,
+        ),
+      ),
+    );
+    if (mounted) await _refreshAll(silent: true);
   }
 
   Future<void> _openItem(String itemId) async {
@@ -1156,10 +1157,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _showRecoveryDialog() async {
+  Future<bool> _showRecoveryDialog() async {
     try {
       final code = await createRecoveryCode();
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _hasRecovery = true);
       await showDialog<void>(
         context: context,
@@ -1192,8 +1193,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ],
         ),
       );
+      return true;
     } catch (err) {
       _snack(err.toString());
+      return false;
     }
   }
 
@@ -1275,12 +1278,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
           Expanded(
-            child: Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
             ),
           ),
+          _CircleHeaderButton(
+            icon: Icons.settings_outlined,
+            tooltip: 'Réglages',
+            isDark: isDark,
+            onTap: _openSettings,
+          ),
+          const SizedBox(width: 6),
           _BellHeaderButton(
             count: _audit?.totalAlerts ?? 0,
             severity: (_audit?.criticalCount ?? 0) > 0
@@ -1291,14 +1304,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             isDark: isDark,
             onTap: _openWatchtowerSheet,
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           _CircleHeaderButton(
             icon: Icons.lock_outline_rounded,
             tooltip: 'Verrouiller',
             isDark: isDark,
             onTap: () => _lockNow(clearAutofill: true),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           _CircleHeaderButton(
             icon: Icons.add_rounded,
             tooltip: 'Nouvel élément',
@@ -1863,688 +1876,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 14),
           ],
-
-          // P2P & remote E2EE sync card
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text('Synchronisation et appareillage', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Synchronisez votre Mac et votre iPhone en Wi-Fi local ou à distance via relais chiffré, sans serveur cloud.',
-                    style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () async {
-                            try {
-                              final n = await syncNow();
-                              _snack('Synchro terminée ($n appareil(s)).');
-                              await _refreshAll();
-                            } catch (err) {
-                              _snack(err.toString());
-                            }
-                          },
-                          icon: const Icon(Icons.sync_rounded, size: 18),
-                          label: const Text('Synchroniser'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () async {
-                            final scanned = await Navigator.of(context).push<String>(
-                              MaterialPageRoute(
-                                fullscreenDialog: true,
-                                builder: (_) => const QrScannerScreen(title: 'Scanner un appareil'),
-                              ),
-                            );
-                            if (scanned == null || scanned.trim().isEmpty) return;
-                            try {
-                              await acceptPairing(payload: scanned.trim());
-                              _snack('Appareil connecté et synchronisé.');
-                              await _refreshAll();
-                            } catch (err) {
-                              _snack(err.toString());
-                            }
-                          },
-                          icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-                          label: const Text('Scanner QR'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      try {
-                        final pairing = await getPairingPayload();
-                        if (mounted) setState(() => _pairingPayload = pairing);
-                      } catch (err) {
-                        _snack(err.toString());
-                      }
-                    },
-                    icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-                    label: Text(
-                      _pairingPayload.isEmpty
-                          ? 'Afficher mon QR code de connexion'
-                          : 'Générer un nouveau QR code',
-                    ),
-                  ),
-                  if (_pairingPayload.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Center(
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12)),
-                        child: QrImageView(data: _pairingPayload, version: QrVersions.auto, size: 170),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: _pairingPayload));
-                        _snack('Code de connexion copié.');
-                      },
-                      icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('Copier le code texte'),
-                    ),
-                  ],
-                  if (_peers.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      'Appareils connectés (${_peers.length})',
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                    ),
-                    for (final p in _peers)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '• ${p.deviceName}',
-                                style: TextStyle(fontSize: 13.5, color: scheme.onSurface),
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () async {
-                                final ok = await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text('Révoquer cet appareil ?'),
-                                    content: Text(
-                                      '« ${p.deviceName} » sera retiré de la synchro et toutes les clés de vos coffres seront renouvelées immédiatement.',
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () => Navigator.pop(ctx, false),
-                                        child: const Text('Annuler'),
-                                      ),
-                                      FilledButton(
-                                        onPressed: () => Navigator.pop(ctx, true),
-                                        child: const Text('Révoquer'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                                if (ok != true) return;
-                                try {
-                                  final rotated = await revokePeer(endpointId: p.endpointId);
-                                  _snack('Appareil révoqué ($rotated coffre(s) renouvelé(s)).');
-                                  await _refreshAll();
-                                } catch (err) {
-                                  _snack(err.toString());
-                                }
-                              },
-                              child: Text('Révoquer', style: TextStyle(color: scheme.error)),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ],
+          if (audit == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 28, 8, 0),
+              child: Text(
+                'Le bilan se calcule sur cet appareil.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13.5, color: scheme.onSurfaceVariant),
               ),
             ),
-          ),
-          const SizedBox(height: 14),
 
-          // Encrypted off-device backup & P2P Guardians card
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Sauvegarde & Proches gardiens',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Protégez votre coffre en cas de vol total : sauvegardez automatiquement dans iCloud Drive (5 instantanés chiffrés .lvbk en rotation), exportez manuellement, ou confiez une copie illisible à un proche gardien P2P.',
-                    style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text(
-                      'Sauvegarde auto iCloud Drive',
-                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      _icloudBackupPath == null
-                          ? 'Activez iCloud Drive dans Réglages iOS pour la sauvegarde automatique.'
-                          : (_icloudAutoBackup
-                              ? 'Actif (${_folderBackups.length} instantané(s) .lvbk chiffrés)'
-                              : 'Désactivé (dossier LocalVault prêt dans iCloud Drive)'),
-                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                    ),
-                    value: _icloudAutoBackup,
-                    onChanged: (_icloudBackupPath == null || _icloudBusy)
-                        ? null
-                        : _toggleIcloudAutoBackup,
-                  ),
-                  if (_icloudAutoBackup) ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _folderBackups.isEmpty
-                                ? 'Aucun instantané dans iCloud Drive'
-                                : 'Derniers instantanés (${_folderBackups.length}/5)',
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _icloudBusy
-                              ? null
-                              : () async {
-                                  setState(() => _icloudBusy = true);
-                                  try {
-                                    await backupFolderNow();
-                                    _snack('Instantané chiffré enregistré dans iCloud Drive.');
-                                    await _refreshAll(silent: true);
-                                  } catch (err) {
-                                    _snack('Erreur sauvegarde iCloud : $err');
-                                  } finally {
-                                    if (mounted) setState(() => _icloudBusy = false);
-                                  }
-                                },
-                          child: const Text('Sauvegarder'),
-                        ),
-                      ],
-                    ),
-                    for (final snap in _folderBackups.take(3))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Row(
-                          children: [
-                            Icon(Icons.cloud_done_outlined, size: 15, color: scheme.primary),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                snap.fileName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '${(snap.sizeBytes.toInt() / 1024).round()} Ko · ${_formatBackupTimestamp(snap.modifiedUnix)}',
-                              style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                  const SizedBox(height: 10),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      try {
-                        final bytes = await exportAutoBackupBytes();
-                        final stamp = DateTime.now().millisecondsSinceEpoch;
-                        final saved = await FilePicker.saveFile(
-                          dialogTitle: 'Enregistrer la sauvegarde chiffrée (.lvbk)',
-                          fileName: 'localvault-$stamp.lvbk',
-                          bytes: bytes,
-                        );
-                        if (saved != null) {
-                          _snack('Sauvegarde chiffrée .lvbk enregistrée.');
-                        }
-                      } catch (err) {
-                        _snack(err.toString());
-                      }
-                    },
-                    icon: const Icon(Icons.cloud_upload_outlined, size: 18),
-                    label: const Text(
-                      'Exporter une sauvegarde .lvbk',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (Platform.isIOS) ...[
-                    const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: () async {
-                        try {
-                          final supported = await CredentialExchangeBridge.canExport();
-                          if (!supported) {
-                            _snack(
-                              'Le transfert direct nécessite iOS 26+. Utilisez l\'export .cxf ci-dessous.',
-                            );
-                            return;
-                          }
-                          final exported = await exportCxfJson();
-                          final ok = await CredentialExchangeBridge.exportCxfPayload(
-                            exported.json,
-                          );
-                          if (ok) {
-                            final pkNote = exported.passkeysExported > BigInt.zero
-                                ? ' (dont ${exported.passkeysExported} clé(s) d\'accès)'
-                                : '';
-                            _snack(
-                              '${exported.itemsExported} élément(s) transféré(s)$pkNote.',
-                            );
-                          }
-                        } catch (err) {
-                          _snack(err.toString());
-                        }
-                      },
-                      icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                      label: const Text(
-                        'Transférer vers 1Password / autre app',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      final confirmed = await showDialog<bool>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: const Text('Exporter en FIDO CXF (.cxf) ?'),
-                          content: const Text(
-                            'Ce fichier portable contient vos mots de passe, codes 2FA et clés d\'accès (passkeys) en clair au format standard FIDO CXF v1.0. Supprimez-le juste après l\'import.',
-                          ),
-                          actions: [
-                            TextButton(
-                              onPressed: () => Navigator.of(ctx).pop(false),
-                              child: const Text('Annuler'),
-                            ),
-                            FilledButton(
-                              onPressed: () => Navigator.of(ctx).pop(true),
-                              child: const Text('Exporter .cxf'),
-                            ),
-                          ],
-                        ),
-                      );
-                      if (confirmed != true) return;
-                      try {
-                        final exported = await exportCxfJson();
-                        final stamp = DateTime.now().millisecondsSinceEpoch;
-                        final saved = await FilePicker.saveFile(
-                          dialogTitle: 'Enregistrer l\'export FIDO CXF (.cxf)',
-                          fileName: 'localvault-$stamp.cxf',
-                          bytes: Uint8List.fromList(utf8.encode(exported.json)),
-                        );
-                        if (saved != null) {
-                          final pkNote = exported.passkeysExported > BigInt.zero
-                              ? ' dont ${exported.passkeysExported} clé(s) d\'accès'
-                              : '';
-                          _snack(
-                            'Export .cxf enregistré (${exported.itemsExported} élément(s)$pkNote).',
-                          );
-                        }
-                      } catch (err) {
-                        _snack(err.toString());
-                      }
-                    },
-                    icon: const Icon(Icons.key_outlined, size: 18),
-                    label: const Text(
-                      'Exporter FIDO CXF (.cxf) + clés d\'accès',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                          ),
-                          onPressed: () async {
-                            try {
-                              final card = await getIdentityCard();
-                              await Clipboard.setData(ClipboardData(text: card));
-                              _snack('Carte d\'identité copiée.');
-                            } catch (err) {
-                              _snack(err.toString());
-                            }
-                          },
-                          icon: const Icon(Icons.badge_outlined, size: 18),
-                          label: const Text(
-                            'Ma carte',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                          ),
-                          onPressed: _showAddGuardianDialog,
-                          icon: const Icon(Icons.shield_outlined, size: 18),
-                          label: const Text(
-                            'Gardien',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_guardians.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Mes proches gardiens (${_guardians.length})',
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () async {
-                            try {
-                              final okCount = await pushToGuardians();
-                              _snack('$okCount/${_guardians.length} gardien(s) mis à jour.');
-                              await _refreshAll();
-                            } catch (err) {
-                              _snack(err.toString());
-                            }
-                          },
-                          child: const Text('Mettre à jour'),
-                        ),
-                      ],
-                    ),
-                    for (final g in _guardians)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '${g.label} (${g.deviceName})',
-                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                                  ),
-                                  Text(
-                                    g.lastPushedUnix != null
-                                        ? 'Copie chiffrée déposée (${((g.lastBlobBytes ?? BigInt.zero).toInt() / 1024).round()} Ko)'
-                                        : (g.lastError ?? 'En attente du premier dépôt'),
-                                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () async {
-                                try {
-                                  await revokeGuardian(endpointId: g.endpointId);
-                                  _snack('Proche gardien révoqué.');
-                                  await _refreshAll();
-                                } catch (err) {
-                                  _snack(err.toString());
-                                }
-                              },
-                              child: Text('Révoquer', style: TextStyle(color: scheme.error)),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                  if (_guardedVaults.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      'Coffres que j\'héberge (${_guardedVaults.length})',
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                    ),
-                    for (final gv in _guardedVaults)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${gv.ownerLabel} (${(gv.sizeBytes.toInt() / 1024).round()} Ko)',
-                                style: const TextStyle(fontSize: 13.5),
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () => _showGuardianRestoreQr(gv),
-                              child: const Text('Aider (QR)'),
-                            ),
-                            IconButton(
-                              icon: Icon(Icons.delete_outline_rounded, size: 18, color: scheme.error),
-                              onPressed: () async {
-                                try {
-                                  await deleteGuardedVault(ownerEd25519Hex: gv.ownerEd25519Hex);
-                                  _snack('Sauvegarde hébergée supprimée.');
-                                  await _refreshAll();
-                                } catch (err) {
-                                  _snack(err.toString());
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Rust Password Generator card
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text('Générateur de mot de passe', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: SelectableText(
-                      _generatedPassword,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 15.5, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text('Longueur : $_genLength', style: const TextStyle(fontSize: 13)),
-                      Expanded(
-                        child: Slider(
-                          value: _genLength.toDouble(),
-                          min: 12,
-                          max: 40,
-                          divisions: 28,
-                          onChanged: (v) {
-                            setState(() => _genLength = v.round());
-                            _regenPassword();
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: CheckboxListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Chiffres', style: TextStyle(fontSize: 13)),
-                          value: _genDigits,
-                          onChanged: (v) {
-                            setState(() => _genDigits = v ?? true);
-                            _regenPassword();
-                          },
-                        ),
-                      ),
-                      Expanded(
-                        child: CheckboxListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('Symboles', style: TextStyle(fontSize: 13)),
-                          value: _genSymbols,
-                          onChanged: (v) {
-                            setState(() => _genSymbols = v ?? true);
-                            _regenPassword();
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _regenPassword,
-                          icon: const Icon(Icons.refresh_rounded, size: 18),
-                          label: const Text('Régénérer'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: _generatedPassword));
-                            _snack('Mot de passe copié.');
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('Copier'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Device security settings card
-          Card(
-            child: Column(
-              children: [
-                if (_autofillSupported) ...[
-                  ListTile(
-                    leading: Icon(
-                      Icons.password_rounded,
-                      color: _autofillEnabled ? Colors.green.shade700 : scheme.primary,
-                    ),
-                    title: const Text('Remplissage automatique iOS'),
-                    subtitle: Text(_autofillEnabled ? 'Activé dans Safari et les apps' : 'Appuyez pour activer'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const AutofillSetupScreen()),
-                      );
-                      await _refreshAutofillState();
-                    },
-                  ),
-                  const Divider(height: 1),
-                ],
-                if (_biometricSupported) ...[
-                  SwitchListTile.adaptive(
-                    secondary: const Icon(Icons.face_rounded),
-                    title: Text('Déverrouillage par $_biometricLabel'),
-                    subtitle: Text(
-                      _biometricEnabled
-                          ? 'Activé dès que LocalVault se verrouille'
-                          : 'Mot de passe maître demandé à chaque ouverture',
-                    ),
-                    value: _biometricEnabled,
-                    onChanged: _toggleBiometricUnlock,
-                  ),
-                  const Divider(height: 1),
-                ],
-                SwitchListTile.adaptive(
-                  secondary: const Icon(Icons.palette_outlined),
-                  title: const Text('Afficher les logos des sites web'),
-                  subtitle: const Text(
-                    'Logos locaux (Instagram, Google, Microsoft…) et initiales colorées, hors ligne',
-                  ),
-                  value: _showWebsiteIcons,
-                  onChanged: (value) async {
-                    setState(() => _showWebsiteIcons = value);
-                    try {
-                      await BiometricStore.saveShowWebsiteIcons(value);
-                    } catch (_) {}
-                  },
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.lock_clock_rounded),
-                  title: const Text('Mode de verrouillage'),
-                  subtitle: Text(_lockPolicy == LockPolicy.strict ? 'Strict (immédiat)' : 'Équilibré (10 minutes)'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () async {
-                    await Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (ctx) => LockPolicyScreen(
-                          initialPolicy: _lockPolicy,
-                          onSaved: (policy) {
-                            setState(() => _lockPolicy = policy);
-                            Navigator.of(ctx).pop();
-                            _snack('Mode de verrouillage enregistré.');
-                          },
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.vpn_key_rounded),
-                  title: const Text('Code de récupération (160 bits)'),
-                  subtitle: Text(_hasRecovery ? 'Actif' : 'Non généré'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _showRecoveryDialog,
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: Icon(Icons.lock_rounded, color: scheme.error),
-                  title: Text('Verrouiller LocalVault', style: TextStyle(color: scheme.error, fontWeight: FontWeight.w600)),
-                  onTap: () => _lockNow(clearAutofill: true),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
