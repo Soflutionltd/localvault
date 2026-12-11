@@ -1367,8 +1367,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            if (_section != 'trash' && _section != 'archived')
-              WatchtowerSeverityBadge(severity: _audit?.itemSeverities[item.id]),
             if (item.hasTotp)
               Container(
                 margin: const EdgeInsets.only(right: 6),

@@ -6,10 +6,8 @@ import { ICONS, el, icon } from "./components/atoms/dom.js";
 import { renderBackupSettingsPane } from "./components/organisms/backup-settings.js";
 import { openRestoreBackupModal } from "./components/organisms/restore-wizard.js";
 import {
-  buildItemSecurityBanner,
   buildWatchtowerDrawer,
   formatRelativeFrench,
-  makeItemSeverityBadge,
 } from "./components/organisms/watchtower-drawer.js";
 
 const BRAND_ELIGIBLE_KINDS = new Set([
@@ -5637,11 +5635,6 @@ async function drawItemsColumn(
       );
       row.append(av, meta);
       const trailing = el("span", "", "row-trailing");
-      if (navSection !== "trash" && navSection !== "archived") {
-        const rowSeverity = cachedSecurityPayload?.report?.item_severities?.[item.id];
-        const sevBadge = makeItemSeverityBadge(rowSeverity);
-        if (sevBadge) trailing.append(sevBadge);
-      }
       if (item.favorite && navSection !== "trash") {
         const star = el("span", "", "star-dot");
         star.append(icon(ICONS.star, 13));
@@ -6051,41 +6044,6 @@ async function drawItemView(inner, vaults, vaultMap) {
     bActs.append(unarchiveBtn, trashBtn);
     banner.append(bActs);
     inner.append(banner);
-  }
-
-  if (!item.deleted && !item.archived) {
-    const itemAlerts = Array.isArray(cachedSecurityPayload?.report?.alerts)
-      ? cachedSecurityPayload.report.alerts.filter((/** @type {any} */ a) => a.item_id === item.id)
-      : [];
-    const secBanner = buildItemSecurityBanner({
-      item,
-      alerts: itemAlerts,
-      onOpenUrl: (url) => {
-        api({ cmd: "open_external_url", url }).catch((err) => showToast(errorMessage(err)));
-      },
-      onEditItem: () => {
-        openItemEditor(item.kind, vaults, item);
-      },
-      onDismiss: async (alertKey) => {
-        try {
-          await api({
-            cmd: "dismiss_security_alert",
-            account_id: currentSettings?.active_account_id || "",
-            alert_key: alertKey,
-          });
-          showToast("Rappel ignoré pour cet élément.");
-          await draw();
-        } catch (err) {
-          showToast(errorMessage(err));
-        }
-      },
-      onOpenDrawer: () => {
-        watchtowerOpen = true;
-        watchtowerTab = "alerts";
-        draw().catch(() => {});
-      },
-    });
-    if (secBanner) inner.append(secBanner);
   }
 
   const passkeyRec = findPasskeyRecommendation(item);
@@ -12135,7 +12093,7 @@ function drawRecoveryModal(status) {
 
 /* Global interactions & keyboard shortcuts */
 const SCROLL_CONTAINED_POPOVER_SELECTOR =
-  ".field-type-menu, .vault-picker-popover, .search-popover, .col-popover, .preset-popover, .account-menu, .copy-vault-list, .accounts-list-stack";
+  ".field-type-menu, .vault-picker-popover, .search-popover, .col-popover, .preset-popover, .account-menu, .copy-vault-list, .accounts-list-stack, .watchtower-list, .watchtower-journal-list";
 
 document.addEventListener(
   "wheel",
