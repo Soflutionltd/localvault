@@ -119,14 +119,33 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         lockOverlayView.translatesAutoresizingMaskIntoConstraints = false
         lockOverlayView.backgroundColor = .systemGroupedBackground
 
+        let lockBrandBadge = UIView()
+        lockBrandBadge.translatesAutoresizingMaskIntoConstraints = false
+        lockBrandBadge.backgroundColor = UIColor(red: 0.0, green: 0.443, blue: 0.89, alpha: 1.0)
+        lockBrandBadge.layer.cornerRadius = 18
+        lockBrandBadge.layer.cornerCurve = .continuous
+
+        let lockShieldIcon = UIImageView(image: UIImage(systemName: "shield.lefthalf.filled.badge.checkmark"))
+        lockShieldIcon.translatesAutoresizingMaskIntoConstraints = false
+        lockShieldIcon.tintColor = .white
+        lockShieldIcon.contentMode = .scaleAspectFit
+        lockBrandBadge.addSubview(lockShieldIcon)
+
+        let lockBrandName = UILabel()
+        lockBrandName.translatesAutoresizingMaskIntoConstraints = false
+        lockBrandName.text = "LocalVault"
+        lockBrandName.font = .systemFont(ofSize: 22, weight: .bold)
+        lockBrandName.textAlignment = .center
+
         lockIconView.translatesAutoresizingMaskIntoConstraints = false
         lockIconView.tintColor = .systemBlue
         lockIconView.contentMode = .scaleAspectFit
 
         let lockTitle = UILabel()
         lockTitle.translatesAutoresizingMaskIntoConstraints = false
-        lockTitle.text = "LocalVault est verrouillé"
-        lockTitle.font = .systemFont(ofSize: 20, weight: .bold)
+        lockTitle.text = "Coffre verrouillé"
+        lockTitle.font = .systemFont(ofSize: 17, weight: .semibold)
+        lockTitle.textColor = .secondaryLabel
         lockTitle.textAlignment = .center
 
         lockStatusLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -141,13 +160,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         lockUnlockButton.isHidden = true
         lockUnlockButton.addTarget(self, action: #selector(unlockButtonTapped), for: .touchUpInside)
 
-        let lockStack = UIStackView(arrangedSubviews: [lockIconView, lockTitle, lockStatusLabel, lockUnlockButton])
+        let lockStack = UIStackView(arrangedSubviews: [lockBrandBadge, lockBrandName, lockIconView, lockTitle, lockStatusLabel, lockUnlockButton])
         lockStack.translatesAutoresizingMaskIntoConstraints = false
         lockStack.axis = .vertical
         lockStack.alignment = .center
-        lockStack.spacing = 14
-        lockStack.setCustomSpacing(22, after: lockStatusLabel)
+        lockStack.spacing = 10
+        lockStack.setCustomSpacing(18, after: lockBrandName)
+        lockStack.setCustomSpacing(20, after: lockStatusLabel)
         lockOverlayView.addSubview(lockStack)
+
+        NSLayoutConstraint.activate([
+            lockBrandBadge.widthAnchor.constraint(equalToConstant: 64),
+            lockBrandBadge.heightAnchor.constraint(equalToConstant: 64),
+            lockShieldIcon.centerXAnchor.constraint(equalTo: lockBrandBadge.centerXAnchor),
+            lockShieldIcon.centerYAnchor.constraint(equalTo: lockBrandBadge.centerYAnchor),
+            lockShieldIcon.widthAnchor.constraint(equalToConstant: 34),
+            lockShieldIcon.heightAnchor.constraint(equalToConstant: 34),
+        ])
 
         view.addSubview(navBar)
         view.addSubview(searchBar)
@@ -197,18 +226,56 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         lockUnlockButton.configuration = btnConfig
     }
 
+    private func makeBrandTitleView(title: String) -> UIView {
+        let badge = UIView()
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.backgroundColor = UIColor(red: 0.0, green: 0.443, blue: 0.89, alpha: 1.0)
+        badge.layer.cornerRadius = 6
+        badge.layer.cornerCurve = .continuous
+
+        let icon = UIImageView(image: UIImage(systemName: "key.fill"))
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.tintColor = .white
+        icon.contentMode = .scaleAspectFit
+        badge.addSubview(icon)
+
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 16.5, weight: .bold)
+        label.textColor = .label
+
+        let stack = UIStackView(arrangedSubviews: [badge, label])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 7
+
+        NSLayoutConstraint.activate([
+            badge.widthAnchor.constraint(equalToConstant: 22),
+            badge.heightAnchor.constraint(equalToConstant: 22),
+            icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: 13),
+            icon.heightAnchor.constraint(equalToConstant: 13),
+        ])
+        return stack
+    }
+
     private func updateNavTitle() {
         if isOneTimeCodeOnly {
-            navItem.title = "Codes 2FA"
+            navItem.title = "LocalVault · 2FA"
+            navItem.titleView = makeBrandTitleView(title: "LocalVault · 2FA")
             searchBar.placeholder = "Rechercher un code 2FA"
         } else if isTextInsertMode {
-            navItem.title = "Codes 2FA & Identifiants"
+            navItem.title = "LocalVault"
+            navItem.titleView = makeBrandTitleView(title: "LocalVault")
             searchBar.placeholder = "Rechercher dans LocalVault"
         } else if isPasskeyPicker {
-            navItem.title = "Clés d'accès"
+            navItem.title = "LocalVault · Passkeys"
+            navItem.titleView = makeBrandTitleView(title: "LocalVault · Passkeys")
             searchBar.placeholder = "Rechercher une clé d'accès"
         } else {
             navItem.title = "LocalVault"
+            navItem.titleView = makeBrandTitleView(title: "LocalVault")
             searchBar.placeholder = "Rechercher dans LocalVault"
         }
     }

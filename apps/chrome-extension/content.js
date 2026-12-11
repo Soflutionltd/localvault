@@ -1510,9 +1510,20 @@ function isForeignFrame(rulesText = "") {
     }
 
     const headLeft = document.createElement("span");
-    headLeft.textContent = popupPreferIdentitiesFirst
+    headLeft.style.cssText = "display:inline-flex;align-items:center;gap:6px;min-width:0;";
+    if (ICON_URL) {
+      const headLogo = document.createElement("img");
+      headLogo.src = ICON_URL;
+      headLogo.alt = "LocalVault";
+      headLogo.style.cssText = "width:16px;height:16px;border-radius:4px;flex:0 0 auto;display:block;";
+      headLeft.append(headLogo);
+    }
+    const headTitle = document.createElement("span");
+    headTitle.textContent = popupPreferIdentitiesFirst
       ? labelMap.identity
       : labelMap[currentGroup] || "LocalVault";
+    headTitle.style.cssText = `color:${fg};font-weight:700;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
+    headLeft.append(headTitle);
     const headCount = document.createElement("span");
     headCount.style.cssText = `font-size:11px;font-weight:500;color:${sub};`;
     headCount.textContent = suggestions.length ? `${suggestions.length}` : "";

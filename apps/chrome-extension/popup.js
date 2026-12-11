@@ -2951,14 +2951,14 @@ function renderOffline(container) {
   } else if (statusState.hostMissing) {
     const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(
-      el("h2", "LocalVault Desktop requis"),
+      el("h2", "Commencez sur LocalVault Desktop"),
       el(
         "p",
-        "Cette extension fonctionne avec l'application LocalVault sur votre ordinateur (macOS, Windows ou Linux), où vos coffres restent chiffrés en local.",
+        "Créez d'abord votre compte dans l'application LocalVault sur votre Mac ou PC (où vos coffres restent chiffrés en local), puis l'extension se connectera automatiquement.",
         "note",
       ),
     );
-    const downloadBtn = el("button", "Télécharger LocalVault Desktop", "btn");
+    const downloadBtn = el("button", "Télécharger LocalVault (Mac / PC)", "btn");
     downloadBtn.type = "button";
     downloadBtn.addEventListener("click", () => {
       ext.tabs.create({ url: desktopReleasesUrl });
@@ -2967,7 +2967,7 @@ function renderOffline(container) {
       downloadBtn,
       el(
         "p",
-        "Déjà installé ? Dans LocalVault : Réglages > Navigateur > collez cet identifiant puis cliquez sur Installer l'hôte Chrome.",
+        "Déjà installé ? Dans LocalVault : Réglages > Navigateur > collez cet identifiant puis cliquez sur Installer l'hôte.",
         "note",
       ),
       el("div", ext.runtime.id, "gen-box"),
@@ -2979,10 +2979,10 @@ function renderOffline(container) {
   } else if (statusState.offline) {
     const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(
-      el("h2", "LocalVault n'est pas ouvert"),
+      el("h2", "Ouvrez LocalVault sur votre ordinateur"),
       el(
         "p",
-        "Ouvrez LocalVault sur votre ordinateur (macOS, Windows ou Linux) : l'extension se connectera automatiquement dès le lancement.",
+        "Créez ou déverrouillez d'abord votre compte dans LocalVault (macOS, Windows ou Linux) : l'extension se connectera automatiquement dès le lancement.",
         "note",
       ),
     );
@@ -3003,7 +3003,7 @@ function renderOffline(container) {
             : statusState.touchIdAvailable
               ? "Utilisez Touch ID, le mot de passe de votre ordinateur ou votre mot de passe maître."
               : statusState.touchIdReason || "Saisissez votre mot de passe maître."
-          : "Aucun coffre configuré sur cet ordinateur. Ouvrez LocalVault pour créer votre coffre.",
+          : "Aucun compte configuré sur cet ordinateur. Ouvrez d'abord LocalVault sur votre Mac / PC pour créer votre compte.",
         "note",
       ),
     );
