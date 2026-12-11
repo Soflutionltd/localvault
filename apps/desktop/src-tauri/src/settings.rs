@@ -182,8 +182,8 @@ pub struct Settings {
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
     pub markdown_notes: bool,
-    #[serde(default = "default_true")]
-    pub prefill_username: bool,
+    #[serde(default)]
+    pub prefill_username_opt_in: bool,
     #[serde(default = "default_true")]
     pub warn_unfillable_login: bool,
     #[serde(default = "default_save_vault")]
@@ -296,7 +296,7 @@ impl Default for Settings {
             menu_bar_click_action: default_menu_bar_click_action(),
             launch_at_login: false,
             markdown_notes: true,
-            prefill_username: true,
+            prefill_username_opt_in: false,
             warn_unfillable_login: true,
             default_save_vault: default_save_vault(),
             default_view: default_view(),

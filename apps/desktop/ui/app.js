@@ -1604,7 +1604,7 @@ function openItemEditor(kind, vaults, existing = null) {
     : defaultFieldsForKind(resolvedKind);
 
   const prefilledUsername =
-    !existing && resolvedKind === "login" && currentSettings?.prefill_username !== false
+    !existing && resolvedKind === "login" && currentSettings?.prefill_username_opt_in === true
       ? mostCommonUsername()
       : "";
 
@@ -7381,6 +7381,95 @@ function drawItemModal(vaults) {
     titleRow.append(titleInput);
     body.append(titleRow);
 
+    /**
+     * Focus an editor input when clicking anywhere in its cell (outside buttons).
+     * @param {HTMLElement} row
+     * @param {HTMLInputElement} input
+     */
+    const wireCellFocus = (row, input) => {
+      row.addEventListener("click", (ev) => {
+        const target = /** @type {HTMLElement | null} */ (ev.target);
+        if (target && target.closest("button, a, label, input")) return;
+        input.focus();
+      });
+    };
+
+    /**
+     * Decode a 2FA QR code locally from an imported/pasted/dropped screenshot image.
+     * Uses FileReader data URLs (compatible with strict CSP img-src 'self' data:) + bundled jsQR.
+     * @param {File} file
+     * @returns {Promise<{ ok: boolean, value?: string, error?: string }>}
+     */
+    const decodeTotpQrFromImageFile = async (file) => {
+      const jsQrFn = /** @type {any} */ (window).jsQR;
+      if (typeof jsQrFn !== "function") {
+        return { ok: false, error: "Décodeur QR indisponible." };
+      }
+      /** @type {string} */
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Impossible de lire le fichier image."));
+        reader.readAsDataURL(file);
+      });
+      /** @type {HTMLImageElement} */
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("Format d'image non pris en charge."));
+        image.src = dataUrl;
+      });
+      const srcW = img.naturalWidth || img.width;
+      const srcH = img.naturalHeight || img.height;
+      if (!srcW || !srcH) {
+        return { ok: false, error: "Image vide ou illisible." };
+      }
+      const maxDim = Math.max(srcW, srcH);
+      const targetDims = [Math.min(maxDim, 2200), 1400, 900, 600];
+      const tried = new Set();
+      let decoded = "";
+      for (const dim of targetDims) {
+        const scale = maxDim > dim ? dim / maxDim : 1;
+        const w = Math.max(1, Math.round(srcW * scale));
+        const h = Math.max(1, Math.round(srcH * scale));
+        const key = `${w}x${h}`;
+        if (tried.has(key)) continue;
+        tried.add(key);
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) continue;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const result = jsQrFn(imageData.data, w, h, { inversionAttempts: "attemptBoth" });
+        if (result && typeof result.data === "string" && result.data.trim()) {
+          decoded = result.data.trim();
+          break;
+        }
+      }
+      if (!decoded) {
+        return { ok: false, error: "Aucun QR code détecté dans cette capture d'écran." };
+      }
+      const lower = decoded.toLowerCase();
+      if (lower.startsWith("otpauth://totp/") || lower.startsWith("otpauth://hotp/")) {
+        return { ok: true, value: decoded };
+      }
+      if (lower.startsWith("otpauth-migration://")) {
+        return {
+          ok: false,
+          error: "Export Google Authenticator détecté : utilisez l'import Google Authenticator dans Réglages.",
+        };
+      }
+      const compact = decoded.toUpperCase().replace(/[\s-]+/g, "");
+      if (compact.length >= 16 && /^[A-Z2-7]+=*$/.test(compact)) {
+        return { ok: true, value: compact };
+      }
+      return { ok: false, error: "Ce QR code ne contient pas de clé 2FA valide." };
+    };
+
     /* Core Login fields card (for login or if already populated) */
     if (draft.kind === "login" || draft.username || draft.password || draft.showTotpRow || draft.totp_uri) {
       const loginCard = el("div", "", "editor-card");
@@ -7398,6 +7487,7 @@ function drawItemModal(vaults) {
         });
         uMain.append(uInput);
         uRow.append(uMain);
+        wireCellFocus(uRow, uInput);
         loginCard.append(uRow);
       }
 
@@ -7435,6 +7525,7 @@ function drawItemModal(vaults) {
         });
         pActs.append(genBtn, eyeBtn);
         pRow.append(pMain, pActs);
+        wireCellFocus(pRow, pInput);
         loginCard.append(pRow);
       }
 
@@ -7463,6 +7554,7 @@ function drawItemModal(vaults) {
             });
             urlRow.append(rmUrl);
           }
+          wireCellFocus(urlRow, urlInput);
           loginCard.append(urlRow);
         });
 
@@ -7493,13 +7585,93 @@ function drawItemModal(vaults) {
         tMain.append(el("span", "Mot de passe à usage unique (2FA)", "editor-field-name"));
         const tInput = document.createElement("input");
         tInput.className = "editor-field-value input-mono";
-        tInput.placeholder = "otpauth://totp/… ou clé secrète Base32";
+        tInput.placeholder = "Collez la clé secrète ou importez une capture QR";
         tInput.value = draft.totp_uri;
+        const tStatus = el("span", "", "editor-field-status");
+        tStatus.hidden = true;
         tInput.addEventListener("input", () => {
           draft.totp_uri = tInput.value;
+          tStatus.hidden = true;
         });
-        tMain.append(tInput);
-        tRow.append(tMain);
+
+        /** @param {File} file */
+        const handleQrImageFile = async (file) => {
+          tStatus.hidden = false;
+          tStatus.className = "editor-field-status";
+          tStatus.textContent = "Lecture du QR code…";
+          try {
+            const res = await decodeTotpQrFromImageFile(file);
+            if (res.ok && res.value) {
+              draft.totp_uri = res.value;
+              tInput.value = res.value;
+              tStatus.className = "editor-field-status is-ok";
+              tStatus.textContent = "Clé 2FA extraite de la capture d'écran.";
+              showToast("QR code 2FA importé.");
+            } else {
+              tStatus.className = "editor-field-status is-error";
+              tStatus.textContent = res.error || "Aucun QR code 2FA détecté.";
+            }
+          } catch (err) {
+            tStatus.className = "editor-field-status is-error";
+            tStatus.textContent = errorMessage(err);
+          }
+        };
+
+        tInput.addEventListener("paste", (ev) => {
+          const items = ev.clipboardData?.items;
+          if (!items) return;
+          for (let i = 0; i < items.length; i += 1) {
+            const item = items[i];
+            if (item && item.type && item.type.startsWith("image/")) {
+              const file = item.getAsFile();
+              if (file) {
+                ev.preventDefault();
+                handleQrImageFile(file).catch(() => {});
+                return;
+              }
+            }
+          }
+        });
+
+        tRow.addEventListener("dragover", (ev) => {
+          ev.preventDefault();
+          tRow.classList.add("editor-totp-drop-active");
+        });
+        tRow.addEventListener("dragleave", () => {
+          tRow.classList.remove("editor-totp-drop-active");
+        });
+        tRow.addEventListener("drop", (ev) => {
+          ev.preventDefault();
+          tRow.classList.remove("editor-totp-drop-active");
+          const file = ev.dataTransfer?.files?.[0];
+          if (file && file.type.startsWith("image/")) {
+            handleQrImageFile(file).catch(() => {});
+          }
+        });
+
+        const fileInput = document.createElement("input");
+        fileInput.type = "file";
+        fileInput.accept = "image/*";
+        fileInput.hidden = true;
+        fileInput.addEventListener("change", () => {
+          const file = fileInput.files?.[0];
+          fileInput.value = "";
+          if (file) {
+            handleQrImageFile(file).catch(() => {});
+          }
+        });
+
+        const tActs = el("div", "", "editor-field-actions");
+        const importQrBtn = el("button", "", "btn btn-ghost btn-sm editor-qr-import-btn");
+        importQrBtn.type = "button";
+        importQrBtn.title = "Importer une capture d'écran de QR code 2FA (PNG, JPG, WebP…)";
+        importQrBtn.append(icon(ICONS.qr, 14), document.createTextNode("Capture QR"));
+        importQrBtn.addEventListener("click", () => fileInput.click());
+        tActs.append(importQrBtn, fileInput);
+
+        tMain.append(tInput, tStatus);
+        tRow.append(tMain, tActs);
+        wireCellFocus(tRow, tInput);
         loginCard.append(tRow);
       }
 
@@ -10049,10 +10221,10 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     const prefillUser = makeSettingCheckBlock(
       "Préremplir le nom d'utilisateur lors de la création d'un nouvel élément",
-      "Cela préremplira le champ du nom d'utilisateur avec l'un des noms d'utilisateur les plus couramment utilisés, sauf si un e-mail par défaut est défini dans le profil.",
-      settings.prefill_username !== false,
+      "Cela préremplira le champ du nom d'utilisateur avec l'un des noms d'utilisateur les plus couramment utilisés (désactivé par défaut).",
+      settings.prefill_username_opt_in === true,
       async (next) => {
-        await updateSettings({ prefill_username: next });
+        await updateSettings({ prefill_username_opt_in: next });
         showToast("Préférence de préremplissage enregistrée.");
       },
     );

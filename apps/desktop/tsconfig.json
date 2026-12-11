@@ -12,5 +12,6 @@
     "strictNullChecks": false,
     "lib": ["ES2022", "DOM"]
   },
-  "include": ["ui/**/*.js"]
+  "include": ["ui/**/*.js"],
+  "exclude": ["ui/vendor/**"]
 }
