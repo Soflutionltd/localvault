@@ -20,11 +20,13 @@ if [ "$TARGET_TRIPLE" = "universal-apple-darwin" ]; then
     cargo build --release --target x86_64-apple-darwin -p vault-mcp -p vault-native-host -p vault-cli
   )
   for bin in vault-mcp vault-native-host vault-cli; do
+    cp "$REPO_ROOT/target/aarch64-apple-darwin/release/$bin" "$BIN_DIR/$bin-aarch64-apple-darwin"
+    cp "$REPO_ROOT/target/x86_64-apple-darwin/release/$bin" "$BIN_DIR/$bin-x86_64-apple-darwin"
     lipo -create \
       "$REPO_ROOT/target/aarch64-apple-darwin/release/$bin" \
       "$REPO_ROOT/target/x86_64-apple-darwin/release/$bin" \
       -output "$BIN_DIR/$bin-$TARGET_TRIPLE"
-    chmod 755 "$BIN_DIR/$bin-$TARGET_TRIPLE"
+    chmod 755 "$BIN_DIR/$bin-aarch64-apple-darwin" "$BIN_DIR/$bin-x86_64-apple-darwin" "$BIN_DIR/$bin-$TARGET_TRIPLE"
   done
 else
   (
