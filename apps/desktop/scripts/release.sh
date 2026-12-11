@@ -105,9 +105,10 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 echo "   LocalVault.app universel (arm64 + x86_64) et signé."
 
 if [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
-  if ! spctl -a -vv -t exec "$APP_BUNDLE" 2>&1 | grep -q 'source=Notarized Developer ID'; then
+  SPCTL_OUT="$(spctl -a -vv -t exec "$APP_BUNDLE" 2>&1 || true)"
+  if ! grep -q 'source=Notarized Developer ID' <<<"$SPCTL_OUT"; then
     echo "ERREUR : $APP_BUNDLE n'est pas notarisé (spctl)." >&2
-    spctl -a -vv -t exec "$APP_BUNDLE" >&2 || true
+    echo "$SPCTL_OUT" >&2
     exit 1
   fi
   echo "   LocalVault.app notarisé (Gatekeeper OK)."
@@ -135,8 +136,10 @@ if [[ "$SKIP_NOTARIZE" -eq 0 ]]; then
       --wait
   fi
   xcrun stapler staple "$DMG_FILE"
-  if ! spctl -a -vv -t open --context context:primary-signature "$DMG_FILE" 2>&1 | grep -q 'source=Notarized Developer ID'; then
+  DMG_SPCTL_OUT="$(spctl -a -vv -t open --context context:primary-signature "$DMG_FILE" 2>&1 || true)"
+  if ! grep -q 'source=Notarized Developer ID' <<<"$DMG_SPCTL_OUT"; then
     echo "ERREUR : $DMG_FILE n'est pas notarisé (spctl)." >&2
+    echo "$DMG_SPCTL_OUT" >&2
     exit 1
   fi
   echo "   LocalVault.dmg notarisé (Gatekeeper OK)."
