@@ -1,6 +1,7 @@
 {
   "productName": "LocalVault",
-  "version": "0.1.10",
+  "mainBinaryName": "localvault",
+  "version": "0.1.11",
   "identifier": "com.localvault.desktop",
   "build": {
     "beforeBuildCommand": "sh scripts/prepare-sidecars.sh",

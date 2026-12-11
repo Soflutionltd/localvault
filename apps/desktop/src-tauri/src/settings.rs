@@ -667,9 +667,12 @@ pub fn apply_launch_at_login(enabled: bool) -> Result<(), String> {
         }
         return Ok(());
     }
-    let app_bin = PathBuf::from("/Applications/LocalVault.app/Contents/MacOS/vault-desktop");
+    let app_bin = PathBuf::from("/Applications/LocalVault.app/Contents/MacOS/localvault");
+    let legacy_bin = PathBuf::from("/Applications/LocalVault.app/Contents/MacOS/vault-desktop");
     let exe = if app_bin.is_file() {
         app_bin
+    } else if legacy_bin.is_file() {
+        legacy_bin
     } else {
         std::env::current_exe().map_err(|err| err.to_string())?
     };

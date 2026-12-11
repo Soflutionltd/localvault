@@ -91,7 +91,7 @@ jobs:
             -name "*.deb" -o \
             -name "*.exe" -o \
             -name "*.msi" \
-          \) -exec cp {} dist/ \;
+          \) ! -name "linuxdeploy*" -exec cp {} dist/ \;
           ls -lh dist/
 
       - uses: actions/upload-artifact@v4
@@ -135,7 +135,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS.txt" -O existing_sums.txt 2>/dev/null; then
+              python3 - existing_sums.txt artifacts/SHA256SUMS.txt <<'PY'
+          import sys
+          from pathlib import Path
+          existing = Path(sys.argv[1]).read_text().splitlines()
+          fresh = Path(sys.argv[2]).read_text().splitlines()
+          by_name = {}
+          for line in existing + fresh:
+              parts = line.strip().split()
+              if len(parts) >= 2:
+                  by_name[parts[-1]] = f"{parts[0]}  {parts[-1]}"
+          Path(sys.argv[2]).write_text("\n".join(by_name[k] for k in sorted(by_name)) + "\n")
+          PY
+            fi
             gh release upload "$TAG" artifacts/* --clobber
           else
             gh release create "$TAG" artifacts/* \

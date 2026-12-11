@@ -172,15 +172,16 @@ payload = {
 Path(out).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 PY
 
-RELEASE_NOTES="## Téléchargement macOS
+RELEASE_NOTES="## Nouveautés
 
-**macOS (Apple Silicon et Intel)** : [**Télécharger LocalVault ${VERSION}**](${DMG_URL}) (\`LocalVault.dmg\`). Ouvrez-le puis glissez **LocalVault** dans *Applications*.
+${NOTES}
 
-_Les fichiers \`LocalVault.app.tar.gz\`, \`.sig\` et \`latest.json\` servent aux mises à jour automatiques intégrées._
+## Téléchargements
 
----
-
-${NOTES}"
+macOS (Apple Silicon et Intel) : LocalVault.dmg (ou localvault-${VERSION}-macos-universal.dmg via Lobby Suite).
+Windows (x64) : LocalVault_${VERSION}_x64_en-US.msi ou LocalVault_${VERSION}_x64-setup.exe.
+Linux (x64) : LocalVault_${VERSION}_amd64.deb ou LocalVault_${VERSION}_amd64.AppImage.
+Extension navigateur : LocalVault-Browser-Extension.zip."
 
 # Le hub Lobby Suite installe depuis ce nom et vérifie SHA256SUMS.txt
 LAUNCHER_DMG="${BUNDLE_DIR}/dmg/localvault-${VERSION}-macos-universal.dmg"
@@ -191,8 +192,25 @@ printf '%s  localvault-%s-macos-universal.dmg\n' "$DMG_HASH" "$VERSION" >"$SUMS_
 
 echo "▶ Publication de la release ${TAG} sur ${REPO}…"
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  EXISTING_SUMS="$(mktemp)"
+  if gh release download "$TAG" --repo "$REPO" --pattern "SHA256SUMS.txt" -O "$EXISTING_SUMS" 2>/dev/null; then
+    python3 - "$EXISTING_SUMS" "$SUMS_FILE" <<'PY'
+import sys
+from pathlib import Path
+existing = Path(sys.argv[1]).read_text().splitlines()
+fresh = Path(sys.argv[2]).read_text().splitlines()
+by_name = {}
+for line in existing + fresh:
+    parts = line.strip().split()
+    if len(parts) >= 2:
+        by_name[parts[-1]] = f"{parts[0]}  {parts[-1]}"
+Path(sys.argv[2]).write_text("\n".join(by_name[k] for k in sorted(by_name)) + "\n")
+PY
+  fi
+  rm -f "$EXISTING_SUMS"
   gh release upload "$TAG" "$TAR_FILE" "$SIG_FILE" "$MANIFEST" "$DMG_FILE" "$LAUNCHER_DMG" "$SUMS_FILE" \
     --repo "$REPO" --clobber
+  gh release edit "$TAG" --repo "$REPO" --title "LocalVault ${VERSION}" --notes "$RELEASE_NOTES" >/dev/null
 else
   TARGET_SHA="$(gh api "repos/${REPO}/commits/main" --jq .sha)"
   gh release create "$TAG" "$TAR_FILE" "$SIG_FILE" "$MANIFEST" "$DMG_FILE" "$LAUNCHER_DMG" "$SUMS_FILE" \
