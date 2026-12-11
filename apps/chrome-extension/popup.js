@@ -20,6 +20,7 @@ let statusState = {
   browserRestricted: false,
   browserAutofillOnly: false,
   browserLocked: false,
+  browserPendingAuth: false,
   lockedAccountsPreview: [],
 };
 let unlockBusy = false;
@@ -555,8 +556,10 @@ async function hydratePopupSnapshot(preloadedSession = null) {
   if (!preloadedSession && !ext.storage?.session) return false;
   try {
     if (ext.storage?.local) {
-      const lockState = await ext.storage.local.get(["lv_browser_locked"]).catch(() => ({}));
-      if (lockState && lockState.lv_browser_locked) return false;
+      const lockState = await ext.storage.local
+        .get(["lv_browser_locked", "lv_browser_enrolled"])
+        .catch(() => ({}));
+      if (!lockState || lockState.lv_browser_locked || !lockState.lv_browser_enrolled) return false;
     }
     const data = preloadedSession || (await ext.storage.session.get(POPUP_SNAPSHOT_KEY));
     const snap = data && data[POPUP_SNAPSHOT_KEY];
@@ -873,6 +876,7 @@ async function loadState(preloadedSession = null) {
     browserRestricted: Boolean(status && status.browser_restricted),
     browserAutofillOnly: Boolean(status && status.browser_autofill_only),
     browserLocked: Boolean(status && status.browser_locked),
+    browserPendingAuth: Boolean(status && status.browser_pending_auth),
     lockedAccountsPreview: Array.isArray(status && status.accounts) ? status.accounts : [],
   };
   if (statusState.unlocked) {
@@ -3106,10 +3110,19 @@ function renderOffline(container) {
     }
 
     card.append(
-      el("h2", statusState.browserLocked ? "Extension verrouillée" : "Déverrouiller LocalVault"),
+      el(
+        "h2",
+        statusState.browserPendingAuth
+          ? "Autoriser ce navigateur"
+          : statusState.browserLocked
+            ? "Extension verrouillée"
+            : "Déverrouiller LocalVault",
+      ),
       el(
         "p",
-        statusState.exists
+        statusState.browserPendingAuth
+          ? "Ce navigateur n'est pas encore autorisé. Saisissez votre mot de passe maître pour afficher vos comptes."
+          : statusState.exists
           ? unlockBusy && unlockBusyLabel === "touch"
             ? "Utilisez Touch ID ou le mot de passe de votre ordinateur…"
             : statusState.touchIdAvailable

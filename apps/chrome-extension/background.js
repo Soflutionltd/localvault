@@ -2,6 +2,7 @@ const HOST = "com.localvault.host";
 const ACCENT_BLUE = "#1A6DFF";
 const LOCK_SYNC_ALARM = "lv-lock-sync";
 const BROWSER_LOCK_KEY = "lv_browser_locked";
+const BROWSER_ENROLLED_KEY = "lv_browser_enrolled";
 const BROWSER_ACTIVITY_KEY = "lv_browser_last_activity";
 
 const ICON_UNLOCKED = {
@@ -69,13 +70,30 @@ function setActionLockIcon(state) {
   }
 }
 
-async function isBrowserLocked() {
+async function browserAuthState() {
   try {
-    const stored = await chrome.storage.local.get([BROWSER_LOCK_KEY]);
-    return Boolean(stored && stored[BROWSER_LOCK_KEY]);
+    const stored = await chrome.storage.local.get([BROWSER_LOCK_KEY, BROWSER_ENROLLED_KEY]);
+    const enrolled = Boolean(stored && stored[BROWSER_ENROLLED_KEY]);
+    const explicitLock = Boolean(stored && stored[BROWSER_LOCK_KEY]);
+    return { enrolled, locked: explicitLock || !enrolled };
   } catch {
-    return false;
+    return { enrolled: false, locked: true };
   }
+}
+
+async function isBrowserLocked() {
+  const auth = await browserAuthState();
+  return auth.locked;
+}
+
+async function markBrowserEnrolled() {
+  await chrome.storage.local
+    .set({
+      [BROWSER_ENROLLED_KEY]: true,
+      [BROWSER_LOCK_KEY]: false,
+      [BROWSER_ACTIVITY_KEY]: Date.now(),
+    })
+    .catch(() => {});
 }
 
 async function setBrowserLocked(locked) {
@@ -1607,12 +1625,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!response || response.offline || response.hostMissing) {
         setActionLockIcon("offline");
       } else if (browserLocked) {
+        const auth = await browserAuthState();
         setActionLockIcon("browser_locked");
         sendResponse({
-          ...response,
+          ok: response.ok !== false,
           unlocked: false,
+          exists: response.exists !== false,
+          touch_id_available: Boolean(response.touch_id_available),
+          touch_id_reason: response.touch_id_reason || "",
           browser_locked: true,
+          browser_pending_auth: !auth.enrolled,
           desktop_unlocked: Boolean(response.unlocked),
+          offline: false,
+          hostMissing: false,
         });
         return;
       } else if (response.unlocked) {
@@ -1630,7 +1655,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       response.ok !== false &&
       response.unlocked
     ) {
-      await setBrowserLocked(false);
+      await markBrowserEnrolled();
       setActionLockIcon("unlocked");
       resolveTargetTab()
         .then((tab) => {
