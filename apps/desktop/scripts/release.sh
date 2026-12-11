@@ -155,22 +155,38 @@ DMG_URL="https://github.com/${REPO}/releases/download/${TAG}/LocalVault.dmg"
 [[ -z "$NOTES" ]] && NOTES="Améliorations de sécurité, stabilité et synchronisation."
 
 MANIFEST="${BUNDLE_DIR}/latest.json"
-python3 - "$MANIFEST" "$VERSION" "$NOTES" "$PUB_DATE" "$SIG_CONTENT" "$DOWNLOAD_URL" <<'PY'
+EXISTING_MANIFEST=""
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  EXISTING_MANIFEST="$(mktemp)"
+  if ! gh release download "$TAG" --repo "$REPO" --pattern "latest.json" -O "$EXISTING_MANIFEST" 2>/dev/null; then
+    rm -f "$EXISTING_MANIFEST"
+    EXISTING_MANIFEST=""
+  fi
+fi
+python3 - "$MANIFEST" "$VERSION" "$NOTES" "$PUB_DATE" "$SIG_CONTENT" "$DOWNLOAD_URL" "$EXISTING_MANIFEST" <<'PY'
 import json, sys
 from pathlib import Path
-out, version, notes, pub_date, sig, url = sys.argv[1:7]
+out, version, notes, pub_date, sig, url, existing = sys.argv[1:8]
 clean_notes = " · ".join(line.strip() for line in notes.replace("\r", "").splitlines() if line.strip())
+platforms = {}
+if existing and Path(existing).exists():
+    try:
+        prev = json.loads(Path(existing).read_text())
+        if prev.get("version") == version and isinstance(prev.get("platforms"), dict):
+            platforms.update(prev["platforms"])
+    except Exception:
+        pass
+platforms["darwin-aarch64"] = {"signature": sig, "url": url}
+platforms["darwin-x86_64"] = {"signature": sig, "url": url}
 payload = {
     "version": version,
     "notes": clean_notes,
     "pub_date": pub_date,
-    "platforms": {
-        "darwin-aarch64": {"signature": sig, "url": url},
-        "darwin-x86_64": {"signature": sig, "url": url},
-    },
+    "platforms": platforms,
 }
 Path(out).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 PY
+[[ -n "$EXISTING_MANIFEST" ]] && rm -f "$EXISTING_MANIFEST"
 
 RELEASE_NOTES="## Nouveautés
 

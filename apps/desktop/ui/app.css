@@ -862,6 +862,171 @@ textarea.input {
   white-space: nowrap;
 }
 
+.sidebar-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sidebar-update-btn {
+  position: relative;
+  color: var(--accent) !important;
+  background: var(--bg-active-accent) !important;
+  border-radius: 8px;
+}
+
+.sidebar-update-btn:hover {
+  background: rgba(0, 113, 227, 0.22) !important;
+}
+
+.sidebar-update-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.gate-update-corner {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 40;
+}
+
+.lv-update-popover {
+  position: fixed;
+  left: 14px;
+  bottom: 54px;
+  z-index: 9999;
+  width: min(312px, calc(100vw - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink);
+  animation: lv-pop-up 0.16s ease-out;
+}
+
+@keyframes lv-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lv-update-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.lv-update-popover-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+  background: var(--bg-active-accent);
+  color: var(--accent);
+}
+
+.lv-update-popover-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.lv-update-popover-sub {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.lv-update-popover-notes {
+  font-size: 11.5px;
+  color: var(--ink-tertiary);
+  line-height: 1.35;
+}
+
+.lv-update-popover-meta {
+  font-size: 11px;
+  color: var(--ink-tertiary);
+  line-height: 1.35;
+}
+
+.lv-update-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.lv-update-progress {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-surface-subtle);
+  overflow: hidden;
+}
+
+.lv-update-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.settings-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-active-accent);
+  border: 1px solid rgba(0, 113, 227, 0.28);
+  margin-top: 6px;
+}
+
+.settings-update-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-update-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings-update-banner-sub {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
 /* Main area (topbar + content) */
 
 .main-area {
@@ -4846,149 +5011,9 @@ textarea.input {
 .about-update-row {
   margin-top: 16px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
-}
-
-.lv-update-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 24px;
-  z-index: 9999;
-  width: min(448px, calc(100vw - 32px));
-  transform: translate(-50%, 24px);
-  opacity: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-  padding: 16px 18px;
-  border-radius: 16px;
-  background: rgba(20, 20, 24, 0.94);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24), 0 14px 40px rgba(0, 0, 0, 0.42);
-  color: #f5f5f7;
-  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.lv-update-toast.is-visible {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
-
-.lv-update-toast-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: rgba(245, 245, 247, 0.56);
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease;
-}
-
-.lv-update-toast-close:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #f5f5f7;
-}
-
-.lv-update-toast-body {
-  display: flex;
-  align-items: flex-start;
-  gap: 13px;
-  padding-right: 26px;
-}
-
-.lv-update-toast-icon {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 auto;
-  border-radius: 11px;
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.lv-update-toast-text {
-  min-width: 0;
-}
-
-.lv-update-toast-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: #ffffff;
-}
-
-.lv-update-toast-sub {
-  margin-top: 2px;
-  font-size: 13px;
-  color: rgba(245, 245, 247, 0.72);
-  line-height: 1.4;
-}
-
-.lv-update-toast-notes {
-  margin-top: 4px;
-  font-size: 12px;
-  color: rgba(245, 245, 247, 0.55);
-  line-height: 1.35;
-}
-
-.lv-update-toast-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 9px;
-}
-
-.lv-update-toast-actions button {
-  font: inherit;
-  font-size: 13.5px;
-  font-weight: 600;
-  padding: 8px 16px;
-  border-radius: 10px;
-  border: none;
-  cursor: pointer;
-  transition: background 0.16s ease, transform 0.16s ease;
-}
-
-.lv-update-later {
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(245, 245, 247, 0.88);
-}
-
-.lv-update-later:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.lv-update-now {
-  background: var(--accent);
-  color: #ffffff;
-}
-
-.lv-update-now:hover {
-  background: var(--accent-hover);
-}
-
-.lv-update-progress {
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-}
-
-.lv-update-progress-bar {
-  height: 100%;
-  width: 0%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.18s ease;
+  gap: 8px;
 }
 
 @media (prefers-reduced-motion: reduce) {

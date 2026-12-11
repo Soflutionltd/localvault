@@ -76,10 +76,16 @@ jobs:
         shell: bash
         env:
           TAURI_ENV_TARGET_TRIPLE: ${{ matrix.target }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           sh apps/desktop/scripts/prepare-sidecars.sh
           cd apps/desktop/src-tauri
-          cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          if [[ "${{ runner.os }}" == "macOS" || -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          else
+            cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          fi
 
       - name: Collect installers
         shell: bash
@@ -88,9 +94,12 @@ jobs:
           find "target/${{ matrix.target }}/release/bundle" -type f \( \
             -name "*.dmg" -o \
             -name "*.AppImage" -o \
+            -name "*.AppImage.sig" -o \
             -name "*.deb" -o \
             -name "*.exe" -o \
-            -name "*.msi" \
+            -name "*.exe.sig" -o \
+            -name "*.msi" -o \
+            -name "*.msi.sig" \
           \) ! -name "linuxdeploy*" -exec cp {} dist/ \;
           ls -lh dist/
 
@@ -135,6 +144,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          VERSION="${TAG#v}"
+          PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          EXISTING_LATEST=""
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "latest.json" -O existing_latest.json 2>/dev/null; then
+              EXISTING_LATEST="existing_latest.json"
+            fi
+          fi
+          python3 - "$GITHUB_REPOSITORY" "$TAG" "$VERSION" "$PUB_DATE" "$EXISTING_LATEST" <<'PY'
+          import json, sys
+          from pathlib import Path
+          repo, tag, version, pub_date, existing_path = sys.argv[1:6]
+          artifacts = Path("artifacts")
+          platforms = {}
+          notes = "Améliorations de sécurité, stabilité et synchronisation."
+          if existing_path and Path(existing_path).exists():
+              prev = json.loads(Path(existing_path).read_text())
+              platforms.update(prev.get("platforms", {}))
+              if prev.get("notes"):
+                  notes = prev["notes"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+          win_sigs = sorted(artifacts.glob("*-setup.exe.sig")) or sorted(artifacts.glob("*.msi.sig"))
+          if win_sigs:
+              sig_file = win_sigs[0]
+              bin_name = sig_file.name[:-4]
+              platforms["windows-x86_64"] = {
+                  "signature": sig_file.read_text().strip(),
+                  "url": f"{base_url}/{bin_name}",
+              }
+          lin_sigs = sorted(artifacts.glob("*.AppImage.sig"))
+          if lin_sigs:
+              sig_file = lin_sigs[0]
+              bin_name = sig_file.name[:-4]
+              platforms["linux-x86_64"] = {
+                  "signature": sig_file.read_text().strip(),
+                  "url": f"{base_url}/{bin_name}",
+              }
+          if platforms:
+              payload = {
+                  "version": version,
+                  "notes": notes,
+                  "pub_date": pub_date,
+                  "platforms": platforms,
+              }
+              (artifacts / "latest.json").write_text(
+                  json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+              )
+          PY
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "SHA256SUMS.txt" -O existing_sums.txt 2>/dev/null; then
               python3 - existing_sums.txt artifacts/SHA256SUMS.txt <<'PY'

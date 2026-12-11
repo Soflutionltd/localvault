@@ -1774,9 +1774,12 @@ async function draw() {
     secretRowUpdaters = [];
     app.replaceChildren();
     drawGate(status);
+    syncUpdateIndicators();
     return;
   }
   await drawShell(status, gen);
+  applyPendingPostUpdateScroll();
+  syncUpdateIndicators();
 }
 
 /** @param {any} status */
@@ -2907,6 +2910,10 @@ async function drawShell(status, gen = drawGeneration) {
   const lockMinutes = Number(status.settings?.auto_lock_minutes ?? 0);
   const lockInfo = lockMinutes > 0 ? `Auto · ${lockMinutes} min` : "Actif jusqu'au verrouillage";
   sidebarFooter.append(el("span", lockInfo, "sidebar-status"));
+  const footerActions = el("div", "", "sidebar-footer-actions");
+  footerActions.id = "lv-sidebar-footer-actions";
+  const updateCloudBtn = buildSidebarUpdateButton();
+  if (updateCloudBtn) footerActions.append(updateCloudBtn);
   const settingsBtn = el("button", "", "btn-icon");
   settingsBtn.type = "button";
   settingsBtn.dataset.tour = "settings";
@@ -2914,11 +2921,13 @@ async function drawShell(status, gen = drawGeneration) {
   settingsBtn.setAttribute("aria-label", "Réglages");
   settingsBtn.append(icon(ICONS.gear, 15));
   settingsBtn.addEventListener("click", () => {
+    closeUpdatePopover();
     settingsOpen = true;
     accountMenuOpen = false;
     draw().catch(() => {});
   });
-  sidebarFooter.append(settingsBtn);
+  footerActions.append(settingsBtn);
+  sidebarFooter.append(footerActions);
 
   const sidebarHeader = el("div", "", "sidebar-header");
   sidebarHeader.append(accountBtn);
@@ -10209,6 +10218,29 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     );
     grp.append(loginStart.wrap);
 
+    const autoUpdateChk = makeSettingCheckBlock(
+      "Mettre à jour LocalVault automatiquement",
+      "Télécharge les nouvelles versions en silence et les installe automatiquement lors d'une pause, en restaurant exactement votre écran.",
+      settings.auto_update !== false,
+      async (next) => {
+        await updateSettings({ auto_update: next });
+        showToast(
+          next
+            ? "Mises à jour automatiques activées."
+            : "Mises à jour automatiques désactivées (installation manuelle).",
+        );
+        if (next) {
+          void checkForUpdates();
+        }
+        await draw();
+      },
+    );
+    grp.append(autoUpdateChk.wrap);
+    if (availableUpdate && availableUpdate.version) {
+      const banner = buildSettingsUpdateBanner();
+      if (banner) grp.append(banner);
+    }
+
     const mdNotes = makeSettingCheckBlock(
       "Mettre en forme les notes sécurisées avec Markdown",
       "Affiche les titres, listes, liens et blocs de code dans les remarques et notes sécurisées.",
@@ -11700,6 +11732,19 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
   const emblem = el("div", "", "gate-emblem");
   emblem.append(icon(ICONS.lock, 26));
   const updateRow = el("div", "", "about-update-row");
+  if (availableUpdate && availableUpdate.version) {
+    const installNowBtn = el(
+      "button",
+      `Installer LocalVault ${availableUpdate.version} et relancer`,
+      "btn btn-primary",
+    );
+    installNowBtn.type = "button";
+    installNowBtn.disabled = updateInProgress;
+    installNowBtn.addEventListener("click", () => {
+      void startUpdateInstall();
+    });
+    updateRow.append(installNowBtn);
+  }
   const checkUpdateBtn = el("button", "Rechercher des mises à jour", "btn btn-secondary");
   checkUpdateBtn.type = "button";
   checkUpdateBtn.addEventListener("click", async () => {
@@ -13010,20 +13055,335 @@ window.setInterval(() => {
     .catch(() => {});
 }, 1500);
 
-/* ── Auto-update pop-up (Tauri updater) ─────────────────────────────────── */
-const UPDATE_AUTO_RETRIES = 2;
-const UPDATE_RETRY_DELAY_MS = 15_000;
+/* ── Auto-update discret (nuage bleu + badge 1 + MAJ auto à l'inactivité) ── */
 const UPDATE_FOCUS_THROTTLE_MS = 60_000;
 const UPDATE_POLL_INTERVAL_MS = 3 * 60_000;
+const UPDATE_IDLE_DELAY_MS = 3 * 60_000;
+const UPDATE_IDLE_CHECK_MS = 15_000;
+const POST_UPDATE_RESTORE_KEY = "lv_post_update_restore_v1";
+const POST_UPDATE_RESTORE_TTL_MS = 5 * 60_000;
 
-/** @type {string} */
-let updateDismissedVersion = "";
+/** @type {{ version: string, current_version?: string, notes?: string | null, ready?: boolean } | null} */
+let availableUpdate = null;
 /** @type {boolean} */
 let updateInProgress = false;
 /** @type {number} */
-let updateRetryCount = 0;
+let updateDownloadPct = 0;
+/** @type {string} */
+let updateErrorText = "";
 /** @type {number} */
 let lastUpdateCheckAt = 0;
+/** @type {number} */
+let lastUserActivityAt = Date.now();
+/** @type {boolean} */
+let updatePopoverOpen = false;
+/** @type {{ sidebar?: number, list?: number, detail?: number } | null} */
+let pendingPostUpdateScroll = null;
+
+function markUserActivity() {
+  lastUserActivityAt = Date.now();
+}
+
+for (const evName of ["pointerdown", "keydown", "wheel", "touchstart", "input"]) {
+  window.addEventListener(evName, markUserActivity, { passive: true, capture: true });
+}
+
+function savePostUpdateRestore() {
+  try {
+    const sidebarScroll = document.querySelector(".sidebar-scroll");
+    const itemsList = document.querySelector(".items-list");
+    const detailPane = document.querySelector(".detail-pane");
+    const snapshot = {
+      savedAt: Date.now(),
+      navSection,
+      selectedVault,
+      selectedTag,
+      selectedItem,
+      activeView,
+      searchQuery,
+      appliedSearchQuery,
+      categoryFilter,
+      sidebarCollapsed,
+      settingsOpen,
+      settingsTab,
+      scroll: {
+        sidebar: sidebarScroll ? sidebarScroll.scrollTop : 0,
+        list: itemsList ? itemsList.scrollTop : 0,
+        detail: detailPane ? detailPane.scrollTop : 0,
+      },
+    };
+    localStorage.setItem(POST_UPDATE_RESTORE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function restorePostUpdateState() {
+  try {
+    const raw = localStorage.getItem(POST_UPDATE_RESTORE_KEY);
+    if (!raw) return;
+    localStorage.removeItem(POST_UPDATE_RESTORE_KEY);
+    const snap = JSON.parse(raw);
+    if (!snap || typeof snap !== "object") return;
+    if (typeof snap.savedAt !== "number" || Date.now() - snap.savedAt > POST_UPDATE_RESTORE_TTL_MS) {
+      return;
+    }
+    if (typeof snap.navSection === "string") navSection = /** @type {any} */ (snap.navSection);
+    if (typeof snap.selectedVault === "string") selectedVault = snap.selectedVault;
+    if (typeof snap.selectedTag === "string") selectedTag = snap.selectedTag;
+    if (typeof snap.selectedItem === "string") selectedItem = snap.selectedItem;
+    if (typeof snap.activeView === "string") activeView = /** @type {any} */ (snap.activeView);
+    if (typeof snap.searchQuery === "string") searchQuery = snap.searchQuery;
+    if (typeof snap.appliedSearchQuery === "string") appliedSearchQuery = snap.appliedSearchQuery;
+    if (typeof snap.categoryFilter === "string") categoryFilter = snap.categoryFilter;
+    if (typeof snap.sidebarCollapsed === "boolean") sidebarCollapsed = snap.sidebarCollapsed;
+    if (typeof snap.settingsOpen === "boolean") settingsOpen = snap.settingsOpen;
+    if (typeof snap.settingsTab === "string") settingsTab = /** @type {any} */ (snap.settingsTab);
+    if (snap.scroll && typeof snap.scroll === "object") {
+      pendingPostUpdateScroll = {
+        sidebar: Number(snap.scroll.sidebar || 0),
+        list: Number(snap.scroll.list || 0),
+        detail: Number(snap.scroll.detail || 0),
+      };
+    }
+  } catch {
+    // ignore malformed restore payloads
+  }
+}
+
+function applyPendingPostUpdateScroll() {
+  if (!pendingPostUpdateScroll) return;
+  const target = pendingPostUpdateScroll;
+  pendingPostUpdateScroll = null;
+  window.requestAnimationFrame(() => {
+    const sidebarScroll = document.querySelector(".sidebar-scroll");
+    const itemsList = document.querySelector(".items-list");
+    const detailPane = document.querySelector(".detail-pane");
+    if (sidebarScroll && target.sidebar) sidebarScroll.scrollTop = target.sidebar;
+    if (itemsList && target.list) itemsList.scrollTop = target.list;
+    if (detailPane && target.detail) detailPane.scrollTop = target.detail;
+  });
+}
+
+restorePostUpdateState();
+
+/** @returns {HTMLButtonElement | null} */
+function buildSidebarUpdateButton() {
+  if (!availableUpdate || !availableUpdate.version) return null;
+  const btn = el("button", "", "btn-icon sidebar-update-btn");
+  btn.type = "button";
+  btn.id = "lv-sidebar-update-btn";
+  const readyLabel = availableUpdate.ready
+    ? `LocalVault ${availableUpdate.version} prêt à installer`
+    : `Mise à jour LocalVault ${availableUpdate.version} disponible`;
+  btn.title = readyLabel;
+  btn.setAttribute("aria-label", readyLabel);
+  btn.append(icon(ICONS.cloudDownload, 15));
+  const badge = el("span", "1", "sidebar-update-badge");
+  badge.setAttribute("aria-hidden", "true");
+  btn.append(badge);
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (updatePopoverOpen) {
+      closeUpdatePopover();
+    } else {
+      openUpdatePopover();
+    }
+  });
+  return btn;
+}
+
+/** @returns {HTMLElement | null} */
+function buildSettingsUpdateBanner() {
+  if (!availableUpdate || !availableUpdate.version) return null;
+  const wrap = el("div", "", "settings-update-banner");
+  const text = el("div", "", "settings-update-banner-text");
+  text.append(
+    el("div", `LocalVault ${availableUpdate.version} disponible`, "settings-update-banner-title"),
+    el(
+      "div",
+      availableUpdate.ready
+        ? "Téléchargée et vérifiée. Votre écran sera restauré exactement à l'identique."
+        : "Prête à être téléchargée et installée sans réinstallation manuelle.",
+      "settings-update-banner-sub",
+    ),
+  );
+  const btn = el(
+    "button",
+    updateInProgress ? "Installation…" : "Installer et relancer",
+    "btn btn-primary",
+  );
+  btn.type = "button";
+  btn.disabled = updateInProgress;
+  btn.addEventListener("click", () => {
+    void startUpdateInstall();
+  });
+  wrap.append(text, btn);
+  return wrap;
+}
+
+function closeUpdatePopover() {
+  updatePopoverOpen = false;
+  const existing = document.getElementById("lv-update-popover");
+  if (existing) existing.remove();
+}
+
+function renderUpdatePopover() {
+  const existing = document.getElementById("lv-update-popover");
+  if (!updatePopoverOpen || !availableUpdate || !availableUpdate.version) {
+    if (existing) existing.remove();
+    return;
+  }
+
+  const pop = el("div", "", "lv-update-popover");
+  pop.id = "lv-update-popover";
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "Mise à jour LocalVault");
+
+  const head = el("div", "", "lv-update-popover-head");
+  const iconWrap = el("span", "", "lv-update-popover-icon");
+  iconWrap.setAttribute("aria-hidden", "true");
+  iconWrap.append(icon(ICONS.cloudDownload, 16));
+  const titleWrap = el("div", "", "");
+  titleWrap.append(
+    el(
+      "div",
+      availableUpdate.ready ? "Mise à jour prête" : "Mise à jour disponible",
+      "lv-update-popover-title",
+    ),
+    el("div", `LocalVault ${availableUpdate.version}`, "lv-update-popover-sub"),
+  );
+  head.append(iconWrap, titleWrap);
+  pop.append(head);
+
+  if (typeof availableUpdate.notes === "string" && availableUpdate.notes.trim()) {
+    const cleanNotes = availableUpdate.notes.trim().replace(/\s+/g, " ").slice(0, 140);
+    pop.append(el("div", cleanNotes, "lv-update-popover-notes"));
+  }
+
+  if (updateInProgress || (!availableUpdate.ready && updateDownloadPct > 0 && updateDownloadPct < 100)) {
+    const progress = el("div", "", "lv-update-progress");
+    const bar = el("div", "", "lv-update-progress-bar");
+    bar.style.width = `${Math.max(8, updateDownloadPct)}%`;
+    progress.append(bar);
+    pop.append(
+      el(
+        "div",
+        updateInProgress
+          ? "Sauvegarde locale et installation…"
+          : `Téléchargement silencieux (${updateDownloadPct} %)…`,
+        "lv-update-popover-meta",
+      ),
+      progress,
+    );
+  } else if (updateErrorText) {
+    pop.append(el("div", updateErrorText, "lv-update-popover-meta"));
+  } else {
+    const autoOn = currentSettings?.auto_update !== false;
+    pop.append(
+      el(
+        "div",
+        autoOn
+          ? "S'installera aussi automatiquement après quelques minutes d'inactivité, en restaurant votre écran."
+          : "Mise à jour automatique désactivée : cliquez pour installer quand vous le souhaitez.",
+        "lv-update-popover-meta",
+      ),
+    );
+  }
+
+  const actions = el("div", "", "lv-update-popover-actions");
+  const closeBtn = el("button", "Fermer", "btn btn-ghost");
+  closeBtn.type = "button";
+  closeBtn.disabled = updateInProgress;
+  closeBtn.addEventListener("click", () => closeUpdatePopover());
+
+  const installBtn = el(
+    "button",
+    updateInProgress
+      ? "Installation…"
+      : availableUpdate.ready
+        ? "Installer et relancer"
+        : "Mettre à jour",
+    "btn btn-primary",
+  );
+  installBtn.type = "button";
+  installBtn.disabled = updateInProgress;
+  installBtn.addEventListener("click", () => {
+    void startUpdateInstall();
+  });
+  actions.append(closeBtn, installBtn);
+  pop.append(actions);
+
+  if (existing) {
+    existing.replaceWith(pop);
+  } else {
+    document.body.append(pop);
+  }
+}
+
+function openUpdatePopover() {
+  if (!availableUpdate || !availableUpdate.version) return;
+  updatePopoverOpen = true;
+  renderUpdatePopover();
+}
+
+function syncUpdateIndicators() {
+  const footerActions = document.getElementById("lv-sidebar-footer-actions");
+  const existingSidebarBtn = document.getElementById("lv-sidebar-update-btn");
+  if (footerActions) {
+    if (existingSidebarBtn) existingSidebarBtn.remove();
+    const freshBtn = buildSidebarUpdateButton();
+    if (freshBtn) {
+      footerActions.prepend(freshBtn);
+    }
+  }
+
+  const existingGateCorner = document.getElementById("lv-gate-update-corner");
+  if (!footerActions && availableUpdate && availableUpdate.version) {
+    const corner = el("div", "", "gate-update-corner");
+    corner.id = "lv-gate-update-corner";
+    const freshBtn = buildSidebarUpdateButton();
+    if (freshBtn) corner.append(freshBtn);
+    if (existingGateCorner) {
+      existingGateCorner.replaceWith(corner);
+    } else {
+      document.body.append(corner);
+    }
+  } else if (existingGateCorner) {
+    existingGateCorner.remove();
+  }
+
+  if (updatePopoverOpen) {
+    renderUpdatePopover();
+  }
+}
+
+document.addEventListener("click", (event) => {
+  if (!updatePopoverOpen) return;
+  const target = /** @type {HTMLElement | null} */ (event.target instanceof HTMLElement ? event.target : null);
+  if (!target) return;
+  if (target.closest("#lv-update-popover") || target.closest("#lv-sidebar-update-btn")) return;
+  closeUpdatePopover();
+});
+
+/**
+ * @param {{ version: string, current_version?: string, notes?: string | null, ready?: boolean }} info
+ */
+function registerAvailableUpdate(info) {
+  if (!info || !info.version) return;
+  const prevReady = availableUpdate && availableUpdate.version === info.version && availableUpdate.ready;
+  availableUpdate = {
+    version: info.version,
+    current_version: info.current_version,
+    notes: info.notes ?? null,
+    ready: Boolean(info.ready || prevReady),
+  };
+  if (availableUpdate.ready) {
+    updateDownloadPct = 100;
+  }
+  updateErrorText = "";
+  syncUpdateIndicators();
+}
 
 /**
  * @param {{ manual?: boolean, currentVersion?: string }} [options]
@@ -13034,10 +13394,10 @@ async function checkForUpdates(options = {}) {
     lastUpdateCheckAt = Date.now();
     const info = await invokeTauri("check_for_update");
     if (info && typeof info.version === "string" && info.version) {
+      registerAvailableUpdate(info);
       if (options.manual) {
-        updateDismissedVersion = "";
+        openUpdatePopover();
       }
-      showUpdateToast(info);
     } else if (options.manual) {
       const ver = options.currentVersion ? ` (v${options.currentVersion})` : "";
       showToast(`LocalVault est à jour${ver}.`);
@@ -13055,164 +13415,33 @@ function maybeCheckForUpdates() {
   void checkForUpdates();
 }
 
-/**
- * @param {{ version: string, current_version?: string, notes?: string | null }} info
- */
-function showUpdateToast(info) {
-  if (!info || !info.version) return;
-  if (updateDismissedVersion === info.version) return;
-
-  const existing = document.getElementById("lv-update-toast");
-  if (existing) {
-    if (existing.dataset.version !== info.version) {
-      existing.dataset.version = info.version;
-      const sub = existing.querySelector(".lv-update-toast-sub");
-      if (sub && !updateInProgress) {
-        sub.textContent = `LocalVault ${info.version} est prêt à être installé.`;
-      }
-    }
-    return;
-  }
-
-  updateRetryCount = 0;
-  const toast = el("div", "", "lv-update-toast");
-  toast.id = "lv-update-toast";
-  toast.setAttribute("role", "alert");
-  toast.dataset.version = info.version;
-
-  const closeBtn = el("button", "", "lv-update-toast-close");
-  closeBtn.type = "button";
-  closeBtn.setAttribute("aria-label", "Ignorer");
-  closeBtn.title = "Ignorer jusqu’au prochain lancement";
-  closeBtn.append(icon(ICONS.close, 15));
-  closeBtn.addEventListener("click", () => dismissUpdateToast(toast));
-
-  const body = el("div", "", "lv-update-toast-body");
-  const iconWrap = el("span", "", "lv-update-toast-icon");
-  iconWrap.setAttribute("aria-hidden", "true");
-  iconWrap.append(icon(ICONS.importIcon, 18));
-
-  const textWrap = el("div", "", "lv-update-toast-text");
-  const titleEl = el("div", "Mise à jour disponible", "lv-update-toast-title");
-  const subEl = el("div", `LocalVault ${info.version} est prêt à être installé.`, "lv-update-toast-sub");
-  textWrap.append(titleEl, subEl);
-  if (typeof info.notes === "string" && info.notes.trim()) {
-    const cleanNotes = info.notes.trim().replace(/\s+/g, " ").slice(0, 140);
-    textWrap.append(el("div", cleanNotes, "lv-update-toast-notes"));
-  }
-  body.append(iconWrap, textWrap);
-
-  const actions = el("div", "", "lv-update-toast-actions");
-  const laterBtn = el("button", "Plus tard", "lv-update-later");
-  laterBtn.type = "button";
-  laterBtn.addEventListener("click", () => dismissUpdateToast(toast));
-
-  const nowBtn = el("button", "Mettre à jour", "lv-update-now");
-  nowBtn.type = "button";
-  nowBtn.addEventListener("click", () => void startUpdateInstall(toast));
-  actions.append(laterBtn, nowBtn);
-
-  const progress = el("div", "", "lv-update-progress");
-  progress.hidden = true;
-  const bar = el("div", "", "lv-update-progress-bar");
-  progress.append(bar);
-
-  toast.append(closeBtn, body, actions, progress);
-  document.body.append(toast);
-  window.requestAnimationFrame(() => toast.classList.add("is-visible"));
+function canRunIdleAutoUpdate() {
+  if (updateInProgress) return false;
+  if (!availableUpdate || !availableUpdate.ready) return false;
+  if (currentSettings?.auto_update === false) return false;
+  if (Date.now() - lastUserActivityAt < UPDATE_IDLE_DELAY_MS) return false;
+  if (itemModalMode !== "closed" || recoveryModalOpen || welcomeModalState) return false;
+  if (document.querySelector(".modal-backdrop")) return false;
+  return true;
 }
 
-/** @param {HTMLElement} toast */
-function dismissUpdateToast(toast) {
-  if (toast.dataset.version) {
-    updateDismissedVersion = toast.dataset.version;
-  }
-  toast.classList.remove("is-visible");
-  window.setTimeout(() => toast.remove(), 280);
-}
-
-/** @param {HTMLElement} toast */
-function showUpdateRetryButton(toast) {
-  let actions = toast.querySelector(".lv-update-toast-actions");
-  if (!actions) {
-    actions = el("div", "", "lv-update-toast-actions");
-    const progress = toast.querySelector(".lv-update-progress");
-    if (progress) {
-      toast.insertBefore(actions, progress);
-    } else {
-      toast.append(actions);
-    }
-  }
-  actions.textContent = "";
-
-  const laterBtn = el("button", "Plus tard", "lv-update-later");
-  laterBtn.type = "button";
-  laterBtn.addEventListener("click", () => dismissUpdateToast(toast));
-
-  const retryBtn = el("button", "Réessayer", "lv-update-now");
-  retryBtn.type = "button";
-  retryBtn.addEventListener("click", () => {
-    updateRetryCount = 0;
-    void startUpdateInstall(toast);
-  });
-
-  actions.append(laterBtn, retryBtn);
-}
-
-/** @param {HTMLElement} toast */
-async function startUpdateInstall(toast) {
+async function startUpdateInstall() {
   if (updateInProgress) return;
   updateInProgress = true;
-
-  const actions = toast.querySelector(".lv-update-toast-actions");
-  const closeBtn = toast.querySelector(".lv-update-toast-close");
-  const sub = toast.querySelector(".lv-update-toast-sub");
-  const progress = /** @type {HTMLElement | null} */ (toast.querySelector(".lv-update-progress"));
-  const bar = /** @type {HTMLElement | null} */ (toast.querySelector(".lv-update-progress-bar"));
-
-  actions?.remove();
-  closeBtn?.remove();
-  if (progress) progress.hidden = false;
-  if (bar) bar.style.width = "6%";
-  if (sub) sub.textContent = "Sauvegarde locale et téléchargement…";
-
-  /** @type {(() => void) | null} */
-  let unlisten = null;
-  if (tauriEvent?.listen) {
-    unlisten = await tauriEvent.listen(
-      "localvault-update-progress",
-      (/** @type {any} */ event) => {
-        const payload = event?.payload || {};
-        if (payload.total && bar) {
-          const pct = Math.min(100, Math.max(6, Math.round((payload.downloaded / payload.total) * 100)));
-          bar.style.width = `${pct}%`;
-        }
-      },
-    );
-  }
+  updateErrorText = "";
+  if (updateDownloadPct < 10) updateDownloadPct = 10;
+  savePostUpdateRestore();
+  renderUpdatePopover();
 
   try {
     await invokeTauri("install_update");
   } catch {
     updateInProgress = false;
-    if (typeof unlisten === "function") unlisten();
-    if (progress) progress.hidden = true;
-    if (bar) bar.style.width = "0%";
-
-    if (updateRetryCount < UPDATE_AUTO_RETRIES) {
-      updateRetryCount += 1;
-      const secs = Math.round(UPDATE_RETRY_DELAY_MS / 1000);
-      if (sub) sub.textContent = `Échec du téléchargement. Nouvelle tentative dans ${secs} s…`;
-      window.setTimeout(() => {
-        if (document.body.contains(toast)) {
-          void startUpdateInstall(toast);
-        }
-      }, UPDATE_RETRY_DELAY_MS);
-      return;
+    updateErrorText = "Échec de la mise à jour. Vos données locales sont intactes.";
+    renderUpdatePopover();
+    if (!updatePopoverOpen) {
+      showToast("Échec de la mise à jour. Vos données locales sont intactes.");
     }
-
-    if (sub) sub.textContent = "Échec de la mise à jour. Vos données locales sont intactes.";
-    showUpdateRetryButton(toast);
   }
 }
 
@@ -13220,7 +13449,17 @@ if (tauriEvent?.listen) {
   tauriEvent.listen("localvault-update-available", (/** @type {any} */ event) => {
     const info = event?.payload;
     if (info && typeof info.version === "string" && info.version) {
-      showUpdateToast(info);
+      registerAvailableUpdate(info);
+    }
+  });
+  tauriEvent.listen("localvault-update-progress", (/** @type {any} */ event) => {
+    const payload = event?.payload || {};
+    if (payload.total && payload.total > 0) {
+      updateDownloadPct = Math.min(
+        100,
+        Math.max(6, Math.round((payload.downloaded / payload.total) * 100)),
+      );
+      if (updatePopoverOpen) renderUpdatePopover();
     }
   });
 }
@@ -13231,6 +13470,11 @@ window.setTimeout(() => {
 window.setInterval(() => {
   void checkForUpdates();
 }, UPDATE_POLL_INTERVAL_MS);
+window.setInterval(() => {
+  if (canRunIdleAutoUpdate()) {
+    void startUpdateInstall();
+  }
+}, UPDATE_IDLE_CHECK_MS);
 window.addEventListener("focus", maybeCheckForUpdates);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) maybeCheckForUpdates();

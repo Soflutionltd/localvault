@@ -43,6 +43,10 @@ use crate::settings::{
 const TRAY_ID: &str = "main-tray";
 static EXPLICIT_QUIT: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn allow_explicit_exit() {
+    EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+}
+
 struct Session {
     node: Node,
     path: PathBuf,

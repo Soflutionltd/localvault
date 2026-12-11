@@ -181,6 +181,8 @@ pub struct Settings {
     pub menu_bar_click_action: String,
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
+    pub auto_update: bool,
+    #[serde(default = "default_true")]
     pub markdown_notes: bool,
     #[serde(default)]
     pub prefill_username_opt_in: bool,
@@ -295,6 +297,7 @@ impl Default for Settings {
             keep_in_menu_bar: true,
             menu_bar_click_action: default_menu_bar_click_action(),
             launch_at_login: false,
+            auto_update: true,
             markdown_notes: true,
             prefill_username_opt_in: false,
             warn_unfillable_login: true,

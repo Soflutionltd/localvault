@@ -97,6 +97,7 @@ export const ICONS = {
   alertCircle: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 8v4m0 4h.01",
   clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 6v6l4 2",
   externalLink: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6m4-3h6v6m-11 5L21 3",
+  cloudDownload: "M8 16.5H6a4 4 0 0 1-.4-7.98A5.5 5.5 0 0 1 16.5 7a4 4 0 0 1 1.5 7.7M12 12v9m0 0-3-3m3 3 3-3",
 };
 
 /**
