@@ -114,6 +114,7 @@ function isForeignFrame(rulesText = "") {
   let rules = "";
   let remembered = null;
   let filledAt = 0;
+  let loginAutofilledAt = 0;
   let isProgrammaticFill = false;
   let hostStatus = { browser_autofill_only: false, browser_hide_page_eye: false };
 
@@ -133,6 +134,9 @@ function isForeignFrame(rulesText = "") {
   bannerHost.style.cssText =
     "all: initial; position: fixed; top: 14px; right: 14px; z-index: 2147483647;";
   const bannerShadow = bannerHost.attachShadow({ mode: "closed" });
+  let lastTypedSaveCandidate = null;
+  let samePagePromptTimer = null;
+  let otpQrBannerActive = false;
 
   // Quick Sign-In floating pill & "Autres identifiants" panel (top frame only)
   const quickHost = document.createElement("div");
@@ -2032,6 +2036,7 @@ function isForeignFrame(rulesText = "") {
       password: passwordValue,
       url: location.href,
     };
+    lastTypedSaveCandidate = { ...candidate, capturedAt: Date.now() };
     sendRuntimeMessage({ cmd: "save-candidate", ...candidate });
     if (!foreign && prefs.showSaveBanner) {
       maybePromptSaveOrUpdate(candidate);
@@ -2157,6 +2162,7 @@ function isForeignFrame(rulesText = "") {
       }
 
       filledAt = Date.now();
+      loginAutofilledAt = filledAt;
       remembered = detect.remember(itemId, Date.now());
       closePopup();
       closeQuickSignIn(false);
@@ -2487,8 +2493,10 @@ function isForeignFrame(rulesText = "") {
 
   function dismissSaveFloatingBanner(clearPending = true) {
     activeSaveBannerKey = "";
-    bannerShadow.replaceChildren();
-    if (bannerHost.isConnected) bannerHost.remove();
+    if (!otpQrBannerActive) {
+      bannerShadow.replaceChildren();
+      if (bannerHost.isConnected) bannerHost.remove();
+    }
     if (clearPending) {
       sendRuntimeMessage({ cmd: "clear-pending-save" });
     }
@@ -2527,6 +2535,7 @@ function isForeignFrame(rulesText = "") {
 
   function maybePromptSaveOrUpdate(candidate) {
     if (foreign || !candidate || !candidate.password || hostStatus.browser_autofill_only) return;
+    if (otpQrBannerActive) return;
     const targetUrl = candidate.url || location.href;
     const key = `${targetUrl}|${candidate.username || ""}|${candidate.password.length}`;
     if (activeSaveBannerKey === key && bannerHost.isConnected) return;
@@ -2608,6 +2617,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = []) {
+    if (otpQrBannerActive) return;
     const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const bg = dark ? "#1c1c1e" : "#ffffff";
     const fg = dark ? "#f5f5f7" : "#1d1d1f";
@@ -3435,10 +3445,40 @@ function isForeignFrame(rulesText = "") {
   }
 
   async function presentOtpQrBanner(otp) {
-    const matchRes = await new Promise((resolve) => {
-      sendRuntimeMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
-    });
+    const [matchRes, vaultRes, pendingRes] = await Promise.all([
+      new Promise((resolve) => {
+        sendRuntimeMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
+      }),
+      new Promise((resolve) => {
+        sendRuntimeMessage({ cmd: "vaults" }, (res) => resolve(res));
+      }),
+      new Promise((resolve) => {
+        sendRuntimeMessage({ cmd: "get-pending-save" }, (res) => resolve(res));
+      }),
+    ]);
     if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
+
+    const rawVaults = vaultRes && Array.isArray(vaultRes.vaults) ? vaultRes.vaults : [];
+    const writableVaults = rawVaults.filter((v) => !v.autofill_only && v.role !== "readonly");
+
+    const currentHost = location.hostname.toLowerCase().replace(/^www\./, "");
+    let pendingSave = pendingRes && pendingRes.pending && pendingRes.pending.password ? pendingRes.pending : null;
+    if (
+      !pendingSave &&
+      lastTypedSaveCandidate &&
+      lastTypedSaveCandidate.password &&
+      Date.now() - lastTypedSaveCandidate.capturedAt < 10 * 60_000
+    ) {
+      let candHost = "";
+      try {
+        candHost = new URL(lastTypedSaveCandidate.url || location.href).hostname.toLowerCase().replace(/^www\./, "");
+      } catch {
+        candHost = currentHost;
+      }
+      if (!candHost || candHost === currentHost) {
+        pendingSave = lastTypedSaveCandidate;
+      }
+    }
 
     const seen = new Set();
     const accounts = [];
@@ -3452,6 +3492,7 @@ function isForeignFrame(rulesText = "") {
     if (Array.isArray(matchRes.matches)) {
       for (const item of matchRes.matches) pushItem(item, true);
     }
+    const hasDomainMatch = accounts.length > 0;
 
     // Also search issuer-related accounts (e.g. Meta Accounts Center configuring Instagram/Threads)
     const issuerQuery = (otp.issuer || "").trim();
@@ -3474,10 +3515,23 @@ function isForeignFrame(rulesText = "") {
     }
 
     handledOtpSecrets.add(otp.secret);
-    showOtpQrBanner(otp, accounts);
+    showOtpQrBanner(otp, accounts, {
+      vaults: writableVaults,
+      pendingSave,
+      hasDomainMatch,
+    });
   }
 
-  function showOtpQrBanner(otp, accounts) {
+  function showOtpQrBanner(otp, accounts, options = {}) {
+    const writableVaults = Array.isArray(options.vaults) ? options.vaults : [];
+    const pendingSave = options.pendingSave || null;
+    const hasDomainMatch = Boolean(options.hasDomainMatch);
+    if (samePagePromptTimer) {
+      clearTimeout(samePagePromptTimer);
+      samePagePromptTimer = null;
+    }
+    otpQrBannerActive = true;
+
     const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     const bg = dark ? "#1c1c1e" : "#ffffff";
     const surface = dark ? "#2c2c2e" : "#f4f6fa";
@@ -3515,7 +3569,7 @@ function isForeignFrame(rulesText = "") {
     heading.textContent = "QR code 2FA détecté";
     heading.style.cssText = "font-weight:700;font-size:13.5px;";
     const subline = document.createElement("div");
-    const subtitleParts = [otp.issuer || location.hostname, otp.account].filter(Boolean);
+    const subtitleParts = [otp.issuer || location.hostname, pendingSave?.username || otp.account].filter(Boolean);
     subline.textContent = subtitleParts.join(" · ");
     subline.style.cssText = `font-size:12px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
     titleWrap.append(heading, subline);
@@ -3525,6 +3579,7 @@ function isForeignFrame(rulesText = "") {
     let partitioned = detect.partitionOtpAccounts(allAccounts, otp);
     let replaceMode = false;
     let searchOpen = false;
+    let searchActive = false;
     let searchTimer = null;
 
     // Header row above selector: label + "Autre compte" search toggle
@@ -3580,19 +3635,76 @@ function isForeignFrame(rulesText = "") {
     const emptyHint = document.createElement("div");
     emptyHint.style.cssText = `font-size:11.5px;color:${sub};line-height:1.35;display:none;`;
 
+    const fieldInputCss = `background:${surface};color:${fg};border:1px solid ${border};border-radius:8px;padding:6px 9px;font-size:12.5px;width:100%;box-sizing:border-box;`;
     const newFieldsWrap = document.createElement("div");
     newFieldsWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
     const titleInput = document.createElement("input");
     titleInput.type = "text";
     titleInput.value = otp.issuer || location.hostname.replace(/^www\./, "");
     titleInput.placeholder = "Nom du site";
-    titleInput.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:8px;padding:6px 9px;font-size:12.5px;`;
+    titleInput.style.cssText = fieldInputCss;
+
     const userInput = document.createElement("input");
     userInput.type = "text";
-    userInput.value = otp.account || "";
+    userInput.value = (pendingSave && pendingSave.username) || otp.account || "";
     userInput.placeholder = "Adresse e-mail ou identifiant";
-    userInput.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:8px;padding:6px 9px;font-size:12.5px;`;
-    newFieldsWrap.append(titleInput, userInput);
+    userInput.style.cssText = fieldInputCss;
+
+    const pwRow = document.createElement("div");
+    pwRow.style.cssText = `display:flex;align-items:center;gap:4px;background:${surface};border:1px solid ${border};border-radius:8px;padding:0 6px 0 9px;`;
+    const passwordInput = document.createElement("input");
+    passwordInput.type = "password";
+    passwordInput.value = (pendingSave && pendingSave.password) || "";
+    passwordInput.placeholder = "Mot de passe (facultatif)";
+    passwordInput.autocomplete = "new-password";
+    passwordInput.style.cssText = `flex:1;min-width:0;border:0;background:transparent;color:${fg};padding:6px 0;font-size:12.5px;outline:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;`;
+
+    const togglePwBtn = document.createElement("button");
+    togglePwBtn.type = "button";
+    togglePwBtn.title = "Afficher ou masquer le mot de passe";
+    togglePwBtn.textContent = "Voir";
+    togglePwBtn.style.cssText = `border:0;background:transparent;color:${sub};font-size:11px;font-weight:600;cursor:pointer;padding:4px 5px;`;
+    togglePwBtn.addEventListener("click", () => {
+      const shown = passwordInput.type === "text";
+      passwordInput.type = shown ? "password" : "text";
+      togglePwBtn.textContent = shown ? "Voir" : "Masquer";
+    });
+
+    const genPwBtn = document.createElement("button");
+    genPwBtn.type = "button";
+    genPwBtn.title = "Générer un mot de passe fort";
+    genPwBtn.textContent = "Générer";
+    genPwBtn.style.cssText = `border:0;background:transparent;color:${ACCENT};font-size:11px;font-weight:600;cursor:pointer;padding:4px 5px;`;
+    genPwBtn.addEventListener("click", () => {
+      const generated = detect.generateSmartPassword({
+        mode: "random",
+        length: 20,
+        digits: true,
+        symbols: true,
+      });
+      if (generated) {
+        passwordInput.value = generated;
+        passwordInput.type = "text";
+        togglePwBtn.textContent = "Masquer";
+      }
+    });
+    pwRow.append(passwordInput, genPwBtn, togglePwBtn);
+
+    let vaultSelect = null;
+    if (writableVaults.length > 0) {
+      vaultSelect = document.createElement("select");
+      vaultSelect.setAttribute("aria-label", "Coffre LocalVault");
+      vaultSelect.style.cssText = fieldInputCss;
+      for (const v of writableVaults) {
+        const opt = document.createElement("option");
+        opt.value = v.id;
+        opt.textContent = `Coffre : ${v.name}`;
+        vaultSelect.append(opt);
+      }
+      newFieldsWrap.append(titleInput, userInput, pwRow, vaultSelect);
+    } else {
+      newFieldsWrap.append(titleInput, userInput, pwRow);
+    }
 
     // Subtle secondary drawer toggle for accounts that ALREADY have 2FA
     const replaceToggleBtn = document.createElement("button");
@@ -3629,6 +3741,27 @@ function isForeignFrame(rulesText = "") {
       return showActiveTag ? `${base} · 2FA active` : base;
     }
 
+    function updateReplaceToggleVisibility() {
+      const relevantWithTotp = searchActive
+        ? partitioned.withTotp
+        : partitioned.withTotp.filter((acc) => acc._fromDomainMatch);
+      if (replaceMode) {
+        replaceToggleBtn.style.display = "block";
+        replaceToggleBtn.textContent = "← Revenir aux comptes sans 2FA";
+      } else if (relevantWithTotp.length > 0) {
+        replaceToggleBtn.style.display = "block";
+        const exactDomainWithTotp =
+          partitioned.exactWithTotp && (searchActive || partitioned.exactWithTotp._fromDomainMatch)
+            ? partitioned.exactWithTotp
+            : null;
+        replaceToggleBtn.textContent = exactDomainWithTotp
+          ? `Remplacer la 2FA existante de ${exactDomainWithTotp.username || exactDomainWithTotp.title} (${relevantWithTotp.length}) ▾`
+          : `Remplacer une 2FA existante (${relevantWithTotp.length}) ▾`;
+      } else {
+        replaceToggleBtn.style.display = "none";
+      }
+    }
+
     function syncCreateVisibility() {
       const val = select.value;
       if (val === "__search__") {
@@ -3640,12 +3773,32 @@ function isForeignFrame(rulesText = "") {
         confirmBtn.disabled = true;
         confirmBtn.style.opacity = "0.5";
         confirmBtn.textContent = "Choisissez un compte ci-dessus";
+        updateReplaceToggleVisibility();
         requestAnimationFrame(() => searchInput.focus());
         return;
       }
       const isNew = !replaceMode && val === "__new__";
       const hasChoice = Boolean(val);
       newFieldsWrap.style.display = isNew ? "flex" : "none";
+      if (isNew) {
+        emptyHint.style.display = "block";
+        if (!hasDomainMatch) {
+          emptyHint.textContent = pendingSave?.password
+            ? "Nouveau site détecté : mot de passe saisi récupéré automatiquement. Choisissez le coffre pour enregistrer l'identifiant et sa 2FA."
+            : "Nouveau site détecté : créez cet identifiant avec son mot de passe et sa 2FA dans le coffre de votre choix.";
+        } else {
+          emptyHint.textContent = pendingSave?.password
+            ? "Mot de passe saisi récupéré automatiquement. Choisissez le coffre pour créer ce nouvel identifiant et sa 2FA."
+            : "Créez un nouvel identifiant pour ce site avec son mot de passe et sa 2FA dans le coffre de votre choix.";
+        }
+      } else if (!replaceMode && !hasChoice) {
+        emptyHint.style.display = "block";
+        emptyHint.textContent =
+          "Aucune correspondance certaine : sélectionnez le compte exact ou recherchez un autre compte dans LocalVault.";
+      } else if (!replaceMode) {
+        emptyHint.style.display = "none";
+      }
+      updateReplaceToggleVisibility();
       if (replaceMode) {
         confirmBtn.textContent = "Remplacer la 2FA et remplir";
         confirmBtn.style.background = "#d97706";
@@ -3666,13 +3819,17 @@ function isForeignFrame(rulesText = "") {
     function rebuildSelector(preferredId = null) {
       partitioned = detect.partitionOtpAccounts(allAccounts, otp);
       const { withoutTotp, withTotp, confidentWithoutTotp, exactWithTotp } = partitioned;
+      const domainWithoutTotp = withoutTotp.filter((acc) => acc._fromDomainMatch);
+      const domainWithTotp = withTotp.filter((acc) => acc._fromDomainMatch);
+      const shouldDefaultCreate = !searchActive && !hasDomainMatch && !preferredId;
       select.textContent = "";
 
       if (replaceMode) {
         selectTitle.textContent = "Compte dont la 2FA sera remplacée";
         warnBanner.style.display = "block";
         emptyHint.style.display = "none";
-        if (!withTotp.length) {
+        const replaceCandidates = searchActive ? withTotp : domainWithTotp;
+        if (!replaceCandidates.length) {
           const emptyOpt = document.createElement("option");
           emptyOpt.value = "";
           emptyOpt.textContent = "Aucun compte avec 2FA trouvé";
@@ -3680,7 +3837,9 @@ function isForeignFrame(rulesText = "") {
           emptyOpt.selected = true;
           select.append(emptyOpt);
         } else {
-          const hasConfidentReplace = Boolean(preferredId || exactWithTotp);
+          const hasConfidentReplace = Boolean(
+            preferredId || (exactWithTotp && replaceCandidates.some((c) => c.id === exactWithTotp.id)),
+          );
           if (!hasConfidentReplace) {
             const pickOpt = document.createElement("option");
             pickOpt.value = "";
@@ -3688,7 +3847,7 @@ function isForeignFrame(rulesText = "") {
             pickOpt.selected = true;
             select.append(pickOpt);
           }
-          for (const acc of withTotp) {
+          for (const acc of replaceCandidates) {
             const opt = document.createElement("option");
             opt.value = acc.id;
             opt.textContent = formatAccOption(acc, true);
@@ -3705,59 +3864,66 @@ function isForeignFrame(rulesText = "") {
         searchOpt.value = "__search__";
         searchOpt.textContent = "Rechercher un autre compte dans LocalVault…";
         select.append(searchOpt);
-        replaceToggleBtn.style.display = "block";
-        replaceToggleBtn.textContent = "← Revenir aux comptes sans 2FA";
       } else {
-        selectTitle.textContent = "Lier à un compte LocalVault";
+        selectTitle.textContent = shouldDefaultCreate
+          ? "Nouveau compte LocalVault (site non enregistré)"
+          : "Lier à un compte LocalVault";
         warnBanner.style.display = "none";
-        const autoSelectedId = preferredId || confidentWithoutTotp?.id || "";
-        if (withoutTotp.length > 0 && !autoSelectedId) {
-          const pickOpt = document.createElement("option");
-          pickOpt.value = "";
-          pickOpt.textContent = "— Choisir un compte (plusieurs comptes possibles)… —";
-          pickOpt.selected = true;
-          select.append(pickOpt);
-        }
-        for (const acc of withoutTotp) {
-          const opt = document.createElement("option");
-          opt.value = acc.id;
-          opt.textContent = formatAccOption(acc, false);
-          if (autoSelectedId && autoSelectedId === acc.id) {
-            opt.selected = true;
-          }
-          select.append(opt);
-        }
-        const searchOpt = document.createElement("option");
-        searchOpt.value = "__search__";
-        searchOpt.textContent = "Rechercher un autre compte dans LocalVault…";
-        select.append(searchOpt);
 
         const createOpt = document.createElement("option");
         createOpt.value = "__new__";
         createOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
-        if (!withoutTotp.length && !preferredId) createOpt.selected = true;
-        select.append(createOpt);
 
-        if (!withoutTotp.length && withTotp.length > 0) {
-          emptyHint.style.display = "block";
-          emptyHint.textContent = exactWithTotp
-            ? `${exactWithTotp.username || exactWithTotp.title} a déjà une 2FA active. Choisissez un autre compte, créez une fiche ou remplacez-la ci-dessous.`
-            : "Tous les comptes trouvés pour ce site ont déjà une 2FA active. Choisissez un autre compte ou créez une fiche.";
-        } else if (withoutTotp.length > 0 && !autoSelectedId) {
-          emptyHint.style.display = "block";
-          emptyHint.textContent =
-            "Aucune correspondance certaine : sélectionnez le compte exact ou recherchez un autre compte dans LocalVault.";
+        if (shouldDefaultCreate) {
+          createOpt.selected = true;
+          select.append(createOpt);
+          for (const acc of withoutTotp) {
+            const opt = document.createElement("option");
+            opt.value = acc.id;
+            opt.textContent = `${formatAccOption(acc, false)} (autre site)`;
+            select.append(opt);
+          }
+          const searchOpt = document.createElement("option");
+          searchOpt.value = "__search__";
+          searchOpt.textContent = "Rechercher un autre compte dans LocalVault…";
+          select.append(searchOpt);
         } else {
-          emptyHint.style.display = "none";
-        }
+          const visibleWithout = searchActive ? withoutTotp : domainWithoutTotp;
+          const autoSelectedId =
+            preferredId ||
+            (confidentWithoutTotp && visibleWithout.some((a) => a.id === confidentWithoutTotp.id)
+              ? confidentWithoutTotp.id
+              : "");
+          if (visibleWithout.length > 0 && !autoSelectedId) {
+            const pickOpt = document.createElement("option");
+            pickOpt.value = "";
+            pickOpt.textContent = "— Choisir un compte (plusieurs comptes possibles)… —";
+            pickOpt.selected = true;
+            select.append(pickOpt);
+          }
+          for (const acc of visibleWithout) {
+            const opt = document.createElement("option");
+            opt.value = acc.id;
+            opt.textContent = formatAccOption(acc, false);
+            if (autoSelectedId && autoSelectedId === acc.id) {
+              opt.selected = true;
+            }
+            select.append(opt);
+          }
+          const searchOpt = document.createElement("option");
+          searchOpt.value = "__search__";
+          searchOpt.textContent = "Rechercher un autre compte dans LocalVault…";
+          select.append(searchOpt);
 
-        if (withTotp.length > 0) {
-          replaceToggleBtn.style.display = "block";
-          replaceToggleBtn.textContent = exactWithTotp
-            ? `Remplacer la 2FA existante de ${exactWithTotp.username || exactWithTotp.title} (${withTotp.length}) ▾`
-            : `Remplacer une 2FA existante (${withTotp.length}) ▾`;
-        } else {
-          replaceToggleBtn.style.display = "none";
+          if (!visibleWithout.length && !preferredId) createOpt.selected = true;
+          select.append(createOpt);
+
+          if (!visibleWithout.length && domainWithTotp.length > 0 && !searchActive) {
+            emptyHint.style.display = "block";
+            emptyHint.textContent = exactWithTotp
+              ? `${exactWithTotp.username || exactWithTotp.title} a déjà une 2FA active. Choisissez un autre compte, créez une fiche ou remplacez-la ci-dessous.`
+              : "Tous les comptes trouvés pour ce site ont déjà une 2FA active. Choisissez un autre compte ou créez une fiche.";
+          }
         }
       }
 
@@ -3770,6 +3936,11 @@ function isForeignFrame(rulesText = "") {
       searchToggleBtn.textContent = searchOpen ? "Fermer la recherche" : "Autre compte";
       if (searchOpen) {
         searchInput.focus();
+      } else if (searchActive) {
+        searchActive = false;
+        searchInput.value = "";
+        allAccounts = Array.isArray(accounts) ? [...accounts] : [];
+        rebuildSelector();
       }
     });
 
@@ -3777,12 +3948,14 @@ function isForeignFrame(rulesText = "") {
       clearTimeout(searchTimer);
       const query = searchInput.value.trim();
       if (!query) {
+        searchActive = false;
         allAccounts = Array.isArray(accounts) ? [...accounts] : [];
         rebuildSelector();
         return;
       }
       searchTimer = setTimeout(() => {
         sendRuntimeMessage({ cmd: "search", query }, (res) => {
+          searchActive = true;
           const hits = Array.isArray(res?.items)
             ? res.items.filter((item) => !item.kind || item.kind === "login").slice(0, 15)
             : [];
@@ -3803,6 +3976,7 @@ function isForeignFrame(rulesText = "") {
     rebuildSelector();
 
     closeBtn.addEventListener("click", () => {
+      otpQrBannerActive = false;
       bannerShadow.replaceChildren();
       if (bannerHost.isConnected) bannerHost.remove();
     });
@@ -3817,6 +3991,8 @@ function isForeignFrame(rulesText = "") {
             kind: "login",
             title: titleInput.value.trim() || otp.issuer || location.hostname,
             username: userInput.value.trim(),
+            password: passwordInput.value,
+            vaultId: vaultSelect?.value || undefined,
             url: location.href,
             totpUri: otp.uri,
           }
@@ -3844,6 +4020,10 @@ function isForeignFrame(rulesText = "") {
           return;
         }
 
+        if (isNew) {
+          lastTypedSaveCandidate = null;
+          sendRuntimeMessage({ cmd: "clear-pending-save" });
+        }
         const code = res.totp || "";
         const savedItemId = res.item_id || (isNew ? null : select.value);
         lastLinkedItemId = savedItemId;
@@ -3855,7 +4035,7 @@ function isForeignFrame(rulesText = "") {
         const filledTarget = code ? fillTotpOnPageAndGetTarget(code) : null;
         statusLine.style.display = "block";
         statusLine.style.color = "#16a34a";
-        const verb = replaceMode ? "2FA remplacée" : "2FA liée";
+        const verb = replaceMode ? "2FA remplacée" : isNew ? "Identifiant + 2FA enregistrés" : "2FA liée";
         if (filledTarget) {
           pendingOtpConfirmation = null;
           autoAdvanceTotpConfirmation(filledTarget);
@@ -3886,6 +4066,7 @@ function isForeignFrame(rulesText = "") {
         }
         actions.remove();
         setTimeout(() => {
+          otpQrBannerActive = false;
           bannerShadow.replaceChildren();
           if (bannerHost.isConnected) bannerHost.remove();
         }, 2400);
@@ -5043,10 +5224,6 @@ function isForeignFrame(rulesText = "") {
   document.addEventListener("keydown", scheduleRepositionBadges, true);
 
   {
-    /** @type {{ title: string, username: string, password: string, url: string, capturedAt: number } | null} */
-    let lastTypedSaveCandidate = null;
-    let samePagePromptTimer = null;
-
     function captureCurrentCredentials(scope) {
       if (foreign) return null;
       const root = scope || document;
@@ -5072,7 +5249,7 @@ function isForeignFrame(rulesText = "") {
 
     function commitSaveCandidate(candidate, promptIfNoRedirect) {
       if (foreign || !candidate || !candidate.password || hostStatus.browser_autofill_only) return;
-      if (Date.now() - filledAt < 1800) return;
+      if (Date.now() - loginAutofilledAt < 1800) return;
       sendRuntimeMessage({ cmd: "save-candidate", ...candidate }, (res) => {
         const finalCandidate = (res && res.candidate) || candidate;
         if (promptIfNoRedirect && prefs.showSaveBanner) {
@@ -5152,14 +5329,14 @@ function isForeignFrame(rulesText = "") {
             url: location.href,
           });
         }
-        const candidate = captureCurrentCredentials(scope);
-        if (candidate) {
+        const candidate = captureCurrentCredentials(scope) || lastTypedSaveCandidate;
+        if (candidate && candidate.password) {
           lastTypedSaveCandidate = candidate;
           const btnType = btn.getAttribute("type");
           const btnText = ((btn.textContent || btn.getAttribute("value") || "").trim()).toLowerCase();
           if (
             btnType === "submit" ||
-            /(sign in|log in|se connecter|connexion|suivant|next|continue|continuer|valider|envoyer|submit|register|inscrire|créer)/.test(
+            /(sign in|sign up|signup|log in|se connecter|connexion|suivant|next|continue|continuer|poursuivre|valider|envoyer|submit|register|inscrire|créer|create|démarrer|commencer|enregistrer|confirmer|terminer|activer|save|confirm|finish|start|setup)/.test(
               btnText,
             )
           ) {

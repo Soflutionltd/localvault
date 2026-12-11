@@ -781,18 +781,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.cmd === "get-pending-save") {
     const tabId = sender.tab?.id;
-    if (!tabId) {
-      sendResponse({ pending: null });
+    const currentHost = baseHost(sender.tab?.url || "");
+    const fromMem = tabId ? tabPendingSaves.get(tabId) : null;
+    if (fromMem && fromMem.expiresAt >= Date.now()) {
+      sendResponse({ pending: fromMem });
       return false;
     }
-    const pending = tabPendingSaves.get(tabId);
-    if (!pending || pending.expiresAt < Date.now()) {
+    if (tabId && fromMem) {
       tabPendingSaves.delete(tabId);
-      sendResponse({ pending: null });
-      return false;
     }
-    sendResponse({ pending });
-    return false;
+    chrome.storage.session
+      .get("pendingSave")
+      .then((res) => {
+        const stored = res && res.pendingSave;
+        if (
+          stored &&
+          stored.password &&
+          (!stored.expiresAt || stored.expiresAt >= Date.now()) &&
+          (!stored.host || !currentHost || stored.host === currentHost)
+        ) {
+          sendResponse({ pending: stored });
+        } else {
+          sendResponse({ pending: null });
+        }
+      })
+      .catch(() => sendResponse({ pending: null }));
+    return true;
   }
 
   if (message.cmd === "clear-pending-save") {
