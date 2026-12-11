@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-take-otpauth-link"
+description = "Enables the take_otpauth_link command without any pre-configured scope."
+commands.allow = ["take_otpauth_link"]
+
+[[permission]]
+identifier = "deny-take-otpauth-link"
+description = "Denies the take_otpauth_link command without any pre-configured scope."
+commands.deny = ["take_otpauth_link"]

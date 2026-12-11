@@ -10,6 +10,7 @@ fn main() {
                 "api",
                 "check_for_update",
                 "install_update",
+                "take_otpauth_link",
             ]),
         ),
     )

@@ -2,6 +2,7 @@ mod default_manager;
 mod emergency_kit_pdf;
 mod favicons;
 mod macos;
+mod otpauth_link;
 mod screen_capture;
 mod settings;
 mod touch;
@@ -166,10 +167,12 @@ pub fn run() {
     let menu_event_state = state.clone();
     let run_state = state.clone();
 
-    let app = tauri::Builder::default()
+    let app = otpauth_link::builder()
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .manage(otpauth_link::PendingOtpauthLink::default())
         .on_menu_event(move |app_handle, event| {
             let id = event.id().as_ref();
             match id {
@@ -215,6 +218,7 @@ pub fn run() {
         })
         .setup(move |app| {
             updater::start_background_checks(app.handle().clone());
+            otpauth_link::listen(app.handle());
             let _ = build_and_set_app_menu(app.handle(), &menu_state);
             setup_tray(
                 app,
@@ -307,7 +311,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api,
             updater::check_for_update,
-            updater::install_update
+            updater::install_update,
+            otpauth_link::take_otpauth_link
         ])
         .build(tauri::generate_context!())
         .expect("fenêtre LocalVault");
