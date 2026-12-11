@@ -1,4 +1,5 @@
 mod emergency_kit_pdf;
+mod favicons;
 mod macos;
 mod settings;
 mod touch;
@@ -1296,6 +1297,25 @@ enum Command {
     Copy {
         text: String,
     },
+    GetFavicons {
+        #[serde(default)]
+        hosts: Vec<String>,
+        #[serde(default)]
+        item_ids: Vec<String>,
+    },
+    SaveFavicon {
+        #[serde(default)]
+        host: Option<String>,
+        #[serde(default)]
+        item_id: Option<String>,
+        data_url: String,
+    },
+    DeleteFavicon {
+        #[serde(default)]
+        host: Option<String>,
+        #[serde(default)]
+        item_id: Option<String>,
+    },
 }
 
 #[tauri::command]
@@ -1305,7 +1325,11 @@ async fn api(
     command: Command,
 ) -> Result<Value, String> {
     match command {
-        Command::Status | Command::PendingHost | Command::Totp { .. } | Command::GetSettings => {}
+        Command::Status
+        | Command::PendingHost
+        | Command::Totp { .. }
+        | Command::GetSettings
+        | Command::GetFavicons { .. } => {}
         _ => touch(&state),
     }
     match command {
@@ -3874,6 +3898,44 @@ async fn api(
             copy_secret(state.inner(), text)?;
             Ok(json!({ "ok": true }))
         }
+        Command::GetFavicons { hosts, item_ids } => {
+            let (by_host, by_item) = favicons::load_icons_batch(&hosts, &item_ids);
+            Ok(json!({ "by_host": by_host, "by_item": by_item }))
+        }
+        Command::SaveFavicon {
+            host,
+            item_id,
+            data_url,
+        } => {
+            let mut saved_url = None;
+            let mut normalized_host = None;
+            if let Some(raw_host) = host.as_deref()
+                && !raw_host.trim().is_empty()
+            {
+                let (h, encoded) = favicons::save_host_icon(raw_host, &data_url)?;
+                normalized_host = Some(h);
+                saved_url = Some(encoded);
+            }
+            if let Some(id) = item_id.as_deref()
+                && !id.trim().is_empty()
+            {
+                let encoded = favicons::save_item_icon(id, &data_url)?;
+                saved_url = Some(encoded);
+            }
+            let Some(final_url) = saved_url else {
+                return Err("Précisez un domaine ou une fiche pour enregistrer l'icône.".into());
+            };
+            Ok(json!({ "ok": true, "host": normalized_host, "data_url": final_url }))
+        }
+        Command::DeleteFavicon { host, item_id } => {
+            if let Some(raw_host) = host.as_deref() {
+                favicons::delete_host_icon(raw_host)?;
+            }
+            if let Some(id) = item_id.as_deref() {
+                favicons::delete_item_icon(id)?;
+            }
+            Ok(json!({ "ok": true }))
+        }
     }
 }
 
@@ -4042,7 +4104,7 @@ async fn handle_ipc_async(
                     Ok(json!(ok))
                 });
                 match verified {
-                    Ok(val) if val == json!(true) => {
+                    Ok(Value::Bool(true)) => {
                         state
                             .ipc_unlock_failures
                             .lock()
@@ -4279,6 +4341,22 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 })
                 .collect();
             Ok(json!({ "vaults": all, "accounts": accounts_out }))
+        }
+        "cache_favicon" => {
+            if is_mcp {
+                return Err("commande réservée à l'extension navigateur".into());
+            }
+            let raw_host = request
+                .get("host")
+                .and_then(Value::as_str)
+                .or_else(|| request.get("url").and_then(Value::as_str))
+                .unwrap_or("");
+            let data_url = request
+                .get("data_url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (host, _) = favicons::save_host_icon(raw_host, data_url)?;
+            Ok(json!({ "cached": true, "host": host }))
         }
         "list_items" => {
             if force_autofill_only {
@@ -7367,7 +7445,7 @@ fn scan_downloads_for_imports(downloads_dir: Option<&Path>, since_ms: Option<u64
         recent_files.push((modified_ms, path, name, ext));
     }
 
-    recent_files.sort_by(|a, b| b.0.cmp(&a.0));
+    recent_files.sort_by_key(|a| std::cmp::Reverse(a.0));
     recent_files.truncate(24);
 
     let mut candidates = Vec::new();

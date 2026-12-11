@@ -776,6 +776,52 @@ function clearAllTabBadges() {
   });
 }
 
+const cachedFaviconHosts = new Set();
+
+async function cacheTabFaviconLocally(tabId, url) {
+  if (!tabId || !url || !/^https?:\/\//i.test(url)) return;
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return;
+  }
+  if (!host || cachedFaviconHosts.has(host)) return;
+  try {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    // Only cache when the page actually provided a favicon (skip Chrome's generic grey globe)
+    if (!tab || !tab.favIconUrl || tab.favIconUrl.startsWith("chrome://")) return;
+    const localFaviconUrl = new URL(chrome.runtime.getURL("/_favicon/"));
+    localFaviconUrl.searchParams.set("pageUrl", url);
+    localFaviconUrl.searchParams.set("size", "64");
+    const res = await fetch(localFaviconUrl.toString());
+    if (!res.ok) return;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0 || blob.size > 64 * 1024) return;
+    const mime = blob.type && blob.type.startsWith("image/") ? blob.type : "image/png";
+    if (mime.includes("svg")) return;
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < buf.length; i += 1) {
+      binary += String.fromCharCode(buf[i]);
+    }
+    const dataUrl = `data:${mime};base64,${btoa(binary)}`;
+    const cachedRes = await sendNative({
+      id: Date.now(),
+      cmd: "cache_favicon",
+      url,
+      host,
+      data_url: dataUrl,
+    });
+    if (cachedRes && cachedRes.ok !== false && cachedRes.cached) {
+      if (cachedFaviconHosts.size >= 400) cachedFaviconHosts.clear();
+      cachedFaviconHosts.add(host);
+    }
+  } catch {
+    // Best-effort offline favicon caching
+  }
+}
+
 async function updateBadgeForTab(tabId, url) {
   const browserLocked = await evaluateBrowserAutoLock();
   if (browserLocked) {
@@ -817,6 +863,7 @@ async function updateBadgeForTab(tabId, url) {
     return;
   }
   setActionLockIcon("unlocked");
+  cacheTabFaviconLocally(tabId, url).catch(() => {});
   if (response && response.browser_show_badge === false) {
     clearAllTabBadges();
     return;

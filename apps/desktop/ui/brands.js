@@ -145,7 +145,7 @@ export const BRAND_CATALOG = [
   {
     id: "cloudflare",
     name: "Cloudflare",
-    domains: ["cloudflare.com", "dash.cloudflare.com", "workers.dev"],
+    domains: ["cloudflare.com", "dash.cloudflare.com"],
     keywords: ["cloudflare"],
     bg: "#ffffff",
     svg: `<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -168,7 +168,7 @@ export const BRAND_CATALOG = [
   {
     id: "github",
     name: "GitHub",
-    domains: ["github.com", "github.io"],
+    domains: ["github.com"],
     keywords: ["github"],
     bg: "#161B22",
     svg: `<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -253,7 +253,7 @@ export const BRAND_CATALOG = [
   {
     id: "notion",
     name: "Notion",
-    domains: ["notion.so", "notion.site"],
+    domains: ["notion.so"],
     keywords: ["notion"],
     bg: "#ffffff",
     svg: `<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -278,7 +278,7 @@ export const BRAND_CATALOG = [
   {
     id: "vercel",
     name: "Vercel",
-    domains: ["vercel.com", "vercel.app"],
+    domains: ["vercel.com"],
     keywords: ["vercel"],
     bg: "#000000",
     svg: `<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -288,7 +288,7 @@ export const BRAND_CATALOG = [
   {
     id: "supabase",
     name: "Supabase",
-    domains: ["supabase.com", "supabase.co"],
+    domains: ["supabase.com"],
     keywords: ["supabase"],
     bg: "#1C1C1C",
     svg: `<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -367,7 +367,7 @@ export const BRAND_CATALOG = [
   {
     id: "shopify",
     name: "Shopify",
-    domains: ["shopify.com", "myshopify.com"],
+    domains: ["shopify.com"],
     keywords: ["shopify"],
     bg: "#95BF47",
     svg: `<svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg">
@@ -626,8 +626,134 @@ function hashString(str) {
   return hash >>> 0;
 }
 
+const HOSTING_SUFFIXES = [
+  "workers.dev",
+  "pages.dev",
+  "vercel.app",
+  "netlify.app",
+  "fly.dev",
+  "github.io",
+  "gitlab.io",
+  "onrender.com",
+  "railway.app",
+  "herokuapp.com",
+  "web.app",
+  "firebaseapp.com",
+  "azurewebsites.net",
+  "appspot.com",
+  "cloudfront.net",
+  "trycloudflare.com",
+  "ngrok-free.app",
+  "ngrok.io",
+  "replit.app",
+  "lovable.app",
+  "bolt.host",
+  "deno.dev",
+  "surge.sh",
+  "pythonanywhere.com",
+  "myshopify.com",
+  "webflow.io",
+  "framer.website",
+  "notion.site",
+  "carrd.co",
+  "supabase.co",
+];
+
+const MULTI_PART_TLDS = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.jp",
+  "ne.jp",
+  "co.nz",
+  "com.br",
+  "com.mx",
+  "co.za",
+  "co.in",
+  "com.sg",
+  "com.hk",
+  "com.tw",
+  "com.tr",
+  "com.ar",
+  "com.co",
+  "gouv.fr",
+  "asso.fr",
+  "com.fr",
+  "co.il",
+  "co.kr",
+  "com.cn",
+  "com.es",
+  "com.pl",
+  "com.ua",
+]);
+
+const NOISE_SUBDOMAINS = new Set([
+  "www",
+  "app",
+  "apps",
+  "login",
+  "signin",
+  "auth",
+  "oauth",
+  "account",
+  "accounts",
+  "my",
+  "portal",
+  "dashboard",
+  "dash",
+  "console",
+  "admin",
+  "id",
+  "sso",
+  "mail",
+  "m",
+  "mobile",
+  "secure",
+  "web",
+  "client",
+  "clients",
+  "api",
+  "staging",
+  "stage",
+  "dev",
+  "beta",
+  "preview",
+  "prod",
+]);
+
+const COMPOUND_WORD_PARTS = new Set([
+  "air", "auto", "back", "bank", "base", "bill", "bit", "block", "blue", "book", "bot", "box",
+  "brand", "bridge", "build", "card", "cart", "cast", "chat", "check", "clear", "click", "cloud",
+  "code", "coin", "compress", "connect", "core", "craft", "credit", "cross", "cyber", "dark",
+  "dash", "data", "deep", "dep", "desk", "dev", "doc", "drive", "drop", "easy", "edge", "email",
+  "ever", "fast", "file", "fire", "first", "flow", "font", "forge", "form", "frame", "free",
+  "front", "full", "gate", "genius", "git", "glint", "good", "green", "grid", "guard", "hash",
+  "help", "high", "home", "host", "hotel", "hub", "hyper", "icon", "image", "inbox", "info",
+  "insta", "keep", "key", "kiln", "kit", "lab", "labs", "land", "launch", "lead", "lens", "life",
+  "light", "line", "link", "list", "live", "load", "lobby", "local", "lock", "log", "logic",
+  "mail", "make", "map", "mark", "master", "media", "meet", "memory", "meta", "micro", "mind",
+  "mobile", "money", "motion", "name", "net", "next", "node", "note", "nova", "one", "open",
+  "pack", "page", "pages", "panel", "pass", "pay", "peak", "photo", "pilot", "pixel", "plan",
+  "play", "plus", "pocket", "point", "port", "post", "power", "press", "prime", "print", "pro",
+  "proof", "proton", "pulse", "push", "quick", "rail", "rapid", "read", "real", "red", "rocket",
+  "safe", "sale", "sales", "scan", "screen", "script", "search", "secure", "seed", "send",
+  "sense", "server", "share", "sheet", "shield", "shift", "ship", "shop", "short", "show",
+  "side", "sign", "site", "sky", "slack", "slate", "smart", "snap", "social", "soft", "solar",
+  "solid", "sonar", "sound", "source", "space", "spark", "speed", "split", "spot", "spring",
+  "square", "stack", "stage", "star", "start", "stat", "stock", "store", "story", "stream",
+  "studio", "style", "suite", "super", "sure", "swap", "swift", "sync", "table", "tag", "talk",
+  "task", "team", "tech", "test", "text", "theme", "think", "time", "tool", "tools", "top",
+  "touch", "track", "trade", "tree", "trust", "tube", "turbo", "type", "ultra", "unit", "user",
+  "vault", "vector", "video", "view", "voice", "wallet", "watch", "wave", "way", "web", "white",
+  "wiki", "wire", "wise", "word", "work", "works", "world", "wright", "write", "zero", "zone",
+]);
+
 /** @param {string} rawUrl */
-function extractHost(rawUrl) {
+export function extractNormalizedHost(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return "";
   try {
@@ -636,6 +762,90 @@ function extractHost(rawUrl) {
   } catch {
     return "";
   }
+}
+
+/** @param {string} rawUrl */
+function extractHost(rawUrl) {
+  return extractNormalizedHost(rawUrl);
+}
+
+/** @param {string} word */
+function titleCaseToken(word) {
+  if (!word) return "";
+  if (word.length <= 2 && /^[a-z]+$/.test(word)) {
+    return word.toUpperCase();
+  }
+  return word[0].toUpperCase() + word.slice(1).toLowerCase();
+}
+
+/**
+ * Format a domain slug into a clean human-readable brand title.
+ * Splits known two-word compounds (e.g. `lightframe` -> `LightFrame`, `localvault` -> `LocalVault`).
+ * @param {string} slug
+ * @returns {string}
+ */
+function formatBrandSlug(slug) {
+  const clean = String(slug || "").trim().toLowerCase();
+  if (!clean) return "";
+  if (clean.includes("-") || clean.includes("_")) {
+    return clean
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((part) => titleCaseToken(part))
+      .join(" ");
+  }
+  // Try clean 2-part compound word split when both parts are recognized tech/product words
+  if (/^[a-z]{6,24}$/.test(clean) && !COMPOUND_WORD_PARTS.has(clean)) {
+    for (let i = 3; i <= clean.length - 3; i += 1) {
+      const left = clean.slice(0, i);
+      const right = clean.slice(i);
+      if (COMPOUND_WORD_PARTS.has(left) && COMPOUND_WORD_PARTS.has(right)) {
+        return titleCaseToken(left) + titleCaseToken(right);
+      }
+    }
+  }
+  return clean[0].toUpperCase() + clean.slice(1);
+}
+
+/**
+ * Infer a clean brand title directly from a URL, 100% offline.
+ * Handles recognized brands, PaaS hosting suffixes (workers.dev, vercel.app, pages.dev...),
+ * multi-part TLDs (co.uk, gouv.fr...), and noise subdomains (www, app, auth, dash...).
+ * @param {string} rawUrl
+ * @returns {string}
+ */
+export function inferBrandTitleFromUrl(rawUrl) {
+  const host = extractNormalizedHost(rawUrl);
+  if (!host) return "";
+  if (host === "localhost" || host === "127.0.0.1") return "Localhost";
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host;
+
+  // 1. Recognized brand catalog match on host
+  for (const brand of BRAND_CATALOG) {
+    if (brand.domains.some((d) => host === d || host.endsWith(`.${d}`))) {
+      return brand.name;
+    }
+  }
+
+  // 2. Multi-tenant hosting / PaaS platforms (e.g. lightframe.user.workers.dev -> LightFrame)
+  for (const suffix of HOSTING_SUFFIXES) {
+    if (host.endsWith(`.${suffix}`)) {
+      const prefix = host.slice(0, -(suffix.length + 1));
+      const labels = prefix.split(".").filter(Boolean);
+      const meaningful = labels.filter((l) => !NOISE_SUBDOMAINS.has(l));
+      const picked = meaningful[0] || labels[0] || "";
+      return formatBrandSlug(picked);
+    }
+  }
+
+  // 3. Standard domains
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length < 2) return formatBrandSlug(parts[0] || "");
+
+  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+  const tldLen = parts.length >= 3 && MULTI_PART_TLDS.has(lastTwo) ? 2 : 1;
+  const registrableLabel = parts[parts.length - tldLen - 1] || parts[0];
+  return formatBrandSlug(registrableLabel);
 }
 
 /**
@@ -693,13 +903,14 @@ export function detectBrand(item) {
 }
 
 /**
- * Render either a local SVG brand logo or a soft colored monogram badge.
+ * Render a custom item logo, local SVG brand logo, locally cached site favicon,
+ * or soft colored monogram badge.
  * @param {{ title?: string, urls?: string[] }} item
  * @param {"sm" | "md" | "lg"} [size]
+ * @param {{ customIconUrl?: string | null, cachedFaviconUrl?: string | null } | null} [iconOptions]
  * @returns {HTMLElement}
  */
-export function makeBrandOrMonogramBadge(item, size = "md") {
-  const brand = detectBrand(item);
+export function makeBrandOrMonogramBadge(item, size = "md", iconOptions = null) {
   const el = document.createElement("span");
   const sizeClass =
     size === "lg"
@@ -708,6 +919,24 @@ export function makeBrandOrMonogramBadge(item, size = "md") {
         ? "brand-badge-sm"
         : "brand-badge-md";
 
+  const makeImageBadge = (dataUrl, label) => {
+    el.className = `brand-badge brand-badge-light brand-badge-img ${sizeClass}`;
+    if (label) el.title = label;
+    const img = document.createElement("img");
+    img.src = dataUrl;
+    img.alt = "";
+    img.decoding = "async";
+    el.append(img);
+    return el;
+  };
+
+  // 1. User-selected manual custom icon always takes priority
+  if (iconOptions && typeof iconOptions.customIconUrl === "string" && iconOptions.customIconUrl.startsWith("data:image/")) {
+    return makeImageBadge(iconOptions.customIconUrl, String(item?.title || ""));
+  }
+
+  // 2. Built-in crisp vector SVG brand catalog
+  const brand = detectBrand(item);
   if (brand) {
     el.className = `brand-badge ${sizeClass}`;
     el.title = brand.name;
@@ -719,16 +948,32 @@ export function makeBrandOrMonogramBadge(item, size = "md") {
     return el;
   }
 
-  const label = String(item?.title || "?").trim();
+  // 3. Locally cached site favicon (captured offline from browser cache via extension)
+  if (iconOptions && typeof iconOptions.cachedFaviconUrl === "string" && iconOptions.cachedFaviconUrl.startsWith("data:image/")) {
+    return makeImageBadge(iconOptions.cachedFaviconUrl, String(item?.title || ""));
+  }
+
+  // 4. Smart colored pastel monogram (uses title, or infers brand from URL so it never stays "?")
+  const rawTitle = String(item?.title || "").trim();
+  const inferred = !rawTitle && Array.isArray(item?.urls) && item.urls[0]
+    ? inferBrandTitleFromUrl(item.urls[0])
+    : "";
+  const label = rawTitle || inferred || "?";
   const clean = label.replace(/^https?:\/\/(www\.)?/i, "");
   const words = clean.split(/[\s._-]+/).filter(Boolean);
   let letters = "LV";
   if (words.length >= 2) {
     letters = (words[0][0] + words[1][0]).toUpperCase();
-  } else if (clean.length >= 2) {
-    letters = clean[0].toUpperCase() + clean[1].toLowerCase();
-  } else if (clean.length === 1) {
-    letters = clean[0].toUpperCase();
+  } else {
+    // CamelCase initials (e.g. LightFrame -> LF, LocalVault -> LV)
+    const camelParts = clean.match(/[A-Z][a-z0-9]*/g);
+    if (camelParts && camelParts.length >= 2) {
+      letters = (camelParts[0][0] + camelParts[1][0]).toUpperCase();
+    } else if (clean.length >= 2) {
+      letters = clean[0].toUpperCase() + clean[1].toLowerCase();
+    } else if (clean.length === 1) {
+      letters = clean[0].toUpperCase();
+    }
   }
 
   const seed = (Array.isArray(item?.urls) && item.urls[0]) || label || "localvault";

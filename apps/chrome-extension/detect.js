@@ -1878,9 +1878,177 @@
     return scored.map((entry) => entry.item);
   }
 
+  const BRAND_HOSTING_SUFFIXES = [
+    "workers.dev",
+    "pages.dev",
+    "vercel.app",
+    "netlify.app",
+    "fly.dev",
+    "github.io",
+    "gitlab.io",
+    "onrender.com",
+    "railway.app",
+    "herokuapp.com",
+    "web.app",
+    "firebaseapp.com",
+    "azurewebsites.net",
+    "appspot.com",
+    "cloudfront.net",
+    "trycloudflare.com",
+    "ngrok-free.app",
+    "ngrok.io",
+    "replit.app",
+    "lovable.app",
+    "bolt.host",
+    "deno.dev",
+    "surge.sh",
+    "pythonanywhere.com",
+    "myshopify.com",
+    "webflow.io",
+    "framer.website",
+    "notion.site",
+    "carrd.co",
+    "supabase.co",
+  ];
+
+  const BRAND_MULTI_PART_TLDS = new Set([
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp",
+    "co.nz", "com.br", "com.mx", "co.za", "co.in", "com.sg", "com.hk", "com.tw", "com.tr",
+    "com.ar", "com.co", "gouv.fr", "asso.fr", "com.fr", "co.il", "co.kr", "com.cn", "com.es",
+    "com.pl", "com.ua",
+  ]);
+
+  const BRAND_NOISE_SUBDOMAINS = new Set([
+    "www", "app", "apps", "login", "signin", "auth", "oauth", "account", "accounts", "my",
+    "portal", "dashboard", "dash", "console", "admin", "id", "sso", "mail", "m", "mobile",
+    "secure", "web", "client", "clients", "api", "staging", "stage", "dev", "beta", "preview",
+    "prod",
+  ]);
+
+  const KNOWN_BRAND_BY_DOMAIN = {
+    "github.com": "GitHub",
+    "gitlab.com": "GitLab",
+    "cloudflare.com": "Cloudflare",
+    "ovh.com": "OVHcloud",
+    "ovhcloud.com": "OVHcloud",
+    "google.com": "Google",
+    "google.fr": "Google",
+    "gmail.com": "Google",
+    "apple.com": "Apple",
+    "icloud.com": "Apple",
+    "microsoft.com": "Microsoft",
+    "live.com": "Microsoft",
+    "outlook.com": "Microsoft",
+    "linkedin.com": "LinkedIn",
+    "youtube.com": "YouTube",
+    "youtu.be": "YouTube",
+    "tiktok.com": "TikTok",
+    "paypal.com": "PayPal",
+    "openai.com": "OpenAI",
+    "chatgpt.com": "OpenAI",
+    "claude.ai": "Anthropic",
+    "anthropic.com": "Anthropic",
+    "whatsapp.com": "WhatsApp",
+    "revenuecat.com": "RevenueCat",
+    "1password.com": "1Password",
+  };
+
+  const BRAND_COMPOUND_PARTS = new Set([
+    "air", "auto", "back", "bank", "base", "bill", "bit", "block", "blue", "book", "bot", "box",
+    "brand", "bridge", "build", "card", "cart", "cast", "chat", "check", "clear", "click", "cloud",
+    "code", "coin", "compress", "connect", "core", "craft", "credit", "cross", "cyber", "dark",
+    "dash", "data", "deep", "dep", "desk", "dev", "doc", "drive", "drop", "easy", "edge", "email",
+    "ever", "fast", "file", "fire", "first", "flow", "font", "forge", "form", "frame", "free",
+    "front", "full", "gate", "genius", "git", "glint", "good", "green", "grid", "guard", "hash",
+    "help", "high", "home", "host", "hotel", "hub", "hyper", "icon", "image", "inbox", "info",
+    "insta", "keep", "key", "kiln", "kit", "lab", "labs", "land", "launch", "lead", "lens", "life",
+    "light", "line", "link", "list", "live", "load", "lobby", "local", "lock", "log", "logic",
+    "mail", "make", "map", "mark", "master", "media", "meet", "memory", "meta", "micro", "mind",
+    "mobile", "money", "motion", "name", "net", "next", "node", "note", "nova", "one", "open",
+    "pack", "page", "pages", "panel", "pass", "pay", "peak", "photo", "pilot", "pixel", "plan",
+    "play", "plus", "pocket", "point", "port", "post", "power", "press", "prime", "print", "pro",
+    "proof", "proton", "pulse", "push", "quick", "rail", "rapid", "read", "real", "red", "rocket",
+    "safe", "sale", "sales", "scan", "screen", "script", "search", "secure", "seed", "send",
+    "sense", "server", "share", "sheet", "shield", "shift", "ship", "shop", "short", "show",
+    "side", "sign", "site", "sky", "slack", "slate", "smart", "snap", "social", "soft", "solar",
+    "solid", "sonar", "sound", "source", "space", "spark", "speed", "split", "spot", "spring",
+    "square", "stack", "stage", "star", "start", "stat", "stock", "store", "story", "stream",
+    "studio", "style", "suite", "super", "sure", "swap", "swift", "sync", "table", "tag", "talk",
+    "task", "team", "tech", "test", "text", "theme", "think", "time", "tool", "tools", "top",
+    "touch", "track", "trade", "tree", "trust", "tube", "turbo", "type", "ultra", "unit", "user",
+    "vault", "vector", "video", "view", "voice", "wallet", "watch", "wave", "way", "web", "white",
+    "wiki", "wire", "wise", "word", "work", "works", "world", "wright", "write", "zero", "zone",
+  ]);
+
+  function titleCaseBrandWord(word) {
+    if (!word) return "";
+    if (word.length <= 2 && /^[a-z]+$/.test(word)) return word.toUpperCase();
+    return word[0].toUpperCase() + word.slice(1).toLowerCase();
+  }
+
+  function formatBrandSlug(slug) {
+    const clean = String(slug || "").trim().toLowerCase();
+    if (!clean) return "";
+    if (clean.includes("-") || clean.includes("_")) {
+      return clean
+        .split(/[-_]+/)
+        .filter(Boolean)
+        .map(titleCaseBrandWord)
+        .join(" ");
+    }
+    if (/^[a-z]{6,24}$/.test(clean) && !BRAND_COMPOUND_PARTS.has(clean)) {
+      for (let i = 3; i <= clean.length - 3; i += 1) {
+        const left = clean.slice(0, i);
+        const right = clean.slice(i);
+        if (BRAND_COMPOUND_PARTS.has(left) && BRAND_COMPOUND_PARTS.has(right)) {
+          return titleCaseBrandWord(left) + titleCaseBrandWord(right);
+        }
+      }
+    }
+    return clean[0].toUpperCase() + clean.slice(1);
+  }
+
+  function inferBrandTitleFromUrl(rawUrl) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return "";
+    let host = "";
+    try {
+      const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      host = new URL(normalized).hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      return "";
+    }
+    if (!host) return "";
+    if (host === "localhost" || host === "127.0.0.1") return "Localhost";
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host;
+
+    for (const [domain, brandName] of Object.entries(KNOWN_BRAND_BY_DOMAIN)) {
+      if (host === domain || host.endsWith(`.${domain}`)) {
+        return brandName;
+      }
+    }
+
+    for (const suffix of BRAND_HOSTING_SUFFIXES) {
+      if (host.endsWith(`.${suffix}`)) {
+        const prefix = host.slice(0, -(suffix.length + 1));
+        const labels = prefix.split(".").filter(Boolean);
+        const meaningful = labels.filter((l) => !BRAND_NOISE_SUBDOMAINS.has(l));
+        const picked = meaningful[0] || labels[0] || "";
+        return formatBrandSlug(picked);
+      }
+    }
+
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length < 2) return formatBrandSlug(parts[0] || "");
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    const tldLen = parts.length >= 3 && BRAND_MULTI_PART_TLDS.has(lastTwo) ? 2 : 1;
+    return formatBrandSlug(parts[parts.length - tldLen - 1] || parts[0]);
+  }
+
   return {
     PENDING_MS,
     normalizedAlphaTitle,
+    inferBrandTitleFromUrl,
     compareItemsAlphabetically,
     compareFavoritesFirstAlphabetically,
     classifyField,

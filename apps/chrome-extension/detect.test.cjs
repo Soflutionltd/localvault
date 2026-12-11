@@ -843,6 +843,20 @@ test("partitionOtpAccounts refuses ambiguous guesses and manual TOTP setup extra
   assert.equal(ignored, null);
 });
 
+test("inferBrandTitleFromUrl handles PaaS hosts, multi-part TLDs, known brands and compound names", () => {
+  assert.equal(
+    detect.inferBrandTitleFromUrl("https://lightframe.demo-templates.workers.dev/"),
+    "LightFrame",
+  );
+  assert.equal(detect.inferBrandTitleFromUrl("https://app.mon-projet.vercel.app/login"), "Mon Projet");
+  assert.equal(detect.inferBrandTitleFromUrl("https://dash.cloudflare.com/"), "Cloudflare");
+  assert.equal(detect.inferBrandTitleFromUrl("https://app.github.com/login"), "GitHub");
+  assert.equal(detect.inferBrandTitleFromUrl("https://auth.example-shop.co.uk/signin"), "Example Shop");
+  assert.equal(detect.inferBrandTitleFromUrl("https://localvault.app"), "LocalVault");
+  assert.equal(detect.inferBrandTitleFromUrl("http://localhost:5173/"), "Localhost");
+  assert.equal(detect.inferBrandTitleFromUrl(""), "");
+});
+
 
 
 

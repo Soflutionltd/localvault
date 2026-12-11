@@ -1587,6 +1587,23 @@ textarea.input {
   display: block;
 }
 
+.brand-badge-img {
+  background: #ffffff;
+  padding: 4px;
+}
+
+.brand-badge-sm.brand-badge-img {
+  padding: 2px;
+}
+
+.brand-badge-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 3px;
+}
+
 .item-row.active .brand-badge-light {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
 }
@@ -2816,6 +2833,60 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.editor-icon-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.editor-icon-picker-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 120ms ease, filter 120ms ease;
+}
+
+.editor-icon-picker-btn:hover {
+  transform: scale(1.03);
+  filter: brightness(0.97);
+}
+
+.editor-icon-picker-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.editor-icon-clear-btn {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1.5px solid var(--bg-surface);
+  background: #3a3a3c;
+  color: #ffffff;
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.editor-icon-clear-btn:hover {
+  background: #dc2626;
 }
 
 .editor-title-input {

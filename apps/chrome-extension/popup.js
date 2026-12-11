@@ -2703,13 +2703,19 @@ function renderCreatePane(right) {
       (!pageInfo.domain || pendingSave.url.toLowerCase().includes(pageInfo.domain.toLowerCase()))
         ? pendingSave
         : null;
+    const defaultLoginTitle =
+      matchingPending?.title ||
+      detect.inferBrandTitleFromUrl(matchingPending?.url || pageInfo.url || pageInfo.domain) ||
+      pageInfo.domain ||
+      "";
     createDraft = {
       kind: createKind,
       domain: pageInfo.domain || "",
+      titleAutoFilled: Boolean(!matchingPending?.title && defaultLoginTitle),
       fields:
         createKind === "login"
           ? {
-              title: matchingPending?.title || pageInfo.domain || "",
+              title: defaultLoginTitle,
               url: matchingPending?.url || pageInfo.url || "",
               username: matchingPending?.username || "",
               password: matchingPending?.password || generatedPassword,
@@ -2734,8 +2740,26 @@ function renderCreatePane(right) {
     inp.addEventListener("input", () => {
       if (!createDraft) createDraft = { kind: createKind, domain: pageInfo.domain || "", fields: {} };
       createDraft.fields[key] = inp.value;
+      if (key === "title") {
+        createDraft.titleAutoFilled = !inp.value.trim();
+      }
       persistCreateDraftSoon();
     });
+    if (key === "url" && createKind === "login") {
+      inp.addEventListener("blur", () => {
+        const currentTitle = inputs.title ? inputs.title.value.trim() : "";
+        if (!currentTitle || createDraft?.titleAutoFilled) {
+          const inferred = detect.inferBrandTitleFromUrl(inp.value);
+          if (inferred && inputs.title) {
+            inputs.title.value = inferred;
+            if (!createDraft) createDraft = { kind: createKind, domain: pageInfo.domain || "", fields: {} };
+            createDraft.fields.title = inferred;
+            createDraft.titleAutoFilled = true;
+            persistCreateDraftSoon();
+          }
+        }
+      });
+    }
     inputs[key] = inp;
     wrap.append(inp);
     form.append(wrap);

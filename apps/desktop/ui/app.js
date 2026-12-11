@@ -1,6 +1,11 @@
 // @ts-check
 
-import { detectBrand, makeBrandOrMonogramBadge } from "./brands.js";
+import {
+  detectBrand,
+  extractNormalizedHost,
+  inferBrandTitleFromUrl,
+  makeBrandOrMonogramBadge,
+} from "./brands.js";
 import { createSwitchRow } from "./components/atoms/controls.js";
 import { ICONS, el, icon } from "./components/atoms/dom.js";
 import { renderBackupSettingsPane } from "./components/organisms/backup-settings.js";
@@ -20,21 +25,156 @@ const BRAND_ELIGIBLE_KINDS = new Set([
   "software_license",
 ]);
 
+/** @type {Map<string, string | null>} */
+const cachedFaviconsByHost = new Map();
+/** @type {Map<string, string | null>} */
+const cachedFaviconsByItem = new Map();
+
 /**
- * Returns a local brand logo or colored monogram badge when website icons are enabled,
- * falling back to the category badge for other item types.
- * @param {{ kind?: string, title?: string, urls?: string[] }} item
+ * Hydrate the in-memory favicon map from the local offline cache (zero network requests).
+ * Only fetches hosts/item IDs not yet checked during this session.
+ * @param {any[]} itemsList
+ */
+async function hydrateCachedFavicons(itemsList) {
+  if (!Array.isArray(itemsList) || !itemsList.length) return;
+  /** @type {string[]} */
+  const missingHosts = [];
+  /** @type {string[]} */
+  const missingItems = [];
+  const seenHosts = new Set();
+  const seenItems = new Set();
+
+  for (const item of itemsList) {
+    if (!item) continue;
+    if (item.id && !cachedFaviconsByItem.has(item.id) && !seenItems.has(item.id)) {
+      seenItems.add(item.id);
+      missingItems.push(String(item.id));
+    }
+    if (Array.isArray(item.urls)) {
+      for (const raw of item.urls) {
+        const host = extractNormalizedHost(raw);
+        if (host && !cachedFaviconsByHost.has(host) && !seenHosts.has(host)) {
+          seenHosts.add(host);
+          missingHosts.push(host);
+        }
+      }
+    }
+  }
+  if (!missingHosts.length && !missingItems.length) return;
+  try {
+    const res = await api({
+      cmd: "get_favicons",
+      hosts: missingHosts,
+      item_ids: missingItems,
+    });
+    const byHost = (res && res.by_host) || {};
+    const byItem = (res && res.by_item) || {};
+    for (const h of missingHosts) {
+      cachedFaviconsByHost.set(h, typeof byHost[h] === "string" ? byHost[h] : null);
+    }
+    for (const id of missingItems) {
+      cachedFaviconsByItem.set(id, typeof byItem[id] === "string" ? byItem[id] : null);
+    }
+  } catch {
+    // Offline icon cache lookup is purely best-effort
+  }
+}
+
+/**
+ * Query local offline favicon cache for a single URL host (always refreshes in case extension cached it recently).
+ * @param {string} rawUrl
+ * @returns {Promise<string | null>}
+ */
+async function fetchCachedFaviconForHost(rawUrl) {
+  const host = extractNormalizedHost(rawUrl);
+  if (!host) return null;
+  try {
+    const res = await api({ cmd: "get_favicons", hosts: [host], item_ids: [] });
+    const dataUrl = res && res.by_host && typeof res.by_host[host] === "string" ? res.by_host[host] : null;
+    cachedFaviconsByHost.set(host, dataUrl);
+    return dataUrl;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resize any picked/pasted image file locally on canvas into a crisp 64x64 PNG data URL.
+ * @param {File} file
+ * @returns {Promise<string>}
+ */
+async function rasterizeCustomIconFile(file) {
+  const rawDataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Impossible de lire ce fichier image."));
+    reader.readAsDataURL(file);
+  });
+  /** @type {HTMLImageElement} */
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("Format d'image non pris en charge."));
+    image.src = rawDataUrl;
+  });
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  if (!srcW || !srcH) throw new Error("Image vide ou illisible.");
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas indisponible.");
+  ctx.clearRect(0, 0, size, size);
+  const scale = Math.min(size / srcW, size / srcH);
+  const drawW = Math.max(1, Math.round(srcW * scale));
+  const drawH = Math.max(1, Math.round(srcH * scale));
+  const dx = Math.floor((size - drawW) / 2);
+  const dy = Math.floor((size - drawH) / 2);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  return canvas.toDataURL("image/png");
+}
+
+/**
+ * Returns a custom item logo, local brand logo, locally cached favicon, or colored monogram badge
+ * when website icons are enabled, falling back to the category badge for other item types.
+ * @param {{ id?: string | null, kind?: string, title?: string, urls?: string[], pending_custom_icon?: string | null, remove_custom_icon?: boolean }} item
  * @param {"sm"|"md"|"lg"} size
  * @returns {HTMLElement}
  */
 function makeItemIcon(item, size) {
   const kind = item.kind || "login";
+  const customIconUrl = item.remove_custom_icon
+    ? null
+    : item.pending_custom_icon || (item.id ? cachedFaviconsByItem.get(String(item.id)) || null : null);
+  let cachedFaviconUrl = null;
+  if (Array.isArray(item.urls)) {
+    for (const raw of item.urls) {
+      const host = extractNormalizedHost(raw);
+      if (host) {
+        const hit = cachedFaviconsByHost.get(host);
+        if (hit) {
+          cachedFaviconUrl = hit;
+          break;
+        }
+      }
+    }
+  }
+  const iconOptions =
+    customIconUrl || cachedFaviconUrl ? { customIconUrl, cachedFaviconUrl } : null;
+
+  if (customIconUrl) {
+    return makeBrandOrMonogramBadge(item, size, iconOptions);
+  }
   if (currentSettings?.show_website_icons !== false) {
     if (kind === "login") {
-      return makeBrandOrMonogramBadge(item, size);
+      return makeBrandOrMonogramBadge(item, size, iconOptions);
     }
-    if (BRAND_ELIGIBLE_KINDS.has(kind) && detectBrand(item)) {
-      return makeBrandOrMonogramBadge(item, size);
+    if (BRAND_ELIGIBLE_KINDS.has(kind) && (detectBrand(item) || cachedFaviconUrl)) {
+      return makeBrandOrMonogramBadge(item, size, iconOptions);
     }
   }
   return makeCategoryBadge(kind, size);
@@ -1662,6 +1802,9 @@ function openItemEditor(kind, vaults, existing = null) {
     tags: Array.isArray(existing?.tags) ? [...existing.tags] : [],
     custom_fields: existingFields,
     extraSections: [],
+    titleAutoFilled: false,
+    pending_custom_icon: null,
+    remove_custom_icon: false,
   };
   itemModalMode = "editor";
   closeTopModals();
@@ -5776,6 +5919,8 @@ async function drawItemsColumn(
       items.sort((/** @type {any} */ a, /** @type {any} */ b) => compareDesktopItems(a, b, sortMode));
     }
 
+    await hydrateCachedFavicons(items);
+
     list.replaceChildren();
     if (!items.length) {
       list.append(
@@ -7393,20 +7538,134 @@ function drawItemModal(vaults) {
   }
 
   let titleInputRef = /** @type {HTMLInputElement | null} */ (null);
+  let titleIconWrapRef = /** @type {HTMLElement | null} */ (null);
+
+  function hasDraftCustomIcon() {
+    if (draft.remove_custom_icon) return false;
+    if (draft.pending_custom_icon) return true;
+    return Boolean(draft.id && cachedFaviconsByItem.get(String(draft.id)));
+  }
+
+  function refreshEditorTitleIcon() {
+    if (!titleIconWrapRef) return;
+    titleIconWrapRef.replaceChildren();
+
+    const iconBtn = document.createElement("button");
+    iconBtn.type = "button";
+    iconBtn.className = "editor-icon-picker-btn";
+    iconBtn.title = "Cliquer pour choisir un logo personnalisé (image locale)";
+    iconBtn.setAttribute("aria-label", "Choisir un logo personnalisé");
+    iconBtn.append(makeItemIcon(draft, "lg"));
+
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/png,image/jpeg,image/webp,image/gif,image/x-icon";
+    fileInput.hidden = true;
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = "";
+      if (!file) return;
+      try {
+        const pngDataUrl = await rasterizeCustomIconFile(file);
+        draft.pending_custom_icon = pngDataUrl;
+        draft.remove_custom_icon = false;
+        refreshEditorTitleIcon();
+        showToast("Logo personnalisé prêt (enregistrez la fiche pour le conserver).");
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+
+    iconBtn.addEventListener("click", () => fileInput.click());
+    iconBtn.addEventListener("paste", async (ev) => {
+      const items = ev.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const it = items[i];
+        if (it && it.type && it.type.startsWith("image/")) {
+          const file = it.getAsFile();
+          if (file) {
+            ev.preventDefault();
+            try {
+              const pngDataUrl = await rasterizeCustomIconFile(file);
+              draft.pending_custom_icon = pngDataUrl;
+              draft.remove_custom_icon = false;
+              refreshEditorTitleIcon();
+              showToast("Logo collé.");
+            } catch (err) {
+              showToast(errorMessage(err));
+            }
+            return;
+          }
+        }
+      }
+    });
+
+    titleIconWrapRef.append(iconBtn, fileInput);
+
+    if (hasDraftCustomIcon()) {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "editor-icon-clear-btn";
+      clearBtn.title = "Retirer le logo personnalisé";
+      clearBtn.setAttribute("aria-label", "Retirer le logo personnalisé");
+      clearBtn.textContent = "×";
+      clearBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        draft.pending_custom_icon = null;
+        draft.remove_custom_icon = true;
+        refreshEditorTitleIcon();
+      });
+      titleIconWrapRef.append(clearBtn);
+    }
+  }
+
+  /**
+   * Analyze a newly entered URL (on blur) to auto-fill the brand title when not manually edited,
+   * and refresh the icon preview immediately (brand SVG, locally cached favicon, or monogram).
+   * @param {string} rawUrl
+   */
+  async function analyzeUrlForTitleAndIcon(rawUrl) {
+    const primaryUrl = (draft.urls[0] || rawUrl || "").trim();
+    const targetUrl = primaryUrl || String(rawUrl || "").trim();
+    if (!targetUrl) {
+      refreshEditorTitleIcon();
+      return;
+    }
+    const inferred = inferBrandTitleFromUrl(targetUrl);
+    if (inferred && (!draft.title.trim() || draft.titleAutoFilled)) {
+      draft.title = inferred;
+      draft.titleAutoFilled = true;
+      if (titleInputRef) {
+        titleInputRef.value = inferred;
+      }
+    }
+    refreshEditorTitleIcon();
+    const cached = await fetchCachedFaviconForHost(targetUrl);
+    if (cached && editorDraft === draft) {
+      refreshEditorTitleIcon();
+    }
+  }
 
   function renderEditorBody() {
     const prevScroll = body.scrollTop;
     body.replaceChildren();
 
-    /* Title row with category icon */
+    /* Title row with interactive brand/custom icon */
     const titleRow = el("div", "", "editor-title-row");
-    titleRow.append(makeItemIcon(draft, "lg"));
+    const iconSlot = el("div", "", "editor-icon-slot");
+    titleIconWrapRef = iconSlot;
+    refreshEditorTitleIcon();
+    titleRow.append(iconSlot);
+
     const titleInput = document.createElement("input");
     titleInput.className = "editor-title-input";
     titleInput.placeholder = `Titre (${kindLabel(draft.kind)})`;
     titleInput.value = draft.title;
     titleInput.addEventListener("input", () => {
       draft.title = titleInput.value;
+      draft.titleAutoFilled = !draft.title.trim();
+      refreshEditorTitleIcon();
     });
     titleInputRef = titleInput;
     titleRow.append(titleInput);
@@ -7571,6 +7830,10 @@ function drawItemModal(vaults) {
           urlInput.value = u;
           urlInput.addEventListener("input", () => {
             draft.urls[idx] = urlInput.value;
+          });
+          urlInput.addEventListener("blur", () => {
+            draft.urls[idx] = urlInput.value.trim();
+            analyzeUrlForTitleAndIcon(draft.urls[idx]).catch(() => {});
           });
           urlMain.append(urlInput);
           urlRow.append(urlMain);
@@ -7970,6 +8233,26 @@ function drawItemModal(vaults) {
           favorite: draft.favorite,
         },
       });
+      if (draft.pending_custom_icon && saved?.id) {
+        try {
+          const iconRes = await api({
+            cmd: "save_favicon",
+            item_id: saved.id,
+            data_url: draft.pending_custom_icon,
+          });
+          const savedDataUrl = iconRes?.data_url || draft.pending_custom_icon;
+          cachedFaviconsByItem.set(String(saved.id), savedDataUrl);
+        } catch {
+          // Non-blocking: item itself is already saved
+        }
+      } else if (draft.remove_custom_icon && saved?.id) {
+        try {
+          await api({ cmd: "delete_favicon", item_id: saved.id });
+          cachedFaviconsByItem.set(String(saved.id), null);
+        } catch {
+          // Non-blocking
+        }
+      }
       itemModalMode = "closed";
       editorDraft = null;
       selectedItem = saved.id;
