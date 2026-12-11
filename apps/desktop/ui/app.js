@@ -208,7 +208,13 @@ let selectedVault = "";
 /** @type {string} */
 let selectedTag = "";
 /** @type {boolean} */
-let tagsSectionOpen = true;
+let tagsSectionOpen = (() => {
+  try {
+    return localStorage.getItem("lv_tags_section_open") === "1";
+  } catch {
+    return false;
+  }
+})();
 /** @type {string} */
 let selectedItem = "";
 /** @type {"item" | "share" | "wifi" | "chrome" | "generator" | "import"} */
@@ -2807,9 +2813,15 @@ async function drawShell(status, gen = drawGeneration) {
   if (sortedTags.length) {
     const toggleBtn = el("button", "", "tag-nav-toggle");
     toggleBtn.type = "button";
+    toggleBtn.setAttribute("aria-expanded", String(tagsSectionOpen));
     toggleBtn.append(icon(tagsSectionOpen ? ICONS.chevronDown : ICONS.chevronRight, 12), el("span", "Tags"));
     toggleBtn.addEventListener("click", () => {
       tagsSectionOpen = !tagsSectionOpen;
+      try {
+        localStorage.setItem("lv_tags_section_open", tagsSectionOpen ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
       draw().catch(() => {});
     });
     tagsSection.append(toggleBtn);
