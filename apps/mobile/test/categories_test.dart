@@ -16,6 +16,12 @@ void main() {
     expect(defaultFieldsForKind('ssh').any((f) => f.kind == 'password'), isTrue);
   });
 
+  test('API keys and tokens can be added to any item and stay masked', () {
+    for (final name in ['Clé API', "Jeton d'accès"]) {
+      expect(addableFieldChoices.singleWhere((c) => c.name == name).kind, 'password');
+    }
+  });
+
   test('Wi-Fi QR payload escapes special characters cleanly', () {
     expect(
       buildWifiQrPayload('Maison;5G', r'a:b\c', 'WPA3'),

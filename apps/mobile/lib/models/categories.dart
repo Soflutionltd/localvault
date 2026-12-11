@@ -474,6 +474,14 @@ VaultIconMeta vaultIconMetaOf(String? iconKey, {required bool isPersonal}) {
   return isPersonal ? kVaultIcons[1] : kVaultIcons[7];
 }
 
+/// Fields offered by "Ajouter un champ". Keys and tokens use the `password` kind so that every app masks them.
+const List<({String label, String name, String kind})> addableFieldChoices = [
+  (label: 'Champ texte', name: '', kind: 'text'),
+  (label: 'Mot de passe', name: 'Mot de passe', kind: 'password'),
+  (label: 'Clé API', name: 'Clé API', kind: 'password'),
+  (label: "Jeton d'accès", name: "Jeton d'accès", kind: 'password'),
+];
+
 List<MobileCustomField> defaultFieldsForKind(String kind) {
   switch (kind) {
     case 'card':

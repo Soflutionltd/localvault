@@ -7757,6 +7757,26 @@ fn open_browser_export_target(source: &str) -> Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn api_key_and_token_fields_are_never_used_as_login_password() {
+        let field = |name: &str| {
+            json!({ "name": name, "value": "secret", "kind": "password", "section": "" })
+        };
+        let login = |fields: Value| -> Item {
+            serde_json::from_value(json!({
+                "id": Uuid::nil(), "vault_id": Uuid::nil(), "kind": "login", "title": "Site",
+                "urls": [], "username": "", "password": "", "totp_uri": null, "notes": "",
+                "custom_fields": fields, "deleted": false,
+                "updated": { "ts": 0, "counter": 0, "actor": vec![0u8; 32] }, "key_version": 1
+            }))
+            .expect("item")
+        };
+        let keys = login(json!([field("Clé API"), field("Jeton d'accès")]));
+        assert_eq!(effective_login_password(&keys), "");
+        let with_password = login(json!([field("Clé API"), field("Mot de passe")]));
+        assert_eq!(effective_login_password(&with_password), "secret");
+    }
+
     fn test_state(settings: Settings) -> AppState {
         AppState {
             sessions: Mutex::new(HashMap::new()),

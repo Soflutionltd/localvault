@@ -735,12 +735,21 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           ],
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => setState(() {
-                _fields.add(_EditableField(name: '', value: '', kind: 'text', section: ''));
-              }),
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Ajouter un champ'),
+            child: MenuAnchor(
+              menuChildren: [
+                for (final choice in addableFieldChoices)
+                  MenuItemButton(
+                    onPressed: () => setState(() {
+                      _fields.add(_EditableField(name: choice.name, value: '', kind: choice.kind, section: ''));
+                    }),
+                    child: Text(choice.label),
+                  ),
+              ],
+              builder: (context, controller, _) => TextButton.icon(
+                onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Ajouter un champ'),
+              ),
             ),
           ),
           const SizedBox(height: 8),

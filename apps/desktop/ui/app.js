@@ -777,6 +777,9 @@ const FIELD_TYPES = [
   { kind: "totp", label: "Mot de passe à usage unique", defaultName: "Code 2FA (TOTP)", placeholder: "otpauth://totp/…" },
   { kind: "recovery_codes", label: "Codes de secours (2FA)", defaultName: "Codes de secours 2FA", placeholder: "Collez vos codes de secours (un par ligne)…" },
   { kind: "password", label: "Mot de passe", defaultName: "Mot de passe", placeholder: "Secret masqué" },
+  // Stored as "password" so that every app version, the mobile app and the extension mask them.
+  { kind: "password", label: "Clé API", defaultName: "Clé API", placeholder: "Collez la clé API" },
+  { kind: "password", label: "Jeton d'accès", defaultName: "Jeton d'accès", placeholder: "Collez le jeton" },
   { kind: "phone", label: "Téléphone", defaultName: "Téléphone", placeholder: "+33 6 00 00 00 00" },
   { kind: "security", label: "Questions de sécurité", defaultName: "Question de sécurité", placeholder: "Réponse secrète" },
 ];
