@@ -196,6 +196,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
             .install(&staged.bytes)
             .map_err(|e| e.to_string())?;
         crate::allow_explicit_exit();
+        crate::remember_window_for_relaunch(&app);
         app.restart();
     }
 
@@ -225,5 +226,6 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     crate::allow_explicit_exit();
+    crate::remember_window_for_relaunch(&app);
     app.restart();
 }

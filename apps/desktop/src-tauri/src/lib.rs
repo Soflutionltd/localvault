@@ -140,7 +140,8 @@ pub fn run() {
         let _ = initial_settings.save();
     }
     let initial_launch_at_login = initial_settings.launch_at_login;
-    let start_hidden = std::env::args().any(|arg| arg == HIDDEN_START_ARG);
+    let start_hidden = take_relaunch_window_hidden()
+        .unwrap_or_else(|| std::env::args().any(|arg| arg == HIDDEN_START_ARG));
     let initial_keep_in_menu_bar = initial_settings.keep_in_menu_bar;
     let initial_menu_bar_click_action = initial_settings.menu_bar_click_action.clone();
     let state = Arc::new(AppState {
@@ -469,6 +470,35 @@ fn setup_tray(
 const HIDDEN_START_ARG: &str = "--hidden";
 
 static MAIN_WINDOW_REVEALED: AtomicBool = AtomicBool::new(false);
+
+fn relaunch_window_state_path() -> PathBuf {
+    localvault_dir().join("relaunch-window-state")
+}
+
+/// An update restarts the app with its launch arguments; this keeps the window as it is now
+/// (open, or only in the menu bar) across that restart instead.
+pub(crate) fn remember_window_for_relaunch(app_handle: &AppHandle) {
+    let visible = app_handle
+        .get_webview_window("main")
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    let _ = std::fs::write(
+        relaunch_window_state_path(),
+        if visible { "visible" } else { "hidden" },
+    );
+}
+
+/// The window state saved before an update restart, read once.
+fn take_relaunch_window_hidden() -> Option<bool> {
+    let path = relaunch_window_state_path();
+    let state = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    match state.trim() {
+        "hidden" => Some(true),
+        "visible" => Some(false),
+        _ => None,
+    }
+}
 
 /// Registers or removes the login item. Development builds never register themselves.
 fn set_launch_at_login(app_handle: &AppHandle, enabled: bool) -> Result<(), String> {
