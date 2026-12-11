@@ -991,6 +991,9 @@ enum Command {
         password: String,
         security: String,
     },
+    QrSvg {
+        payload: String,
+    },
     SetLargeTypeActive {
         active: bool,
     },
@@ -2505,6 +2508,13 @@ async fn api(
             let payload = wifi_qr_payload(&ssid, &password, &security);
             Ok(json!({ "svg": qr_svg(&payload)? }))
         }
+        Command::QrSvg { payload } => {
+            let trimmed = payload.trim();
+            if trimmed.is_empty() {
+                return Err("contenu QR vide".into());
+            }
+            Ok(json!({ "svg": qr_svg(trimmed)? }))
+        }
         Command::SetLargeTypeActive { active } => {
             let keep_awake_enabled = state
                 .settings
@@ -3246,8 +3256,35 @@ async fn api(
             Ok(json!({ "ok": true }))
         }
         Command::PairingQr { account_id } => {
+            let acc_id = account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(settings::PRIMARY_ACCOUNT_ID);
+            let (acc_name, acc_email, acc_color) = {
+                let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                if acc_id == settings::PRIMARY_ACCOUNT_ID {
+                    (
+                        s.profile_name.clone(),
+                        s.profile_email.clone(),
+                        s.profile_color.clone(),
+                    )
+                } else if let Some(acc) = s.accounts.iter().find(|a| a.id == acc_id) {
+                    (acc.name.clone(), acc.email.clone(), acc.color.clone())
+                } else {
+                    (
+                        s.profile_name.clone(),
+                        s.profile_email.clone(),
+                        s.profile_color.clone(),
+                    )
+                }
+            };
             let payload = node_for_account(&state, account_id.as_deref())?
-                .pairing_payload()
+                .pairing_payload_with_account(
+                    Some(&acc_name),
+                    Some(&acc_email),
+                    Some(&acc_color),
+                )
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
         }

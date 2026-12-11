@@ -102,6 +102,12 @@ pub struct PairingPayload {
     pub expires_unix: u64,
     #[serde(default)]
     pub addrs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_color: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -397,11 +403,25 @@ impl Node {
     }
 
     pub fn pairing_payload(&self) -> Result<String> {
+        self.pairing_payload_with_account(None, None, None)
+    }
+
+    pub fn pairing_payload_with_account(
+        &self,
+        account_name: Option<&str>,
+        account_email: Option<&str>,
+        account_color: Option<&str>,
+    ) -> Result<String> {
         let identity = lock_store(&self.inner).identity()?;
         let token = random_token()?;
         let expires = unix_now()?.saturating_add(PAIRING_TTL_SECS);
         lock_peers(&self.inner).issue(&token, expires)?;
         let addrs = select_pairing_addrs(&self.inner.endpoint.addr());
+        let clean = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        };
         let payload = PairingPayload {
             endpoint_id: self.endpoint_id(),
             device_name: self.inner.device_name.clone(),
@@ -410,6 +430,9 @@ impl Node {
             token,
             expires_unix: expires,
             addrs,
+            account_name: clean(account_name),
+            account_email: clean(account_email),
+            account_color: clean(account_color),
         };
         serde_json::to_string(&payload).map_err(|_| Error::Protocol)
     }

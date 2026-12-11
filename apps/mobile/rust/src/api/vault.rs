@@ -359,6 +359,7 @@ pub struct MobileItemDetail {
     pub totp_code: Option<String>,
     pub totp_seconds: u64,
     pub totp_period: u64,
+    pub updated_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -471,6 +472,9 @@ pub struct MobilePairingPreview {
     pub endpoint_id: String,
     pub expires_unix: u64,
     pub has_direct_addrs: bool,
+    pub account_name: Option<String>,
+    pub account_email: Option<String>,
+    pub account_color: Option<String>,
 }
 
 pub fn vault_exists(path: String) -> bool {
@@ -485,6 +489,9 @@ pub fn preview_pairing_qr(payload: String) -> Result<MobilePairingPreview, Strin
         endpoint_id: parsed.endpoint_id,
         expires_unix: parsed.expires_unix,
         has_direct_addrs: !parsed.addrs.is_empty(),
+        account_name: parsed.account_name,
+        account_email: parsed.account_email,
+        account_color: parsed.account_color,
     })
 }
 
@@ -634,13 +641,41 @@ pub fn join_secondary_account(
     };
 
     let trimmed_name = if name.trim().is_empty() {
-        if parsed_preview.device_name.trim().is_empty() {
+        if let Some(acc_name) = parsed_preview
+            .account_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            acc_name.to_string()
+        } else if parsed_preview.device_name.trim().is_empty() {
             "Compte partagé".to_string()
         } else {
             parsed_preview.device_name.trim().to_string()
         }
     } else {
         name.trim().to_string()
+    };
+    let resolved_email = if email.trim().is_empty() {
+        parsed_preview
+            .account_email
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        email.trim().to_string()
+    };
+    let resolved_color = if color.trim().is_empty() {
+        parsed_preview
+            .account_color
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("emerald")
+            .to_string()
+    } else {
+        color.trim().to_string()
     };
 
     let acc_id = format!("acc-{}", Uuid::new_v4());
@@ -689,12 +724,8 @@ pub fn join_secondary_account(
     let meta = AccountMeta {
         id: acc_id.clone(),
         name: trimmed_name,
-        email: email.trim().to_string(),
-        color: if color.trim().is_empty() {
-            "emerald".to_string()
-        } else {
-            color.trim().to_string()
-        },
+        email: resolved_email,
+        color: resolved_color,
         db_rel_path: format!("{rel_dir}/vault.db"),
     };
 
@@ -913,7 +944,7 @@ pub fn link_device_from_qr(
     device_name: String,
     qr_payload: String,
 ) -> Result<MobileStatus, String> {
-    let _ = vault_sync::parse_pairing_payload(&qr_payload).map_err(|_| {
+    let parsed_preview = vault_sync::parse_pairing_payload(&qr_payload).map_err(|_| {
         "Code QR invalide ou expiré. Générez un nouveau QR code sur votre autre appareil."
             .to_string()
     })?;
@@ -991,6 +1022,37 @@ pub fn link_device_from_qr(
     let previous = {
         let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
         guard.ensure_manifest_loaded(&db_path);
+        if let Some(primary) = guard
+            .manifest
+            .accounts
+            .iter_mut()
+            .find(|a| a.id == PRIMARY_ACCOUNT_ID)
+        {
+            if let Some(acc_name) = parsed_preview
+                .account_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                primary.name = acc_name.to_string();
+            }
+            if let Some(acc_email) = parsed_preview
+                .account_email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                primary.email = acc_email.to_string();
+            }
+            if let Some(acc_color) = parsed_preview
+                .account_color
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                primary.color = acc_color.to_string();
+            }
+        }
         guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.save_manifest();
@@ -1045,6 +1107,52 @@ fn activate_session(
     let previous = {
         let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
         guard.ensure_manifest_loaded(&db_path);
+        if let Some(primary) = guard
+            .manifest
+            .accounts
+            .iter_mut()
+            .find(|a| a.id == PRIMARY_ACCOUNT_ID)
+            && (primary.name.trim().is_empty()
+                || primary.name.trim().eq_ignore_ascii_case("Compte principal"))
+            && primary.email.trim().is_empty()
+        {
+            let locked_store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+            if let Ok(items) = locked_store.list_all_items() {
+                let mut identities: Vec<&Item> = items
+                    .iter()
+                    .filter(|it| !it.archived && !it.deleted && it.kind == ItemKind::Identity)
+                    .collect();
+                identities.sort_by_key(|it| !it.favorite);
+                if let Some(id_item) = identities.first() {
+                    let first = find_mobile_field(
+                        id_item,
+                        &["prénom", "prenom", "first name", "given"],
+                        &[],
+                    );
+                    let last = find_mobile_field(
+                        id_item,
+                        &["nom", "nom de famille", "last name", "family", "surname"],
+                        &["prénom", "prenom", "first", "utilisateur", "user"],
+                    );
+                    let full = match (first, last) {
+                        (Some(f), Some(l)) if f != l => format!("{f} {l}"),
+                        (Some(f), _) => f.to_string(),
+                        (_, Some(l)) => l.to_string(),
+                        (None, None) => id_item.title.trim().to_string(),
+                    };
+                    if !full.is_empty() && !full.eq_ignore_ascii_case("Identité") {
+                        primary.name = full;
+                    }
+                    if let Some(mail) = find_mobile_field(
+                        id_item,
+                        &["e-mail", "email", "courriel", "mail"],
+                        &[],
+                    ) {
+                        primary.email = mail.to_string();
+                    }
+                }
+            }
+        }
         guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.save_manifest();
@@ -1284,6 +1392,7 @@ pub fn get_item(item_id: String) -> Result<MobileItemDetail, String> {
             totp_code: totp.as_ref().map(|c| c.code.clone()),
             totp_seconds: totp.as_ref().map(|c| c.seconds_remaining).unwrap_or(0),
             totp_period: totp.as_ref().map(|c| c.period).unwrap_or(30),
+            updated_ms: item.updated.ts,
         })
     })
 }
@@ -1372,6 +1481,36 @@ pub fn archive_item(item_id: String, archived: bool) -> Result<(), String> {
 pub fn delete_item(item_id: String) -> Result<(), String> {
     let id = parse_uuid(&item_id)?;
     with_store_mut(|store| store.delete_item(id).map_err(|e| e.to_string()))
+}
+
+pub fn move_item_to_vault(item_id: String, target_vault_id: String) -> Result<String, String> {
+    let id = parse_uuid(&item_id)?;
+    let target = parse_uuid(&target_vault_id)?;
+    with_store_mut(|store| {
+        let moved = store.move_item(id, target).map_err(|e| e.to_string())?;
+        Ok(moved.id.to_string())
+    })
+}
+
+pub fn duplicate_item(
+    item_id: String,
+    target_vault_id: Option<String>,
+) -> Result<String, String> {
+    let id = parse_uuid(&item_id)?;
+    let target = match target_vault_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(parse_uuid(raw)?),
+        None => None,
+    };
+    with_store_mut(|store| {
+        let copy = store
+            .duplicate_item(id, target)
+            .map_err(|e| e.to_string())?;
+        Ok(copy.id.to_string())
+    })
 }
 
 pub fn restore_item(item_id: String) -> Result<(), String> {
@@ -1627,7 +1766,20 @@ pub fn move_totp_to_item(
 pub fn get_pairing_payload() -> Result<String, String> {
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("coffre verrouillé")?;
-    active.node.pairing_payload().map_err(|e| e.to_string())
+    let active_id = if !guard.active_account_id.is_empty() {
+        guard.active_account_id.as_str()
+    } else {
+        PRIMARY_ACCOUNT_ID
+    };
+    let meta = guard.manifest.accounts.iter().find(|a| a.id == active_id);
+    active
+        .node
+        .pairing_payload_with_account(
+            meta.map(|m| m.name.as_str()),
+            meta.map(|m| m.email.as_str()),
+            meta.map(|m| m.color.as_str()),
+        )
+        .map_err(|e| e.to_string())
 }
 
 pub fn accept_pairing(payload: String) -> Result<(), String> {
@@ -2410,9 +2562,13 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                 let domains: Vec<String> = item
                     .urls
                     .iter()
+                    .filter(|u| item.autofill_rule_for_url(u) != "never")
                     .filter_map(|u| normalize_domain(u))
                     .collect();
-                if domains.is_empty() {
+                if item.urls.is_empty() {
+                    if item.autofill_rule_for_url("") == "never" {
+                        continue;
+                    }
                     out.push(MobileAutofillEntry {
                         id: item.id.to_string(),
                         title: item.title.clone(),

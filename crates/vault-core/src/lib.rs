@@ -29,9 +29,10 @@ pub use import_gauth::{
 };
 pub use kdf::KdfParams;
 pub use model::{
-    ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item, ItemDraft, ItemKind,
-    MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SyncBundle, VaultInfo, VaultKind, Watermark,
-    clean_login_url, guess_mime_from_name, member_email, normalize_host,
+    AUTOFILL_RULE_KIND, ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item,
+    ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SSO_PROVIDER_KIND,
+    STRICT_HOST_MATCH_KIND, SyncBundle, VaultInfo, VaultKind, Watermark, clean_login_url,
+    guess_mime_from_name, member_email, normalize_host,
 };
 pub use passkey::{
     COSE_ALG_ES256, PasskeyAssertRequest, PasskeyAssertionOutput, PasskeyCreateRequest,

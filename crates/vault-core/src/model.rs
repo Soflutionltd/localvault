@@ -643,16 +643,66 @@ fn domains_equivalent(a: &str, b: &str) -> bool {
 }
 
 pub const STRICT_HOST_MATCH_KIND: &str = "strict_host_match";
+pub const AUTOFILL_RULE_KIND: &str = "autofill_rule";
+pub const SSO_PROVIDER_KIND: &str = "sso_provider";
 
 impl Item {
     pub fn uses_strict_host_match(&self) -> bool {
         self.custom_fields.iter().any(|field| {
-            field.kind == STRICT_HOST_MATCH_KIND
+            (field.kind == STRICT_HOST_MATCH_KIND
                 && matches!(
                     field.value.trim().to_ascii_lowercase().as_str(),
                     "true" | "1" | "yes" | "oui"
-                )
+                ))
+                || (field.kind == AUTOFILL_RULE_KIND
+                    && field.value.trim().eq_ignore_ascii_case("exact"))
         })
+    }
+
+    /// Returns `"never"`, `"exact"`, or `"default"` for a given URL (or globally if no URL-specific rule exists).
+    pub fn autofill_rule_for_url(&self, url: &str) -> &'static str {
+        let trimmed = url.trim();
+        let target_host = normalize_host(trimmed);
+        // Check URL-specific rule first (field.name stores the URL or host).
+        for field in &self.custom_fields {
+            if field.kind != AUTOFILL_RULE_KIND {
+                continue;
+            }
+            let fname = field.name.trim();
+            if fname.is_empty() {
+                continue;
+            }
+            let matched = fname.eq_ignore_ascii_case(trimmed)
+                || target_host
+                    .as_deref()
+                    .and_then(|h| normalize_host(fname).map(|fh| fh == h))
+                    .unwrap_or(false);
+            if matched {
+                return match field.value.trim().to_ascii_lowercase().as_str() {
+                    "never" => "never",
+                    "exact" => "exact",
+                    _ => "default",
+                };
+            }
+        }
+        // Fallback to global item-level rule (field.name empty or generic).
+        for field in &self.custom_fields {
+            if field.kind != AUTOFILL_RULE_KIND {
+                continue;
+            }
+            if field.name.trim().is_empty() || field.name.trim().eq_ignore_ascii_case("all") {
+                return match field.value.trim().to_ascii_lowercase().as_str() {
+                    "never" => "never",
+                    "exact" => "exact",
+                    _ => "default",
+                };
+            }
+        }
+        if self.uses_strict_host_match() {
+            "exact"
+        } else {
+            "default"
+        }
     }
 }
 

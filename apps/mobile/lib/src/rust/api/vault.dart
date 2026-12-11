@@ -179,6 +179,20 @@ Future<void> archiveItem({required String itemId, required bool archived}) =>
 Future<void> deleteItem({required String itemId}) =>
     RustLib.instance.api.crateApiVaultDeleteItem(itemId: itemId);
 
+Future<String> moveItemToVault({
+  required String itemId,
+  required String targetVaultId,
+}) => RustLib.instance.api.crateApiVaultMoveItemToVault(
+  itemId: itemId,
+  targetVaultId: targetVaultId,
+);
+
+Future<String> duplicateItem({required String itemId, String? targetVaultId}) =>
+    RustLib.instance.api.crateApiVaultDuplicateItem(
+      itemId: itemId,
+      targetVaultId: targetVaultId,
+    );
+
 Future<void> restoreItem({required String itemId}) =>
     RustLib.instance.api.crateApiVaultRestoreItem(itemId: itemId);
 
@@ -1192,6 +1206,7 @@ class MobileItemDetail {
   final String? totpCode;
   final BigInt totpSeconds;
   final BigInt totpPeriod;
+  final BigInt updatedMs;
 
   const MobileItemDetail({
     required this.id,
@@ -1212,6 +1227,7 @@ class MobileItemDetail {
     this.totpCode,
     required this.totpSeconds,
     required this.totpPeriod,
+    required this.updatedMs,
   });
 
   @override
@@ -1233,7 +1249,8 @@ class MobileItemDetail {
       totpUri.hashCode ^
       totpCode.hashCode ^
       totpSeconds.hashCode ^
-      totpPeriod.hashCode;
+      totpPeriod.hashCode ^
+      updatedMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1257,7 +1274,8 @@ class MobileItemDetail {
           totpUri == other.totpUri &&
           totpCode == other.totpCode &&
           totpSeconds == other.totpSeconds &&
-          totpPeriod == other.totpPeriod;
+          totpPeriod == other.totpPeriod &&
+          updatedMs == other.updatedMs;
 }
 
 class MobileItemDraft {
@@ -1395,12 +1413,18 @@ class MobilePairingPreview {
   final String endpointId;
   final BigInt expiresUnix;
   final bool hasDirectAddrs;
+  final String? accountName;
+  final String? accountEmail;
+  final String? accountColor;
 
   const MobilePairingPreview({
     required this.deviceName,
     required this.endpointId,
     required this.expiresUnix,
     required this.hasDirectAddrs,
+    this.accountName,
+    this.accountEmail,
+    this.accountColor,
   });
 
   @override
@@ -1408,7 +1432,10 @@ class MobilePairingPreview {
       deviceName.hashCode ^
       endpointId.hashCode ^
       expiresUnix.hashCode ^
-      hasDirectAddrs.hashCode;
+      hasDirectAddrs.hashCode ^
+      accountName.hashCode ^
+      accountEmail.hashCode ^
+      accountColor.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1418,7 +1445,10 @@ class MobilePairingPreview {
           deviceName == other.deviceName &&
           endpointId == other.endpointId &&
           expiresUnix == other.expiresUnix &&
-          hasDirectAddrs == other.hasDirectAddrs;
+          hasDirectAddrs == other.hasDirectAddrs &&
+          accountName == other.accountName &&
+          accountEmail == other.accountEmail &&
+          accountColor == other.accountColor;
 }
 
 class MobilePasskey {

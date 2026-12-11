@@ -1736,6 +1736,78 @@ impl Store {
         self.commit_item(&item, ts, counter)
     }
 
+    pub fn move_item(&mut self, item_id: uuid::Uuid, target_vault_id: uuid::Uuid) -> Result<Item> {
+        let source = self.get_item_any(item_id)?;
+        if source.deleted {
+            return Err(Error::Message(
+                "restaurez d'abord cet élément avant de le déplacer".into(),
+            ));
+        }
+        if !self.role_of(source.vault_id)?.can_write()
+            || !self.role_of(target_vault_id)?.can_write()
+        {
+            return Err(Error::AccessDenied);
+        }
+        if source.vault_id == target_vault_id {
+            return Ok(source);
+        }
+        let draft = ItemDraft {
+            id: None,
+            kind: source.kind,
+            title: source.title.clone(),
+            urls: source.urls.clone(),
+            username: source.username.clone(),
+            password: source.password.clone(),
+            totp_uri: source.totp_uri.clone(),
+            notes: source.notes.clone(),
+            custom_fields: source.custom_fields.clone(),
+            tags: source.tags.clone(),
+            favorite: source.favorite,
+            attachments: source.attachments.clone(),
+            passkeys: source.passkeys.clone(),
+        };
+        let mut moved = self.put_item(target_vault_id, draft)?;
+        if source.archived {
+            moved = self.archive_item(moved.id, true)?;
+        }
+        self.purge_item(source.id)?;
+        Ok(moved)
+    }
+
+    pub fn duplicate_item(
+        &mut self,
+        item_id: uuid::Uuid,
+        target_vault_id: Option<uuid::Uuid>,
+    ) -> Result<Item> {
+        let source = self.get_item_any(item_id)?;
+        let dest_vault = target_vault_id.unwrap_or(source.vault_id);
+        if !self.role_of(dest_vault)?.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let same_vault = dest_vault == source.vault_id;
+        let title = if same_vault {
+            format!("{} (copie)", source.title)
+        } else {
+            source.title.clone()
+        };
+        let draft = ItemDraft {
+            id: None,
+            kind: source.kind,
+            title,
+            urls: source.urls.clone(),
+            username: source.username.clone(),
+            password: source.password.clone(),
+            totp_uri: source.totp_uri.clone(),
+            notes: source.notes.clone(),
+            custom_fields: source.custom_fields.clone(),
+            tags: source.tags.clone(),
+            favorite: false,
+            attachments: source.attachments.clone(),
+            passkeys: Vec::new(),
+        };
+        self.put_item(dest_vault, draft)
+    }
+
     pub fn restore_item(&mut self, item_id: uuid::Uuid) -> Result<Item> {
         let mut item = self.get_item_any(item_id)?;
         let role = self.role_of(item.vault_id)?;
