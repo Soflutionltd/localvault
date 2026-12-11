@@ -201,7 +201,7 @@ else
 fi
 
 echo "▶ Vérification du pointeur /releases/latest -> ${TAG}…"
-gh release edit "$TAG" --repo "$REPO" --latest >/dev/null
+gh release edit "$TAG" --repo "$REPO" --draft=false --latest >/dev/null
 LATEST_OK=0
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
   LATEST_LOC="$(curl -fsI "https://github.com/${REPO}/releases/latest/download/latest.json?ts=$(date +%s)" \
@@ -211,7 +211,7 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
     break
   fi
   echo "   encore ${LATEST_LOC:-inconnu} (essai ${attempt})"
-  gh release edit "$TAG" --repo "$REPO" --latest >/dev/null || true
+  gh release edit "$TAG" --repo "$REPO" --draft=false --latest >/dev/null || true
   sleep 2
 done
 if [[ "$LATEST_OK" -ne 1 ]]; then
