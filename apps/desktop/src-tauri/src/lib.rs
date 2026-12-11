@@ -8,6 +8,7 @@ mod watchtower;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +41,7 @@ use crate::settings::{
 };
 
 const TRAY_ID: &str = "main-tray";
+static EXPLICIT_QUIT: AtomicBool = AtomicBool::new(false);
 
 struct Session {
     node: Node,
@@ -110,6 +112,7 @@ pub fn run() {
     let tray_state = state.clone();
     let menu_state = state.clone();
     let menu_event_state = state.clone();
+    let run_state = state.clone();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -127,12 +130,22 @@ pub fn run() {
                     });
                 }
                 "menu_quit" => {
-                    let state = menu_event_state.clone();
-                    let handle = app_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        lock_account(&state, None).await;
-                        handle.exit(0);
-                    });
+                    let keep = menu_event_state
+                        .settings
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .keep_in_menu_bar;
+                    if keep {
+                        hide_to_menu_bar(app_handle);
+                    } else {
+                        EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+                        let state = menu_event_state.clone();
+                        let handle = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            lock_account(&state, None).await;
+                            handle.exit(0);
+                        });
+                    }
                 }
                 "menu_show_window" => show_main_window(app_handle),
                 "menu_open_data_folder" => {
@@ -230,7 +243,7 @@ pub fn run() {
                         .keep_in_menu_bar;
                     if keep {
                         api.prevent_close();
-                        let _ = window.hide();
+                        hide_to_menu_bar(window.app_handle());
                     }
                 }
                 WindowEvent::Destroyed => {
@@ -247,17 +260,37 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("fenêtre LocalVault");
 
-    app.run(|app_handle, event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen {
-            has_visible_windows: false,
-            ..
-        } = event
-        {
-            show_main_window(app_handle);
+    app.run(move |app_handle, event| {
+        match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if !EXPLICIT_QUIT.load(Ordering::SeqCst) {
+                    let keep = run_state
+                        .settings
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .keep_in_menu_bar;
+                    let main_visible = app_handle
+                        .get_webview_window("main")
+                        .and_then(|w| w.is_visible().ok())
+                        .unwrap_or(false);
+                    // Intercept Dock > Quitter / Cmd+Q while the window is open so LocalVault
+                    // leaves the Dock completely while staying active in the menu bar.
+                    // When no window is visible (already in Accessory mode), allow macOS shutdown/logout.
+                    if keep && main_visible {
+                        api.prevent_exit();
+                        hide_to_menu_bar(app_handle);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                show_main_window(app_handle);
+            }
+            _ => {}
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (app_handle, event);
     });
 }
 
@@ -279,7 +312,7 @@ fn setup_tray(
     let quit_item = MenuItem::with_id(
         app,
         "tray_quit",
-        "Quitter LocalVault",
+        "Quitter complètement LocalVault",
         true,
         None::<&str>,
     )?;
@@ -319,6 +352,7 @@ fn setup_tray(
                 });
             }
             "tray_quit" => {
+                EXPLICIT_QUIT.store(true, Ordering::SeqCst);
                 let state = state.clone();
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
@@ -338,7 +372,18 @@ fn setup_tray(
     Ok(())
 }
 
+fn hide_to_menu_bar(app_handle: &AppHandle) {
+    touch_embedded::cancel(app_handle);
+    if let Some(window) = app_handle.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Accessory);
+}
+
 fn show_main_window(app_handle: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -1279,6 +1324,10 @@ async fn api(
             if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
                 let _ = tray.set_visible(normalized.keep_in_menu_bar);
                 let _ = tray.set_show_menu_on_left_click(normalized.menu_bar_click_action == "menu");
+            }
+            #[cfg(target_os = "macos")]
+            if !normalized.keep_in_menu_bar {
+                let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Regular);
             }
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
             for node in all_unlocked_nodes(&state) {
