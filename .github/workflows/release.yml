@@ -24,16 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: dmg
-            asset_prefix: LocalVault-macOS-AppleSilicon
-          - platform: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            bundles: dmg
-            asset_prefix: LocalVault-macOS-Intel
           - platform: linux-x86_64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -81,7 +71,7 @@ jobs:
         run: |
           sh apps/desktop/scripts/prepare-sidecars.sh
           cd apps/desktop/src-tauri
-          if [[ "${{ runner.os }}" == "macOS" || -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
             cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --no-sign --config '{"bundle":{"createUpdaterArtifacts":false}}'
           else
             cargo tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config '{"bundle":{"createUpdaterArtifacts":true}}'
@@ -92,7 +82,6 @@ jobs:
         run: |
           mkdir -p dist
           find "target/${{ matrix.target }}/release/bundle" -type f \( \
-            -name "*.dmg" -o \
             -name "*.AppImage" -o \
             -name "*.AppImage.sig" -o \
             -name "*.deb" -o \
