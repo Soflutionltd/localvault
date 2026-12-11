@@ -4698,6 +4698,7 @@ function isForeignFrame(rulesText = "") {
         ""
       ).trim();
       if (!label) continue;
+      if (detect.isThirdPartySignInLabel(label)) continue;
       if (detect.isSubmitLabel(label)) return candidate;
       if (allowNext && nextPattern.test(label)) return candidate;
     }

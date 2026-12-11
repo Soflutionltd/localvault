@@ -11,6 +11,15 @@ github.io
 !www.ck
 `;
 
+test("tells a sign-in-with-another-service button from a login submit", () => {
+  for (const label of ["Se connecter avec OpenRouter", "Continue with Google", "Sign in with Apple", "Connexion via Microsoft"]) {
+    assert.equal(detect.isThirdPartySignInLabel(label), true, label);
+  }
+  for (const label of ["Se connecter", "Connexion", "Suivant", "Continue", "Log in"]) {
+    assert.equal(detect.isThirdPartySignInLabel(label), false, label);
+  }
+});
+
 test("classifies login, password and totp fields", () => {
   const fields = [
     { type: "email", name: "user", autocomplete: "username" },

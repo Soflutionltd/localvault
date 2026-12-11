@@ -1180,6 +1180,15 @@
     );
   }
 
+  /**
+   * "Se connecter avec Google", "Continue with OpenRouter"… open another service: such a button
+   * never submits the page's own login form.
+   */
+  function isThirdPartySignInLabel(text) {
+    const cleaned = norm(text).replace(/\s+/g, " ").trim();
+    return /(^|\s)(avec|with|via|using)\s+\S/.test(cleaned);
+  }
+
   function isSubmitLabel(text) {
     const value = String(text || "").trim().toLowerCase();
     return SUBMIT_LABELS.some((label) => value === label || value.startsWith(`${label} `));
@@ -2137,6 +2146,7 @@
     hasCaptcha,
     hasTotpModalContext,
     isSubmitLabel,
+    isThirdPartySignInLabel,
     isTotpConfirmLabel,
     shouldAutoSubmit,
     inCrossOriginFrame,
