@@ -1236,6 +1236,44 @@ body {
   text-decoration: underline;
 }
 
+/* Locked screen: no boxed card, one clear action. */
+.offline-card.unlock-card {
+  border: 0;
+  background: transparent;
+  max-width: 300px;
+  padding: 8px 0;
+  gap: 12px;
+}
+
+.unlock-card .note {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.unlock-card > .btn {
+  width: 100%;
+  padding: 10px 14px;
+  font-size: 14px;
+}
+
+.unlock-eye {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.unlock-eye:hover {
+  color: var(--fg);
+}
+
 .unlock-form {
   display: flex;
   flex-direction: column;

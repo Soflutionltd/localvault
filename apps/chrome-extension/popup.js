@@ -27,7 +27,8 @@ let unlockBusy = false;
 let unlockBusyLabel = "";
 let unlockError = "";
 let unlockShowPassword = false;
-let autoTouchTriggered = false;
+/** @type {string | null} */
+let appUnlockRequestId = null;
 let showMasterForm = false;
 let browserOverrideState = null;
 let unlockWatchTimer = null;
@@ -64,6 +65,8 @@ let selectSeq = 0;
 let loadSeq = 0;
 
 const POPUP_SNAPSHOT_KEY = "lv_popup_snapshot";
+/** Outcome of an unlock confirmed in the desktop app, written by the background. */
+const APP_UNLOCK_KEY = "lv_app_unlock";
 const POPUP_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 const POPUP_SNAPSHOT_MAX_ITEMS = 1500;
 const POPUP_SNAPSHOT_MAX_DOMAINS = 20;
@@ -181,6 +184,16 @@ function maskedInputRow(inp) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_PATHS = {
+  eye: [
+    ["path", { d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" }],
+    ["circle", { cx: "12", cy: "12", r: "3" }],
+  ],
+  eyeOff: [
+    ["path", { d: "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" }],
+    ["path", { d: "M14.084 14.158a3 3 0 0 1-4.242-4.242" }],
+    ["path", { d: "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" }],
+    ["path", { d: "m2 2 20 20" }],
+  ],
   "chevrons-right": [
     ["polyline", { points: "6 17 11 12 6 7" }],
     ["polyline", { points: "13 17 18 12 13 7" }],
@@ -909,6 +922,7 @@ async function loadState(preloadedSession = null) {
     startLiveSyncWatch();
   } else {
     stopLiveSyncWatch();
+    await restoreAppUnlock();
     startUnlockWatch();
   }
 
@@ -1189,7 +1203,6 @@ function getVisibleList() {
 async function performLock() {
   showAccountsDrawer = false;
   editingVaultFilter = false;
-  autoTouchTriggered = true;
   clearPopupSnapshot();
   await send({ cmd: "lock" });
   await loadState();
@@ -2987,8 +3000,10 @@ function stopUnlockWatch() {
 function startUnlockWatch() {
   if (unlockWatchTimer) return;
   unlockWatchTimer = setInterval(async () => {
-    if (statusState.unlocked || unlockBusy || statusState.loading) return;
+    const waitingForApp = unlockBusy && unlockBusyLabel === "app";
+    if (statusState.unlocked || (unlockBusy && !waitingForApp) || statusState.loading) return;
     try {
+      if (waitingForApp && (await readAppUnlockOutcome())) return;
       const next = await send({ cmd: "status" });
       if (next && next.unlocked) {
         stopUnlockWatch();
@@ -2997,7 +3012,6 @@ function startUnlockWatch() {
       } else if (next && statusState.offline && !next.offline) {
         await loadState();
         draw();
-        maybeAutoTriggerTouchId();
       }
     } catch {
       // Silent background poll
@@ -3005,41 +3019,65 @@ function startUnlockWatch() {
   }, 1500);
 }
 
-async function triggerTouchIdUnlock() {
-  if (unlockBusy || statusState.unlocked) return;
+/**
+ * Opens LocalVault on the computer on the right account; the person confirms there.
+ * @param {string | null} [accountId]
+ */
+async function startAppUnlock(accountId = null) {
+  if (unlockBusy) return;
   unlockBusy = true;
-  unlockBusyLabel = "touch";
+  unlockBusyLabel = "app";
   unlockError = "";
   draw();
-  const res = await send({ cmd: "unlock_touch_id" });
-  if (res && res.ok && res.unlocked) {
-    stopUnlockWatch();
-    await loadState();
+  const res = await send({ cmd: "unlock_via_app", accountId: accountId || undefined });
+  if (res && res.ok !== false && res.pending && res.request_id) {
+    appUnlockRequestId = String(res.request_id);
+    startUnlockWatch();
     draw();
-  } else {
-    unlockBusy = false;
-    unlockBusyLabel = "";
-    showMasterForm = true;
-    const msg = (res && res.error) || "";
-    unlockError = msg && !/annul/i.test(msg) ? msg : "";
-    draw();
-  }
-}
-
-function maybeAutoTriggerTouchId() {
-  if (
-    autoTouchTriggered ||
-    statusState.unlocked ||
-    statusState.offline ||
-    statusState.hostMissing ||
-    statusState.loading ||
-    !statusState.exists ||
-    !statusState.touchIdAvailable
-  ) {
     return;
   }
-  autoTouchTriggered = true;
-  triggerTouchIdUnlock();
+  unlockBusy = false;
+  unlockBusyLabel = "";
+  unlockError = (res && res.error) || "LocalVault ne répond pas. Ouvrez l'app sur votre ordinateur.";
+  draw();
+}
+
+async function cancelAppUnlock() {
+  const requestId = appUnlockRequestId;
+  appUnlockRequestId = null;
+  unlockBusy = false;
+  unlockBusyLabel = "";
+  draw();
+  if (requestId) await send({ cmd: "browser_unlock_cancel", requestId });
+}
+
+/**
+ * Picks up the outcome the background stored for the current app unlock.
+ * @returns {Promise<boolean>} true when the request ended without unlocking.
+ */
+async function readAppUnlockOutcome() {
+  const stored = await ext.storage?.session?.get?.(APP_UNLOCK_KEY).catch(() => null);
+  const outcome = stored ? stored[APP_UNLOCK_KEY] : null;
+  if (!outcome || outcome.requestId !== appUnlockRequestId || outcome.state === "pending") return false;
+  appUnlockRequestId = null;
+  unlockBusy = false;
+  unlockBusyLabel = "";
+  unlockError = outcome.error || "";
+  ext.storage?.session?.remove?.(APP_UNLOCK_KEY)?.catch?.(() => {});
+  draw();
+  return true;
+}
+
+/** Shows the waiting state again when the popup reopens during an app unlock. */
+async function restoreAppUnlock() {
+  if (unlockBusy) return;
+  const stored = await ext.storage?.session?.get?.(APP_UNLOCK_KEY).catch(() => null);
+  const outcome = stored ? stored[APP_UNLOCK_KEY] : null;
+  if (outcome && outcome.state === "pending" && Date.now() - Number(outcome.startedAt || 0) < 120_000) {
+    appUnlockRequestId = outcome.requestId;
+    unlockBusy = true;
+    unlockBusyLabel = "app";
+  }
 }
 
 function renderOffline(container) {
@@ -3129,6 +3167,9 @@ function renderOffline(container) {
       card.append(avatars);
     }
 
+    card.classList.add("unlock-card");
+    const waitingForApp = unlockBusy && unlockBusyLabel === "app";
+    const confirmWith = statusState.touchIdAvailable ? "Touch ID ou votre mot de passe" : "votre mot de passe";
     card.append(
       el(
         "h2",
@@ -3140,41 +3181,42 @@ function renderOffline(container) {
       ),
       el(
         "p",
-        statusState.browserPendingAuth
-          ? "Ce navigateur n'est pas encore autorisé. Saisissez votre mot de passe maître pour afficher vos comptes."
-          : statusState.exists
-          ? unlockBusy && unlockBusyLabel === "touch"
-            ? "Utilisez Touch ID ou le mot de passe de votre ordinateur…"
-            : statusState.touchIdAvailable
-              ? statusState.browserLocked
-                ? "LocalVault est verrouillé dans ce navigateur. Utilisez Touch ID ou votre mot de passe maître."
-                : "Utilisez Touch ID, le mot de passe de votre ordinateur ou votre mot de passe maître."
-              : statusState.touchIdReason || "Saisissez votre mot de passe maître."
-          : "Aucun compte configuré sur cet ordinateur. Ouvrez d'abord LocalVault sur votre Mac / PC pour créer votre compte.",
+        !statusState.exists
+          ? "Aucun compte configuré sur cet ordinateur. Ouvrez d'abord LocalVault sur votre Mac / PC pour créer votre compte."
+          : waitingForApp
+            ? `Confirmez dans LocalVault sur votre ordinateur, avec ${confirmWith}.`
+            : showMasterForm
+              ? "Saisissez votre mot de passe maître."
+              : `LocalVault s'ouvre sur votre ordinateur : confirmez avec ${confirmWith}.`,
         "note",
       ),
     );
 
-    if (statusState.exists && statusState.touchIdAvailable) {
-      const touchBtn = el(
-        "button",
-        unlockBusy && unlockBusyLabel === "touch"
-          ? "En attente de Touch ID…"
-          : "Déverrouiller avec Touch ID",
-        "btn",
-      );
-      touchBtn.type = "button";
-      touchBtn.disabled = unlockBusy;
-      touchBtn.addEventListener("click", () => {
-        triggerTouchIdUnlock();
+    if (statusState.exists && waitingForApp) {
+      const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", () => {
+        void cancelAppUnlock();
       });
-      card.append(touchBtn);
-    }
-
-    if (statusState.exists && (!statusState.touchIdAvailable || showMasterForm)) {
-      if (statusState.touchIdAvailable) {
-        card.append(el("div", "ou mot de passe maître", "unlock-divider"));
+      card.append(cancelBtn);
+    } else if (statusState.exists && !showMasterForm) {
+      if (unlockError) {
+        card.append(el("p", unlockError, "unlock-error"));
       }
+      const unlockBtn = el("button", "Déverrouiller", "btn");
+      unlockBtn.type = "button";
+      unlockBtn.addEventListener("click", () => {
+        void startAppUnlock();
+      });
+      const masterLink = el("button", "Utiliser le mot de passe maître", "unlock-link");
+      masterLink.type = "button";
+      masterLink.addEventListener("click", () => {
+        unlockError = "";
+        showMasterForm = true;
+        draw();
+      });
+      card.append(unlockBtn, masterLink);
+    } else if (statusState.exists) {
       const form = document.createElement("form");
       form.className = "unlock-form";
 
@@ -3186,13 +3228,18 @@ function renderOffline(container) {
       pwInput.autocomplete = "current-password";
       pwInput.disabled = unlockBusy;
 
-      const eyeBtn = el("button", unlockShowPassword ? "Masquer" : "Voir", "btn btn-secondary");
+      const eyeBtn = el("button", "", "unlock-eye");
       eyeBtn.type = "button";
+      eyeBtn.title = unlockShowPassword ? "Masquer" : "Afficher";
+      eyeBtn.setAttribute("aria-label", eyeBtn.title);
+      eyeBtn.append(svgIcon(unlockShowPassword ? "eyeOff" : "eye", 16));
       eyeBtn.disabled = unlockBusy;
       eyeBtn.addEventListener("click", () => {
         unlockShowPassword = !unlockShowPassword;
         pwInput.type = unlockShowPassword ? "text" : "password";
-        eyeBtn.textContent = unlockShowPassword ? "Masquer" : "Voir";
+        eyeBtn.title = unlockShowPassword ? "Masquer" : "Afficher";
+        eyeBtn.setAttribute("aria-label", eyeBtn.title);
+        eyeBtn.replaceChildren(svgIcon(unlockShowPassword ? "eyeOff" : "eye", 16));
         pwInput.focus();
       });
 
@@ -3206,7 +3253,7 @@ function renderOffline(container) {
       const submitBtn = el(
         "button",
         unlockBusy && unlockBusyLabel === "password" ? "Déverrouillage…" : "Déverrouiller",
-        statusState.touchIdAvailable ? "btn btn-secondary" : "btn",
+        "btn",
       );
       submitBtn.type = "submit";
       submitBtn.disabled = unlockBusy;
@@ -3237,30 +3284,20 @@ function renderOffline(container) {
         }
       });
 
-      card.append(form);
+      const appLink = el("button", "Déverrouiller avec l'app LocalVault", "unlock-link");
+      appLink.type = "button";
+      appLink.disabled = unlockBusy;
+      appLink.addEventListener("click", () => {
+        unlockError = "";
+        showMasterForm = false;
+        draw();
+      });
+
+      card.append(form, appLink);
       if (!unlockBusy) {
         requestAnimationFrame(() => pwInput.focus());
       }
-    } else if (statusState.exists && statusState.touchIdAvailable) {
-      if (unlockError) {
-        card.append(el("p", unlockError, "unlock-error"));
-      }
-      const toggleMaster = el("button", "Utiliser le mot de passe maître", "btn btn-secondary");
-      toggleMaster.type = "button";
-      toggleMaster.disabled = unlockBusy;
-      toggleMaster.addEventListener("click", () => {
-        showMasterForm = true;
-        draw();
-      });
-      card.append(toggleMaster);
     }
-
-    const openAppBtn = el("button", "Ouvrir LocalVault", "unlock-link");
-    openAppBtn.type = "button";
-    openAppBtn.addEventListener("click", async () => {
-      await send({ cmd: "focus_desktop" });
-    });
-    card.append(openAppBtn);
   }
 
   wrap.append(card);
@@ -3505,7 +3542,7 @@ function renderAccountsDrawer() {
     for (const acc of lockedAccounts) {
       const row = el("button", "", "drawer-account-row locked");
       row.type = "button";
-      row.title = "Cliquer pour déverrouiller dans LocalVault Desktop";
+      row.title = "Déverrouiller ce compte dans LocalVault sur votre ordinateur";
       const accAvatar = el("span", initials(acc.name || "C"), "drawer-acc-avatar locked");
       const lockSpan = el("span", "", "drawer-lock-icon");
       lockSpan.append(svgIcon("lock", 15));
@@ -3513,11 +3550,11 @@ function renderAccountsDrawer() {
       row.addEventListener("click", async () => {
         pendingUnlockAccountId = acc.id;
         ext.storage?.session?.set({ pendingUnlockAccountId: acc.id }).catch(() => {});
-        const res = await send({ cmd: "focus_desktop", accountId: acc.id });
-        if (res && res.ok === false) {
+        const res = await send({ cmd: "unlock_via_app", accountId: acc.id });
+        if (!res || res.ok === false) {
           pendingUnlockAccountId = null;
           ext.storage?.session?.remove("pendingUnlockAccountId").catch(() => {});
-          showToast("Ouvrez LocalVault sur votre ordinateur pour déverrouiller ce compte");
+          showToast((res && res.error) || "Ouvrez LocalVault sur votre ordinateur pour déverrouiller ce compte");
         } else {
           showAccountsDrawer = false;
           draw();
@@ -3760,7 +3797,6 @@ Promise.all([
     } else {
       draw();
     }
-    maybeAutoTriggerTouchId();
   })
   .catch((err) => {
     statusState.loading = false;

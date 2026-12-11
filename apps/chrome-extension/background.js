@@ -4,6 +4,8 @@ const LOCK_SYNC_ALARM = "lv-lock-sync";
 const BROWSER_LOCK_KEY = "lv_browser_locked";
 const BROWSER_ENROLLED_KEY = "lv_browser_enrolled";
 const BROWSER_ACTIVITY_KEY = "lv_browser_last_activity";
+/** Outcome of an unlock confirmed in the desktop app, read by the popup. */
+const APP_UNLOCK_KEY = "lv_app_unlock";
 
 const ICON_UNLOCKED = {
   16: "icons/icon-16.png",
@@ -110,6 +112,39 @@ async function setBrowserLocked(locked) {
 
 async function touchBrowserActivity() {
   await chrome.storage.local.set({ [BROWSER_ACTIVITY_KEY]: Date.now() }).catch(() => {});
+}
+
+/**
+ * Follows an unlock the person confirms in the desktop app. Polls instead of holding one long
+ * native call, so the native queue keeps serving the popup meanwhile.
+ * @param {string} requestId
+ */
+async function watchAppUnlock(requestId) {
+  const session = chrome.storage.session;
+  await session.set({ [APP_UNLOCK_KEY]: { requestId, state: "pending", startedAt: Date.now() } });
+  const deadline = Date.now() + 125_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const stored = await session.get(APP_UNLOCK_KEY);
+    if (stored?.[APP_UNLOCK_KEY]?.requestId !== requestId) return;
+    const res = await sendNative({ cmd: "browser_unlock_poll", request_id: requestId });
+    if (res && res.ok !== false && res.unlocked) {
+      await markBrowserEnrolled();
+      setActionLockIcon("unlocked");
+      await session.remove(APP_UNLOCK_KEY);
+      chrome.action.openPopup?.().catch(() => {});
+      return;
+    }
+    if (res && (res.denied || res.expired)) {
+      await session.set({
+        [APP_UNLOCK_KEY]: { requestId, state: res.denied ? "denied" : "expired", error: res.error || "" },
+      });
+      return;
+    }
+  }
+  await session.set({
+    [APP_UNLOCK_KEY]: { requestId, state: "expired", error: "La demande a expiré. Réessayez." },
+  });
 }
 
 async function evaluateBrowserAutoLock() {
@@ -1577,6 +1612,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       message.cmd !== "status" &&
       message.cmd !== "unlock_touch_id" &&
       message.cmd !== "unlock_password" &&
+      message.cmd !== "unlock_via_app" &&
+      message.cmd !== "browser_unlock_cancel" &&
       message.cmd !== "focus_desktop" &&
       message.cmd !== "open_app"
     ) {
@@ -1618,8 +1655,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       custom_fields: message.customFields,
       force_biometric: message.cmd === "unlock_touch_id" && browserLocked ? true : undefined,
       force_verify: message.cmd === "unlock_password" && browserLocked ? true : undefined,
+      request_id: message.requestId,
     };
+    if (message.cmd === "browser_unlock_cancel") {
+      await chrome.storage.session.remove(APP_UNLOCK_KEY).catch(() => {});
+    }
     const response = await sendNative(command);
+    if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
+      watchAppUnlock(String(response.request_id)).catch(() => {});
+    }
 
     if (message.cmd === "status") {
       if (!response || response.offline || response.hostMissing) {
