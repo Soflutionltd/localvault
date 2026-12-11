@@ -23,12 +23,14 @@ macos-autofill-bridge = { path = "../../../crates/macos-autofill-bridge" }
 arboard = "3"
 base64 = "0.22"
 hex = "0.4"
+percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
@@ -40,6 +42,9 @@ zeroize = { version = "1", features = ["derive"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 robius-authentication = "0.3"
+
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 macos-embedded-touch = { path = "../../../crates/macos-embedded-touch" }

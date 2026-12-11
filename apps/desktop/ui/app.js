@@ -1948,6 +1948,7 @@ async function draw() {
   applyVisualSettings(status.settings);
   syncPendingHostBanner(status.pending_host);
   if (!status.unlocked) {
+    otpauthLinkState = null;
     if (totpTimer) window.clearInterval(totpTimer);
     syncImportDownloadsWatcher(false);
     secretRowUpdaters = [];
@@ -2762,6 +2763,7 @@ async function drawShell(status, gen = drawGeneration) {
   }
   if (!initialViewApplied) {
     initialViewApplied = true;
+    handlePendingOtpauthLink().catch(() => {});
     if (settings.default_view === "personal" && personalVault) {
       navSection = "vault";
       selectedVault = personalVault.id;
@@ -3606,6 +3608,9 @@ async function drawShell(status, gen = drawGeneration) {
   if (itemModalMode !== "closed") {
     drawItemModal(vaults);
   }
+  if (otpauthLinkState) {
+    drawOtpauthLinkModal(vaults);
+  }
   if (largeTypeState) {
     drawLargeTypeOverlay();
   }
@@ -3623,6 +3628,7 @@ async function drawShell(status, gen = drawGeneration) {
     collectionsModalOpen ||
     profileModalOpen ||
     itemModalMode !== "closed" ||
+    Boolean(otpauthLinkState) ||
     Boolean(largeTypeState);
   if (welcomeTourState && !hasBlockingModal) {
     renderWelcomeTourOverlay();
@@ -5133,6 +5139,232 @@ function drawUnlockAccountModal(acc) {
     });
     armModalEmbeddedTouch();
   }
+}
+
+/* otpauth:// links opened from Safari or another app. Rust keeps the link while LocalVault is locked. */
+
+/** @type {{ link: { uri: string, issuer: string, account: string }, query: string, confirmReplaceId: string } | null} */
+let otpauthLinkState = null;
+
+async function handlePendingOtpauthLink() {
+  const status = await api({ cmd: "status" });
+  if (!status.unlocked) return;
+  /** @type {{ uri: string, issuer: string, account: string } | null} */
+  let link = null;
+  try {
+    link = await invokeTauri("take_otpauth_link");
+  } catch (error) {
+    showToast(errorMessage(error));
+    return;
+  }
+  if (!link) return;
+  otpauthLinkState = { link, query: "", confirmReplaceId: "" };
+  await draw();
+}
+
+/** @param {string} value */
+function otpauthMatchKey(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Logins of the active account that can receive a code, those matching the issuer first.
+ * @param {any[]} vaults
+ * @param {string} issuer
+ * @param {string} query
+ */
+function otpauthLinkCandidates(vaults, issuer, query) {
+  const activeAccId = currentSettings?.active_account_id || "";
+  const editableVaultIds = new Set(
+    vaults
+      .filter((v) => (v.role === "owner" || v.role === "editor") && (!activeAccId || v.account_id === activeAccId))
+      .map((v) => v.id),
+  );
+  const issuerKey = otpauthMatchKey(issuer);
+  const q = query.trim().toLowerCase();
+  /** @param {any} item */
+  const matchesIssuer = (item) =>
+    Boolean(issuerKey) &&
+    (otpauthMatchKey(item.title).includes(issuerKey) ||
+      (Array.isArray(item.urls) ? item.urls : []).some((/** @type {string} */ u) =>
+        otpauthMatchKey(extractNormalizedHost(u) || "").includes(issuerKey),
+      ));
+  return cachedAllItems
+    .filter(
+      (/** @type {any} */ item) =>
+        item.kind === "login" && !item.archived && !item.deleted && editableVaultIds.has(item.vault_id),
+    )
+    .filter(
+      (/** @type {any} */ item) =>
+        !q ||
+        String(item.title || "").toLowerCase().includes(q) ||
+        String(item.username || "").toLowerCase().includes(q) ||
+        (Array.isArray(item.urls) ? item.urls : []).some((/** @type {string} */ u) => u.toLowerCase().includes(q)),
+    )
+    .map((/** @type {any} */ item) => ({ item, match: matchesIssuer(item) }))
+    .sort(
+      (a, b) =>
+        Number(b.match) - Number(a.match) ||
+        String(a.item.title || "").localeCompare(String(b.item.title || ""), "fr", { sensitivity: "base" }),
+    )
+    .map((entry) => entry.item);
+}
+
+/** @param {any[]} vaults */
+function drawOtpauthLinkModal(vaults) {
+  if (!otpauthLinkState) return;
+  const state = otpauthLinkState;
+  const { link } = state;
+  const close = () => {
+    otpauthLinkState = null;
+    draw().catch(() => {});
+  };
+
+  const backdrop = el("div", "", "modal-backdrop");
+  wireBackdropDismiss(backdrop, close);
+  const modal = el("div", "", "compact-modal");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Ajouter un code 2FA"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", close);
+  head.append(closeBtn);
+
+  const summary = el("div", "", "profile-preview-row");
+  const summaryMeta = el("div", "", "profile-preview-meta");
+  summaryMeta.append(
+    el("strong", link.issuer || "Service inconnu"),
+    el("span", link.account || "Compte non précisé", "sec-note"),
+  );
+  summary.append(summaryMeta);
+
+  const body = el("div", "", "modal-form-stack");
+  const errNode = el("p", "", "gate-error");
+  errNode.hidden = true;
+
+  const newBtn = el("button", "", "copy-vault-option otpauth-link-option");
+  newBtn.type = "button";
+  const newMeta = el("span", "", "copy-vault-meta");
+  newMeta.append(el("strong", "Nouvelle fiche"), el("span", "Créer une connexion avec ce code.", "sec-note"));
+  newBtn.append(newMeta);
+  newBtn.addEventListener("click", () => {
+    otpauthLinkState = null;
+    openItemEditor("login", vaults, null);
+    if (editorDraft) {
+      editorDraft.title = link.issuer;
+      editorDraft.username = link.account;
+      editorDraft.totp_uri = link.uri;
+    }
+  });
+
+  const searchBox = el("div", "", "picker-search otpauth-link-search");
+  const sIcon = el("span", "", "search-icon");
+  sIcon.append(icon(ICONS.search, 14));
+  const searchInput = document.createElement("input");
+  searchInput.className = "search-input";
+  searchInput.placeholder = "Rechercher une connexion…";
+  searchInput.setAttribute("aria-label", "Rechercher une connexion");
+  searchInput.value = state.query;
+  searchBox.append(sIcon, searchInput);
+
+  const listWrap = el("div", "", "copy-vault-list");
+
+  /** @param {any} item */
+  const addToItem = async (item) => {
+    if (item.has_totp && state.confirmReplaceId !== item.id) {
+      state.confirmReplaceId = item.id;
+      errNode.textContent = `« ${item.title || "Sans titre"} » a déjà un code 2FA. Cliquez à nouveau pour le remplacer.`;
+      errNode.hidden = false;
+      return;
+    }
+    errNode.hidden = true;
+    listWrap.querySelectorAll("button").forEach((b) => {
+      /** @type {HTMLButtonElement} */ (b).disabled = true;
+    });
+    try {
+      const detail = await api({ cmd: "get_item", item_id: item.id });
+      if (detail?.autofill_only) {
+        throw new Error("Modification impossible en mode Remplissage seul.");
+      }
+      const saved = await api({
+        cmd: "put_item",
+        vault_id: detail.vault_id,
+        item: {
+          id: detail.id,
+          kind: detail.kind,
+          title: detail.title,
+          urls: detail.urls || [],
+          username: detail.username || "",
+          password: detail.password || "",
+          totp_uri: link.uri,
+          notes: detail.notes || "",
+          custom_fields: Array.isArray(detail.custom_fields) ? detail.custom_fields : [],
+          tags: detail.tags || [],
+          favorite: Boolean(detail.favorite),
+        },
+      });
+      otpauthLinkState = null;
+      selectedItem = saved?.id || detail.id;
+      activeView = "item";
+      showToast(`Code 2FA ajouté à « ${detail.title || "Sans titre"} ».`);
+      await draw();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      listWrap.querySelectorAll("button").forEach((b) => {
+        /** @type {HTMLButtonElement} */ (b).disabled = false;
+      });
+    }
+  };
+
+  const renderList = () => {
+    state.query = searchInput.value;
+    const candidates = otpauthLinkCandidates(vaults, link.issuer, state.query);
+    listWrap.replaceChildren();
+    if (!candidates.length) {
+      listWrap.append(el("p", "Aucune connexion trouvée.", "sec-note"));
+      return;
+    }
+    for (const item of candidates.slice(0, 100)) {
+      const row = el("button", "", "copy-vault-option otpauth-link-option");
+      row.type = "button";
+      const meta = el("span", "", "copy-vault-meta");
+      const sub = [item.username || "", item.has_totp ? "2FA déjà configurée" : ""].filter(Boolean).join(" · ");
+      meta.append(el("strong", item.title || "Sans titre"), el("span", sub || "Sans identifiant", "sec-note"));
+      row.append(makeItemIcon(item, "sm"), meta);
+      row.addEventListener("click", () => {
+        addToItem(item).catch(() => {});
+      });
+      listWrap.append(row);
+    }
+  };
+  searchInput.addEventListener("input", renderList);
+  renderList();
+
+  body.append(newBtn, el("p", "Ou ajoutez-le à une connexion existante :", "section-desc"), searchBox, listWrap, errNode);
+
+  const foot = el("div", "", "compact-modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", close);
+  foot.append(cancelBtn);
+
+  modal.append(head, summary, body, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+}
+
+const otpauthLinkEvents = /** @type {any} */ (window).__TAURI__?.event;
+if (otpauthLinkEvents?.listen) {
+  otpauthLinkEvents.listen("otpauth-link", () => {
+    handlePendingOtpauthLink().catch(() => {});
+  });
 }
 
 /**

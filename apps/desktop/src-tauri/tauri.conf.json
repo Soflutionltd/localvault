@@ -49,6 +49,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["otpauth"]
+      }
+    },
     "updater": {
       "endpoints": [
         "https://github.com/Soflutionltd/localvault/releases/latest/download/latest.json"
