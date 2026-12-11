@@ -6426,6 +6426,14 @@ fn all_unlocked_vaults_autofill_only(state: &AppState, allowed: Option<&HashSet<
     total > 0 && total == restricted
 }
 
+/// An API key or a token stored in a login item: never a website password.
+fn is_api_secret_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["clé api", "cle api", "api key", "jeton", "token"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
 fn effective_login_password(item: &Item) -> &str {
     if !item.password.is_empty() {
         return item.password.as_str();
@@ -6439,6 +6447,7 @@ fn effective_login_password(item: &Item) -> &str {
         cf.kind == "password"
             && !cf.value.is_empty()
             && cf.section.eq_ignore_ascii_case("Formulaire web")
+            && !is_api_secret_name(&cf.name)
     }) {
         return cf.value.as_str();
     }
@@ -7759,9 +7768,10 @@ mod tests {
 
     #[test]
     fn api_key_and_token_fields_are_never_used_as_login_password() {
-        let field = |name: &str| {
-            json!({ "name": name, "value": "secret", "kind": "password", "section": "" })
+        let field_in = |name: &str, section: &str| {
+            json!({ "name": name, "value": "secret", "kind": "password", "section": section })
         };
+        let field = |name: &str| field_in(name, "");
         let login = |fields: Value| -> Item {
             serde_json::from_value(json!({
                 "id": Uuid::nil(), "vault_id": Uuid::nil(), "kind": "login", "title": "Site",
@@ -7773,6 +7783,13 @@ mod tests {
         };
         let keys = login(json!([field("Clé API"), field("Jeton d'accès")]));
         assert_eq!(effective_login_password(&keys), "");
+        let imported = login(json!([
+            field_in("Clé API", "Formulaire web"),
+            field_in("Jeton d'accès", "Formulaire web")
+        ]));
+        assert_eq!(effective_login_password(&imported), "");
+        let imported_password = login(json!([field_in("pwd", "Formulaire web")]));
+        assert_eq!(effective_login_password(&imported_password), "secret");
         let with_password = login(json!([field("Clé API"), field("Mot de passe")]));
         assert_eq!(effective_login_password(&with_password), "secret");
     }

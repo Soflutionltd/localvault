@@ -771,15 +771,15 @@ const CATEGORIES = [
 
 const FIELD_TYPES = [
   { kind: "text", label: "Texte", defaultName: "Champ texte", placeholder: "Saisir une valeur" },
+  // Stored as "password" so that every app version, the mobile app and the extension mask them.
+  { kind: "password", label: "Clé API", defaultName: "Clé API", placeholder: "Collez la clé API" },
+  { kind: "password", label: "Jeton d'accès", defaultName: "Jeton d'accès", placeholder: "Collez le jeton" },
   { kind: "url", label: "URL", defaultName: "Site web", placeholder: "https://exemple.fr" },
   { kind: "email", label: "E-mail", defaultName: "E-mail", placeholder: "nom@exemple.fr" },
   { kind: "date", label: "Date", defaultName: "Date", placeholder: "JJ / MM / AAAA" },
   { kind: "totp", label: "Mot de passe à usage unique", defaultName: "Code 2FA (TOTP)", placeholder: "otpauth://totp/…" },
   { kind: "recovery_codes", label: "Codes de secours (2FA)", defaultName: "Codes de secours 2FA", placeholder: "Collez vos codes de secours (un par ligne)…" },
   { kind: "password", label: "Mot de passe", defaultName: "Mot de passe", placeholder: "Secret masqué" },
-  // Stored as "password" so that every app version, the mobile app and the extension mask them.
-  { kind: "password", label: "Clé API", defaultName: "Clé API", placeholder: "Collez la clé API" },
-  { kind: "password", label: "Jeton d'accès", defaultName: "Jeton d'accès", placeholder: "Collez le jeton" },
   { kind: "phone", label: "Téléphone", defaultName: "Téléphone", placeholder: "+33 6 00 00 00 00" },
   { kind: "security", label: "Questions de sécurité", defaultName: "Question de sécurité", placeholder: "Réponse secrète" },
 ];
@@ -6991,7 +6991,7 @@ async function drawItemView(inner, vaults, vaultMap) {
     const ssidField = customFields.find((/** @type {any} */ f) => /ssid|r[eé]seau/i.test(f.name || ""));
     const passField = customFields.find(
       (/** @type {any} */ f) =>
-        f.kind === "password" && !/admin/i.test(f.name || ""),
+        f.kind === "password" && !/admin|cl[eé] api|api key|jeton|token/i.test(f.name || ""),
     );
     const secField = customFields.find((/** @type {any} */ f) => /s[eé]curit/i.test(f.name || ""));
     const ssid = (ssidField?.value || item.title || "").trim();
