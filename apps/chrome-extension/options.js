@@ -172,25 +172,16 @@ function renderGeneral(main) {
   main.append(autoLockRow);
 
   const lockActions = el("div", "", "lock-actions-row");
-  const lockBrowserBtn = el("button", "Verrouiller Chrome uniquement", "btn btn-secondary");
-  lockBrowserBtn.type = "button";
-  lockBrowserBtn.disabled = !status.unlocked;
-  lockBrowserBtn.addEventListener("click", async () => {
-    await send({ cmd: "lock_browser" });
-    await load();
-    render();
-  });
-
-  const lockAllBtn = el("button", "Verrouiller tout LocalVault", "btn btn-secondary");
+  const lockAllBtn = el("button", "Verrouiller LocalVault", "btn btn-secondary");
   lockAllBtn.type = "button";
   lockAllBtn.disabled = !status.unlocked && !status.browserLocked;
   lockAllBtn.addEventListener("click", async () => {
     await send({ cmd: "lock" });
     await load();
-    render();
+    draw();
   });
 
-  lockActions.append(lockBrowserBtn, lockAllBtn);
+  lockActions.append(lockAllBtn);
   main.append(lockActions);
 
   main.append(

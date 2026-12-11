@@ -3995,8 +3995,26 @@ async fn handle_ipc_async(
             if is_mcp {
                 return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
             }
+            let requested_account_id = request
+                .get("account_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             if let Some(handle) = app_handle.as_ref() {
                 show_main_window(handle);
+                if let Some(account_id) = requested_account_id {
+                    let known = state
+                        .settings
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .accounts
+                        .iter()
+                        .any(|acc| acc.id == account_id);
+                    if known {
+                        let _ = handle.emit("focus-unlock-account", account_id);
+                    }
+                }
             }
             return Ok(json!({ "id": id, "ok": true }));
         }
@@ -4321,6 +4339,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             Ok(json!({
                 "unlocked": true,
                 "revision": total_sync_revision(state),
+                "active_account_id": current_settings.active_account_id,
                 "browser_restricted": restricted_browser,
                 "browser_autofill_only": force_autofill_only || all_autofill_role,
                 "has_autofill_only_vaults": force_autofill_only || any_autofill_role,
@@ -5667,14 +5686,16 @@ fn with_account_store<T>(
 }
 
 fn total_sync_revision(state: &AppState) -> u64 {
-    state
+    let sessions = state
         .sessions
         .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .values()
-        .fold(0u64, |acc, session| {
-            acc.wrapping_add(session.node.change_revision())
-        })
+        .unwrap_or_else(|err| err.into_inner());
+    let sum = sessions.values().fold(0u64, |acc, session| {
+        acc.wrapping_add(session.node.change_revision())
+    });
+    (sessions.len() as u64)
+        .wrapping_mul(1_000_003)
+        .wrapping_add(sum)
 }
 
 fn with_account_store_mut<T>(

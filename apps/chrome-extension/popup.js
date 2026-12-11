@@ -71,7 +71,7 @@ let listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
 
 let showAccountsDrawer = false;
 let editingVaultFilter = false;
-let showLockMenu = false;
+let pendingUnlockAccountId = null;
 let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
@@ -737,6 +737,25 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
     }
     allAccounts = [...accMap.values()];
   }
+  if (!pendingUnlockAccountId && ext.storage?.session) {
+    try {
+      const sess = await ext.storage.session.get("pendingUnlockAccountId");
+      if (typeof sess?.pendingUnlockAccountId === "string" && sess.pendingUnlockAccountId) {
+        pendingUnlockAccountId = sess.pendingUnlockAccountId;
+      }
+    } catch {}
+  }
+  if (pendingUnlockAccountId) {
+    const unlockedAcc = allAccounts.find(
+      (a) => a.id === pendingUnlockAccountId && a.unlocked !== false,
+    );
+    if (unlockedAcc) {
+      activeAccountScopeId = unlockedAcc.id;
+      activeVaultScopeId = null;
+      pendingUnlockAccountId = null;
+      ext.storage?.session?.remove("pendingUnlockAccountId").catch(() => {});
+    }
+  }
   if (activeAccountScopeId && !allAccounts.some((a) => a.id === activeAccountScopeId && a.unlocked !== false)) {
     activeAccountScopeId = null;
   }
@@ -1145,65 +1164,28 @@ function getVisibleList() {
   return out;
 }
 
-async function performLock(scope = "all") {
+async function performLock() {
   showAccountsDrawer = false;
   editingVaultFilter = false;
-  showLockMenu = false;
   autoTouchTriggered = true;
   clearPopupSnapshot();
-  await send({ cmd: scope === "browser" ? "lock_browser" : "lock" });
+  await send({ cmd: "lock" });
   await loadState();
   draw();
 }
 
 function renderLockButtonWithMenu() {
-  const wrap = el("div", "", "lock-menu-wrap");
-  const lockBtn = el("button", "", `icon-btn${showLockMenu ? " active" : ""}`);
+  const lockBtn = el("button", "", "icon-btn");
   lockBtn.type = "button";
-  lockBtn.title = "Verrouiller";
-  lockBtn.setAttribute("aria-label", "Verrouiller");
-  lockBtn.setAttribute("aria-haspopup", "menu");
-  lockBtn.setAttribute("aria-expanded", showLockMenu ? "true" : "false");
+  lockBtn.title = "Verrouiller LocalVault";
+  lockBtn.setAttribute("aria-label", "Verrouiller LocalVault");
   lockBtn.disabled = !statusState.unlocked;
   lockBtn.append(svgIcon("lock", 16));
   lockBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    showLockMenu = !showLockMenu;
-    showAccountsDrawer = false;
-    draw();
+    performLock();
   });
-  wrap.append(lockBtn);
-
-  if (showLockMenu && statusState.unlocked) {
-    const menu = el("div", "", "lock-menu");
-    menu.setAttribute("role", "menu");
-    menu.addEventListener("click", (event) => event.stopPropagation());
-
-    const browserItem = el("button", "", "lock-menu-item");
-    browserItem.type = "button";
-    browserItem.setAttribute("role", "menuitem");
-    const browserTitle = el("span", "Verrouiller Chrome uniquement", "lock-menu-title");
-    const browserSub = el("span", "LocalVault Desktop reste déverrouillé", "lock-menu-sub");
-    browserItem.append(browserTitle, browserSub);
-    browserItem.addEventListener("click", () => {
-      performLock("browser");
-    });
-
-    const allItem = el("button", "", "lock-menu-item");
-    allItem.type = "button";
-    allItem.setAttribute("role", "menuitem");
-    const allTitle = el("span", "Verrouiller tout LocalVault", "lock-menu-title");
-    const allSub = el("span", "Verrouille aussi l'application Desktop", "lock-menu-sub");
-    allItem.append(allTitle, allSub);
-    allItem.addEventListener("click", () => {
-      performLock("all");
-    });
-
-    menu.append(browserItem, allItem);
-    wrap.append(menu);
-  }
-
-  return wrap;
+  return lockBtn;
 }
 
 function renderTopbar() {
@@ -1228,7 +1210,6 @@ function renderTopbar() {
   }
   brandBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    showLockMenu = false;
     if (!statusState.unlocked) {
       ext.runtime.openOptionsPage();
       return;
@@ -2953,6 +2934,17 @@ function startLiveSyncWatch() {
       if (typeof next.revision === "number" && lastSyncRevision !== null && next.revision !== lastSyncRevision) {
         lastSyncRevision = next.revision;
         await loadState();
+        if (pendingUnlockAccountId) {
+          const unlockedAcc = allAccounts.find(
+            (acc) => acc.id === pendingUnlockAccountId && acc.unlocked !== false,
+          );
+          if (unlockedAcc) {
+            activeAccountScopeId = unlockedAcc.id;
+            activeVaultScopeId = null;
+            pendingUnlockAccountId = null;
+            showToast(`Compte « ${unlockedAcc.name || "Compte"} » déverrouillé`);
+          }
+        }
         draw();
       }
     } catch {
@@ -3114,7 +3106,7 @@ function renderOffline(container) {
     }
 
     card.append(
-      el("h2", statusState.browserLocked ? "Chrome est verrouillé" : "Déverrouiller LocalVault"),
+      el("h2", statusState.browserLocked ? "Extension verrouillée" : "Déverrouiller LocalVault"),
       el(
         "p",
         statusState.exists
@@ -3486,9 +3478,17 @@ function renderAccountsDrawer() {
       lockSpan.append(svgIcon("lock", 15));
       row.append(accAvatar, el("span", acc.name || "Compte verrouillé", "drawer-acc-name"), lockSpan);
       row.addEventListener("click", async () => {
-        await send({ cmd: "focus_desktop" });
-        showAccountsDrawer = false;
-        draw();
+        pendingUnlockAccountId = acc.id;
+        ext.storage?.session?.set({ pendingUnlockAccountId: acc.id }).catch(() => {});
+        const res = await send({ cmd: "focus_desktop", accountId: acc.id });
+        if (res && res.ok === false) {
+          pendingUnlockAccountId = null;
+          ext.storage?.session?.remove("pendingUnlockAccountId").catch(() => {});
+          showToast("Ouvrez LocalVault sur votre ordinateur pour déverrouiller ce compte");
+        } else {
+          showAccountsDrawer = false;
+          draw();
+        }
       });
       lockedWrap.append(row);
     }
@@ -3568,11 +3568,8 @@ function renderAccountsDrawer() {
     footerMenu.append(btn);
   }
 
-  addFooterAction("lock", "Verrouiller Chrome uniquement", () => {
-    performLock("browser");
-  });
-  addFooterAction("lock", "Verrouiller tout LocalVault", () => {
-    performLock("all");
+  addFooterAction("lock", "Verrouiller LocalVault", () => {
+    performLock();
   });
   addFooterAction("settings", "Paramètres", () => {
     ext.runtime.openOptionsPage();
@@ -3669,7 +3666,6 @@ function draw() {
   if (!statusState.unlocked) {
     showAccountsDrawer = false;
     editingVaultFilter = false;
-    showLockMenu = false;
     renderOffline(root);
     return;
   }
@@ -3740,11 +3736,6 @@ Promise.all([
     draw();
   });
 document.addEventListener("click", () => {
-  if (showLockMenu) {
-    showLockMenu = false;
-    draw();
-    return;
-  }
   if (showMenu || showFilterMenu) {
     showMenu = false;
     showFilterMenu = false;
@@ -3759,9 +3750,6 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (editingVaultFilter) {
       editingVaultFilter = false;
-      draw();
-    } else if (showLockMenu) {
-      showLockMenu = false;
       draw();
     } else if (showAccountsDrawer) {
       showAccountsDrawer = false;

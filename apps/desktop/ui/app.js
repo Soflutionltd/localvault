@@ -14298,6 +14298,28 @@ if (tauriEvent?.listen) {
     draw().catch(() => {});
   });
 
+  tauriEvent.listen("focus-unlock-account", async (/** @type {any} */ event) => {
+    const targetId = typeof event?.payload === "string" ? event.payload.trim() : "";
+    if (!targetId) return;
+    try {
+      const st = await api({ cmd: "status" });
+      const accounts = Array.isArray(st?.accounts) ? st.accounts : [];
+      const acc = accounts.find((/** @type {any} */ a) => a.id === targetId);
+      if (!acc) return;
+      settingsOpen = false;
+      defaultManagerModalOpen = false;
+      if (acc.unlocked) {
+        unlockAccountId = "";
+        await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+      } else {
+        unlockAccountId = acc.id;
+      }
+      await draw();
+    } catch {
+      // Ignore transient focus errors
+    }
+  });
+
   tauriEvent.listen("menu-action", (/** @type {any} */ event) => {
     const action = typeof event?.payload === "string" ? event.payload : "";
     if (action) {

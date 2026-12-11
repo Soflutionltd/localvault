@@ -562,13 +562,8 @@ function setupContextMenus() {
       contexts: ["action"],
     });
     chrome.contextMenus.create({
-      id: "lv-lock-browser",
-      title: "Verrouiller Chrome uniquement",
-      contexts: ["action"],
-    });
-    chrome.contextMenus.create({
       id: "lv-lock",
-      title: "Verrouiller tout LocalVault",
+      title: "Verrouiller LocalVault",
       contexts: ["action"],
     });
     chrome.contextMenus.create({
@@ -778,10 +773,6 @@ chrome.windows?.onFocusChanged?.addListener((windowId) => {
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "lv-settings") {
     chrome.runtime.openOptionsPage();
-    return;
-  }
-  if (info.menuItemId === "lv-lock-browser") {
-    await setBrowserLocked(true);
     return;
   }
   if (info.menuItemId === "lv-lock") {
@@ -1171,7 +1162,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const prefs = await getPrefs();
@@ -1211,7 +1202,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const winId = sender.tab?.windowId ?? null;
@@ -1230,7 +1221,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const tab = await resolveTargetTab(message.tabId);
@@ -1253,7 +1244,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const tab = await resolveTargetTab(message.tabId);
@@ -1338,7 +1329,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const prefs = await getPrefs();
@@ -1372,7 +1363,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const tab = await resolveTargetTab(message.tabId);
@@ -1413,7 +1404,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     resolveTargetTab(message.tabId).then(async (tab) => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       if (!tab || !tab.id) {
@@ -1486,7 +1477,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, fallback: true, error: "Extension Chrome verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, fallback: true, error: "Extension verrouillée." });
         return;
       }
       const prefs = await getPrefs();
@@ -1576,7 +1567,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ok: false,
         locked: true,
         browser_locked: true,
-        error: "Extension Chrome verrouillée.",
+        error: "Extension verrouillée.",
       });
       return;
     }
@@ -1590,6 +1581,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const command = {
       id: Date.now(),
       cmd: message.cmd,
+      account_id: message.accountId || message.account_id,
       url: message.url,
       query: message.query,
       item_id: message.itemId,
