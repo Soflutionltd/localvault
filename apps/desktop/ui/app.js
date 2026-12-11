@@ -294,6 +294,8 @@ let securityOnboardingState = null;
 let gateOnboardingTab = "create";
 /** @type {{ accountName: string, stepIndex: number } | null} */
 let welcomeTourState = null;
+/** @type {{ accountName: string, qrMode: "download" | "pair", showBrowsers: boolean } | null} */
+let welcomeModalState = null;
 /** @type {(() => void) | null} */
 let welcomeTourCleanup = null;
 /** @type {any} */
@@ -2185,7 +2187,7 @@ function drawGate(status) {
         selectedVault = "";
         selectedItem = "";
         activeView = "item";
-        welcomeTourState = { accountName: joinedName, stepIndex: 0 };
+        welcomeModalState = { accountName: joinedName, qrMode: "download", showBrowsers: false };
         showToast(
           `Compte rejoint (${res?.applied_ops || 0} opération(s) synchronisée(s)).`,
         );
@@ -3350,6 +3352,8 @@ async function drawShell(status, gen = drawGeneration) {
     drawSecurityOnboardingModal(status);
   } else if (ownerOnboardingOpen && personalVault) {
     drawOwnerOnboardingModal(status, personalVault);
+  } else if (welcomeModalState) {
+    drawWelcomeOnboardingModal(status);
   }
   if (collectionsModalOpen) {
     drawCollectionsModal(status, vaults);
@@ -3389,6 +3393,7 @@ async function drawShell(status, gen = drawGeneration) {
   const hasBlockingModal =
     Boolean(securityOnboardingState) ||
     ownerOnboardingOpen ||
+    Boolean(welcomeModalState) ||
     addAccountModalOpen ||
     Boolean(unlockAccountId) ||
     settingsOpen ||
@@ -4602,11 +4607,11 @@ function drawAddAccountModal() {
               backupFolder: "",
             };
           } catch (_) {
-            welcomeTourState = { accountName: trimmedName, stepIndex: 0 };
+            welcomeModalState = { accountName: trimmedName, qrMode: "download", showBrowsers: false };
             showToast(`Compte « ${trimmedName} » créé et ouvert.`);
           }
         } else {
-          welcomeTourState = { accountName: trimmedName, stepIndex: 0 };
+          welcomeModalState = { accountName: trimmedName, qrMode: "download", showBrowsers: false };
           showToast(`Compte « ${trimmedName} » créé et ouvert.`);
         }
       } else {
@@ -4624,7 +4629,7 @@ function drawAddAccountModal() {
         selectedVault = "";
         selectedItem = "";
         activeView = "item";
-        welcomeTourState = { accountName: trimmedName, stepIndex: 0 };
+        welcomeModalState = { accountName: trimmedName, qrMode: "download", showBrowsers: false };
         showToast(
           `Compte « ${trimmedName} » rejoint (${res.applied_ops || 0} opération(s) synchronisée(s)).`,
         );
@@ -11533,7 +11538,18 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       checkUpdateBtn.textContent = "Rechercher des mises à jour";
     }
   });
-  updateRow.append(checkUpdateBtn);
+  const openWelcomeBtn = el("button", "Écran de bienvenue & Visite guidée", "btn btn-ghost");
+  openWelcomeBtn.type = "button";
+  openWelcomeBtn.addEventListener("click", () => {
+    settingsOpen = false;
+    welcomeModalState = {
+      accountName: (status.settings || currentSettings || {}).profile_name || "LocalVault",
+      qrMode: "download",
+      showBrowsers: false,
+    };
+    draw().catch(() => {});
+  });
+  updateRow.append(checkUpdateBtn, openWelcomeBtn);
 
   const brandCard = el("div", "", "about-soflution-card");
   const brandHead = el("div", "", "about-soflution-head");
@@ -11858,7 +11874,7 @@ function drawSecurityOnboardingModal(status) {
       selectedVault = "";
       selectedItem = "";
       activeView = "item";
-      welcomeTourState = { accountName: tourAccountName, stepIndex: 0 };
+      welcomeModalState = { accountName: tourAccountName, qrMode: "download", showBrowsers: false };
       if (!createdSecondary) {
         const emailPresent = Boolean((status.settings || currentSettings || {}).profile_email);
         if (!emailPresent) {
@@ -11873,6 +11889,258 @@ function drawSecurityOnboardingModal(status) {
 
   backdrop.append(modal);
   app?.append(backdrop);
+}
+
+/**
+ * Écran d'accueil post-création : logo LocalVault, 100 % Rust / chiffrement local,
+ * QR code mobile (téléchargement + appairage), extension navigateur, footer Soflution,
+ * et bouton OK qui lance la visite guidée interactive.
+ * @param {any} status
+ */
+function drawWelcomeOnboardingModal(status) {
+  const st = welcomeModalState;
+  if (!st || !app) return;
+
+  const mobileReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
+
+  const backdrop = el("div", "", "modal-backdrop");
+  const modal = el("div", "", "welcome-modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-label", "Bienvenue sur LocalVault");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  // Hero header: emblem + title + "100 % Rust · Chiffrement local"
+  const hero = el("div", "", "welcome-hero");
+  const emblem = el("div", "", "gate-emblem welcome-emblem");
+  emblem.append(icon(ICONS.lock, 26));
+  const titleWrap = el("div", "", "welcome-title-wrap");
+  const titleRow = el("div", "", "welcome-title-row");
+  titleRow.append(
+    el("h2", "Bienvenue sur LocalVault", "welcome-title"),
+    el("span", "100 % Rust · Chiffrement local", "welcome-rust-pill"),
+  );
+  titleWrap.append(
+    titleRow,
+    el(
+      "p",
+      "Vos mots de passe, passkeys et codes 2FA restent chiffrés localement sur vos appareils, sans serveur central ni abonnement.",
+      "welcome-sub",
+    ),
+  );
+  hero.append(emblem, titleWrap);
+
+  // 2-column setup grid: Mobile QR + Browser Extension
+  const grid = el("div", "", "welcome-grid");
+
+  // Left card: Mobile App QR code (Download or Pair account)
+  const mobileCard = el("div", "", "welcome-card");
+  const mobileHead = el("div", "", "welcome-card-head");
+  mobileHead.append(el("h3", "Application mobile (iOS & Android)"));
+  const qrTabs = el("div", "", "welcome-qr-tabs");
+  const dlTab = el("button", "Télécharger", `welcome-qr-tab${st.qrMode === "download" ? " is-active" : ""}`);
+  dlTab.type = "button";
+  const pairTab = el("button", "Appairer cet appareil", `welcome-qr-tab${st.qrMode === "pair" ? " is-active" : ""}`);
+  pairTab.type = "button";
+  dlTab.addEventListener("click", () => {
+    st.qrMode = "download";
+    draw().catch(() => {});
+  });
+  pairTab.addEventListener("click", () => {
+    st.qrMode = "pair";
+    draw().catch(() => {});
+  });
+  qrTabs.append(dlTab, pairTab);
+
+  const qrBox = el("div", "", "welcome-qr-box");
+  qrBox.append(el("span", "Chargement du QR…", "welcome-qr-loading"));
+  const qrCaption = el(
+    "p",
+    st.qrMode === "download"
+      ? "Scannez pour télécharger LocalVault sur iPhone ou Android (GitHub Releases)."
+      : "Déjà installé sur iPhone ? Scannez ce QR dans LocalVault Mobile > S'identifier.",
+    "welcome-card-desc",
+  );
+
+  mobileCard.append(mobileHead, qrTabs, qrBox, qrCaption);
+
+  (async () => {
+    try {
+      if (st.qrMode === "download") {
+        const res = await api({ cmd: "qr_svg", payload: mobileReleasesUrl });
+        if (qrBox.isConnected && res?.svg) {
+          qrBox.innerHTML = res.svg;
+        }
+      } else {
+        const res = await api({ cmd: "pairing_qr" });
+        if (qrBox.isConnected && res?.svg) {
+          qrBox.innerHTML = res.svg;
+        }
+      }
+    } catch (_) {
+      if (qrBox.isConnected) {
+        qrBox.textContent = "QR indisponible";
+      }
+    }
+  })();
+
+  // Right card: Browser Extension picker
+  const extCard = el("div", "", "welcome-card");
+  extCard.append(
+    el("h3", "Extension navigateur"),
+    el(
+      "p",
+      "Remplissage automatique des mots de passe, passkeys et codes 2FA directement dans vos navigateurs (Chrome, Brave, Firefox, Safari, Edge).",
+      "welcome-card-desc",
+    ),
+  );
+
+  const openBrowserPickerBtn = el(
+    "button",
+    st.showBrowsers ? "Masquer les navigateurs" : "Installer l'extension navigateur",
+    "btn btn-secondary welcome-ext-btn",
+  );
+  openBrowserPickerBtn.type = "button";
+  openBrowserPickerBtn.addEventListener("click", () => {
+    st.showBrowsers = !st.showBrowsers;
+    draw().catch(() => {});
+  });
+  extCard.append(openBrowserPickerBtn);
+
+  if (st.showBrowsers) {
+    const browserList = el("div", "", "welcome-browser-list");
+    const browsers = [
+      {
+        name: "Google Chrome",
+        badge: "Chromium",
+        actionLabel: "Configurer",
+        onClick: () => {
+          welcomeModalState = null;
+          settingsTab = "browser";
+          settingsOpen = true;
+          draw().catch(() => {});
+        },
+      },
+      {
+        name: "Brave",
+        badge: "Chromium",
+        actionLabel: "Configurer",
+        onClick: () => {
+          welcomeModalState = null;
+          settingsTab = "browser";
+          settingsOpen = true;
+          draw().catch(() => {});
+        },
+      },
+      {
+        name: "Safari (macOS)",
+        badge: "Remplissage natif",
+        actionLabel: "Activer",
+        onClick: async () => {
+          try {
+            if (status.macos_autofill_available) {
+              await api({ cmd: "open_macos_autofill_settings" });
+            } else {
+              welcomeModalState = null;
+              settingsTab = "browser";
+              settingsOpen = true;
+              await draw();
+            }
+          } catch (err) {
+            showToast(errorMessage(err));
+          }
+        },
+      },
+      {
+        name: "Firefox",
+        badge: "WebExtension",
+        actionLabel: "Télécharger",
+        onClick: async () => {
+          try {
+            await api({ cmd: "open_external_url", url: mobileReleasesUrl });
+          } catch (err) {
+            showToast(errorMessage(err));
+          }
+        },
+      },
+      {
+        name: "Microsoft Edge",
+        badge: "Chromium",
+        actionLabel: "Configurer",
+        onClick: () => {
+          welcomeModalState = null;
+          settingsTab = "browser";
+          settingsOpen = true;
+          draw().catch(() => {});
+        },
+      },
+    ];
+    for (const b of browsers) {
+      const row = el("div", "", "welcome-browser-row");
+      const info = el("div", "", "welcome-browser-info");
+      info.append(el("strong", b.name), el("span", b.badge, "welcome-browser-badge"));
+      const btn = el("button", b.actionLabel, "btn btn-ghost btn-sm");
+      btn.type = "button";
+      btn.addEventListener("click", b.onClick);
+      row.append(info, btn);
+      browserList.append(row);
+    }
+    extCard.append(browserList);
+  } else {
+    const extHint = el(
+      "div",
+      "Communication locale chiffrée via Native Messaging · aucun serveur HTTP.",
+      "welcome-ext-hint",
+    );
+    extCard.append(extHint);
+  }
+
+  grid.append(mobileCard, extCard);
+
+  // Footer: Soflution brand links on left + "OK" button on right
+  const foot = el("div", "", "welcome-foot");
+
+  const brandWrap = el("div", "", "welcome-soflution");
+  const brandLogo = document.createElement("img");
+  brandLogo.src = "soflution-logo.png";
+  brandLogo.alt = "Soflution";
+  brandLogo.className = "welcome-soflution-logo";
+  const brandCopy = el("div", "", "welcome-soflution-copy");
+  brandCopy.append(el("span", "Conçu par Soflution", "welcome-soflution-label"));
+  const linksRow = el("div", "", "welcome-soflution-links");
+  for (const link of [
+    { label: "GitHub", url: "https://github.com/Soflutionltd/localvault" },
+    { label: "X · @Soflutionltd", url: "https://x.com/Soflutionltd" },
+    { label: "soflution.com", url: "https://soflution.com" },
+  ]) {
+    const aBtn = el("button", link.label, "welcome-link-btn");
+    aBtn.type = "button";
+    aBtn.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "open_external_url", url: link.url });
+      } catch (err) {
+        showToast(errorMessage(err));
+      }
+    });
+    linksRow.append(aBtn);
+  }
+  brandCopy.append(linksRow);
+  brandWrap.append(brandLogo, brandCopy);
+
+  const okBtn = el("button", "OK", "btn btn-primary");
+  okBtn.type = "button";
+  okBtn.addEventListener("click", () => {
+    const accName = st.accountName || "votre compte";
+    welcomeModalState = null;
+    welcomeTourState = { accountName: accName, stepIndex: 0 };
+    draw().catch(() => {});
+  });
+
+  foot.append(brandWrap, okBtn);
+
+  modal.append(hero, grid, foot);
+  backdrop.append(modal);
+  app.append(backdrop);
 }
 
 /**
@@ -11955,7 +12223,7 @@ function renderWelcomeTourOverlay() {
   const foot = el("div", "", "tour-bubble-foot");
   const skipBtn = el("button", "Ignorer", "btn btn-ghost btn-sm");
   skipBtn.type = "button";
-  const nextBtn = el("button", isLast ? "Terminer" : "Continuer", "btn btn-primary btn-sm");
+  const nextBtn = el("button", isLast ? "Terminer" : "Suivant", "btn btn-primary btn-sm");
   nextBtn.type = "button";
   foot.append(skipBtn, nextBtn);
 
