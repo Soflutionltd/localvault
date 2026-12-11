@@ -4336,6 +4336,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3d25b0e0b648a86960ac23b7ad4abb9717601dec6f66c165f5b037f3f03065f"
 
 [[package]]
+name = "macos-autofill-bridge"
+version = "0.1.0"
+
+[[package]]
 name = "macos-embedded-touch"
 version = "0.1.0"
 dependencies = [
@@ -8537,6 +8541,7 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "keyring",
+ "macos-autofill-bridge",
  "macos-embedded-touch",
  "objc2-app-kit",
  "objc2-core-graphics",

@@ -120,77 +120,55 @@ impl Drop for KeepAwake {
     }
 }
 
+/// True when this copy of LocalVault ships the macOS AutoFill extension (signed builds only).
 #[cfg(target_os = "macos")]
-pub fn autofill_helper_path() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.join("localvault-autofill-sync");
-    candidate.is_file().then_some(candidate)
+pub fn macos_autofill_available() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            Some(
+                exe.parent()?
+                    .parent()?
+                    .join("PlugIns/LocalVaultAutofill.appex"),
+            )
+        })
+        .is_some_and(|appex| appex.is_dir())
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn autofill_helper_path() -> Option<std::path::PathBuf> {
-    None
-}
-
 pub fn macos_autofill_available() -> bool {
-    autofill_helper_path().is_some()
+    false
 }
 
+/// Hands the logins and passkeys to the AutoFill extension. The store is written from this
+/// process because only the signed app holds the keychain and app group entitlements.
 pub fn sync_macos_autofill(payload_json: String) {
-    let Some(helper) = autofill_helper_path() else {
+    if !macos_autofill_available() {
         return;
-    };
+    }
     std::thread::spawn(move || {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        if let Ok(mut child) = Command::new(&helper)
-            .arg("sync")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(payload_json.as_bytes());
-            }
-            let _ = child.wait();
+        if let Err(err) = macos_autofill_bridge::sync(&payload_json) {
+            eprintln!("macOS AutoFill sync failed: {err}");
         }
     });
 }
 
 pub fn peek_pending_macos_passkeys() -> Option<String> {
-    let helper = autofill_helper_path()?;
-    let output = Command::new(&helper).arg("peek-pending").output().ok()?;
-    if !output.status.success() {
+    if !macos_autofill_available() {
         return None;
     }
-    let text = String::from_utf8(output.stdout).ok()?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    macos_autofill_bridge::peek_pending().filter(|json| !json.trim().is_empty())
 }
 
 pub fn clear_pending_macos_passkeys() {
-    let Some(helper) = autofill_helper_path() else {
-        return;
-    };
-    let _ = Command::new(&helper).arg("clear-pending").status();
+    if macos_autofill_available() {
+        macos_autofill_bridge::clear_pending();
+    }
 }
 
 pub fn open_macos_autofill_settings() -> Result<(), String> {
-    let helper = autofill_helper_path().ok_or_else(|| {
-        "Extension AutoFill macOS non disponible dans cette installation.".to_string()
-    })?;
-    let status = Command::new(&helper)
-        .arg("open-settings")
-        .status()
-        .map_err(|err| err.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Impossible d'ouvrir les réglages de remplissage automatique macOS.".into())
+    if !macos_autofill_available() {
+        return Err("Extension AutoFill macOS non disponible dans cette installation.".to_string());
     }
+    macos_autofill_bridge::open_settings()
 }

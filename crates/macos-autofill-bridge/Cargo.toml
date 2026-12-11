@@ -1,0 +1,11 @@
+[package]
+name = "macos-autofill-bridge"
+version = "0.1.0"
+description = "Feeds the macOS AutoFill extension from inside the signed LocalVault app"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

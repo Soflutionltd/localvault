@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/macos-autofill-bridge",
     "crates/macos-embedded-touch",
     "crates/vault-core",
     "crates/vault-cli",
