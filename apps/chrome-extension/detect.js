@@ -123,6 +123,19 @@
     return stripAccents(value).toLowerCase().trim();
   }
 
+  function isWebsiteField(field, type, blob) {
+    if (type === "password" || type === "email" || type === "tel") return false;
+    if (/(^|\b)(e-?mail|courriel|username|user.?name|identifiant)(\b|$)/.test(blob)) return false;
+    if (type === "url") return true;
+    const inputMode = norm(field.inputMode || field.inputmode || "");
+    if (inputMode === "url") return true;
+    return (
+      /(^|\b)(site web|website|page web|url du site|adresse du site|adresse web|adresse url|site url|lien du site)(\b|$)/.test(
+        blob,
+      ) || /https?:\/\//.test(blob)
+    );
+  }
+
   function buildBlob(field) {
     return norm(
       [
@@ -232,6 +245,9 @@
         break;
     }
 
+    // A site address is not a login, even when the hint mentions a password or 2FA.
+    if (isWebsiteField(field, type, blob)) return "ignore";
+
     // 2. Password fields (must come before generic heuristics)
     if (
       type === "password" ||
@@ -242,10 +258,13 @@
         type !== "url" &&
         /(^|\b)mot de passe(\b|$)/.test(blob))
     ) {
-      if (/(new|nouveau|repeat|create|creer|choisir|choose)/.test(blob)) {
+      if (/(^|\b)(new|nouveau|repeat|create|creer|choisir|choose)(\b|$)/.test(blob)) {
         return "new-password";
       }
-      if (/(confirm|confirmer)/.test(blob) && field.siblingPasswordCount !== 1) {
+      if (
+        /(^|\b)(confirm|confirmer|confirmation)(\b|$)/.test(blob) &&
+        field.siblingPasswordCount !== 1
+      ) {
         return "new-password";
       }
       return "password";

@@ -336,25 +336,38 @@ function isForeignFrame(rulesText = "") {
     return role === "combobox" || hasPopup === "listbox";
   }
 
+  function labelCaption(labelEl) {
+    if (!(labelEl instanceof HTMLElement)) return String(labelEl?.textContent || "").trim();
+    const clone = labelEl.cloneNode(true);
+    clone.querySelectorAll("input, textarea, select, button, a, small").forEach((node) => node.remove());
+    clone
+      .querySelectorAll("[class*='hint'], [class*='help'], [class*='note'], [class*='error']")
+      .forEach((node) => node.remove());
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
   function describeElement(el) {
     const combobox = isAriaCombobox(el);
     let labelText = "";
     if ("labels" in el && el.labels && el.labels[0]) {
-      labelText = el.labels[0].textContent || "";
+      labelText = labelCaption(el.labels[0]);
     } else if (el.id) {
       const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (explicit) labelText = explicit.textContent || "";
+      if (explicit) labelText = labelCaption(explicit);
     }
     if (!labelText && el.parentElement) {
       const nearestLabel = el.parentElement.closest("label");
-      if (nearestLabel) labelText = nearestLabel.textContent || "";
+      if (nearestLabel) labelText = labelCaption(nearestLabel);
     }
     if (!labelText) {
       const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
       if (labelledBy) {
         labelText = labelledBy
           .split(/\s+/)
-          .map((id) => document.getElementById(id)?.textContent || "")
+          .map((id) => {
+            const node = document.getElementById(id);
+            return node ? labelCaption(node) : "";
+          })
           .join(" ")
           .trim();
       }
@@ -409,6 +422,7 @@ function isForeignFrame(rulesText = "") {
       name: el.name || "",
       id: el.id || "",
       autocomplete: el.autocomplete || "",
+      inputMode: el instanceof HTMLInputElement ? el.inputMode || el.getAttribute("inputmode") || "" : "",
       placeholder: el instanceof HTMLInputElement ? el.placeholder || "" : "",
       label: labelText.trim(),
       ariaLabel: el.getAttribute("aria-label") || "",

@@ -34,6 +34,24 @@ test("classifies French & English identity fields without confusing prenom and n
   assert.equal(detect.classifyDetailedField({ type: "tel", label: "Téléphone", name: "phone" }), "tel");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Société", name: "company" }), "organization");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Adresse postale", name: "street" }), "street-address");
+  assert.equal(
+    detect.classifyDetailedField({
+      type: "text",
+      inputMode: "url",
+      label:
+        "Adresse du site à relier Vous confirmerez le rattachement avec le mot de passe et la 2FA du site",
+      placeholder: "https://mon-site.fr",
+    }),
+    "ignore",
+  );
+  assert.equal(
+    detect.classifyDetailedField({
+      type: "text",
+      label: "Adresse du site",
+      placeholder: "https://exemple.fr",
+    }),
+    "ignore",
+  );
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Complément d'adresse", name: "addr2" }), "address-line2");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Code postal", name: "zip" }), "postal-code");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Ville", name: "city" }), "city");
