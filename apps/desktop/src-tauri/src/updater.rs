@@ -82,10 +82,10 @@ async fn probe_update(app: &AppHandle, allow_prefetch: bool) -> Option<UpdateInf
 
     {
         let guard = staged_store().lock().await;
-        if let Some(staged) = guard.as_ref() {
-            if staged.info.version == version {
-                return Some(staged.info.clone());
-            }
+        if let Some(staged) = guard.as_ref()
+            && staged.info.version == version
+        {
+            return Some(staged.info.clone());
         }
     }
 

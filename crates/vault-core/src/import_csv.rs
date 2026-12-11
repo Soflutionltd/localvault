@@ -465,10 +465,10 @@ fn title_from_url(raw_url: &str) -> String {
         "my.",
         "app.",
     ] {
-        if let Some(stripped) = clean.strip_prefix(prefix) {
-            if stripped.contains('.') {
-                clean = stripped.to_string();
-            }
+        if let Some(stripped) = clean.strip_prefix(prefix)
+            && stripped.contains('.')
+        {
+            clean = stripped.to_string();
         }
     }
     let label = clean.split('.').next().unwrap_or(&clean);
