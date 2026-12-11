@@ -3899,17 +3899,28 @@ async fn handle_ipc_async(
             }
             return Ok(json!({ "id": id, "ok": true }));
         }
+        "lock" => {
+            lock_account(&state, None).await;
+            if let Some(handle) = app_handle.as_ref() {
+                let _ = handle.emit("vault-locked", ());
+            }
+            return Ok(json!({ "id": id, "ok": true, "unlocked": false }));
+        }
         "unlock_touch_id" => {
             if is_mcp {
                 return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
             }
+            let force_biometric = request
+                .get("force_biometric")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let _guard = state.touch_unlock_lock.lock().await;
             let already = !state
                 .sessions
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .is_empty();
-            if already {
+            if already && !force_biometric {
                 return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
             }
             let primary_id = state
@@ -3950,6 +3961,9 @@ async fn handle_ipc_async(
                     return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": err }));
                 }
             };
+            if already {
+                return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
+            }
             match open_account_vault(&state, &primary_id, &resolved_path, &password, false, false, false).await {
                 Ok(_) => {
                     state
@@ -3971,12 +3985,16 @@ async fn handle_ipc_async(
             if is_mcp {
                 return Ok(json!({ "id": id, "ok": false, "error": "commande réservée au navigateur" }));
             }
+            let force_verify = request
+                .get("force_verify")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let already = !state
                 .sessions
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .is_empty();
-            if already {
+            if already && !force_verify {
                 return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
             }
             let now = Instant::now();
@@ -4018,6 +4036,35 @@ async fn handle_ipc_async(
                 .first()
                 .map(|a| a.id.clone())
                 .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
+            if already {
+                let verified = with_account_store(&state, &primary_id, |store| {
+                    let ok = ui(store.verify_master_password(&password))?;
+                    Ok(json!(ok))
+                });
+                match verified {
+                    Ok(val) if val == json!(true) => {
+                        state
+                            .ipc_unlock_failures
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .clear();
+                        return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
+                    }
+                    _ => {
+                        state
+                            .ipc_unlock_failures
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .push(Instant::now());
+                        return Ok(json!({
+                            "id": id,
+                            "ok": false,
+                            "unlocked": false,
+                            "error": "Mot de passe maître incorrect."
+                        }));
+                    }
+                }
+            }
             let resolved_path = resolve_account_path(&state, &primary_id, None);
             if !resolved_path.exists() {
                 return Ok(json!({
@@ -4121,11 +4168,24 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             let policy = device_unlock_policy_for(state, &primary_id);
             let restricted_browser = current_settings.browser_restricted_mode;
             let force_autofill_only = restricted_browser && current_settings.browser_autofill_only;
+            let accounts_preview: Vec<Value> = current_settings
+                .accounts
+                .iter()
+                .map(|acc| {
+                    json!({
+                        "id": acc.id,
+                        "name": acc.name,
+                        "color": acc.color,
+                        "unlocked": false,
+                    })
+                })
+                .collect();
             return Ok(json!({
                 "id": id,
                 "ok": true,
                 "unlocked": false,
                 "exists": resolved_path.exists(),
+                "accounts": accounts_preview,
                 "touch_id_available": policy.allowed,
                 "touch_id_reason": policy.reason,
                 "browser_restricted": restricted_browser,
@@ -8279,13 +8339,18 @@ mod tests {
         }];
         let state = Arc::new(test_state(settings));
 
-        // Locked status exposes exists + touch_id_available without unlocking
+        // Locked status exposes exists + touch_id_available + non-secret accounts preview
         let locked_status = handle_ipc_async(state.clone(), None, json!({ "id": 1, "cmd": "status" }))
             .await
             .unwrap();
         assert_eq!(locked_status["ok"], true);
         assert_eq!(locked_status["unlocked"], false);
         assert_eq!(locked_status["exists"], true);
+        let accounts = locked_status["accounts"].as_array().expect("accounts array");
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0]["id"], PRIMARY_ACCOUNT_ID);
+        assert_eq!(accounts[0]["name"], "Compte personnel");
+        assert_eq!(accounts[0]["unlocked"], false);
 
         // MCP is refused for browser unlock commands
         let mcp_try = handle_ipc_async(
@@ -8330,7 +8395,38 @@ mod tests {
         assert_eq!(ok["ok"], true);
         assert_eq!(ok["unlocked"], true);
 
-        lock_account(&state, None).await;
+        // Even while Desktop is unlocked, force_verify must reject a wrong password (independent Chrome lock)
+        let force_bad = handle_ipc_async(
+            state.clone(),
+            None,
+            json!({ "id": 22, "cmd": "unlock_password", "password": "wrong", "force_verify": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(force_bad["ok"], false);
+        assert_eq!(force_bad["unlocked"], false);
+
+        let force_ok = handle_ipc_async(
+            state.clone(),
+            None,
+            json!({ "id": 23, "cmd": "unlock_password", "password": "mon-mdp-maitre", "force_verify": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(force_ok["ok"], true);
+        assert_eq!(force_ok["unlocked"], true);
+
+        // IPC lock locks the desktop vault immediately
+        let lock_res = handle_ipc_async(state.clone(), None, json!({ "id": 24, "cmd": "lock" }))
+            .await
+            .unwrap();
+        assert_eq!(lock_res["ok"], true);
+        assert_eq!(lock_res["unlocked"], false);
+        let status_after_lock = handle_ipc_async(state.clone(), None, json!({ "id": 25, "cmd": "status" }))
+            .await
+            .unwrap();
+        assert_eq!(status_after_lock["unlocked"], false);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

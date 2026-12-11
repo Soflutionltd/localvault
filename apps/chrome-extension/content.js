@@ -154,6 +154,7 @@ function isForeignFrame(rulesText = "") {
   let fieldTypedQuery = "";
   let popupViewMode = "list";
   let popupGeneratedPassword = "";
+  let popupLockedState = null;
   let showGenerateOption = false;
   let popupPreferIdentitiesFirst = false;
   let pageExcluded = false;
@@ -1003,8 +1004,40 @@ function isForeignFrame(rulesText = "") {
       }
     }
 
+    const isLockedResponse = (res) =>
+      Boolean(
+        res &&
+          (res.locked ||
+            res.browser_locked ||
+            (res.ok === false && /verrouill/i.test(String(res.error || "")))),
+      );
+
+    const handleLockedFieldResponse = (res) => {
+      if (!forceOpen) {
+        closePopup();
+        return;
+      }
+      sendRuntimeMessage({ cmd: "status" }, (st) => {
+        popupLockedState = {
+          browserLocked: Boolean(res?.browser_locked || st?.browser_locked),
+          touchIdAvailable: Boolean(st?.touch_id_available),
+          busy: false,
+          error: "",
+        };
+        suggestions = [];
+        placePopup(target);
+        paintPopup();
+      });
+    };
+
+    popupLockedState = null;
+
     if (group === "card") {
       sendRuntimeMessage({ cmd: "autofill_profiles" }, (response) => {
+        if (isLockedResponse(response)) {
+          handleLockedFieldResponse(response);
+          return;
+        }
         const cards = response && Array.isArray(response.cards) ? response.cards : [];
         suggestions = cards.map((card) => ({ ...card, _type: "card" }));
         activeIndex = 0;
@@ -1024,6 +1057,10 @@ function isForeignFrame(rulesText = "") {
 
     if (group === "identity") {
       sendRuntimeMessage({ cmd: "autofill_profiles" }, (response) => {
+        if (isLockedResponse(response)) {
+          handleLockedFieldResponse(response);
+          return;
+        }
         const ids = response && Array.isArray(response.identities) ? response.identities : [];
         suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
         activeIndex = 0;
@@ -1055,6 +1092,10 @@ function isForeignFrame(rulesText = "") {
     const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
     sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
+      if (isLockedResponse(response)) {
+        handleLockedFieldResponse(response);
+        return;
+      }
       const list = response && Array.isArray(response.matches) ? response.matches : [];
       const totpOnly =
         currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
@@ -1107,6 +1148,7 @@ function isForeignFrame(rulesText = "") {
     fieldTypedQuery = "";
     popupViewMode = "list";
     popupGeneratedPassword = "";
+    popupLockedState = null;
     popupPreferIdentitiesFirst = false;
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
@@ -1361,6 +1403,91 @@ function isForeignFrame(rulesText = "") {
       totp: "LocalVault · Code 2FA",
       login: "LocalVault · Comptes",
     };
+
+    if (popupLockedState) {
+      const titleWrap = document.createElement("span");
+      titleWrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;";
+      const lockedImg = document.createElement("img");
+      lockedImg.src = ext.runtime.getURL("icons/icon-locked-32.png");
+      lockedImg.alt = "";
+      lockedImg.style.cssText = "width:16px;height:16px;border-radius:4px;";
+      const titleText = document.createElement("span");
+      titleText.textContent = popupLockedState.browserLocked
+        ? "LocalVault · Chrome verrouillé"
+        : "LocalVault · Verrouillé";
+      titleWrap.append(lockedImg, titleText);
+      header.append(titleWrap);
+      popup.append(header);
+
+      const lockBody = document.createElement("div");
+      lockBody.style.cssText =
+        "padding:12px 12px 11px;display:flex;flex-direction:column;gap:8px;align-items:stretch;";
+      const desc = document.createElement("div");
+      desc.textContent = popupLockedState.browserLocked
+        ? "Déverrouillez l'extension pour remplir vos identifiants dans ce navigateur."
+        : "Déverrouillez LocalVault pour afficher et remplir vos identifiants.";
+      desc.style.cssText = `font-size:12px;color:${sub};line-height:1.4;`;
+      lockBody.append(desc);
+
+      if (popupLockedState.error) {
+        const err = document.createElement("div");
+        err.textContent = popupLockedState.error;
+        err.style.cssText = "font-size:11.5px;color:#dc2626;";
+        lockBody.append(err);
+      }
+
+      if (popupLockedState.touchIdAvailable) {
+        const touchBtn = document.createElement("button");
+        touchBtn.type = "button";
+        touchBtn.disabled = popupLockedState.busy;
+        touchBtn.textContent = popupLockedState.busy
+          ? "En attente de Touch ID…"
+          : "Déverrouiller avec Touch ID";
+        touchBtn.style.cssText = `border:0;border-radius:8px;padding:8px 10px;background:${ACCENT};color:#fff;font:600 12.5px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:${popupLockedState.busy ? "default" : "pointer"};opacity:${popupLockedState.busy ? "0.7" : "1"};`;
+        touchBtn.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          if (!popupLockedState || popupLockedState.busy) return;
+          popupLockedState.busy = true;
+          popupLockedState.error = "";
+          paintPopup();
+          sendRuntimeMessage({ cmd: "unlock_touch_id" }, (res) => {
+            if (res && res.ok && res.unlocked) {
+              popupLockedState = null;
+              if (currentField) {
+                openForField(currentField, true, false);
+              } else {
+                closePopup();
+              }
+            } else if (popupLockedState) {
+              popupLockedState.busy = false;
+              const msg = (res && res.error) || "";
+              popupLockedState.error = msg && !/annul/i.test(msg) ? msg : "";
+              paintPopup();
+            }
+          });
+        });
+        lockBody.append(touchBtn);
+      }
+
+      const masterBtn = document.createElement("button");
+      masterBtn.type = "button";
+      masterBtn.textContent = popupLockedState.touchIdAvailable
+        ? "Utiliser le mot de passe maître…"
+        : "Déverrouiller avec le mot de passe maître…";
+      masterBtn.style.cssText = popupLockedState.touchIdAvailable
+        ? `border:1px solid ${border};border-radius:8px;padding:7px 10px;background:${subtleBg};color:${fg};font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:pointer;`
+        : `border:0;border-radius:8px;padding:8px 10px;background:${ACCENT};color:#fff;font:600 12.5px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:pointer;`;
+      masterBtn.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        sendRuntimeMessage({ cmd: "open-popup" });
+        closePopup();
+      });
+      lockBody.append(masterBtn);
+
+      popup.append(lockBody);
+      popupShadow.replaceChildren(popup);
+      return;
+    }
 
     if (popupViewMode === "tools") {
       const backBtn = document.createElement("button");

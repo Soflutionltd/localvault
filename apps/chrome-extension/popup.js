@@ -19,6 +19,8 @@ let statusState = {
   error: "",
   browserRestricted: false,
   browserAutofillOnly: false,
+  browserLocked: false,
+  lockedAccountsPreview: [],
 };
 let unlockBusy = false;
 let unlockBusyLabel = "";
@@ -68,6 +70,7 @@ let listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
 
 let showAccountsDrawer = false;
 let editingVaultFilter = false;
+let showLockMenu = false;
 let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
@@ -550,6 +553,10 @@ async function resolveActiveTabInfo() {
 async function hydratePopupSnapshot(preloadedSession = null) {
   if (!preloadedSession && !ext.storage?.session) return false;
   try {
+    if (ext.storage?.local) {
+      const lockState = await ext.storage.local.get(["lv_browser_locked"]).catch(() => ({}));
+      if (lockState && lockState.lv_browser_locked) return false;
+    }
     const data = preloadedSession || (await ext.storage.session.get(POPUP_SNAPSHOT_KEY));
     const snap = data && data[POPUP_SNAPSHOT_KEY];
     if (!snap || !snap.unlocked || Date.now() - Number(snap.savedAt || 0) > POPUP_SNAPSHOT_TTL_MS) {
@@ -837,6 +844,8 @@ async function loadState(preloadedSession = null) {
     error: status && status.error ? status.error : "",
     browserRestricted: Boolean(status && status.browser_restricted),
     browserAutofillOnly: Boolean(status && status.browser_autofill_only),
+    browserLocked: Boolean(status && status.browser_locked),
+    lockedAccountsPreview: Array.isArray(status && status.accounts) ? status.accounts : [],
   };
   if (statusState.unlocked) {
     unlockError = "";
@@ -1127,6 +1136,67 @@ function getVisibleList() {
   return out;
 }
 
+async function performLock(scope = "all") {
+  showAccountsDrawer = false;
+  editingVaultFilter = false;
+  showLockMenu = false;
+  autoTouchTriggered = true;
+  clearPopupSnapshot();
+  await send({ cmd: scope === "browser" ? "lock_browser" : "lock" });
+  await loadState();
+  draw();
+}
+
+function renderLockButtonWithMenu() {
+  const wrap = el("div", "", "lock-menu-wrap");
+  const lockBtn = el("button", "", `icon-btn${showLockMenu ? " active" : ""}`);
+  lockBtn.type = "button";
+  lockBtn.title = "Verrouiller";
+  lockBtn.setAttribute("aria-label", "Verrouiller");
+  lockBtn.setAttribute("aria-haspopup", "menu");
+  lockBtn.setAttribute("aria-expanded", showLockMenu ? "true" : "false");
+  lockBtn.disabled = !statusState.unlocked;
+  lockBtn.append(svgIcon("lock", 16));
+  lockBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    showLockMenu = !showLockMenu;
+    showAccountsDrawer = false;
+    draw();
+  });
+  wrap.append(lockBtn);
+
+  if (showLockMenu && statusState.unlocked) {
+    const menu = el("div", "", "lock-menu");
+    menu.setAttribute("role", "menu");
+    menu.addEventListener("click", (event) => event.stopPropagation());
+
+    const browserItem = el("button", "", "lock-menu-item");
+    browserItem.type = "button";
+    browserItem.setAttribute("role", "menuitem");
+    const browserTitle = el("span", "Verrouiller Chrome uniquement", "lock-menu-title");
+    const browserSub = el("span", "LocalVault Desktop reste déverrouillé", "lock-menu-sub");
+    browserItem.append(browserTitle, browserSub);
+    browserItem.addEventListener("click", () => {
+      performLock("browser");
+    });
+
+    const allItem = el("button", "", "lock-menu-item");
+    allItem.type = "button";
+    allItem.setAttribute("role", "menuitem");
+    const allTitle = el("span", "Verrouiller tout LocalVault", "lock-menu-title");
+    const allSub = el("span", "Verrouille aussi l'application Desktop", "lock-menu-sub");
+    allItem.append(allTitle, allSub);
+    allItem.addEventListener("click", () => {
+      performLock("all");
+    });
+
+    menu.append(browserItem, allItem);
+    wrap.append(menu);
+  }
+
+  return wrap;
+}
+
 function renderTopbar() {
   const bar = el("header", "", "topbar");
 
@@ -1135,7 +1205,7 @@ function renderTopbar() {
   brandBtn.title = statusState.unlocked ? "Comptes et coffres" : "Paramètres LocalVault";
   brandBtn.setAttribute("aria-label", brandBtn.title);
   const img = document.createElement("img");
-  img.src = "icons/icon-32.png";
+  img.src = statusState.unlocked ? "icons/icon-32.png" : "icons/icon-locked-32.png";
   img.alt = "LocalVault";
   brandBtn.append(img);
   const chev = el("span", "", "brand-chevrons");
@@ -1149,6 +1219,7 @@ function renderTopbar() {
   }
   brandBtn.addEventListener("click", (event) => {
     event.stopPropagation();
+    showLockMenu = false;
     if (!statusState.unlocked) {
       ext.runtime.openOptionsPage();
       return;
@@ -1164,6 +1235,8 @@ function renderTopbar() {
   settingsBtn.setAttribute("aria-label", "Paramètres");
   settingsBtn.append(svgIcon("settings", 17));
   settingsBtn.addEventListener("click", () => ext.runtime.openOptionsPage());
+
+  const lockControl = renderLockButtonWithMenu();
 
   if (statusState.browserAutofillOnly) {
     const searchBox = el("div", "", "search-box");
@@ -1191,20 +1264,7 @@ function renderTopbar() {
     });
     searchBox.append(input);
 
-    const lockBtn = el("button", "", "icon-btn");
-    lockBtn.type = "button";
-    lockBtn.title = "Verrouiller LocalVault";
-    lockBtn.setAttribute("aria-label", "Verrouiller LocalVault");
-    lockBtn.disabled = !statusState.unlocked;
-    lockBtn.append(svgIcon("lock", 16));
-    lockBtn.addEventListener("click", async () => {
-      clearPopupSnapshot();
-      await send({ cmd: "lock" });
-      await loadState();
-      draw();
-    });
-
-    bar.append(brandBtn, searchBox, settingsBtn, lockBtn);
+    bar.append(brandBtn, searchBox, lockControl, settingsBtn);
     return bar;
   }
 
@@ -1254,7 +1314,7 @@ function renderTopbar() {
     enterCreateMode(createKind);
   });
 
-  bar.append(brandBtn, searchBox, genBtn, settingsBtn, addBtn);
+  bar.append(brandBtn, searchBox, genBtn, lockControl, settingsBtn, addBtn);
   return bar;
 }
 
@@ -2932,7 +2992,8 @@ function renderOffline(container) {
   const card = el("div", "", "offline-card");
 
   const brandIcon = document.createElement("img");
-  brandIcon.src = "icons/icon-128.png";
+  const isLockedScreen = !statusState.loading && !statusState.hostMissing && !statusState.offline;
+  brandIcon.src = isLockedScreen ? "icons/icon-locked-128.png" : "icons/icon-128.png";
   brandIcon.alt = "LocalVault";
   brandIcon.className = "unlock-logo";
   card.append(brandIcon);
@@ -2993,15 +3054,37 @@ function renderOffline(container) {
     });
     card.append(downloadBtn);
   } else {
+    if (Array.isArray(statusState.lockedAccountsPreview) && statusState.lockedAccountsPreview.length) {
+      const avatars = el("div", "", "unlock-accounts");
+      for (const acc of statusState.lockedAccountsPreview.slice(0, 6)) {
+        const label = String(acc?.name || "Compte");
+        const initials = label
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((w) => w[0]?.toUpperCase() || "")
+          .join("") || "LV";
+        const tile = el("div", initials, "unlock-account-tile");
+        tile.title = label;
+        if (acc?.color && /^#[0-9a-f]{3,8}$/i.test(String(acc.color))) {
+          tile.style.background = String(acc.color);
+        }
+        avatars.append(tile);
+      }
+      card.append(avatars);
+    }
+
     card.append(
-      el("h2", "Déverrouiller LocalVault"),
+      el("h2", statusState.browserLocked ? "Chrome est verrouillé" : "Déverrouiller LocalVault"),
       el(
         "p",
         statusState.exists
           ? unlockBusy && unlockBusyLabel === "touch"
             ? "Utilisez Touch ID ou le mot de passe de votre ordinateur…"
             : statusState.touchIdAvailable
-              ? "Utilisez Touch ID, le mot de passe de votre ordinateur ou votre mot de passe maître."
+              ? statusState.browserLocked
+                ? "LocalVault est verrouillé dans ce navigateur. Utilisez Touch ID ou votre mot de passe maître."
+                : "Utilisez Touch ID, le mot de passe de votre ordinateur ou votre mot de passe maître."
               : statusState.touchIdReason || "Saisissez votre mot de passe maître."
           : "Aucun compte configuré sur cet ordinateur. Ouvrez d'abord LocalVault sur votre Mac / PC pour créer votre compte.",
         "note",
@@ -3446,13 +3529,11 @@ function renderAccountsDrawer() {
     footerMenu.append(btn);
   }
 
-  addFooterAction("lock", "Verrouiller LocalVault", async () => {
-    showAccountsDrawer = false;
-    editingVaultFilter = false;
-    clearPopupSnapshot();
-    await send({ cmd: "lock" });
-    await loadState();
-    draw();
+  addFooterAction("lock", "Verrouiller Chrome uniquement", () => {
+    performLock("browser");
+  });
+  addFooterAction("lock", "Verrouiller tout LocalVault", () => {
+    performLock("all");
   });
   addFooterAction("settings", "Paramètres", () => {
     ext.runtime.openOptionsPage();
@@ -3477,6 +3558,7 @@ function draw() {
   if (!statusState.unlocked) {
     showAccountsDrawer = false;
     editingVaultFilter = false;
+    showLockMenu = false;
     renderOffline(root);
     return;
   }
@@ -3542,6 +3624,11 @@ Promise.all([
     draw();
   });
 document.addEventListener("click", () => {
+  if (showLockMenu) {
+    showLockMenu = false;
+    draw();
+    return;
+  }
   if (showMenu || showFilterMenu) {
     showMenu = false;
     showFilterMenu = false;
@@ -3556,6 +3643,9 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (editingVaultFilter) {
       editingVaultFilter = false;
+      draw();
+    } else if (showLockMenu) {
+      showLockMenu = false;
       draw();
     } else if (showAccountsDrawer) {
       showAccountsDrawer = false;

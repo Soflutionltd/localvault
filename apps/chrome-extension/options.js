@@ -13,6 +13,7 @@ let prefs = {
   allowPaymentIframes: true,
   defaultAutosubmit: true,
   defaultAutosubmitExplicit: false,
+  browserAutoLockMinutes: 0,
   enabledVaultIds: [],
   excludedDomains: [],
 };
@@ -24,6 +25,7 @@ let browserOverride = {
 };
 let status = {
   unlocked: false,
+  browserLocked: false,
   hostMissing: false,
   offline: false,
   browserRestricted: false,
@@ -95,6 +97,7 @@ async function load() {
   if (bo) browserOverride = bo;
   status = {
     unlocked: Boolean(s && s.unlocked),
+    browserLocked: Boolean(s && s.browser_locked),
     hostMissing: Boolean(s && s.hostMissing),
     offline: Boolean(s && s.offline),
     browserRestricted: Boolean(s && s.browser_restricted),
@@ -128,9 +131,67 @@ function renderGeneral(main) {
       ? "État de l'intégration : Hôte natif non installé"
       : status.offline
         ? "État de l'intégration : LocalVault non ouvert sur cet ordinateur"
-        : "État de l'intégration : Coffre verrouillé";
+        : status.browserLocked
+          ? "État de l'intégration : Extension verrouillée dans ce navigateur"
+          : "État de l'intégration : Coffre verrouillé";
   statusLine.append(el("span", label), el("span", "", `dot${status.unlocked ? "" : " warn"}`));
   main.append(statusLine);
+
+  main.append(el("h3", "Verrouillage dans ce navigateur"));
+
+  const autoLockRow = el("div", "", "row");
+  const autoLockText = el("div", "");
+  autoLockText.append(
+    el("div", "Verrouillage automatique de l'extension", "row-title"),
+    el(
+      "p",
+      "L'extension suit automatiquement le verrouillage de LocalVault Desktop (veille, écran verrouillé ou délai d'inactivité). Vous pouvez aussi choisir un délai plus court propre à ce navigateur.",
+      "row-desc",
+    ),
+  );
+  const autoLockSelect = document.createElement("select");
+  autoLockSelect.className = "select-input";
+  autoLockSelect.setAttribute("aria-label", "Verrouillage automatique de l'extension");
+  for (const [val, text] of [
+    [0, "Suivre LocalVault Desktop"],
+    [5, "Après 5 minutes"],
+    [15, "Après 15 minutes"],
+    [30, "Après 30 minutes"],
+    [60, "Après 1 heure"],
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = String(val);
+    opt.textContent = text;
+    if (Number(prefs.browserAutoLockMinutes || 0) === val) opt.selected = true;
+    autoLockSelect.append(opt);
+  }
+  autoLockSelect.addEventListener("change", () => {
+    savePrefs({ browserAutoLockMinutes: Number(autoLockSelect.value) || 0 });
+  });
+  autoLockRow.append(autoLockText, autoLockSelect);
+  main.append(autoLockRow);
+
+  const lockActions = el("div", "", "lock-actions-row");
+  const lockBrowserBtn = el("button", "Verrouiller Chrome uniquement", "btn btn-secondary");
+  lockBrowserBtn.type = "button";
+  lockBrowserBtn.disabled = !status.unlocked;
+  lockBrowserBtn.addEventListener("click", async () => {
+    await send({ cmd: "lock_browser" });
+    await load();
+    render();
+  });
+
+  const lockAllBtn = el("button", "Verrouiller tout LocalVault", "btn btn-secondary");
+  lockAllBtn.type = "button";
+  lockAllBtn.disabled = !status.unlocked && !status.browserLocked;
+  lockAllBtn.addEventListener("click", async () => {
+    await send({ cmd: "lock" });
+    await load();
+    render();
+  });
+
+  lockActions.append(lockBrowserBtn, lockAllBtn);
+  main.append(lockActions);
 
   main.append(
     el("h3", "Coffres actifs dans ce navigateur"),

@@ -210,6 +210,7 @@ pub struct Settings {
     pub last_master_unlock_epoch: u64,
 
     /* Security: Auto-lock */
+    #[serde(default = "default_true")]
     pub lock_on_sleep_or_screen_lock: bool,
     pub auto_lock_minutes: u64,
 
@@ -311,7 +312,7 @@ impl Default for Settings {
             unlock_with_device: default_unlock_with_device(),
             require_master_password_days: 0,
             last_master_unlock_epoch: 0,
-            lock_on_sleep_or_screen_lock: false,
+            lock_on_sleep_or_screen_lock: true,
             auto_lock_minutes: 0,
             clipboard_clear_enabled: true,
             clipboard_clear_seconds: default_clipboard_clear_seconds(),
@@ -899,5 +900,15 @@ mod tests {
         assert_eq!(name, "Équipe");
         assert_eq!(email, "equipe@exemple.fr");
         assert_eq!(folder, "/tmp/gdrive-equipe");
+    }
+
+    #[test]
+    fn lock_on_sleep_or_screen_lock_defaults_to_true() {
+        assert!(Settings::default().lock_on_sleep_or_screen_lock);
+        let parsed: Settings = serde_json::from_str("{}").expect("empty json parses");
+        assert!(parsed.lock_on_sleep_or_screen_lock);
+        let opted_out: Settings =
+            serde_json::from_str(r#"{"lock_on_sleep_or_screen_lock":false}"#).expect("opt out");
+        assert!(!opted_out.lock_on_sleep_or_screen_lock);
     }
 }

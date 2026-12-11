@@ -1,5 +1,22 @@
 const HOST = "com.localvault.host";
 const ACCENT_BLUE = "#1A6DFF";
+const LOCK_SYNC_ALARM = "lv-lock-sync";
+const BROWSER_LOCK_KEY = "lv_browser_locked";
+const BROWSER_ACTIVITY_KEY = "lv_browser_last_activity";
+
+const ICON_UNLOCKED = {
+  16: "icons/icon-16.png",
+  32: "icons/icon-32.png",
+  48: "icons/icon-48.png",
+};
+const ICON_LOCKED = {
+  16: "icons/icon-locked-16.png",
+  32: "icons/icon-locked-32.png",
+  48: "icons/icon-locked-48.png",
+};
+
+/** @type {"unknown" | "unlocked" | "locked" | "browser_locked" | "offline"} */
+let lastActionLockState = "unknown";
 
 const DEFAULT_PREFS = {
   desktopIntegration: true,
@@ -12,9 +29,121 @@ const DEFAULT_PREFS = {
   allowPaymentIframes: true,
   defaultAutosubmit: true,
   defaultAutosubmitExplicit: false,
+  browserAutoLockMinutes: 0,
   enabledVaultIds: [],
   excludedDomains: [],
 };
+
+function setActionLockIcon(state) {
+  if (!chrome.action) return;
+  const normalized =
+    state === "unlocked"
+      ? "unlocked"
+      : state === "browser_locked"
+        ? "browser_locked"
+        : state === "offline"
+          ? "offline"
+          : "locked";
+  if (lastActionLockState !== normalized) {
+    lastActionLockState = normalized;
+    chrome.action
+      .setIcon({ path: normalized === "unlocked" ? ICON_UNLOCKED : ICON_LOCKED })
+      .catch(() => {});
+    const title =
+      normalized === "unlocked"
+        ? "LocalVault"
+        : normalized === "browser_locked"
+          ? "LocalVault (Chrome verrouillé)"
+          : normalized === "offline"
+            ? "LocalVault (hors ligne)"
+            : "LocalVault (verrouillé)";
+    chrome.action.setTitle({ title }).catch(() => {});
+  }
+  if (normalized !== "unlocked") {
+    clearAllTabBadges();
+    if (typeof tabPendingSaves !== "undefined") tabPendingSaves.clear();
+    if (typeof tabDraftUsernames !== "undefined") tabDraftUsernames.clear();
+    if (typeof loginFlows !== "undefined") loginFlows.clear();
+    chrome.storage?.session?.remove?.(["lv_popup_snapshot", "pendingSave"])?.catch?.(() => {});
+  }
+}
+
+async function isBrowserLocked() {
+  try {
+    const stored = await chrome.storage.local.get([BROWSER_LOCK_KEY]);
+    return Boolean(stored && stored[BROWSER_LOCK_KEY]);
+  } catch {
+    return false;
+  }
+}
+
+async function setBrowserLocked(locked) {
+  const flag = Boolean(locked);
+  const payload = { [BROWSER_LOCK_KEY]: flag };
+  if (!flag) {
+    payload[BROWSER_ACTIVITY_KEY] = Date.now();
+  }
+  await chrome.storage.local.set(payload).catch(() => {});
+  if (flag) {
+    setActionLockIcon("browser_locked");
+  }
+}
+
+async function touchBrowserActivity() {
+  await chrome.storage.local.set({ [BROWSER_ACTIVITY_KEY]: Date.now() }).catch(() => {});
+}
+
+async function evaluateBrowserAutoLock() {
+  const lockedNow = await isBrowserLocked();
+  if (lockedNow) return true;
+  const prefs = await getPrefs();
+  const minutes = Number(prefs.browserAutoLockMinutes || 0);
+  if (!Number.isFinite(minutes) || minutes <= 0) return false;
+  try {
+    const stored = await chrome.storage.local.get([BROWSER_ACTIVITY_KEY]);
+    const last = Number(stored?.[BROWSER_ACTIVITY_KEY] || 0);
+    if (!last) {
+      await touchBrowserActivity();
+      return false;
+    }
+    if (Date.now() - last >= minutes * 60_000) {
+      await setBrowserLocked(true);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function ensureLockSyncAlarm() {
+  if (!chrome.alarms) return;
+  chrome.alarms.create(LOCK_SYNC_ALARM, { periodInMinutes: 1 });
+}
+
+async function syncLockIconWithDesktop() {
+  const browserLocked = await evaluateBrowserAutoLock();
+  if (browserLocked) {
+    setActionLockIcon("browser_locked");
+    return { unlocked: false, browser_locked: true };
+  }
+  const prefs = await getPrefs();
+  if (!prefs.desktopIntegration) {
+    setActionLockIcon("offline");
+    return { unlocked: false, offline: true };
+  }
+  const res = await sendNative({ id: Date.now(), cmd: "status" });
+  if (!res || res.offline || res.hostMissing) {
+    setActionLockIcon("offline");
+    return res;
+  }
+  if (res.unlocked) {
+    setActionLockIcon("unlocked");
+  } else {
+    setActionLockIcon("locked");
+  }
+  return res;
+}
 
 function privacySettingGet(setting) {
   return new Promise((resolve) => {
@@ -389,8 +518,13 @@ function setupContextMenus() {
       contexts: ["action"],
     });
     chrome.contextMenus.create({
+      id: "lv-lock-browser",
+      title: "Verrouiller Chrome uniquement",
+      contexts: ["action"],
+    });
+    chrome.contextMenus.create({
       id: "lv-lock",
-      title: "Verrouiller",
+      title: "Verrouiller tout LocalVault",
       contexts: ["action"],
     });
     chrome.contextMenus.create({
@@ -565,16 +699,36 @@ chrome.action?.onClicked?.addListener((tab) => {
 
 chrome.runtime.onInstalled.addListener(() => {
   setupContextMenus();
+  ensureLockSyncAlarm();
   syncBrowserDefaultManager().catch(() => {});
+  syncLockIconWithDesktop().catch(() => {});
 });
 chrome.runtime.onStartup.addListener(() => {
   setupContextMenus();
+  ensureLockSyncAlarm();
   syncBrowserDefaultManager().catch(() => {});
-  resolveTargetTab()
-    .then((tab) => {
-      if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+  syncLockIconWithDesktop()
+    .then((res) => {
+      if (res && res.unlocked) {
+        return resolveTargetTab().then((tab) => {
+          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+        });
+      }
+      return undefined;
     })
     .catch(() => {});
+});
+
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm?.name === LOCK_SYNC_ALARM) {
+    syncLockIconWithDesktop().catch(() => {});
+  }
+});
+
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (windowId && windowId !== chrome.windows.WINDOW_ID_NONE && windowId !== popupWindowId) {
+    syncLockIconWithDesktop().catch(() => {});
+  }
 });
 
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
@@ -582,12 +736,14 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
     chrome.runtime.openOptionsPage();
     return;
   }
+  if (info.menuItemId === "lv-lock-browser") {
+    await setBrowserLocked(true);
+    return;
+  }
   if (info.menuItemId === "lv-lock") {
+    await setBrowserLocked(false);
     await sendNative({ id: Date.now(), cmd: "lock" });
-    const tabs = await chrome.tabs.query({});
-    for (const t of tabs) {
-      if (t.id) chrome.action.setBadgeText({ tabId: t.id, text: "" }).catch(() => {});
-    }
+    setActionLockIcon("locked");
     return;
   }
   if (
@@ -621,13 +777,24 @@ function clearAllTabBadges() {
 }
 
 async function updateBadgeForTab(tabId, url) {
+  const browserLocked = await evaluateBrowserAutoLock();
+  if (browserLocked) {
+    setActionLockIcon("browser_locked");
+    return;
+  }
   if (!tabId || !url || !/^https?:\/\//i.test(url)) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    syncLockIconWithDesktop().catch(() => {});
     return;
   }
   const prefs = await getPrefs();
-  if (!prefs.desktopIntegration || prefs.showBadgeCount === false) {
+  if (!prefs.desktopIntegration) {
+    setActionLockIcon("offline");
+    return;
+  }
+  if (prefs.showBadgeCount === false) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    syncLockIconWithDesktop().catch(() => {});
     return;
   }
   const host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
@@ -641,6 +808,15 @@ async function updateBadgeForTab(tabId, url) {
     url,
     vault_ids: prefs.enabledVaultIds,
   });
+  if (!response || response.offline || response.hostMissing) {
+    setActionLockIcon("offline");
+    return;
+  }
+  if (response.locked || (response.ok === false && /verrouill/i.test(String(response.error || "")))) {
+    setActionLockIcon("locked");
+    return;
+  }
+  setActionLockIcon("unlocked");
   if (response && response.browser_show_badge === false) {
     clearAllTabBadges();
     return;
@@ -697,6 +873,11 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (command !== "autofill-current") return;
   const tab = await resolveTargetTab();
   if (!tab || !tab.id) return;
+  if (await evaluateBrowserAutoLock()) {
+    setActionLockIcon("browser_locked");
+    await openOrTogglePopupWindow(tab).catch(() => {});
+    return;
+  }
   chrome.tabs.sendMessage(tab.id, { cmd: "shortcut-autofill" }).catch(() => {});
 });
 
@@ -750,49 +931,61 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "save-candidate") {
-    const tabId = sender.tab?.id;
-    const candidateHost = baseHost(message.url || sender.tab?.url || "");
-    let username = String(message.username || "").trim();
-    if (!username && tabId) {
-      const draft = tabDraftUsernames.get(tabId);
-      if (draft && draft.expiresAt > Date.now() && (!draft.host || !candidateHost || draft.host === candidateHost)) {
-        username = draft.username;
+    (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true });
+        return;
       }
-    }
-    const now = Date.now();
-    const enriched = {
-      title: String(message.title || "").trim(),
-      username,
-      password: String(message.password || ""),
-      url: String(message.url || sender.tab?.url || ""),
-      host: candidateHost,
-      createdAt: now,
-      expiresAt: now + PENDING_SAVE_TTL_MS,
-    };
-    if (enriched.password) {
-      if (tabId) {
-        tabPendingSaves.set(tabId, enriched);
+      const tabId = sender.tab?.id;
+      const candidateHost = baseHost(message.url || sender.tab?.url || "");
+      let username = String(message.username || "").trim();
+      if (!username && tabId) {
+        const draft = tabDraftUsernames.get(tabId);
+        if (draft && draft.expiresAt > Date.now() && (!draft.host || !candidateHost || draft.host === candidateHost)) {
+          username = draft.username;
+        }
       }
-      chrome.storage.session.set({ pendingSave: enriched });
-    }
-    sendResponse({ ok: true, candidate: enriched });
-    return false;
+      const now = Date.now();
+      const enriched = {
+        title: String(message.title || "").trim(),
+        username,
+        password: String(message.password || ""),
+        url: String(message.url || sender.tab?.url || ""),
+        host: candidateHost,
+        createdAt: now,
+        expiresAt: now + PENDING_SAVE_TTL_MS,
+      };
+      if (enriched.password) {
+        if (tabId) {
+          tabPendingSaves.set(tabId, enriched);
+        }
+        chrome.storage.session.set({ pendingSave: enriched });
+      }
+      sendResponse({ ok: true, candidate: enriched });
+    })();
+    return true;
   }
 
   if (message.cmd === "get-pending-save") {
-    const tabId = sender.tab?.id;
-    const currentHost = baseHost(sender.tab?.url || "");
-    const fromMem = tabId ? tabPendingSaves.get(tabId) : null;
-    if (fromMem && fromMem.expiresAt >= Date.now()) {
-      sendResponse({ pending: fromMem });
-      return false;
-    }
-    if (tabId && fromMem) {
-      tabPendingSaves.delete(tabId);
-    }
-    chrome.storage.session
-      .get("pendingSave")
-      .then((res) => {
+    (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ pending: null, locked: true, browser_locked: true });
+        return;
+      }
+      const tabId = sender.tab?.id;
+      const currentHost = baseHost(sender.tab?.url || "");
+      const fromMem = tabId ? tabPendingSaves.get(tabId) : null;
+      if (fromMem && fromMem.expiresAt >= Date.now()) {
+        sendResponse({ pending: fromMem });
+        return;
+      }
+      if (tabId && fromMem) {
+        tabPendingSaves.delete(tabId);
+      }
+      try {
+        const res = await chrome.storage.session.get("pendingSave");
         const stored = res && res.pendingSave;
         if (
           stored &&
@@ -804,8 +997,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         } else {
           sendResponse({ pending: null });
         }
-      })
-      .catch(() => sendResponse({ pending: null }));
+      } catch {
+        sendResponse({ pending: null });
+      }
+    })();
     return true;
   }
 
@@ -841,6 +1036,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Triggered ONLY on explicit user click inside a payment field or popup.
   if (message.cmd === "fill-card-all-frames") {
     (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
       const prefs = await getPrefs();
       if (!prefs.allowPaymentIframes && sender.frameId && sender.frameId !== 0) {
         sendResponse({ ok: false, error: "Remplissage dans les iframes de paiement désactivé." });
@@ -875,19 +1075,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "capture-tab-qr") {
-    const winId = sender.tab?.windowId ?? null;
-    chrome.tabs.captureVisibleTab(winId, { format: "png" }, (dataUrl) => {
-      if (chrome.runtime.lastError || !dataUrl) {
-        sendResponse({ ok: false, error: chrome.runtime.lastError?.message || "Capture impossible." });
+    (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
         return;
       }
-      sendResponse({ ok: true, dataUrl });
-    });
+      const winId = sender.tab?.windowId ?? null;
+      chrome.tabs.captureVisibleTab(winId, { format: "png" }, (dataUrl) => {
+        if (chrome.runtime.lastError || !dataUrl) {
+          sendResponse({ ok: false, error: chrome.runtime.lastError?.message || "Capture impossible." });
+          return;
+        }
+        sendResponse({ ok: true, dataUrl });
+      });
+    })();
     return true;
   }
 
   if (message.cmd === "scan-qr-tab") {
-    resolveTargetTab(message.tabId).then((tab) => {
+    (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
+      const tab = await resolveTargetTab(message.tabId);
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -899,12 +1112,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         sendResponse(reply || { ok: false, error: "Aucun QR code 2FA détecté sur cette page." });
       });
-    });
+    })();
     return true;
   }
 
   if (message.cmd === "scan-recovery-tab") {
-    resolveTargetTab(message.tabId).then((tab) => {
+    (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
+      const tab = await resolveTargetTab(message.tabId);
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -916,7 +1135,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         sendResponse(reply || { ok: false, error: "Aucun code de secours détecté sur cette page." });
       });
-    });
+    })();
     return true;
   }
 
@@ -984,6 +1203,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.cmd === "autofill_fill") {
     (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
       const prefs = await getPrefs();
       if (!prefs.desktopIntegration) {
         sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée." });
@@ -1012,7 +1236,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "fill-totp-tab") {
-    resolveTargetTab(message.tabId).then((tab) => {
+    (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
+      const tab = await resolveTargetTab(message.tabId);
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -1042,12 +1272,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           );
         },
       );
-    });
+    })();
     return true;
   }
 
   if (message.cmd === "fill-tab") {
     resolveTargetTab(message.tabId).then(async (tab) => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
       if (!tab || !tab.id) {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
@@ -1116,6 +1351,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     message.cmd === "passkey_assert"
   ) {
     (async () => {
+      if (await evaluateBrowserAutoLock()) {
+        setActionLockIcon("browser_locked");
+        sendResponse({ ok: false, locked: true, browser_locked: true, fallback: true, error: "Extension Chrome verrouillée." });
+        return;
+      }
       const prefs = await getPrefs();
       if (!prefs.desktopIntegration) {
         sendResponse({ ok: false, fallback: true, error: "Intégration desktop désactivée." });
@@ -1170,10 +1410,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   (async () => {
     const prefs = await getPrefs();
+    if (message.cmd === "open-popup") {
+      await openOrTogglePopupWindow(sender.tab || null).catch(() => {});
+      sendResponse({ ok: true });
+      return;
+    }
+    if (message.cmd === "lock_browser") {
+      await setBrowserLocked(true);
+      sendResponse({ ok: true, unlocked: false, browser_locked: true });
+      return;
+    }
+    if (message.cmd === "lock") {
+      await setBrowserLocked(false);
+      const lockRes = await sendNative({ id: Date.now(), cmd: "lock" });
+      setActionLockIcon("locked");
+      sendResponse(lockRes || { ok: true, unlocked: false });
+      return;
+    }
+
+    const browserLocked = await evaluateBrowserAutoLock();
+
+    if (
+      browserLocked &&
+      message.cmd !== "status" &&
+      message.cmd !== "unlock_touch_id" &&
+      message.cmd !== "unlock_password" &&
+      message.cmd !== "focus_desktop" &&
+      message.cmd !== "open_app"
+    ) {
+      setActionLockIcon("browser_locked");
+      sendResponse({
+        ok: false,
+        locked: true,
+        browser_locked: true,
+        error: "Extension Chrome verrouillée.",
+      });
+      return;
+    }
+
     if (!prefs.desktopIntegration && message.cmd !== "status") {
+      setActionLockIcon("offline");
       sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée dans les paramètres." });
       return;
     }
+
     const command = {
       id: Date.now(),
       cmd: message.cmd,
@@ -1193,8 +1473,52 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       archived: message.archived,
       notes: message.notes,
       custom_fields: message.customFields,
+      force_biometric: message.cmd === "unlock_touch_id" && browserLocked ? true : undefined,
+      force_verify: message.cmd === "unlock_password" && browserLocked ? true : undefined,
     };
     const response = await sendNative(command);
+
+    if (message.cmd === "status") {
+      if (!response || response.offline || response.hostMissing) {
+        setActionLockIcon("offline");
+      } else if (browserLocked) {
+        setActionLockIcon("browser_locked");
+        sendResponse({
+          ...response,
+          unlocked: false,
+          browser_locked: true,
+          desktop_unlocked: Boolean(response.unlocked),
+        });
+        return;
+      } else if (response.unlocked) {
+        setActionLockIcon("unlocked");
+      } else {
+        setActionLockIcon("locked");
+      }
+      sendResponse(response);
+      return;
+    }
+
+    if (
+      (message.cmd === "unlock_touch_id" || message.cmd === "unlock_password") &&
+      response &&
+      response.ok !== false &&
+      response.unlocked
+    ) {
+      await setBrowserLocked(false);
+      setActionLockIcon("unlocked");
+      resolveTargetTab()
+        .then((tab) => {
+          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
+        })
+        .catch(() => {});
+    } else if (response && (response.offline || response.hostMissing)) {
+      setActionLockIcon("offline");
+    } else if (response && response.locked) {
+      setActionLockIcon("locked");
+    } else if (response && response.ok !== false) {
+      touchBrowserActivity().catch(() => {});
+    }
     if (message.cmd === "matches" && response && Array.isArray(response.matches)) {
       let merged = response.matches;
       const frameUrl = message.url || "";
