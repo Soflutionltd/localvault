@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/src/rust/api/vault.dart';
 
 void main() {
   test('all 11 categories have unique ids and metadata', () {
@@ -20,6 +21,21 @@ void main() {
     for (final name in ['Clé API', "Jeton d'accès"]) {
       expect(addableFieldChoices.singleWhere((c) => c.name == name).kind, 'password');
     }
+  });
+
+  test('the Wi-Fi password is never an API key, a token or the admin password', () {
+    MobileCustomField secret(String name, String value) =>
+        MobileCustomField(name: name, value: value, kind: 'password', section: '');
+    expect(
+      wifiPasswordOf([
+        secret('Mot de passe admin', 'admin'),
+        secret('Mot de passe Wi-Fi', 'wifi'),
+        secret('Clé API', 'key'),
+        secret("Jeton d'accès", 'token'),
+      ]),
+      'wifi',
+    );
+    expect(wifiPasswordOf([secret('Clé API', 'key')]), isNull);
   });
 
   test('Wi-Fi QR payload escapes special characters cleanly', () {

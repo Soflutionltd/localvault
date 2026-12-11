@@ -39,6 +39,9 @@ class _EditableField {
   final TextEditingController valueCtrl;
   String kind;
   String section;
+  bool isObscured = true;
+
+  bool get isSecret => kind == 'password' || kind == 'security';
 
   _EditableField({
     required String name,
@@ -715,8 +718,20 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                   flex: 6,
                   child: TextField(
                     controller: _fields[i].valueCtrl,
+                    obscureText: _fields[i].isSecret && _fields[i].isObscured,
+                    autocorrect: !_fields[i].isSecret,
+                    enableSuggestions: !_fields[i].isSecret,
                     decoration: InputDecoration(
-                      labelText: _fields[i].kind == 'password' ? 'Valeur secrète' : 'Valeur',
+                      labelText: _fields[i].isSecret ? 'Valeur secrète' : 'Valeur',
+                      suffixIcon: _fields[i].isSecret
+                          ? IconButton(
+                              icon: Icon(
+                                _fields[i].isObscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                              ),
+                              tooltip: _fields[i].isObscured ? 'Afficher' : 'Masquer',
+                              onPressed: () => setState(() => _fields[i].isObscured = !_fields[i].isObscured),
+                            )
+                          : null,
                     ),
                   ),
                 ),

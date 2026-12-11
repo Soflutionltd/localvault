@@ -474,6 +474,15 @@ VaultIconMeta vaultIconMetaOf(String? iconKey, {required bool isPersonal}) {
   return isPersonal ? kVaultIcons[1] : kVaultIcons[7];
 }
 
+/// The Wi-Fi password among the fields of a router, or null: an admin password, an API key or a token is not one.
+String? wifiPasswordOf(List<MobileCustomField> fields) {
+  final otherSecret = RegExp(r'admin|cl[eé] api|api key|jeton|token', caseSensitive: false);
+  for (final f in fields) {
+    if (f.kind == 'password' && f.value.isNotEmpty && !otherSecret.hasMatch(f.name)) return f.value;
+  }
+  return null;
+}
+
 /// Fields offered by "Ajouter un champ". Keys and tokens use the `password` kind so that every app masks them.
 const List<({String label, String name, String kind})> addableFieldChoices = [
   (label: 'Champ texte', name: '', kind: 'text'),

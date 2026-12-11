@@ -1335,13 +1335,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
 
   Widget _buildWifiQrCard(MobileItemDetail item) {
     String ssid = item.title;
-    String password = item.password;
+    final String password = wifiPasswordOf(item.customFields) ?? item.password;
     String security = 'WPA';
     for (final f in item.customFields) {
       if (RegExp(r'ssid|r[eé]seau', caseSensitive: false).hasMatch(f.name) && f.value.isNotEmpty) {
         ssid = f.value;
-      } else if (f.kind == 'password' && !RegExp(r'admin', caseSensitive: false).hasMatch(f.name) && f.value.isNotEmpty) {
-        password = f.value;
       } else if (RegExp(r's[eé]curit', caseSensitive: false).hasMatch(f.name) && f.value.isNotEmpty) {
         security = f.value;
       }
