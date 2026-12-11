@@ -3058,11 +3058,21 @@ async function cancelAppUnlock() {
 async function readAppUnlockOutcome() {
   const stored = await ext.storage?.session?.get?.(APP_UNLOCK_KEY).catch(() => null);
   const outcome = stored ? stored[APP_UNLOCK_KEY] : null;
-  if (!outcome || outcome.requestId !== appUnlockRequestId || outcome.state === "pending") return false;
+  const stillWaiting =
+    outcome &&
+    outcome.requestId === appUnlockRequestId &&
+    outcome.state === "pending" &&
+    Date.now() - Number(outcome.startedAt || 0) < 125_000;
+  // A missing outcome means it unlocked (the status check that follows picks it up) or
+  // the request was cancelled elsewhere: stop waiting either way.
+  if (stillWaiting) return false;
+  if (outcome && outcome.state === "pending") {
+    outcome.error = "La demande a expiré. Réessayez.";
+  }
   appUnlockRequestId = null;
   unlockBusy = false;
   unlockBusyLabel = "";
-  unlockError = outcome.error || "";
+  unlockError = (outcome && outcome.error) || "";
   ext.storage?.session?.remove?.(APP_UNLOCK_KEY)?.catch?.(() => {});
   draw();
   return true;

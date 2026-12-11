@@ -2041,14 +2041,15 @@ async fn api(
                 let verified = with_account_store(&state, &account_id, |store| {
                     ui(store.verify_master_password(&password))
                 })?;
+                let mut failures = state
+                    .ipc_unlock_failures
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
                 if !verified {
-                    state
-                        .ipc_unlock_failures
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .push(now);
+                    failures.push(now);
                     return Err("Mot de passe maître incorrect.".into());
                 }
+                failures.clear();
             } else {
                 let policy = device_unlock_policy_for(&state, &account_id);
                 if !policy.allowed || !(policy.allow_biometrics || policy.allow_mac_password) {
@@ -4169,11 +4170,8 @@ async fn handle_ipc_async(
                     Some(_) => {
                         return Ok(json!({ "id": id, "ok": false, "error": "Compte introuvable dans LocalVault." }));
                     }
-                    None => settings
-                        .accounts
-                        .first()
-                        .map(|a| a.id.clone())
-                        .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string()),
+                    // The app's lock screen opens the primary account first.
+                    None => PRIMARY_ACCOUNT_ID.to_string(),
                 }
             };
             let needs_verify = state

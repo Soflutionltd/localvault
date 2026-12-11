@@ -3605,6 +3605,10 @@ async function drawShell(status, gen = drawGeneration) {
       clearBrowserUnlockRequest();
     } else if (request.needsVerify) {
       drawBrowserUnlockModal(requestAcc, request);
+    } else if (!unlockAccountId) {
+      // The app was fully locked when the browser asked for another account: ask for it now.
+      unlockAccountId = requestAcc.id;
+      drawUnlockAccountModal(requestAcc);
     }
   }
   if (copyItemState) {
@@ -5074,6 +5078,11 @@ function drawUnlockAccountModal(acc) {
   const closeModal = () => {
     teardownEmbeddedTouchId(true);
     unlockAccountId = "";
+    // Closing the prompt the browser asked for answers it, so the browser stops waiting.
+    if (browserUnlockRequest && browserUnlockRequest.accountId === acc.id) {
+      api({ cmd: "browser_unlock_deny", request_id: browserUnlockRequest.requestId }).catch(() => {});
+      clearBrowserUnlockRequest();
+    }
     draw().catch(() => {});
   };
 
