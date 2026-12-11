@@ -487,8 +487,7 @@ String? wifiPasswordOf(List<MobileCustomField> fields) {
 const List<({String label, String name, String kind})> addableFieldChoices = [
   (label: 'Champ texte', name: '', kind: 'text'),
   (label: 'Mot de passe', name: 'Mot de passe', kind: 'password'),
-  (label: 'Clé API', name: 'Clé API', kind: 'password'),
-  (label: "Jeton d'accès", name: "Jeton d'accès", kind: 'password'),
+  (label: 'Clé API ou jeton', name: 'Clé API ou jeton', kind: 'password'),
 ];
 
 List<MobileCustomField> defaultFieldsForKind(String kind) {

@@ -11,7 +11,7 @@ void main() {
 
     await tester.tap(find.text('Ajouter un champ'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Clé API'));
+    await tester.tap(find.text('Clé API ou jeton'));
     await tester.pumpAndSettle();
 
     TextField secretField() => tester.widget<TextField>(

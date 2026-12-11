@@ -18,9 +18,7 @@ void main() {
   });
 
   test('API keys and tokens can be added to any item and stay masked', () {
-    for (final name in ['Clé API', "Jeton d'accès"]) {
-      expect(addableFieldChoices.singleWhere((c) => c.name == name).kind, 'password');
-    }
+    expect(addableFieldChoices.singleWhere((c) => c.name == 'Clé API ou jeton').kind, 'password');
   });
 
   test('the Wi-Fi password is never an API key, a token or the admin password', () {
@@ -36,6 +34,7 @@ void main() {
       'wifi',
     );
     expect(wifiPasswordOf([secret('Clé API', 'key')]), isNull);
+    expect(wifiPasswordOf([secret('Clé API ou jeton', 'key')]), isNull);
   });
 
   test('Wi-Fi QR payload escapes special characters cleanly', () {

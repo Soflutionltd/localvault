@@ -7781,7 +7781,11 @@ mod tests {
             }))
             .expect("item")
         };
-        let keys = login(json!([field("Clé API"), field("Jeton d'accès")]));
+        let keys = login(json!([
+            field("Clé API"),
+            field("Jeton d'accès"),
+            field("Clé API ou jeton")
+        ]));
         assert_eq!(effective_login_password(&keys), "");
         let imported = login(json!([
             field_in("Clé API", "Formulaire web"),

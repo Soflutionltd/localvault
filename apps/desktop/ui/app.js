@@ -772,8 +772,7 @@ const CATEGORIES = [
 const FIELD_TYPES = [
   { kind: "text", label: "Texte", defaultName: "Champ texte", placeholder: "Saisir une valeur" },
   // Stored as "password" so that every app version, the mobile app and the extension mask them.
-  { kind: "password", label: "Clé API", defaultName: "Clé API", placeholder: "Collez la clé API" },
-  { kind: "password", label: "Jeton d'accès", defaultName: "Jeton d'accès", placeholder: "Collez le jeton" },
+  { kind: "password", label: "Clé API ou jeton", defaultName: "Clé API ou jeton", placeholder: "Collez la clé ou le jeton" },
   { kind: "url", label: "URL", defaultName: "Site web", placeholder: "https://exemple.fr" },
   { kind: "email", label: "E-mail", defaultName: "E-mail", placeholder: "nom@exemple.fr" },
   { kind: "date", label: "Date", defaultName: "Date", placeholder: "JJ / MM / AAAA" },
