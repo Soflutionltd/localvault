@@ -10,6 +10,8 @@
 **/.vagrant/
 **/DerivedData/
 Icon?
+# "Icon?" also matches "icons": keep the Safari extension icons.
+!LocalVaultSafari/Resources/icons/
 **/Pods/
 **/.symlinks/
 profile
