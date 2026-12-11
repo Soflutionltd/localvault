@@ -175,6 +175,9 @@ function isForeignFrame(rulesText = "") {
   /** @type {Map<HTMLElement, { kind: string, group: string, btn: HTMLElement }>} */
   const trackedFields = new Map();
   let scanScheduled = false;
+  let tokenScanTimer = 0;
+  const offeredApiTokens = new Set();
+  const dismissedApiTokens = new Set();
 
   // Bootstrap preferences & PSL rules
   sendRuntimeMessage({ cmd: "get-prefs" }, (res) => {
@@ -182,6 +185,7 @@ function isForeignFrame(rulesText = "") {
       prefs = { ...prefs, ...res };
       const host = location.hostname.replace(/^www\./, "").toLowerCase();
       pageExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
+      scheduleTokenScan();
     }
     window.dispatchEvent(
       new CustomEvent("lv-passkey-guard-config", {
@@ -5800,7 +5804,147 @@ function isForeignFrame(rulesText = "") {
   }
 
   // Watch dynamic SPA DOM updates
-  domObserver = new MutationObserver(() => {
+  function scheduleTokenScan() {
+    if (tokenScanTimer) return;
+    tokenScanTimer = window.setTimeout(() => {
+      tokenScanTimer = 0;
+      scanApiTokens();
+    }, 400);
+  }
+
+  function apiTokenContext(el) {
+    const bits = [];
+    if (el instanceof Element) {
+      bits.push(
+        el.getAttribute("aria-label") || "",
+        el.getAttribute("placeholder") || "",
+        el.getAttribute("name") || "",
+        el.getAttribute("id") || "",
+        el.getAttribute("title") || "",
+      );
+      const label = el.closest("label");
+      if (label) bits.push((label.innerText || "").slice(0, 180));
+      const parent = el.parentElement;
+      if (parent) bits.push((parent.innerText || "").slice(0, 280));
+    }
+    const heading = document.querySelector("h1, h2");
+    if (heading) bits.push((heading.innerText || "").slice(0, 120));
+    return bits.join(" ");
+  }
+
+  function offerAnchor(el) {
+    const parent = el.parentElement;
+    if (!parent || parent === document.body || parent === document.documentElement) return el;
+    const kids = [...parent.children].filter((child) => child.dataset.lvTokenOffer !== "1");
+    const box = parent.getBoundingClientRect();
+    if (kids.length <= 4 && box.height > 0 && box.height < 140) return parent;
+    return el;
+  }
+
+  function placeApiTokenOffer(el, token) {
+    if (offeredApiTokens.has(token) || dismissedApiTokens.has(token)) return;
+    const anchor = offerAnchor(el);
+    if (anchor.nextElementSibling?.dataset.lvTokenOffer === "1") {
+      offeredApiTokens.add(token);
+      return;
+    }
+    offeredApiTokens.add(token);
+    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const row = document.createElement("div");
+    row.dataset.lvTokenOffer = "1";
+    row.style.cssText = "display:flex;align-items:center;gap:8px;margin:8px 0;font:600 13px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.textContent = "Enregistrer dans LocalVault";
+    saveBtn.style.cssText = `border:0;border-radius:8px;background:${ACCENT};color:#fff;padding:8px 12px;cursor:pointer;font:inherit;`;
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.textContent = "×";
+    dismissBtn.title = "Ne pas enregistrer";
+    dismissBtn.setAttribute("aria-label", "Ne pas enregistrer cette clé");
+    dismissBtn.style.cssText = `border:0;background:transparent;color:${dark ? "#a1a1a6" : "#6e6e73"};font-size:18px;width:28px;height:28px;border-radius:999px;cursor:pointer;`;
+    const stop = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    saveBtn.addEventListener("click", (event) => {
+      stop(event);
+      const title = detect.inferBrandTitleFromUrl(location.href) || location.hostname.replace(/^www\./, "") || "Clé API";
+      saveBtn.disabled = true;
+      sendRuntimeMessage(
+        {
+          cmd: "save",
+          kind: "api",
+          title,
+          password: token,
+          url: location.href,
+        },
+        (res) => {
+          if (res && res.ok !== false) {
+            row.replaceChildren();
+            const done = document.createElement("span");
+            done.textContent = "Enregistré dans LocalVault";
+            done.style.cssText = `color:${dark ? "#8ee0b0" : "#137333"};font:600 13px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;`;
+            row.append(done);
+            return;
+          }
+          saveBtn.disabled = false;
+          showSaveToast(res?.error || "Déverrouillez LocalVault pour enregistrer cette clé.");
+        },
+      );
+    });
+    dismissBtn.addEventListener("click", (event) => {
+      stop(event);
+      dismissedApiTokens.add(token);
+      row.remove();
+    });
+    row.append(saveBtn, dismissBtn);
+    anchor.insertAdjacentElement("afterend", row);
+  }
+
+  function scanApiTokens() {
+    if (
+      foreign ||
+      pageExcluded ||
+      !prefs.desktopIntegration ||
+      !prefs.showSaveBanner ||
+      hostStatus.browser_autofill_only ||
+      !document.body
+    ) {
+      return;
+    }
+    const seen = new Set();
+    /** @type {Element[]} */
+    const candidates = [];
+    const push = (el) => {
+      if (!(el instanceof Element) || seen.has(el) || candidates.length >= 40) return;
+      if (el.closest("[data-lv-token-offer]")) return;
+      if (popupHost.contains(el) || bannerHost.contains(el) || badgesHost.contains(el) || quickHost.contains(el)) return;
+      seen.add(el);
+      candidates.push(el);
+    };
+    for (const el of document.querySelectorAll("input, textarea, code, pre, kbd, samp")) {
+      push(el);
+    }
+    let placed = document.querySelectorAll("[data-lv-token-offer]").length;
+    for (const el of candidates) {
+      if (placed >= 3) break;
+      let value = "";
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        if (el.type === "password" || el.type === "hidden" || el.type === "file") continue;
+        value = el.value || "";
+      } else {
+        value = (el.textContent || "").trim();
+        if (value.length > 500) continue;
+      }
+      const token = detect.findApiToken(value, apiTokenContext(el));
+      if (!token || dismissedApiTokens.has(token) || offeredApiTokens.has(token)) continue;
+      placeApiTokenOffer(el, token);
+      placed += 1;
+    }
+  }
+
+  domObserver = new MutationObserver((records) => {
     if (!isRuntimeAlive()) return;
     scheduleScan();
     scheduleQrScan();
@@ -5808,10 +5952,16 @@ function isForeignFrame(rulesText = "") {
     scheduleQuickSignInCheck();
     scheduleOtpConfirmationCheck();
     scheduleLoginFlowCheck();
+    const ownChange = records.every((record) => {
+      const target = record.target;
+      return target instanceof Element && Boolean(target.closest("[data-lv-token-offer]"));
+    });
+    if (!ownChange) scheduleTokenScan();
   });
   if (document.body) {
     domObserver.observe(document.body, { childList: true, subtree: true });
   }
+  scheduleTokenScan();
 
   // --- WebAuthn Passkey Modal & Bridge (create + get) ---
   let activePasskeyOverlay = null;

@@ -861,6 +861,19 @@ test("partitionOtpAccounts refuses ambiguous guesses and manual TOTP setup extra
   assert.equal(ignored, null);
 });
 
+test("finds a generated API key and ignores ordinary text", () => {
+  const openRouter = "sk-or-v1-45e0c8f1a2b34d5e6f708192a3b4c5d6e7f8091a";
+  assert.equal(detect.findApiToken(openRouter, ""), openRouter);
+  assert.equal(detect.findApiToken(`Clé : ${openRouter}`, "Votre nouvelle clé"), openRouter);
+  assert.equal(detect.findApiToken("bonjour le monde", "clé api"), "");
+  const cloudflare = "YQSn-xWAQiiEh9qM58wZNnyQS7FUdoqGIUAbrh7T";
+  assert.equal(detect.findApiToken(cloudflare, "Votre jeton API"), cloudflare);
+  assert.equal(detect.findApiToken(cloudflare, "Bienvenue sur le tableau de bord"), "");
+  assert.equal(detect.findApiToken("550e8400-e29b-41d4-a716-446655440000", "api token"), "");
+  assert.equal(detect.findApiToken(`ghp_${"a".repeat(36)}`, ""), `ghp_${"a".repeat(36)}`);
+  assert.equal(detect.findApiToken("AKIAIOSFODNN7EXAMPLE", "compte"), "AKIAIOSFODNN7EXAMPLE");
+});
+
 test("inferBrandTitleFromUrl handles PaaS hosts, multi-part TLDs, known brands and compound names", () => {
   assert.equal(
     detect.inferBrandTitleFromUrl("https://lightframe.demo-templates.workers.dev/"),
