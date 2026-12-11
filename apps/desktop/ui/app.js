@@ -1839,13 +1839,24 @@ function mcpConfigSnippet(status) {
   const bin = status.mcp_path || "/Applications/LocalVault.app/Contents/MacOS/vault-mcp";
   return JSON.stringify(
     {
-      command: bin,
-      args: [],
+      mcpServers: {
+        localvault: {
+          command: bin,
+        },
+      },
     },
     null,
     2,
   );
 }
+
+const MCP_TOOLS = [
+  ["list_vaults", "Lister les coffres : nom, type et rôle."],
+  ["list_items", "Lister les éléments, sans montrer les mots de passe."],
+  ["search_items", "Rechercher par titre, identifiant ou domaine."],
+  ["get_item", "Lire un élément, y compris le secret, quand LocalVault est déverrouillé."],
+  ["get_totp", "Obtenir le code de double authentification en cours."],
+];
 
 async function lockNow() {
   await closeLargeType();
@@ -2859,7 +2870,7 @@ async function drawShell(status, gen = drawGeneration) {
         "Développeur",
         ICONS.code,
         "tone-mint",
-        navSection === "developer" && activeView === "item",
+        navSection === "developer",
         null,
         () => {
           navSection = "developer";
@@ -3380,7 +3391,8 @@ async function drawShell(status, gen = drawGeneration) {
   mainArea.append(topbar);
 
   const isSinglePane =
-    (navSection === "developer" && activeView === "item") ||
+    (navSection === "developer" &&
+      (activeView === "item" || activeView === "mcp" || activeView === "cli")) ||
     activeView === "share" ||
     activeView === "wifi" ||
     activeView === "chrome" ||
@@ -3394,7 +3406,11 @@ async function drawShell(status, gen = drawGeneration) {
     const single = el("section", "", "content-single");
     const inner = el("div", "", "detail-inner detail-inner-wide");
     single.append(inner);
-    if (navSection === "developer" && activeView === "item") {
+    if (navSection === "developer" && activeView === "mcp") {
+      drawDeveloperMcp(inner, status);
+    } else if (navSection === "developer" && activeView === "cli") {
+      drawDeveloperCli(inner, status);
+    } else if (navSection === "developer" && activeView === "item") {
       drawDeveloperHub(inner, status);
     } else {
       await drawToolWorkspace(inner, status, vaults);
@@ -8384,113 +8400,97 @@ function drawDeveloperHub(inner, status) {
   const titleWrap = el("div");
   titleWrap.append(
     el("h2", "Développeur", "detail-title"),
-    el("p", "Outils locaux en Rust pour vos workflows développeur et agents IA.", "detail-sub"),
+    el("p", "Outils pour les assistants, le terminal et la surveillance des mots de passe.", "detail-sub"),
   );
   identity.append(badge, titleWrap);
   head.append(identity);
 
-  const grid = el("div", "", "dev-grid");
+  /**
+   * @param {string} iconName
+   * @param {string} tone
+   * @param {string} title
+   * @param {string} text
+   * @param {string} buttonLabel
+   * @param {() => void} onClick
+   */
+  const devCard = (iconName, tone, title, text, buttonLabel, onClick) => {
+    const card = el("div", "", "dev-card");
+    const titleRow = el("div", "", "dev-card-title-row");
+    const badge = el("span", "", `dev-badge ${tone}`);
+    badge.append(icon(iconName, 17));
+    titleRow.append(badge, el("h3", title));
+    const btn = el("button", buttonLabel, "btn btn-secondary btn-sm");
+    btn.type = "button";
+    btn.addEventListener("click", onClick);
+    card.append(titleRow, el("p", text), btn);
+    return card;
+  };
 
-  /* Card 1: MCP Server */
-  const mcpCard = el("div", "", "dev-card");
-  const mcpHead = el("div", "", "dev-card-head");
-  const mcpTitle = el("div", "", "dev-card-title-row");
-  const mcpIc = el("span", "", "dev-badge mint");
-  mcpIc.append(icon(ICONS.mcp, 17));
-  mcpTitle.append(mcpIc, el("h3", "MCP Server"));
+  const grid = el("div", "", "dev-grid");
+  const mcpCard = devCard(
+    ICONS.mcp,
+    "mint",
+    "MCP Server",
+    "Exécute un serveur local pour que Cursor ou Claude Code lisent vos coffres quand LocalVault est déverrouillé.",
+    "Afficher le serveur MCP →",
+    () => {
+      navSection = "developer";
+      activeView = "mcp";
+      draw().catch(() => {});
+    },
+  );
   const mcpStatus = el(
     "span",
     status.settings?.mcp_enabled ? "Actif" : "Désactivé",
     `status-pill ${status.settings?.mcp_enabled ? "on" : "off"}`,
   );
-  mcpHead.append(mcpTitle, mcpStatus);
-  mcpCard.append(
-    mcpHead,
-    el(
-      "p",
-      "Serveur MCP local stdio (vault-mcp) branché sur le socket chiffré de LocalVault. Compatible McpHub et assistants IA.",
-    ),
+  mcpCard.querySelector(".dev-card-title-row")?.append(mcpStatus);
+  const cliCard = devCard(
+    ICONS.terminal,
+    "slate",
+    "CLI",
+    "Listez, ajoutez ou importez des éléments depuis le terminal, sur un fichier de coffre de cet ordinateur.",
+    "Afficher le CLI →",
+    () => {
+      navSection = "developer";
+      activeView = "cli";
+      draw().catch(() => {});
+    },
   );
-  const mcpActions = el("div", "", "actions-row");
-  const openMcpSettings = el("button", "Configurer MCP →", "btn btn-secondary btn-sm");
-  openMcpSettings.type = "button";
-  openMcpSettings.addEventListener("click", () => {
-    settingsTab = "developer";
-    settingsOpen = true;
-    draw().catch(() => {});
-  });
-  const copyMcpCfg = el("button", "Copier config McpHub", "btn btn-ghost btn-sm");
-  copyMcpCfg.type = "button";
-  copyMcpCfg.addEventListener("click", async () => {
-    await api({ cmd: "copy", text: mcpConfigSnippet(status) });
-    showToast("Configuration MCP copiée.");
-  });
-  mcpActions.append(openMcpSettings, copyMcpCfg);
-  mcpCard.append(mcpActions);
-
-  /* Card 2: CLI */
-  const cliCard = el("div", "", "dev-card");
-  const cliHead = el("div", "", "dev-card-title-row");
-  const cliIc = el("span", "", "dev-badge slate");
-  cliIc.append(icon(ICONS.terminal, 17));
-  cliHead.append(cliIc, el("h3", "CLI"));
-  const cliPath = status.cli_path || "vault-cli";
-  cliCard.append(
-    cliHead,
-    el("p", "Accédez à vos coffres LocalVault depuis le terminal en Rust natif sans serveur externe."),
-    el("pre", `${cliPath} list --vault Personnel`, "code-block"),
+  const watchCard = devCard(
+    ICONS.shield,
+    "amber",
+    "Watchtower",
+    "Signale les mots de passe faibles, réutilisés ou compromis, et les sites où la double authentification est disponible.",
+    "Afficher Watchtower →",
+    () => {
+      watchtowerOpen = true;
+      draw().catch(() => {});
+    },
   );
-  const cliActions = el("div", "", "actions-row");
-  const copyCli = el("button", "Copier la commande", "btn btn-secondary btn-sm");
-  copyCli.type = "button";
-  copyCli.addEventListener("click", async () => {
-    await api({ cmd: "copy", text: `${cliPath} list --vault Personnel` });
-    showToast("Commande CLI copiée.");
-  });
-  cliActions.append(copyCli);
-  cliCard.append(cliActions);
-
-  /* Card 3: Extension Chrome */
-  const chromeCard = el("div", "", "dev-card");
-  const chromeHead = el("div", "", "dev-card-title-row");
-  const chromeIc = el("span", "", "dev-badge blue");
-  chromeIc.append(icon(ICONS.globe, 17));
-  chromeHead.append(chromeIc, el("h3", "Extension Chrome"));
-  chromeCard.append(
-    chromeHead,
-    el("p", "Remplissage local par Native Messaging chiffré. Aucun port HTTP ouvert sur localhost."),
+  const chromeCard = devCard(
+    ICONS.globe,
+    "blue",
+    "Extension",
+    "Remplit les formulaires dans Chrome ou Brave, et propose d'enregistrer une clé API affichée sur une page.",
+    "Afficher l'extension →",
+    () => {
+      activeView = "chrome";
+      draw().catch(() => {});
+    },
   );
-  const chromeBtn = el("button", "Afficher l'hôte Chrome →", "btn btn-secondary btn-sm");
-  chromeBtn.type = "button";
-  chromeBtn.addEventListener("click", () => {
-    activeView = "chrome";
-    draw().catch(() => {});
-  });
-  const chromeActions = el("div", "", "actions-row");
-  chromeActions.append(chromeBtn);
-  chromeCard.append(chromeActions);
-
-  /* Card 4: Générateur */
-  const genCard = el("div", "", "dev-card");
-  const genHead = el("div", "", "dev-card-title-row");
-  const genIc = el("span", "", "dev-badge amber");
-  genIc.append(icon(ICONS.key, 17));
-  genHead.append(genIc, el("h3", "Générateur"));
-  genCard.append(
-    genHead,
-    el("p", "Générez des mots de passe cryptographiques forts avec entropie système locale."),
+  const genCard = devCard(
+    ICONS.key,
+    "amber",
+    "Générateur",
+    "Génère un mot de passe fort sur cet ordinateur, sans l'envoyer nulle part.",
+    "Ouvrir le générateur →",
+    () => {
+      activeView = "generator";
+      draw().catch(() => {});
+    },
   );
-  const genBtn = el("button", "Ouvrir le générateur →", "btn btn-secondary btn-sm");
-  genBtn.type = "button";
-  genBtn.addEventListener("click", () => {
-    activeView = "generator";
-    draw().catch(() => {});
-  });
-  const genActions = el("div", "", "actions-row");
-  genActions.append(genBtn);
-  genCard.append(genActions);
-
-  grid.append(mcpCard, cliCard, chromeCard, genCard);
+  grid.append(mcpCard, cliCard, watchCard, chromeCard, genCard);
   inner.append(head);
 
   if (status.pending_host) {
@@ -8516,6 +8516,171 @@ function drawDeveloperHub(inner, status) {
   }
 
   inner.append(grid);
+}
+
+/**
+ * @param {HTMLElement} parent
+ * @param {any} status
+ */
+function appendMcpSetup(parent, status) {
+  const steps = el("ol", "", "dev-steps");
+
+  const step1 = el("li", "", "dev-step");
+  const step1Copy = el("div", "", "dev-step-copy");
+  step1Copy.append(el("strong", "Intégrer le serveur MCP aux outils de développement"));
+  const mcpToggle = createSwitchRow(
+    "Autoriser les clients MCP",
+    "Cursor, Claude Code ou McpHub peuvent lire vos coffres tant que LocalVault est déverrouillé.",
+    Boolean(status.settings?.mcp_enabled),
+    { plain: true },
+  );
+  mcpToggle.input.addEventListener("change", async () => {
+    await updateSettings({ mcp_enabled: mcpToggle.input.checked });
+    showToast(mcpToggle.input.checked ? "Serveur MCP activé." : "Serveur MCP désactivé.");
+    await draw();
+  });
+  step1Copy.append(mcpToggle.row);
+  step1.append(el("span", "1", "dev-step-num"), step1Copy);
+
+  const step2 = el("li", "", "dev-step");
+  const step2Copy = el("div", "", "dev-step-copy");
+  step2Copy.append(
+    el("strong", "Collez cette configuration dans le client"),
+    el(
+      "p",
+      "Par exemple dans ~/.cursor/mcp.json pour Cursor, ou dans le fichier mcp.json du projet.",
+      "section-desc",
+    ),
+    el("pre", mcpConfigSnippet(status), "code-block"),
+  );
+  const copySnippet = el("button", "Copier la configuration", "btn btn-secondary btn-sm");
+  copySnippet.type = "button";
+  copySnippet.addEventListener("click", async () => {
+    await api({ cmd: "copy", text: mcpConfigSnippet(status) });
+    showToast("Configuration MCP copiée.");
+  });
+  const clearBtn = el("button", "Effacer les autorisations", "btn btn-secondary btn-sm");
+  clearBtn.type = "button";
+  clearBtn.addEventListener("click", async () => {
+    await api({ cmd: "clear_mcp_auth" });
+    showToast("Autorisations MCP effacées.");
+    await draw();
+  });
+  const mcpBtns = el("div", "", "actions-row");
+  mcpBtns.append(copySnippet, clearBtn);
+  step2Copy.append(mcpBtns);
+  step2.append(el("span", "2", "dev-step-num"), step2Copy);
+
+  const step3 = el("li", "", "dev-step");
+  const step3Copy = el("div", "", "dev-step-copy");
+  step3Copy.append(
+    el("strong", "Redémarrez le client et approuvez la première connexion"),
+    el(
+      "p",
+      "LocalVault demande une confirmation la première fois qu'un client se connecte. Rien n'est lisible tant que l'application est verrouillée.",
+      "section-desc",
+    ),
+  );
+  step3.append(el("span", "3", "dev-step-num"), step3Copy);
+  steps.append(step1, step2, step3);
+  parent.append(steps);
+
+  const tools = el("div", "", "dev-tools");
+  tools.append(
+    el("h3", "Outils disponibles"),
+    el(
+      "p",
+      "Ces outils sont proposés aux clients autorisés. Le secret d'un élément ne sort que par « Lire un élément », et seulement coffre ouvert.",
+      "section-desc",
+    ),
+  );
+  for (const [name, desc] of MCP_TOOLS) {
+    const row = el("div", "", "dev-tool-row");
+    row.append(el("p", desc), el("code", name, "dev-tool-name"));
+    tools.append(row);
+  }
+  parent.append(tools);
+}
+
+/**
+ * @param {HTMLElement} inner
+ * @param {any} status
+ */
+function drawDeveloperMcp(inner, status) {
+  const crumb = el("div", "", "dev-crumb");
+  const back = el("button", "Développeur", "dev-crumb-link");
+  back.type = "button";
+  back.addEventListener("click", () => {
+    navSection = "developer";
+    activeView = "item";
+    draw().catch(() => {});
+  });
+  crumb.append(back, el("span", "/", "dev-crumb-sep"), el("span", "MCP Server"));
+  const head = el("div", "", "detail-head");
+  const identity = el("div", "", "detail-identity");
+  const badge = el("div", "", "dev-badge mint");
+  badge.append(icon(ICONS.mcp, 18));
+  const titleWrap = el("div");
+  titleWrap.append(
+    el("h2", "MCP Server", "detail-title"),
+    el(
+      "p",
+      "Branchez un client compatible MCP pour qu'il parle à LocalVault sur cet ordinateur.",
+      "detail-sub",
+    ),
+  );
+  identity.append(badge, titleWrap);
+  head.append(identity);
+  inner.append(crumb, head);
+  appendMcpSetup(inner, status);
+}
+
+/**
+ * @param {HTMLElement} inner
+ * @param {any} status
+ */
+function drawDeveloperCli(inner, status) {
+  const cliPath = status.cli_path || "localvault";
+  const crumb = el("div", "", "dev-crumb");
+  const back = el("button", "Développeur", "dev-crumb-link");
+  back.type = "button";
+  back.addEventListener("click", () => {
+    navSection = "developer";
+    activeView = "item";
+    draw().catch(() => {});
+  });
+  crumb.append(back, el("span", "/", "dev-crumb-sep"), el("span", "CLI"));
+  const head = el("div", "", "detail-head");
+  const identity = el("div", "", "detail-identity");
+  const badge = el("div", "", "dev-badge slate");
+  badge.append(icon(ICONS.terminal, 18));
+  const titleWrap = el("div");
+  titleWrap.append(
+    el("h2", "CLI", "detail-title"),
+    el(
+      "p",
+      "Le terminal lit un fichier de coffre sur cet ordinateur. Il ne passe pas par un serveur.",
+      "detail-sub",
+    ),
+  );
+  identity.append(badge, titleWrap);
+  head.append(identity);
+  const listCmd = `${cliPath} list --path coffre.vault --vault Personnel`;
+  const genCmd = `${cliPath} gen-password --length 20`;
+  const card = el("div", "", "dev-card");
+  card.append(
+    el("p", "Deux commandes utiles. Le mot de passe du coffre se demande dans le terminal, il n'est pas écrit dans la commande."),
+    el("pre", listCmd, "code-block"),
+    el("pre", genCmd, "code-block"),
+  );
+  const copyBtn = el("button", "Copier la commande de liste", "btn btn-secondary btn-sm");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", async () => {
+    await api({ cmd: "copy", text: listCmd });
+    showToast("Commande copiée.");
+  });
+  card.append(copyBtn);
+  inner.append(crumb, head, card);
 }
 
 /**
@@ -12292,10 +12457,10 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
   if (settingsTab === "developer") {
     const devGrp = el("div", "", "setting-group");
-    devGrp.append(el("h3", "LocalVault pour les développeurs"));
+    devGrp.append(el("h3", "Section Développeur"));
     const showDev = createSwitchRow(
       "Afficher la section Développeur",
-      "Affiche l'entrée Développeur dans la barre latérale (CLI, MCP, Chrome, Générateur).",
+      "Affiche Développeur dans la barre latérale : MCP, terminal, Watchtower, extension et générateur.",
       Boolean(settings.show_developer),
       { plain: true },
     );
@@ -12304,41 +12469,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       await draw();
     });
     devGrp.append(showDev.row);
-
-    const mcpGrp = el("div", "", "setting-group");
-    mcpGrp.append(el("h3", "Intégration MCP"));
-    const mcpToggle = createSwitchRow(
-      "Intégrer avec les clients MCP",
-      "Autorise vault-mcp (ex. via McpHub) à lire vos coffres quand LocalVault est déverrouillé.",
-      Boolean(settings.mcp_enabled),
-      { plain: true },
-    );
-    mcpToggle.input.addEventListener("change", async () => {
-      await updateSettings({ mcp_enabled: mcpToggle.input.checked });
-      showToast(mcpToggle.input.checked ? "Intégration MCP activée." : "Intégration MCP désactivée.");
-      await draw();
-    });
-
-    const clearBtn = el("button", "Effacer les autorisations MCP", "btn btn-secondary btn-sm");
-    clearBtn.type = "button";
-    clearBtn.addEventListener("click", async () => {
-      await api({ cmd: "clear_mcp_auth" });
-      showToast("Autorisations MCP effacées.");
-      await draw();
-    });
-
-    const snippet = el("pre", mcpConfigSnippet(status), "code-block");
-    const copySnippet = el("button", "Copier la configuration MCP", "btn btn-secondary btn-sm");
-    copySnippet.type = "button";
-    copySnippet.addEventListener("click", async () => {
-      await api({ cmd: "copy", text: mcpConfigSnippet(status) });
-      showToast("Configuration MCP copiée.");
-    });
-    const mcpBtns = el("div", "", "actions-row");
-    mcpBtns.append(copySnippet, clearBtn);
-
-    mcpGrp.append(mcpToggle.row, snippet, mcpBtns);
-    pane.append(devGrp, mcpGrp);
+    pane.append(devGrp);
+    appendMcpSetup(pane, { ...status, settings });
     return;
   }
 
