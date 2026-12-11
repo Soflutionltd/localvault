@@ -904,12 +904,34 @@ async function closeLargeType() {
   }
 }
 
+/**
+ * Dismiss a modal on backdrop click ONLY when both pointerdown/mousedown AND click
+ * started directly on the backdrop itself (never when dragging a text selection
+ * out of an input inside the modal and releasing over the backdrop).
+ * @param {HTMLElement} backdrop
+ * @param {() => void} onDismiss
+ */
+function wireBackdropDismiss(backdrop, onDismiss) {
+  let startedOnBackdrop = false;
+  backdrop.addEventListener("pointerdown", (event) => {
+    startedOnBackdrop = event.target === backdrop;
+  });
+  backdrop.addEventListener("mousedown", (event) => {
+    startedOnBackdrop = event.target === backdrop;
+  });
+  backdrop.addEventListener("click", (event) => {
+    const shouldClose = startedOnBackdrop && event.target === backdrop;
+    startedOnBackdrop = false;
+    if (shouldClose) onDismiss();
+  });
+}
+
 function drawLargeTypeOverlay() {
   document.querySelector(".large-type-backdrop")?.remove();
   if (!largeTypeState) return;
   const backdrop = el("div", "", "large-type-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) closeLargeType().catch(() => {});
+  wireBackdropDismiss(backdrop, () => {
+    closeLargeType().catch(() => {});
   });
   const card = el("div", "", "large-type-card");
   const head = el("div", "", "large-type-head");
@@ -3587,11 +3609,9 @@ function drawAccountMenu(status, vaults) {
 function drawProfileModal(status) {
   const settings = status.settings || currentSettings || {};
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      profileModalOpen = false;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    profileModalOpen = false;
+    draw().catch(() => {});
   });
 
   const modal = el("form", "", "compact-modal");
@@ -3737,11 +3757,9 @@ function drawProfileModal(status) {
 function drawOwnerOnboardingModal(status, personalVault) {
   const settings = status.settings || currentSettings || {};
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      ownerOnboardingOpen = false;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    ownerOnboardingOpen = false;
+    draw().catch(() => {});
   });
 
   const modal = el("form", "", "compact-modal onboarding-modal");
@@ -3982,12 +4000,10 @@ function drawCollectionsModal(status, vaults) {
   const draft = collectionDraft;
 
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      collectionsModalOpen = false;
-      collectionDraft = null;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    collectionsModalOpen = false;
+    collectionDraft = null;
+    draw().catch(() => {});
   });
 
   const modal = el("div", "", "collections-modal");
@@ -4202,11 +4218,9 @@ function drawCollectionsModal(status, vaults) {
 function drawAccountsModal(status, vaults, allItems) {
   const accounts = Array.isArray(status.accounts) ? status.accounts : [];
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      accountsModalOpen = false;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    accountsModalOpen = false;
+    draw().catch(() => {});
   });
 
   const modal = el("div", "", "compact-modal compact-modal-wide");
@@ -4366,11 +4380,9 @@ function drawAccountsModal(status, vaults, allItems) {
  */
 function drawAddAccountModal() {
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      addAccountModalOpen = false;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    addAccountModalOpen = false;
+    draw().catch(() => {});
   });
 
   const isCreate = addAccountTab === "create";
@@ -4742,10 +4754,8 @@ function drawUnlockAccountModal(acc) {
   };
 
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      closeModal();
-    }
+  wireBackdropDismiss(backdrop, () => {
+    closeModal();
   });
 
   const modal = el("form", "", "compact-modal");
@@ -4937,11 +4947,9 @@ function drawCopyToVaultsModal(item, vaults) {
   const candidateVaults = vaults.filter((v) => v.id !== item.vault_id && v.role !== "readonly");
 
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      copyItemState = null;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    copyItemState = null;
+    draw().catch(() => {});
   });
 
   const modal = el("div", "", "compact-modal");
@@ -5081,9 +5089,7 @@ async function openMoveTotpModal(sourceItem) {
 
   const backdrop = el("div", "", "modal-backdrop");
   const close = () => backdrop.remove();
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) close();
-  });
+  wireBackdropDismiss(backdrop, () => close());
 
   const modal = el("div", "", "compact-modal");
   modal.addEventListener("click", (event) => event.stopPropagation());
@@ -5226,11 +5232,9 @@ async function openMoveTotpModal(sourceItem) {
  */
 function drawPairDeviceModal() {
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      pairDeviceModalOpen = false;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    pairDeviceModalOpen = false;
+    draw().catch(() => {});
   });
 
   const modal = el("div", "", "pair-modal");
@@ -7014,9 +7018,7 @@ function openAttachmentPreviewModal(payload) {
   actions.append(copyBtn, closeBtn);
   modal.append(head, pre, actions);
   backdrop.append(modal);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) backdrop.remove();
-  });
+  wireBackdropDismiss(backdrop, () => backdrop.remove());
   document.body.append(backdrop);
 }
 
@@ -7028,13 +7030,15 @@ function openAttachmentPreviewModal(payload) {
  */
 function drawItemModal(vaults) {
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
+  // Never dismiss the item editor on backdrop click/drag so selecting text in inputs
+  // or misclicking near the modal edge can never wipe the user's draft.
+  if (itemModalMode === "picker") {
+    wireBackdropDismiss(backdrop, () => {
       itemModalMode = "closed";
       editorDraft = null;
       draw().catch(() => {});
-    }
-  });
+    });
+  }
 
   if (itemModalMode === "picker") {
     const modal = el("div", "", "picker-modal");
@@ -9385,11 +9389,9 @@ function drawImportView(inner, vaults) {
 function drawSettingsModal(status, vaults = cachedVaults) {
   const settings = status.settings || currentSettings || {};
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      settingsOpen = false;
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    settingsOpen = false;
+    draw().catch(() => {});
   });
 
   const modal = el("div", "", "settings-modal");
@@ -12512,12 +12514,10 @@ function drawRecoveryModal(status) {
   const hasTotpGuard = Boolean(targetAcc.has_totp_guard);
 
   const backdrop = el("div", "", "modal-backdrop");
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) {
-      recoveryModalOpen = false;
-      freshRecoveryCode = "";
-      draw().catch(() => {});
-    }
+  wireBackdropDismiss(backdrop, () => {
+    recoveryModalOpen = false;
+    freshRecoveryCode = "";
+    draw().catch(() => {});
   });
 
   const modal = el("div", "", "recovery-modal");
@@ -13474,8 +13474,8 @@ function openExportModal() {
     modal.append(doneBox);
   }
 
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop && step !== "progress") backdrop.remove();
+  wireBackdropDismiss(backdrop, () => {
+    if (step !== "progress") backdrop.remove();
   });
   renderStep();
   document.body.append(backdrop);
