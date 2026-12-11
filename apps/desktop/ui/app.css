@@ -2296,31 +2296,47 @@ textarea.input {
   width: 100%;
   max-width: 820px;
   height: min(640px, 88vh);
+  max-height: min(640px, 88vh);
+  min-height: 0;
   background: var(--bg-surface);
   border-radius: 16px;
   box-shadow: var(--shadow-modal);
   overflow: hidden;
   display: grid;
-  grid-template-columns: 236px 1fr;
+  grid-template-columns: 236px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .settings-sidebar {
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
-  padding: 14px 10px;
+  padding: 14px 0 10px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  overflow-y: auto;
+  gap: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .settings-sidebar-title {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 8px 10px;
+  padding: 2px 18px 10px;
   font-weight: 700;
   font-size: 14px;
+}
+
+.settings-sidebar-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 10px 4px;
 }
 
 .settings-tab {
@@ -2377,11 +2393,14 @@ textarea.input {
 .settings-body {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: var(--bg-surface);
 }
 
 .settings-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2397,7 +2416,9 @@ textarea.input {
 
 .settings-pane {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 24px 28px;
   display: flex;
   flex-direction: column;

@@ -10256,7 +10256,8 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   const side = el("nav", "", "settings-sidebar");
   const sideTitle = el("div", "", "settings-sidebar-title");
   sideTitle.append(el("span", "Réglages"));
-  side.append(sideTitle);
+  const sideScroll = el("div", "", "settings-sidebar-scroll");
+  side.append(sideTitle, sideScroll);
 
   /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string, sepBefore?: boolean}>} */
   const tabs = [
@@ -10280,7 +10281,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   const tabButtons = new Map();
   for (const tab of tabs) {
     if (tab.sepBefore) {
-      side.append(el("div", "", "settings-sep"));
+      sideScroll.append(el("div", "", "settings-sep"));
     }
     const btn = el("button", "", `settings-tab${settingsTab === tab.id ? " active" : ""}`);
     btn.type = "button";
@@ -10288,7 +10289,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
     ic.append(icon(tab.ic, 14));
     btn.append(ic, el("span", tab.label));
     tabButtons.set(tab.id, btn);
-    side.append(btn);
+    sideScroll.append(btn);
   }
 
   const body = el("div", "", "settings-body");
