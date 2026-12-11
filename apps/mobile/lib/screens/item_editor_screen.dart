@@ -1,19 +1,33 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
+import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/utils/password_tools.dart';
 import 'package:mobile/utils/recovery_codes.dart';
+import 'package:mobile/widgets/password_generator_sheet.dart';
 
 class ItemEditorScreen extends StatefulWidget {
   final List<MobileVault> vaults;
   final String initialVaultId;
   final MobileItemDetail? existing;
+  final ItemTemplate? initialTemplate;
+  final String? prefilledTitle;
+  final String? prefilledUrl;
+  final MobileAccount? activeAccount;
+  final Map<String, VaultCustomMeta> vaultMeta;
 
   const ItemEditorScreen({
     super.key,
     required this.vaults,
     required this.initialVaultId,
     this.existing,
+    this.initialTemplate,
+    this.prefilledTitle,
+    this.prefilledUrl,
+    this.activeAccount,
+    this.vaultMeta = const {},
   });
 
   @override
@@ -54,6 +68,8 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
   late final TextEditingController _tagsCtrl;
   late final TextEditingController _notesCtrl;
   final List<_EditableField> _fields = [];
+  String _ssoProvider = '';
+  String _autofillRule = 'default'; // 'default' | 'exact' | 'never'
   bool _saving = false;
   bool _obscurePassword = true;
   String? _error;
@@ -62,18 +78,26 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
   void initState() {
     super.initState();
     final ex = widget.existing;
-    _kind = ex?.kind ?? 'login';
+    final tpl = widget.initialTemplate;
+    _kind = ex?.kind ?? tpl?.kind ?? 'login';
     _vaultId = ex?.vaultId ?? widget.initialVaultId;
     _favorite = ex?.favorite ?? false;
-    _titleCtrl = TextEditingController(text: ex?.title ?? '');
+    _titleCtrl = TextEditingController(text: ex?.title ?? widget.prefilledTitle ?? '');
     _usernameCtrl = TextEditingController(text: ex?.username ?? '');
     _passwordCtrl = TextEditingController(text: ex?.password ?? '');
-    _urlCtrl = TextEditingController(text: ex != null && ex.urls.isNotEmpty ? ex.urls.first : '');
+    _urlCtrl = TextEditingController(
+      text: ex != null && ex.urls.isNotEmpty
+          ? ex.urls.first
+          : (widget.prefilledUrl ?? ''),
+    );
     _totpCtrl = TextEditingController(text: ex?.totpUri ?? '');
     _tagsCtrl = TextEditingController(text: ex?.tags.join(', ') ?? '');
     _notesCtrl = TextEditingController(text: ex?.notes ?? '');
 
-    final initialFields = ex?.customFields ?? defaultFieldsForKind(_kind);
+    final initialFields = ex?.customFields ??
+        (tpl != null && tpl.defaultFields.isNotEmpty
+            ? tpl.defaultFields
+            : defaultFieldsForKind(_kind));
     final initialRecovery = <RecoveryCodeEntry>[];
     for (final f in initialFields) {
       if (f.kind == 'recovery_codes') {
@@ -84,15 +108,45 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
         }
         continue;
       }
-      _fields.add(_EditableField(name: f.name, value: f.value, kind: f.kind, section: f.section));
+      if (f.kind == 'sso_provider') {
+        _ssoProvider = f.value.trim();
+        continue;
+      }
+      if (f.kind == 'autofill_rule') {
+        final norm = f.value.trim().toLowerCase();
+        if (norm == 'exact' || norm == 'never') {
+          _autofillRule = norm;
+        }
+        continue;
+      }
+      if (f.kind == 'strict_host_match') {
+        if (f.value.trim().toLowerCase() == 'true' || f.value.trim() == '1') {
+          _autofillRule = 'exact';
+        }
+        continue;
+      }
+      _fields.add(
+        _EditableField(
+          name: f.name,
+          value: f.value,
+          kind: f.kind,
+          section: f.section,
+        ),
+      );
     }
     _recoveryCodesCtrl = TextEditingController(
       text: initialRecovery.map((e) => e.code).join('\n'),
     );
+    _passwordCtrl.addListener(_onPasswordChanged);
+  }
+
+  void _onPasswordChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _passwordCtrl.removeListener(_onPasswordChanged);
     _titleCtrl.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
@@ -105,6 +159,137 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
       f.dispose();
     }
     super.dispose();
+  }
+
+  MobileVault? get _selectedVault {
+    for (final v in widget.vaults) {
+      if (v.id == _vaultId) return v;
+    }
+    return widget.vaults.isNotEmpty ? widget.vaults.first : null;
+  }
+
+  Future<void> _pickVaultSheet() async {
+    if (widget.vaults.isEmpty) return;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Choisir le coffre',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              for (final v in widget.vaults)
+                Builder(
+                  builder: (_) {
+                    final meta = widget.vaultMeta[v.id];
+                    final iconMeta = vaultIconMetaOf(
+                      meta?.iconKey,
+                      isPersonal: v.kind == 'personal',
+                    );
+                    final isSel = v.id == _vaultId;
+                    return ListTile(
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: iconMeta.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
+                      ),
+                      title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        (meta?.description.isNotEmpty ?? false)
+                            ? meta!.description
+                            : '${v.itemCount} élément(s)',
+                      ),
+                      trailing: isSel
+                          ? Icon(Icons.check_rounded, color: Theme.of(ctx).colorScheme.primary)
+                          : null,
+                      onTap: () => Navigator.of(ctx).pop(v.id),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _vaultId = picked);
+    }
+  }
+
+  Future<void> _pickAutofillRuleSheet() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Remplissage automatique pour ce site',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              _autofillOptionTile(
+                ctx,
+                value: 'default',
+                icon: Icons.public_rounded,
+                title: 'Remplir sur tout ce domaine',
+                subtitle: 'Proposé sur le site et ses sous-domaines (par défaut).',
+              ),
+              _autofillOptionTile(
+                ctx,
+                value: 'exact',
+                icon: Icons.gps_fixed_rounded,
+                title: 'Uniquement sur cet hôte exact',
+                subtitle: 'Idéal pour un panneau d\'admin ou un sous-domaine dédié.',
+              ),
+              _autofillOptionTile(
+                ctx,
+                value: 'never',
+                icon: Icons.block_rounded,
+                title: 'Ne jamais remplir automatiquement',
+                subtitle: 'Exclut cette fiche des suggestions AutoFill iOS.',
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _autofillRule = picked);
+    }
+  }
+
+  Widget _autofillOptionTile(
+    BuildContext ctx, {
+    required String value,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    final selected = _autofillRule == value;
+    final scheme = Theme.of(ctx).colorScheme;
+    return ListTile(
+      leading: Icon(icon, color: selected ? scheme.primary : scheme.onSurfaceVariant),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text(subtitle, style: const TextStyle(fontSize: 12.5)),
+      trailing: selected ? Icon(Icons.check_rounded, color: scheme.primary) : null,
+      onTap: () => Navigator.of(ctx).pop(value),
+    );
   }
 
   Future<void> _scanTotpQr() async {
@@ -160,15 +345,14 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     });
   }
 
-  Future<void> _generateInlinePassword() async {
-    try {
-      final pw = await generatePassword(length: BigInt.from(20), digits: true, symbols: true);
-      if (!mounted) return;
+  Future<void> _openPasswordGenerator() async {
+    final generated = await showPasswordGeneratorSheet(context);
+    if (generated != null && generated.isNotEmpty && mounted) {
       setState(() {
-        _passwordCtrl.text = pw;
+        _passwordCtrl.text = generated;
         _obscurePassword = false;
       });
-    } catch (_) {}
+    }
   }
 
   Future<void> _save() async {
@@ -197,6 +381,26 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             ),
           )
           .toList();
+      if (_ssoProvider.trim().isNotEmpty) {
+        customFields.add(
+          MobileCustomField(
+            name: 'Se connecter avec',
+            value: _ssoProvider.trim(),
+            kind: 'sso_provider',
+            section: '',
+          ),
+        );
+      }
+      if (_autofillRule == 'exact' || _autofillRule == 'never') {
+        customFields.add(
+          MobileCustomField(
+            name: _urlCtrl.text.trim().isEmpty ? '*' : _urlCtrl.text.trim(),
+            value: _autofillRule,
+            kind: 'autofill_rule',
+            section: '',
+          ),
+        );
+      }
       final parsedRecovery = parseRecoveryCodes(_recoveryCodesCtrl.text)
           .map((e) => e.copyWith(used: _usedRecoveryCodes.contains(e.code)))
           .toList();
@@ -210,8 +414,11 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           ),
         );
       }
+
+      final existing = widget.existing;
+      final saveVaultId = existing?.vaultId ?? _vaultId;
       final draft = MobileItemDraft(
-        id: widget.existing?.id,
+        id: existing?.id,
         kind: _kind,
         title: _titleCtrl.text.trim(),
         urls: urls,
@@ -223,7 +430,10 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
         tags: tags,
         favorite: _favorite,
       );
-      await saveItem(vaultId: _vaultId, draft: draft);
+      final savedId = await saveItem(vaultId: saveVaultId, draft: draft);
+      if (existing != null && _vaultId != existing.vaultId) {
+        await moveItemToVault(itemId: savedId, targetVaultId: _vaultId);
+      }
       if (mounted) Navigator.of(context).pop(true);
     } catch (err) {
       if (!mounted) return;
@@ -235,10 +445,23 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final showLoginCore = _kind == 'login';
+    final selectedVault = _selectedVault;
+    final vaultMeta = selectedVault != null ? widget.vaultMeta[selectedVault.id] : null;
+    final vaultIcon = vaultIconMetaOf(
+      vaultMeta?.iconKey,
+      isPersonal: selectedVault?.kind == 'personal',
+    );
+    final pwStrength = evaluatePasswordStrength(_passwordCtrl.text);
+    final editorTitle = widget.existing != null
+        ? 'Modifier'
+        : (widget.initialTemplate?.label ?? 'Nouvel élément');
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.existing == null ? 'Nouvel élément' : 'Modifier'),
+        title: Text(editorTitle),
         actions: [
           TextButton(
             onPressed: _saving ? null : _save,
@@ -251,7 +474,67 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
         children: [
-          if (widget.existing == null) ...[
+          // Top Account + Vault selector pill
+          if (selectedVault != null) ...[
+            InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: widget.vaults.length > 1 ? _pickVaultSheet : null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1C1E24) : scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    if (widget.activeAccount != null) ...[
+                      CircleAvatar(
+                        radius: 12,
+                        backgroundColor: accountColorFromKey(widget.activeAccount!.color),
+                        child: Text(
+                          widget.activeAccount!.name.isNotEmpty
+                              ? widget.activeAccount!.name.substring(0, 1).toUpperCase()
+                              : 'L',
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          widget.activeAccount!.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Text('·', style: TextStyle(color: scheme.onSurfaceVariant)),
+                      ),
+                    ],
+                    Icon(vaultIcon.icon, size: 17, color: vaultIcon.color),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        selectedVault.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (widget.vaults.length > 1)
+                      Icon(Icons.unfold_more_rounded, size: 18, color: scheme.onSurfaceVariant),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (widget.existing == null && widget.initialTemplate == null) ...[
             SizedBox(
               height: 44,
               child: ListView.separated(
@@ -271,21 +554,6 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
               ),
             ),
             const SizedBox(height: 14),
-          ],
-          if (widget.vaults.isNotEmpty) ...[
-            DropdownButtonFormField<String>(
-              initialValue: widget.vaults.any((v) => v.id == _vaultId) ? _vaultId : widget.vaults.first.id,
-              decoration: const InputDecoration(labelText: 'Coffre'),
-              items: widget.vaults
-                  .map((v) => DropdownMenuItem(value: v.id, child: Text(v.name)))
-                  .toList(),
-              onChanged: widget.existing == null
-                  ? (val) {
-                      if (val != null) setState(() => _vaultId = val);
-                    }
-                  : null,
-            ),
-            const SizedBox(height: 12),
           ],
           TextField(
             controller: _titleCtrl,
@@ -311,8 +579,8 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                   children: [
                     IconButton(
                       icon: const Icon(Icons.auto_awesome_rounded, size: 20),
-                      tooltip: 'Générer',
-                      onPressed: _generateInlinePassword,
+                      tooltip: 'Générateur de mot de passe',
+                      onPressed: _openPasswordGenerator,
                     ),
                     IconButton(
                       icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -322,12 +590,88 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                 ),
               ),
             ),
+            if (pwStrength.score > 0) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: pwStrength.progress,
+                        minHeight: 4,
+                        backgroundColor: scheme.outlineVariant.withValues(alpha: 0.35),
+                        valueColor: AlwaysStoppedAnimation<Color>(pwStrength.color),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    pwStrength.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: pwStrength.color,
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             TextField(
               controller: _urlCtrl,
-              decoration: const InputDecoration(labelText: 'Site web (URL)'),
+              decoration: InputDecoration(
+                labelText: 'Site web (URL)',
+                helperText: _autofillRule == 'exact'
+                    ? 'Remplissage auto : hôte exact uniquement'
+                    : _autofillRule == 'never'
+                        ? 'Remplissage auto : désactivé pour ce site'
+                        : null,
+                suffixIcon: IconButton(
+                  tooltip: 'Règle de remplissage automatique',
+                  icon: Icon(
+                    _autofillRule == 'never'
+                        ? Icons.block_rounded
+                        : _autofillRule == 'exact'
+                            ? Icons.gps_fixed_rounded
+                            : Icons.tune_rounded,
+                    color: _autofillRule == 'default' ? null : scheme.primary,
+                    size: 20,
+                  ),
+                  onPressed: _pickAutofillRuleSheet,
+                ),
+              ),
               keyboardType: TextInputType.url,
               autocorrect: false,
+            ),
+            const SizedBox(height: 14),
+            // "Se connecter avec" (SSO provider) selector
+            Text(
+              'Se connecter avec (optionnel)',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final sso in kSsoProviders)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        avatar: Icon(sso.icon, size: 16, color: sso.color),
+                        label: Text(sso.label, style: const TextStyle(fontSize: 12.5)),
+                        selected: _ssoProvider.toLowerCase() == sso.id.toLowerCase(),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (sel) => setState(() => _ssoProvider = sel ? sso.id : ''),
+                      ),
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: 12),
             TextField(

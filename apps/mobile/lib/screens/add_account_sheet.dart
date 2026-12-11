@@ -20,13 +20,10 @@ Color accountColorFromKey(String key) {
 }
 
 class AddAccountSheet extends StatefulWidget {
-  /// `'join'` to connect/pair an existing shared account, or `'create'` to create a new local account.
-  final String initialTab;
   final String biometricLabel;
 
   const AddAccountSheet({
     super.key,
-    this.initialTab = 'join',
     this.biometricLabel = 'Face ID',
   });
 
@@ -35,7 +32,6 @@ class AddAccountSheet extends StatefulWidget {
 }
 
 class _AddAccountSheetState extends State<AddAccountSheet> {
-  late String _tab;
   final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _payloadCtrl = TextEditingController();
@@ -53,8 +49,6 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab == 'create' ? 'create' : 'join';
-    _color = _tab == 'create' ? 'indigo' : 'emerald';
     _payloadCtrl.addListener(_onPayloadChanged);
     _passCtrl.addListener(_onFormChanged);
     _confirmCtrl.addListener(_onFormChanged);
@@ -93,8 +87,21 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
       setState(() {
         _pairingPreview = preview;
         _error = null;
-        if (_nameCtrl.text.trim().isEmpty && preview.deviceName.trim().isNotEmpty) {
-          _nameCtrl.text = preview.deviceName.trim();
+        final qrName = (preview.accountName ?? '').trim();
+        final qrEmail = (preview.accountEmail ?? '').trim();
+        final qrColor = (preview.accountColor ?? '').trim();
+        if (_nameCtrl.text.trim().isEmpty) {
+          if (qrName.isNotEmpty) {
+            _nameCtrl.text = qrName;
+          } else if (preview.deviceName.trim().isNotEmpty) {
+            _nameCtrl.text = preview.deviceName.trim();
+          }
+        }
+        if (_emailCtrl.text.trim().isEmpty && qrEmail.isNotEmpty) {
+          _emailCtrl.text = qrEmail;
+        }
+        if (qrColor.isNotEmpty && kAccountColors.any((c) => c.id == qrColor)) {
+          _color = qrColor;
         }
       });
     } catch (_) {
@@ -108,7 +115,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     final scanned = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => const QrScannerScreen(
-          title: 'Connecter un autre compte',
+          title: 'Se connecter à un compte',
           stepOne: 'Sur votre Mac ou PC, ouvrez LocalVault > menu Comptes > Partager ce compte (QR).',
           stepTwo: 'Scannez le QR code affiché ou collez le code d\'appairage.',
         ),
@@ -119,7 +126,6 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     await _onPayloadChanged();
   }
 
-  bool get _hasLen12 => _passCtrl.text.length >= 12;
   bool get _hasUpper => RegExp(r'[A-Z]').hasMatch(_passCtrl.text);
   bool get _hasDigit => RegExp(r'\d').hasMatch(_passCtrl.text);
   bool get _hasSymbol => RegExp(r'[^A-Za-z0-9]').hasMatch(_passCtrl.text);
@@ -128,15 +134,8 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
 
   bool get _canSubmit {
     if (_busy) return false;
-    if (_tab == 'join') {
-      return _payloadCtrl.text.trim().isNotEmpty &&
-          _passCtrl.text.length >= 8 &&
-          _passwordsMatch;
-    }
-    final criteriaMet = [_hasLen12, _hasUpper, _hasDigit, _hasSymbol].where((e) => e).length;
-    return _nameCtrl.text.trim().isNotEmpty &&
-        _passCtrl.text.length >= 12 &&
-        criteriaMet >= 3 &&
+    return _payloadCtrl.text.trim().isNotEmpty &&
+        _passCtrl.text.length >= 8 &&
         _passwordsMatch;
   }
 
@@ -149,25 +148,14 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     try {
       final deviceName = BiometricStore.deviceDisplayName();
       final password = _passCtrl.text;
-      final MobileAccount account;
-      if (_tab == 'join') {
-        account = await joinSecondaryAccount(
-          name: _nameCtrl.text.trim(),
-          email: _emailCtrl.text.trim(),
-          color: _color,
-          password: password,
-          deviceName: deviceName,
-          qrPayload: _payloadCtrl.text.trim(),
-        );
-      } else {
-        account = await createSecondaryAccount(
-          name: _nameCtrl.text.trim(),
-          email: _emailCtrl.text.trim(),
-          color: _color,
-          password: password,
-          deviceName: deviceName,
-        );
-      }
+      final account = await joinSecondaryAccount(
+        name: _nameCtrl.text.trim(),
+        email: _emailCtrl.text.trim(),
+        color: _color,
+        password: password,
+        deviceName: deviceName,
+        qrPayload: _payloadCtrl.text.trim(),
+      );
       if (_rememberFaceId) {
         try {
           await BiometricStore.saveAccountSecret(account.id, password);
@@ -206,7 +194,6 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final isJoin = _tab == 'join';
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -218,91 +205,72 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Text(
+                'Se connecter à un compte',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
               Text(
-                isJoin ? 'Se connecter à un compte' : 'Créer un compte local',
-                style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+                'Créez ou ouvrez votre compte sur LocalVault sur Mac / PC, puis scannez son QR code pour le connecter ici.',
+                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant, height: 1.35),
               ),
-              const SizedBox(height: 12),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(
-                    value: 'join',
-                    icon: Icon(Icons.qr_code_scanner_rounded, size: 18),
-                    label: Text('Se connecter'),
-                  ),
-                  ButtonSegment(
-                    value: 'create',
-                    icon: Icon(Icons.person_add_alt_1_rounded, size: 18),
-                    label: Text('Créer'),
-                  ),
-                ],
-                selected: {_tab},
-                onSelectionChanged: _busy
-                    ? null
-                    : (selection) {
-                        setState(() {
-                          _tab = selection.first;
-                          _error = null;
-                        });
-                      },
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                onPressed: _busy ? null : _scanQr,
+                icon: const Icon(Icons.qr_code_scanner_rounded),
+                label: const Text('Scanner le QR code depuis Mac / PC'),
               ),
-              const SizedBox(height: 16),
-              if (isJoin) ...[
-                FilledButton.tonalIcon(
-                  onPressed: _busy ? null : _scanQr,
-                  icon: const Icon(Icons.qr_code_scanner_rounded),
-                  label: const Text('Scanner le QR code depuis Mac / PC'),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _payloadCtrl,
+                minLines: 2,
+                maxLines: 3,
+                autocorrect: false,
+                enabled: !_busy,
+                decoration: const InputDecoration(
+                  labelText: 'Code d\'appairage',
+                  hintText: 'Scannez le QR code ou collez le code reçu…',
+                  border: OutlineInputBorder(),
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _payloadCtrl,
-                  minLines: 2,
-                  maxLines: 3,
-                  autocorrect: false,
-                  enabled: !_busy,
-                  decoration: const InputDecoration(
-                    labelText: 'Code d\'appairage',
-                    hintText: 'Scannez le QR code ou collez le code reçu…',
-                    border: OutlineInputBorder(),
+              ),
+              if (_pairingPreview != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF16A34A).withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF16A34A).withValues(alpha: 0.35)),
                   ),
-                ),
-                if (_pairingPreview != null) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF16A34A).withValues(alpha: 0.10),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: const Color(0xFF16A34A).withValues(alpha: 0.35)),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.check_circle_rounded, color: Color(0xFF16A34A), size: 18),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Appareil détecté : ${_pairingPreview!.deviceName}',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF16A34A),
-                            ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.check_circle_rounded, color: Color(0xFF16A34A), size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          (_pairingPreview!.accountName?.isNotEmpty ?? false)
+                              ? '${_pairingPreview!.accountName} · ${_pairingPreview!.deviceName}'
+                              : 'Appareil détecté : ${_pairingPreview!.deviceName}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF16A34A),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
-                const SizedBox(height: 12),
+                ),
               ],
+              const SizedBox(height: 12),
               TextField(
                 controller: _nameCtrl,
                 enabled: !_busy,
                 textCapitalization: TextCapitalization.words,
-                decoration: InputDecoration(
-                  labelText: isJoin ? 'Nom du compte (optionnel)' : 'Nom du compte',
-                  hintText: 'Travail, Personnel, Équipe…',
-                  border: const OutlineInputBorder(),
+                decoration: const InputDecoration(
+                  labelText: 'Nom du compte (optionnel)',
+                  hintText: 'Prénom Nom, Travail, Personnel…',
+                  border: OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
@@ -355,9 +323,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 obscureText: _obscurePass,
                 autocorrect: false,
                 decoration: InputDecoration(
-                  labelText: isJoin
-                      ? 'Mot de passe maître local (8+ caractères)'
-                      : 'Mot de passe maître (12+ caractères)',
+                  labelText: 'Mot de passe maître local (8+ caractères)',
                   border: const OutlineInputBorder(),
                   suffixIcon: IconButton(
                     icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -370,7 +336,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  _critPill(isJoin ? '8+ car.' : '12+ car.', met: isJoin ? _passCtrl.text.length >= 8 : _hasLen12),
+                  _critPill('8+ car.', met: _passCtrl.text.length >= 8),
                   _critPill('Majuscule', met: _hasUpper),
                   _critPill('Chiffre', met: _hasDigit),
                   _critPill('Symbole', met: _hasSymbol),
@@ -426,7 +392,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                         height: 18,
                         child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                       )
-                    : Text(isJoin ? 'Se connecter et synchroniser' : 'Créer et ouvrir le compte'),
+                    : const Text('Se connecter et synchroniser'),
               ),
             ],
           ),

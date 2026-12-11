@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
@@ -46,6 +47,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   _GateFlow _flow = _GateFlow.welcome;
   String? _pairingPayload;
   MobilePairingPreview? _pairingPreview;
+  LastAccountDisplay? _lastAccount;
   String _freshMasterPassword = '';
   LockPolicy _lockPolicy = LockPolicy.balanced;
   bool _autoPromptedBio = false;
@@ -120,6 +122,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
         ? await BiometricStore.hasSavedSecret()
         : false;
     final policy = await BiometricStore.readLockPolicy();
+    final lastAccount = exists ? await BiometricStore.readLastAccountDisplay() : null;
     if (!mounted) return;
     setState(() {
       _hasRecovery = hasRec;
@@ -128,6 +131,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _biometricSaved = bioSaved;
       _biometricDisabledByUser = bioPref == false;
       _lockPolicy = policy;
+      _lastAccount = lastAccount;
       _flow = exists ? _GateFlow.unlock : _GateFlow.welcome;
       _loading = false;
     });
@@ -893,7 +897,17 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Recommandé : créez d\'abord votre compte sur LocalVault Desktop (Mac / PC), puis scannez son QR code.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   OutlinedButton(
                     onPressed: _busy
                         ? null
@@ -902,8 +916,8 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                               _error = null;
                             }),
                     child: const Text(
-                      'Créer un nouveau coffre',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                      'Créer un nouveau coffre sur cet iPhone',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -978,7 +992,53 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                   ),
-                  const SizedBox(height: 26),
+                  if (_lastAccount != null) ...[
+                    const SizedBox(height: 10),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.06)
+                              : Colors.black.withValues(alpha: 0.045),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 10,
+                              backgroundColor: accountColorFromKey(_lastAccount!.color),
+                              child: Text(
+                                _lastAccount!.name.substring(0, 1).toUpperCase(),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                _lastAccount!.email.isNotEmpty
+                                    ? '${_lastAccount!.name} · ${_lastAccount!.email}'
+                                    : _lastAccount!.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
                   TextField(
                     controller: _passwordCtrl,
                     obscureText: _obscure,

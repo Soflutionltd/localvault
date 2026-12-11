@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/utils/password_tools.dart';
 import 'package:mobile/utils/recovery_codes.dart';
 import 'package:mobile/widgets/brand_badge.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -13,12 +15,16 @@ class ItemDetailScreen extends StatefulWidget {
   final String itemId;
   final List<MobileVault> vaults;
   final bool showWebsiteIcons;
+  final MobileAccount? activeAccount;
+  final Map<String, VaultCustomMeta> vaultMeta;
 
   const ItemDetailScreen({
     super.key,
     required this.itemId,
     required this.vaults,
     this.showWebsiteIcons = true,
+    this.activeAccount,
+    this.vaultMeta = const {},
   });
 
   @override
@@ -32,6 +38,9 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   bool _revealPassword = false;
   bool _revealRecoveryCodes = false;
   final Set<int> _revealedFields = <int>{};
+  Set<String> _pinnedFieldKeys = <String>{};
+  String? _copiedFieldKey;
+  Timer? _copiedHighlightTimer;
   String? _totpCode;
   int _totpSeconds = 0;
   int _totpPeriod = 30;
@@ -46,6 +55,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   @override
   void dispose() {
     _totpTimer?.cancel();
+    _copiedHighlightTimer?.cancel();
     super.dispose();
   }
 
@@ -56,9 +66,15 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     });
     try {
       final detail = await getItem(itemId: widget.itemId);
+      final pinned = await BiometricStore.readPinnedFields();
+      final pinnedKeys = pinned
+          .where((p) => p.itemId == widget.itemId)
+          .map((p) => p.fieldKey)
+          .toSet();
       if (!mounted) return;
       setState(() {
         _item = detail;
+        _pinnedFieldKeys = pinnedKeys;
         _totpCode = detail.totpCode;
         _totpSeconds = detail.totpSeconds.toInt();
         _totpPeriod = detail.totpPeriod.toInt() > 0 ? detail.totpPeriod.toInt() : 30;
@@ -95,12 +111,59 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     });
   }
 
-  Future<void> _copy(String value, String label) async {
+  Future<void> _copy(String value, String label, {String? fieldKey}) async {
     await BiometricStore.copySecretWithAutoClear(value);
+    HapticFeedback.lightImpact();
     if (!mounted) return;
+    if (fieldKey != null) {
+      _copiedHighlightTimer?.cancel();
+      setState(() => _copiedFieldKey = fieldKey);
+      _copiedHighlightTimer = Timer(const Duration(milliseconds: 1600), () {
+        if (mounted && _copiedFieldKey == fieldKey) {
+          setState(() => _copiedFieldKey = null);
+        }
+      });
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$label copié'),
+          duration: const Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _togglePinField({
+    required String fieldKey,
+    required String fieldLabel,
+    required bool secret,
+  }) async {
+    final item = _item;
+    if (item == null) return;
+    final nowPinned = await BiometricStore.togglePinnedField(
+      PinnedFieldRef(
+        itemId: item.id,
+        fieldKey: fieldKey,
+        fieldLabel: fieldLabel,
+        secret: secret,
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      if (nowPinned) {
+        _pinnedFieldKeys.add(fieldKey);
+      } else {
+        _pinnedFieldKeys.remove(fieldKey);
+      }
+    });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('$label copié'),
+        content: Text(
+          nowPinned
+              ? '« $fieldLabel » épinglé sur l\'Accueil.'
+              : '« $fieldLabel » retiré de l\'Accueil.',
+        ),
         duration: const Duration(seconds: 2),
         behavior: SnackBarBehavior.floating,
       ),
@@ -174,6 +237,13 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     return code;
   }
 
+  String _vaultNameFor(String vaultId) {
+    for (final v in widget.vaults) {
+      if (v.id == vaultId) return v.name;
+    }
+    return 'Coffre';
+  }
+
   Future<void> _openEdit() async {
     final item = _item;
     if (item == null) return;
@@ -183,11 +253,98 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           vaults: widget.vaults,
           initialVaultId: item.vaultId,
           existing: item,
+          activeAccount: widget.activeAccount,
+          vaultMeta: widget.vaultMeta,
         ),
       ),
     );
     if (saved == true) {
       await _load();
+    }
+  }
+
+  Future<void> _showMoveToVaultSheet(MobileItemDetail item) async {
+    final otherVaults = widget.vaults.where((v) => v.id != item.vaultId).toList();
+    if (otherVaults.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Créez un autre coffre pour déplacer cet élément.')),
+      );
+      return;
+    }
+    final targetId = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Déplacer vers un autre coffre',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              for (final v in otherVaults)
+                Builder(
+                  builder: (_) {
+                    final meta = widget.vaultMeta[v.id];
+                    final iconMeta = vaultIconMetaOf(
+                      meta?.iconKey,
+                      isPersonal: v.kind == 'personal',
+                    );
+                    return ListTile(
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: iconMeta.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
+                      ),
+                      title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text('${v.itemCount} élément(s)'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(ctx).pop(v.id),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (targetId == null || !mounted) return;
+    try {
+      await moveItemToVault(itemId: item.id, targetVaultId: targetId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Déplacé vers « ${_vaultNameFor(targetId)} ».')),
+      );
+      Navigator.of(context).pop(true);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Déplacement impossible : $err')),
+      );
+    }
+  }
+
+  Future<void> _duplicateCurrentItem(MobileItemDetail item) async {
+    try {
+      await duplicateItem(itemId: item.id, targetVaultId: item.vaultId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Copie créée dans « ${_vaultNameFor(item.vaultId)} ».')),
+      );
+      Navigator.of(context).pop(true);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Duplication impossible : $err')),
+      );
     }
   }
 
@@ -410,7 +567,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
             ),
             PopupMenuButton<String>(
               onSelected: (action) async {
-                if (action == 'move_totp') {
+                if (action == 'duplicate') {
+                  await _duplicateCurrentItem(item);
+                } else if (action == 'move_vault') {
+                  await _showMoveToVaultSheet(item);
+                } else if (action == 'move_totp') {
                   await _showMoveTotpSheet(item);
                 } else if (action == 'archive') {
                   await archiveItem(itemId: item.id, archived: !item.archived);
@@ -421,18 +582,55 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 }
               },
               itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'duplicate',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.copy_all_rounded, size: 20),
+                    title: Text('Dupliquer'),
+                  ),
+                ),
+                if (widget.vaults.length > 1)
+                  const PopupMenuItem(
+                    value: 'move_vault',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.drive_file_move_outlined, size: 20),
+                      title: Text('Déplacer vers un coffre…'),
+                    ),
+                  ),
                 if (item.totpUri != null && item.totpUri!.isNotEmpty)
                   const PopupMenuItem(
                     value: 'move_totp',
-                    child: Text('Déplacer le code 2FA'),
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.phonelink_lock_rounded, size: 20),
+                      title: Text('Déplacer le code 2FA'),
+                    ),
                   ),
                 PopupMenuItem(
                   value: 'archive',
-                  child: Text(item.archived ? 'Désarchiver' : 'Archiver'),
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      item.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+                      size: 20,
+                    ),
+                    title: Text(item.archived ? 'Désarchiver' : 'Archiver'),
+                  ),
                 ),
                 const PopupMenuItem(
                   value: 'delete',
-                  child: Text('Mettre à la corbeille', style: TextStyle(color: Colors.red)),
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.delete_outline_rounded, size: 20, color: Colors.red),
+                    title: Text('Mettre à la corbeille', style: TextStyle(color: Colors.red)),
+                  ),
                 ),
               ],
             ),
@@ -444,7 +642,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           : _error != null || item == null
               ? Center(child: Text(_error ?? 'Élément introuvable'))
               : ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
                   children: [
                     _buildHeader(item, scheme),
                     if (item.deleted) ...[
@@ -489,6 +687,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                             .toList(),
                       ),
                     ],
+                    const SizedBox(height: 18),
+                    _buildFooterMeta(item, scheme),
                   ],
                 ),
     );
@@ -516,13 +716,37 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
               ),
               Text(
-                meta.label,
+                '${meta.label} · ${_vaultNameFor(item.vaultId)}',
                 style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildFooterMeta(MobileItemDetail item, ColorScheme scheme) {
+    final ms = item.updatedMs.toInt();
+    final updatedStr = ms > 0 ? _formatFrenchDate(ms) : '';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: Column(
+        children: [
+          if (updatedStr.isNotEmpty)
+            Text(
+              'Modifié le $updatedStr',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          const SizedBox(height: 4),
+          Text(
+            'Coffre : ${_vaultNameFor(item.vaultId)}',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -561,10 +785,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
 
   Widget _buildTotpCard(ColorScheme scheme) {
     final progress = _totpPeriod > 0 ? (_totpSeconds / _totpPeriod).clamp(0.0, 1.0) : 0.0;
+    final copied = _copiedFieldKey == 'totp';
     return Card(
+      color: copied ? const Color(0xFF16A34A).withValues(alpha: 0.10) : null,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: () => _copy(_totpCode!, 'Code 2FA'),
+        onTap: () => _copy(_totpCode!, 'Code 2FA', fieldKey: 'totp'),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
@@ -573,7 +799,15 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Code à usage unique (2FA)', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                    Row(
+                      children: [
+                        Text('Code à usage unique (2FA)', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                        if (copied) ...[
+                          const SizedBox(width: 8),
+                          const _CopiedChip(),
+                        ],
+                      ],
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       _formatTotp(_totpCode!),
@@ -625,6 +859,14 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     'novembre',
     'décembre',
   ];
+
+  String _formatFrenchDate(int ms) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: false);
+    final monthName = _frenchMonths[(dt.month - 1).clamp(0, 11)];
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '${dt.day} $monthName ${dt.year} à $hh:$mm';
+  }
 
   String _formatPasskeyCreated(BigInt? createdAtUnix) {
     if (createdAtUnix == null || createdAtUnix <= BigInt.zero) {
@@ -726,28 +968,103 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     );
   }
 
+  Widget _buildSsoRow(String provider) {
+    final meta = ssoProviderMetaOf(provider)!;
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: meta.color.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Icon(meta.icon, color: meta.color, size: 19),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Se connecter avec',
+                  style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  meta.label,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPrimaryFieldsCard(MobileItemDetail item) {
     final rows = <Widget>[];
+    String? ssoProvider;
+    String? autofillRule;
+    for (final f in item.customFields) {
+      if (f.kind == 'sso_provider' && f.value.trim().isNotEmpty) {
+        ssoProvider = f.value.trim();
+      } else if (f.kind == 'autofill_rule' && f.value.trim().isNotEmpty) {
+        autofillRule = f.value.trim().toLowerCase();
+      } else if (f.kind == 'strict_host_match' &&
+          (f.value.trim().toLowerCase() == 'true' || f.value.trim() == '1')) {
+        autofillRule ??= 'exact';
+      }
+    }
+
+    if (ssoProvider != null) {
+      rows.add(_buildSsoRow(ssoProvider));
+    }
     if (item.username.isNotEmpty) {
-      rows.add(_detailRow('Identifiant', item.username));
+      rows.add(
+        _detailRow(
+          'Identifiant',
+          item.username,
+          fieldKey: 'username',
+          onLargeType: () => _showLargeType('Identifiant', item.username),
+        ),
+      );
     }
     for (final pk in item.passkeys) {
       rows.add(_buildPasskeyRow(item, pk));
     }
     if (item.password.isNotEmpty) {
+      final strength = evaluatePasswordStrength(item.password);
       rows.add(
         _detailRow(
           'Mot de passe',
           item.password,
+          fieldKey: 'password',
           secret: true,
           revealed: _revealPassword,
+          strengthInfo: strength,
           onToggleReveal: () => setState(() => _revealPassword = !_revealPassword),
           onLargeType: () => _showLargeType('Mot de passe', item.password),
         ),
       );
     }
-    for (final url in item.urls) {
-      rows.add(_detailRow('Site web', url));
+    for (var i = 0; i < item.urls.length; i++) {
+      final url = item.urls[i];
+      final badge = i == 0 && autofillRule == 'exact'
+          ? 'Hôte exact'
+          : (i == 0 && autofillRule == 'never' ? 'Jamais remplir' : null);
+      rows.add(
+        _detailRow(
+          'Site web',
+          url,
+          fieldKey: 'url:$i',
+          trailingBadge: badge,
+        ),
+      );
     }
     if (rows.isEmpty) return const SizedBox.shrink();
     return Card(
@@ -926,7 +1243,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     final grouped = <String, List<MapEntry<int, MobileCustomField>>>{};
     for (var i = 0; i < item.customFields.length; i++) {
       final f = item.customFields[i];
-      if (f.kind == 'recovery_codes') continue;
+      if (f.kind == 'recovery_codes' ||
+          f.kind == 'sso_provider' ||
+          f.kind == 'autofill_rule' ||
+          f.kind == 'strict_host_match') {
+        continue;
+      }
       if (f.name.isEmpty && f.value.isEmpty) continue;
       final sec = f.section.trim();
       grouped.putIfAbsent(sec, () => []).add(MapEntry(i, f));
@@ -952,6 +1274,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       }
       widgets.add(
         Card(
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
               for (var j = 0; j < entry.value.length; j++) ...[
@@ -963,9 +1286,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                     final isSec = field.kind == 'password' || field.kind == 'security';
                     final isCard = _isCardNumber(field);
                     final revealed = _revealedFields.contains(idx);
+                    final label = field.name.isEmpty ? 'Champ' : field.name;
                     return _detailRow(
-                      field.name.isEmpty ? 'Champ' : field.name,
+                      label,
                       field.value,
+                      fieldKey: 'custom:$label',
                       secret: isSec || isCard,
                       maskedOverride: isCard && !revealed ? _maskCard(field.value) : null,
                       revealed: revealed,
@@ -976,7 +1301,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                           _revealedFields.add(idx);
                         }
                       }),
-                      onLargeType: isSec ? () => _showLargeType(field.name, field.value) : null,
+                      onLargeType: () => _showLargeType(label, field.value),
                     );
                   },
                 ),
@@ -1024,51 +1349,192 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   Widget _detailRow(
     String label,
     String value, {
+    required String fieldKey,
     bool secret = false,
     String? maskedOverride,
     bool revealed = false,
+    PasswordStrengthInfo? strengthInfo,
+    String? trailingBadge,
     VoidCallback? onToggleReveal,
     VoidCallback? onLargeType,
   }) {
+    final scheme = Theme.of(context).colorScheme;
     final display = !secret || revealed ? value : (maskedOverride ?? '••••••••••••');
-    return InkWell(
-      onTap: () => _copy(value, label),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-                  const SizedBox(height: 2),
-                  Text(
-                    display,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontFamily: secret && revealed ? 'monospace' : null,
+    final isCopied = _copiedFieldKey == fieldKey;
+    final isPinned = _pinnedFieldKeys.contains(fieldKey);
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      color: isCopied ? const Color(0xFF16A34A).withValues(alpha: 0.11) : Colors.transparent,
+      child: InkWell(
+        onTap: () => _copy(value, label, fieldKey: fieldKey),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 11, 6, 11),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          label,
+                          style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                        ),
+                        if (isPinned) ...[
+                          const SizedBox(width: 6),
+                          Icon(Icons.push_pin_rounded, size: 12, color: scheme.primary),
+                        ],
+                        if (trailingBadge != null) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              trailingBadge,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (strengthInfo != null && strengthInfo.score > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: strengthInfo.color.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              strengthInfo.label,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: strengthInfo.color,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (isCopied) ...[
+                          const SizedBox(width: 8),
+                          const _CopiedChip(),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      display,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontFamily: secret && revealed ? 'monospace' : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (secret && onToggleReveal != null)
+                IconButton(
+                  icon: Icon(revealed ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 20),
+                  tooltip: revealed ? 'Masquer' : 'Afficher',
+                  onPressed: onToggleReveal,
+                ),
+              PopupMenuButton<String>(
+                tooltip: 'Actions du champ',
+                icon: Icon(Icons.more_horiz_rounded, size: 20, color: scheme.onSurfaceVariant),
+                onSelected: (action) async {
+                  if (action == 'copy') {
+                    await _copy(value, label, fieldKey: fieldKey);
+                  } else if (action == 'reveal') {
+                    onToggleReveal?.call();
+                  } else if (action == 'large') {
+                    onLargeType?.call();
+                  } else if (action == 'pin') {
+                    await _togglePinField(
+                      fieldKey: fieldKey,
+                      fieldLabel: label,
+                      secret: secret,
+                    );
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'copy',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.copy_rounded, size: 19),
+                      title: Text('Copier'),
+                    ),
+                  ),
+                  if (secret && onToggleReveal != null)
+                    PopupMenuItem(
+                      value: 'reveal',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          revealed ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                          size: 19,
+                        ),
+                        title: Text(revealed ? 'Masquer' : 'Révéler'),
+                      ),
+                    ),
+                  if (onLargeType != null)
+                    const PopupMenuItem(
+                      value: 'large',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.text_fields_rounded, size: 19),
+                        title: Text('Afficher en gros caractères'),
+                      ),
+                    ),
+                  PopupMenuItem(
+                    value: 'pin',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        isPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                        size: 19,
+                      ),
+                      title: Text(isPinned ? 'Désépingler de l\'Accueil' : 'Épingler à l\'Accueil'),
                     ),
                   ),
                 ],
               ),
-            ),
-            if (secret && onToggleReveal != null)
-              IconButton(
-                icon: Icon(revealed ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 20),
-                onPressed: onToggleReveal,
-              ),
-            if (onLargeType != null)
-              IconButton(
-                icon: const Icon(Icons.text_fields_rounded, size: 20),
-                tooltip: 'Gros caractères',
-                onPressed: onLargeType,
-              ),
-            IconButton(
-              icon: const Icon(Icons.copy_rounded, size: 19),
-              onPressed: () => _copy(value, label),
-            ),
-          ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CopiedChip extends StatelessWidget {
+  const _CopiedChip();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: const Color(0xFF16A34A),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: const Text(
+        'Copié',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );

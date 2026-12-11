@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/utils/item_search.dart';
 import 'package:mobile/widgets/brand_badge.dart';
+import 'package:mobile/widgets/new_item_sheet.dart';
 import 'package:mobile/widgets/watchtower_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -57,6 +59,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _showFavorites = true;
   bool _showRecent = true;
   bool _showVaults = true;
+  bool _showPinned = true;
+  List<PinnedFieldRef> _pinnedFields = [];
+  Map<String, VaultCustomMeta> _vaultMeta = {};
+  ItemSortMode _sortMode = ItemSortMode.titleAsc;
+  Map<String, ItemUsageStats> _itemUsage = {};
 
   DateTime? _pausedAt;
   Timer? _syncWatchTimer;
@@ -287,8 +294,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? allItems
           : await listItems(vaultId: _selectedVaultId, section: _section);
       final showWebsiteIcons = await BiometricStore.readShowWebsiteIcons();
+      final pinnedFields = await BiometricStore.readPinnedFields();
+      final vaultMeta = await BiometricStore.readVaultMetaMap();
+      final sortMode = await BiometricStore.readItemSortMode();
+      final itemUsage = await BiometricStore.readItemUsageMap();
       final rev = await syncRevision();
       _lastSyncRevision = rev;
+
+      final activeAcc = accounts.where((a) => a.active).firstOrNull ??
+          (accounts.isNotEmpty ? accounts.first : null);
+      if (activeAcc != null) {
+        unawaited(
+          BiometricStore.saveLastAccountDisplay(
+            name: activeAcc.name,
+            email: activeAcc.email,
+            color: activeAcc.color,
+          ),
+        );
+      }
 
       if (!mounted) return;
       setState(() {
@@ -298,6 +321,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _filteredItems = sectionItems;
         _hasRecovery = status.hasRecoveryCode;
         _showWebsiteIcons = showWebsiteIcons;
+        _pinnedFields = pinnedFields;
+        _vaultMeta = vaultMeta;
+        _sortMode = sortMode;
+        _itemUsage = itemUsage;
         _loading = false;
       });
 
@@ -687,12 +714,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openItem(String itemId) async {
+    unawaited(BiometricStore.recordItemUse(itemId));
+    final prevUsage = _itemUsage[itemId];
+    _itemUsage = Map<String, ItemUsageStats>.from(_itemUsage)
+      ..[itemId] = ItemUsageStats(
+        count: (prevUsage?.count ?? 0) + 1,
+        lastUsedMs: DateTime.now().millisecondsSinceEpoch,
+      );
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => ItemDetailScreen(
           itemId: itemId,
           vaults: _vaults,
           showWebsiteIcons: _showWebsiteIcons,
+          activeAccount: _activeAccount,
+          vaultMeta: _vaultMeta,
         ),
       ),
     );
@@ -701,20 +737,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else {
       try {
         final fresh = await securityAudit();
-        if (mounted) setState(() => _audit = fresh);
+        final pinned = await BiometricStore.readPinnedFields();
+        if (mounted) {
+          setState(() {
+            _audit = fresh;
+            _pinnedFields = pinned;
+          });
+        }
       } catch (_) {}
     }
   }
 
   Future<void> _createNewItem() async {
     if (_vaults.isEmpty) return;
+    final selection = await showNewItemSheet(
+      context,
+      onImport1Pux: _import1Pux,
+      onImportCxf: _importPasskeysCxf,
+    );
+    if (selection == null || !mounted) return;
     final defaultValid = _defaultVaultId != null && _vaults.any((v) => v.id == _defaultVaultId)
         ? _defaultVaultId
         : null;
     final targetVault = _selectedVaultId ?? defaultValid ?? _vaults.first.id;
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => ItemEditorScreen(initialVaultId: targetVault, vaults: _vaults),
+        builder: (_) => ItemEditorScreen(
+          initialVaultId: targetVault,
+          vaults: _vaults,
+          initialTemplate: selection.template,
+          prefilledTitle: selection.prefilledTitle,
+          prefilledUrl: selection.prefilledUrl,
+          activeAccount: _activeAccount,
+          vaultMeta: _vaultMeta,
+        ),
       ),
     );
     if (saved == true) await _refreshAll();
@@ -732,13 +788,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _itemsSearchCtrl.clear();
   }
 
-  Future<void> _openAddAccountSheet({String initialTab = 'join'}) async {
+  Future<void> _openAddAccountSheet() async {
     final added = await showModalBottomSheet<MobileAccount>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => AddAccountSheet(
-        initialTab: initialTab,
         biometricLabel: _biometricLabel,
       ),
     );
@@ -746,6 +801,102 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(_resetFiltersAndSearch);
     await _refreshAll();
     _snack('Compte « ${added.name} » ouvert.');
+  }
+
+  Future<void> _editAccountProfileDialog(MobileAccount account) async {
+    final nameCtrl = TextEditingController(text: account.name);
+    final emailCtrl = TextEditingController(text: account.email);
+    var selectedColor = account.color;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: const Text('Modifier le compte'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'Nom complet',
+                      hintText: 'Prénom Nom',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Adresse e-mail',
+                      hintText: 'prenom@exemple.fr',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      for (final c in kAccountColors)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: GestureDetector(
+                            onTap: () => setLocal(() => selectedColor = c.id),
+                            child: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: c.color,
+                                shape: BoxShape.circle,
+                                border: selectedColor == c.id
+                                    ? Border.all(color: scheme.onSurface, width: 2.5)
+                                    : null,
+                              ),
+                              child: selectedColor == c.id
+                                  ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
+                                  : null,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Annuler'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Enregistrer'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final nextName = nameCtrl.text.trim();
+    final nextEmail = emailCtrl.text.trim();
+    nameCtrl.dispose();
+    emailCtrl.dispose();
+    if (saved != true || nextName.isEmpty) return;
+    try {
+      await renameAccount(
+        accountId: account.id,
+        name: nextName,
+        email: nextEmail,
+        color: selectedColor,
+      );
+      await _refreshAll(silent: true);
+      _snack('Compte « $nextName » mis à jour.');
+    } catch (err) {
+      _snack('Mise à jour impossible : $err');
+    }
   }
 
   Future<void> _switchToAccount(MobileAccount account) async {
@@ -934,9 +1085,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   title: Text(acc.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(
                     acc.unlocked
-                        ? '${acc.vaultCount} coffre(s) · ${acc.itemCount} élément(s)'
-                        : 'Verrouillé · toucher pour déverrouiller',
+                        ? (acc.email.isNotEmpty
+                            ? '${acc.email}\n${acc.vaultCount} coffre(s) · ${acc.itemCount} élément(s)'
+                            : '${acc.vaultCount} coffre(s) · ${acc.itemCount} élément(s)')
+                        : (acc.email.isNotEmpty
+                            ? '${acc.email}\nVerrouillé · toucher pour déverrouiller'
+                            : 'Verrouillé · toucher pour déverrouiller'),
                   ),
+                  isThreeLine: acc.email.isNotEmpty,
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -947,31 +1103,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           acc.unlocked ? Icons.chevron_right_rounded : Icons.lock_outline_rounded,
                           color: scheme.onSurfaceVariant,
                         ),
-                      if (!acc.isPrimary)
-                        PopupMenuButton<String>(
-                          tooltip: 'Options du compte',
-                          onSelected: (action) async {
-                            Navigator.of(ctx).pop();
-                            if (action == 'lock') {
-                              await lockSecondaryAccount(accountId: acc.id);
-                              await _refreshAll();
-                              _snack('Compte « ${acc.name} » verrouillé.');
-                            } else if (action == 'remove') {
-                              await _confirmRemoveSecondaryAccount(acc);
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            if (acc.unlocked)
-                              const PopupMenuItem(
-                                value: 'lock',
-                                child: Text('Verrouiller'),
-                              ),
+                      PopupMenuButton<String>(
+                        tooltip: 'Options du compte',
+                        onSelected: (action) async {
+                          Navigator.of(ctx).pop();
+                          if (action == 'edit') {
+                            await _editAccountProfileDialog(acc);
+                          } else if (action == 'lock') {
+                            await lockSecondaryAccount(accountId: acc.id);
+                            await _refreshAll();
+                            _snack('Compte « ${acc.name} » verrouillé.');
+                          } else if (action == 'remove') {
+                            await _confirmRemoveSecondaryAccount(acc);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
+                            value: 'edit',
+                            child: Text('Modifier le profil'),
+                          ),
+                          if (!acc.isPrimary && acc.unlocked)
+                            const PopupMenuItem(
+                              value: 'lock',
+                              child: Text('Verrouiller'),
+                            ),
+                          if (!acc.isPrimary)
                             const PopupMenuItem(
                               value: 'remove',
                               child: Text('Retirer de cet iPhone'),
                             ),
-                          ],
-                        ),
+                        ],
+                      ),
                     ],
                   ),
                   onTap: () {
@@ -981,31 +1143,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     }
                   },
                 ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        _openAddAccountSheet(initialTab: 'join');
-                      },
-                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-                      label: const Text('Se connecter'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        _openAddAccountSheet(initialTab: 'create');
-                      },
-                      icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                      label: const Text('Créer'),
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 6),
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _openAddAccountSheet();
+                },
+                icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                label: const Text('Se connecter'),
               ),
               const Padding(
                 padding: EdgeInsets.only(top: 16, bottom: 8),
@@ -1027,16 +1172,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 },
               ),
               for (final v in _vaults)
-                ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                  leading: Icon(v.kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded),
-                  title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('${v.itemCount} élément(s)'),
-                  trailing: _selectedVaultId == v.id ? Icon(Icons.check_rounded, color: scheme.primary) : null,
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    setState(() => _selectedVaultId = v.id);
-                    _refreshAll();
+                Builder(
+                  builder: (_) {
+                    final meta = _vaultMeta[v.id];
+                    final iconMeta = vaultIconMetaOf(
+                      meta?.iconKey,
+                      isPersonal: v.kind == 'personal',
+                    );
+                    final desc = meta?.description ?? '';
+                    return ListTile(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                      leading: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: iconMeta.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 19),
+                      ),
+                      title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        desc.isNotEmpty
+                            ? '$desc · ${v.itemCount} élément(s)'
+                            : '${v.itemCount} élément(s)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: _selectedVaultId == v.id
+                          ? Icon(Icons.check_rounded, color: scheme.primary)
+                          : null,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        setState(() => _selectedVaultId = v.id);
+                        _refreshAll();
+                      },
+                    );
                   },
                 ),
               const Divider(),
@@ -1075,26 +1246,88 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showCreateVaultDialog() async {
-    final ctrl = TextEditingController();
-    final name = await showDialog<String>(
+    final nameCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    var selectedIcon = 'work';
+    final submitted = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nouveau coffre'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: 'Nom du coffre', hintText: 'Travail, Famille…'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Annuler')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()), child: const Text('Créer')),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: const Text('Nouveau coffre'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Nom du coffre',
+                      hintText: 'Travail, Famille…',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: descCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Description (optionnel)',
+                      hintText: 'Ex. Comptes pros, Banques…',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Icône',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final iconMeta in kVaultIcons)
+                        GestureDetector(
+                          onTap: () => setLocal(() => selectedIcon = iconMeta.id),
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: iconMeta.color.withValues(alpha: selectedIcon == iconMeta.id ? 0.24 : 0.10),
+                              borderRadius: BorderRadius.circular(10),
+                              border: selectedIcon == iconMeta.id
+                                  ? Border.all(color: iconMeta.color, width: 2)
+                                  : null,
+                            ),
+                            child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Créer')),
+            ],
+          );
+        },
       ),
     );
-    ctrl.dispose();
-    if (name == null || name.isEmpty) return;
+    final name = nameCtrl.text.trim();
+    final desc = descCtrl.text.trim();
+    nameCtrl.dispose();
+    descCtrl.dispose();
+    if (submitted != true || name.isEmpty) return;
     try {
-      await createVault(name: name);
+      final createdId = await createVault(name: name);
+      await BiometricStore.saveVaultMeta(
+        createdId,
+        VaultCustomMeta(iconKey: selectedIcon, description: desc),
+      );
       _snack('Coffre « $name » créé.');
       await _refreshAll();
     } catch (err) {
@@ -1431,11 +1664,51 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _copyPinnedField(PinnedFieldRef ref, String itemTitle) async {
+    try {
+      final detail = await getItem(itemId: ref.itemId);
+      String value = '';
+      if (ref.fieldKey == 'username') {
+        value = detail.username;
+      } else if (ref.fieldKey == 'password') {
+        value = detail.password;
+      } else if (ref.fieldKey.startsWith('url:')) {
+        final idx = int.tryParse(ref.fieldKey.substring(4)) ?? 0;
+        if (idx >= 0 && idx < detail.urls.length) value = detail.urls[idx];
+      } else if (ref.fieldKey.startsWith('custom:')) {
+        final name = ref.fieldKey.substring(7);
+        for (final f in detail.customFields) {
+          if (f.name == name) {
+            value = f.value;
+            break;
+          }
+        }
+      }
+      if (value.isEmpty) {
+        _snack('Champ vide ou introuvable dans « $itemTitle ».');
+        return;
+      }
+      await BiometricStore.copySecretWithAutoClear(value);
+      HapticFeedback.lightImpact();
+      _snack('${ref.fieldLabel} ($itemTitle) copié.');
+    } catch (err) {
+      _snack('Impossible de copier ce champ : $err');
+    }
+  }
+
+  Future<void> _unpinField(PinnedFieldRef ref) async {
+    await BiometricStore.removePinnedField(ref.itemId, ref.fieldKey);
+    final fresh = await BiometricStore.readPinnedFields();
+    if (mounted) setState(() => _pinnedFields = fresh);
+  }
+
   Widget _buildHomeTab() {
     final scheme = Theme.of(context).colorScheme;
     final favorites = _allItems.where((i) => i.favorite).toList();
     final recent = [..._allItems]..sort((a, b) => b.updatedMs.compareTo(a.updatedMs));
     final recentTop = recent.take(6).toList();
+    final itemById = {for (final it in _allItems) it.id: it};
+    final activePinned = _pinnedFields.where((p) => itemById.containsKey(p.itemId)).toList();
 
     return RefreshIndicator(
       onRefresh: _refreshAll,
@@ -1490,6 +1763,69 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // Pinned quick-copy fields (only shown when the user has pinned >=1 field)
+          if (activePinned.isNotEmpty) ...[
+            _CollapsibleSectionCard(
+              icon: Icons.push_pin_rounded,
+              badgeBg: const Color(0xFFDDD6FE),
+              badgeFg: const Color(0xFF5B21B6),
+              title: 'Champs épinglés',
+              count: activePinned.length,
+              expanded: _showPinned,
+              onToggle: () => setState(() => _showPinned = !_showPinned),
+              emptyLabel: '',
+              children: [
+                for (int i = 0; i < activePinned.length; i++) ...[
+                  if (i > 0) Divider(height: 1, indent: 58, color: scheme.outlineVariant.withValues(alpha: 0.45)),
+                  Builder(
+                    builder: (_) {
+                      final pin = activePinned[i];
+                      final summary = itemById[pin.itemId]!;
+                      return ListTile(
+                        dense: true,
+                        leading: ItemBrandBadge(
+                          kind: summary.kind,
+                          title: summary.title,
+                          urls: summary.urls,
+                          showWebsiteIcons: _showWebsiteIcons,
+                          size: 34,
+                          borderRadius: 9,
+                        ),
+                        title: Text(
+                          '${pin.fieldLabel} · ${summary.title}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                        ),
+                        subtitle: Text(
+                          pin.secret ? '•••••••• · toucher pour copier' : 'Toucher pour copier',
+                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Copier',
+                              icon: const Icon(Icons.copy_rounded, size: 18),
+                              onPressed: () => _copyPinnedField(pin, summary.title),
+                            ),
+                            IconButton(
+                              tooltip: 'Désépingler',
+                              icon: Icon(Icons.close_rounded, size: 18, color: scheme.onSurfaceVariant),
+                              onPressed: () => _unpinField(pin),
+                            ),
+                          ],
+                        ),
+                        onTap: () => _copyPinnedField(pin, summary.title),
+                      );
+                    },
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 12),
           ],
@@ -1578,20 +1914,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ],
               for (int i = 0; i < _vaults.length; i++) ...[
                 if (i > 0) Divider(height: 1, indent: 66, color: scheme.outlineVariant.withValues(alpha: 0.45)),
-                ListTile(
-                  leading: Icon(
-                    _vaults[i].kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded,
-                    color: scheme.primary,
-                  ),
-                  title: Text(_vaults[i].name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('${_vaults[i].itemCount} élément(s)'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    setState(() {
-                      _selectedVaultId = _vaults[i].id;
-                      _tab = 1;
-                    });
-                    _refreshAll();
+                Builder(
+                  builder: (_) {
+                    final vault = _vaults[i];
+                    final meta = _vaultMeta[vault.id];
+                    final iconMeta = vaultIconMetaOf(
+                      meta?.iconKey,
+                      isPersonal: vault.kind == 'personal',
+                    );
+                    final desc = meta?.description ?? '';
+                    return ListTile(
+                      leading: Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: iconMeta.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 19),
+                      ),
+                      title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(
+                        desc.isNotEmpty
+                            ? '$desc · ${vault.itemCount} élément(s)'
+                            : '${vault.itemCount} élément(s)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        setState(() {
+                          _selectedVaultId = vault.id;
+                          _tab = 1;
+                        });
+                        _refreshAll();
+                      },
+                    );
                   },
                 ),
               ],
@@ -1608,14 +1966,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 title: const Text('Se connecter à un compte', style: TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: const Text('Scanner un QR code ou coller un code d\'appairage'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => _openAddAccountSheet(initialTab: 'join'),
-              ),
-              Divider(height: 1, indent: 56, color: scheme.outlineVariant.withValues(alpha: 0.45)),
-              ListTile(
-                leading: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF6366F1)),
-                title: const Text('Créer un autre compte', style: TextStyle(fontWeight: FontWeight.w600)),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => _openAddAccountSheet(initialTab: 'create'),
+                onTap: _openAddAccountSheet,
               ),
               Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.45)),
               ListTile(
@@ -1638,6 +1989,84 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  List<MobileItemSummary> _sortItems(List<MobileItemSummary> items) {
+    final sorted = List<MobileItemSummary>.from(items);
+    switch (_sortMode) {
+      case ItemSortMode.titleAsc:
+        sorted.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      case ItemSortMode.titleDesc:
+        sorted.sort((a, b) => b.title.toLowerCase().compareTo(a.title.toLowerCase()));
+      case ItemSortMode.updatedDesc:
+        sorted.sort((a, b) => b.updatedMs.compareTo(a.updatedMs));
+      case ItemSortMode.mostUsed:
+        sorted.sort((a, b) {
+          final ca = _itemUsage[a.id]?.count ?? 0;
+          final cb = _itemUsage[b.id]?.count ?? 0;
+          if (cb != ca) return cb.compareTo(ca);
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        });
+      case ItemSortMode.recentlyUsed:
+        sorted.sort((a, b) {
+          final ta = _itemUsage[a.id]?.lastUsedMs ?? 0;
+          final tb = _itemUsage[b.id]?.lastUsedMs ?? 0;
+          if (tb != ta) return tb.compareTo(ta);
+          return b.updatedMs.compareTo(a.updatedMs);
+        });
+    }
+    return sorted;
+  }
+
+  Future<void> _setSortMode(ItemSortMode mode) async {
+    setState(() => _sortMode = mode);
+    await BiometricStore.saveItemSortMode(mode);
+  }
+
+  Future<void> _swipeArchiveOrDelete(MobileItemSummary item, DismissDirection direction) async {
+    final isArchive = direction == DismissDirection.startToEnd;
+    try {
+      if (isArchive) {
+        final targetArchived = _section != 'archived';
+        await archiveItem(itemId: item.id, archived: targetArchived);
+        await _refreshAll(silent: true);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              targetArchived
+                  ? '« ${item.title} » archivé.'
+                  : '« ${item.title} » désarchivé.',
+            ),
+            action: SnackBarAction(
+              label: 'Annuler',
+              onPressed: () async {
+                await archiveItem(itemId: item.id, archived: !targetArchived);
+                await _refreshAll(silent: true);
+              },
+            ),
+          ),
+        );
+      } else {
+        await deleteItem(itemId: item.id);
+        await _refreshAll(silent: true);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('« ${item.title} » mis à la corbeille.'),
+            action: SnackBarAction(
+              label: 'Annuler',
+              onPressed: () async {
+                await restoreItem(itemId: item.id);
+                await _refreshAll(silent: true);
+              },
+            ),
+          ),
+        );
+      }
+    } catch (err) {
+      _snack('Action impossible : $err');
+    }
+  }
+
   Widget _buildItemsTab() {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1645,37 +2074,93 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final byCategory = _categoryFilter == 'all'
         ? _filteredItems
         : _filteredItems.where((it) => it.kind == _categoryFilter).toList();
-    final displayed = rankItemsForSearch(byCategory, needle);
+    final displayed = needle.isNotEmpty
+        ? rankItemsForSearch(byCategory, needle)
+        : _sortItems(byCategory);
 
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-          child: TextField(
-            controller: _itemsSearchCtrl,
-            textInputAction: TextInputAction.search,
-            onChanged: _onItemsSearchChanged,
-            decoration: InputDecoration(
-              hintText: 'Rechercher dans $_currentScopeLabel…',
-              prefixIcon: const Icon(Icons.search_rounded, size: 21),
-              suffixIcon: _itemsSearchQuery.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.close_rounded, size: 19),
-                      tooltip: 'Effacer',
-                      onPressed: () {
-                        _itemsSearchCtrl.clear();
-                        _onItemsSearchChanged('');
-                      },
-                    )
-                  : null,
-              filled: true,
-              fillColor: isDark ? const Color(0xFF1D2028) : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none,
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _itemsSearchCtrl,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _onItemsSearchChanged,
+                  decoration: InputDecoration(
+                    hintText: 'Rechercher dans $_currentScopeLabel…',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 21),
+                    suffixIcon: _itemsSearchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 19),
+                            tooltip: 'Effacer',
+                            onPressed: () {
+                              _itemsSearchCtrl.clear();
+                              _onItemsSearchChanged('');
+                            },
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: isDark
+                        ? const Color(0xFF1D2028)
+                        : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              PopupMenuButton<ItemSortMode>(
+                tooltip: 'Trier les éléments',
+                initialValue: _sortMode,
+                onSelected: _setSortMode,
+                itemBuilder: (_) => [
+                  for (final entry in const [
+                    (ItemSortMode.titleAsc, 'Titre (A → Z)'),
+                    (ItemSortMode.titleDesc, 'Titre (Z → A)'),
+                    (ItemSortMode.updatedDesc, 'Modifié récemment'),
+                    (ItemSortMode.mostUsed, 'Les plus utilisés'),
+                    (ItemSortMode.recentlyUsed, 'Récemment utilisés'),
+                  ])
+                    PopupMenuItem(
+                      value: entry.$1,
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            child: _sortMode == entry.$1
+                                ? Icon(Icons.check_rounded, size: 18, color: scheme.primary)
+                                : null,
+                          ),
+                          Text(entry.$2),
+                        ],
+                      ),
+                    ),
+                ],
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF1D2028)
+                        : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(
+                    Icons.swap_vert_rounded,
+                    size: 21,
+                    color: _sortMode == ItemSortMode.titleAsc
+                        ? scheme.onSurfaceVariant
+                        : scheme.primary,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         SingleChildScrollView(
@@ -1750,7 +2235,67 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
                         itemCount: displayed.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
-                        itemBuilder: (_, idx) => Card(child: _buildItemTile(displayed[idx])),
+                        itemBuilder: (_, idx) {
+                          final item = displayed[idx];
+                          final card = Card(child: _buildItemTile(item));
+                          if (_section == 'trash') return card;
+                          return Dismissible(
+                            key: ValueKey('swipe_${_section}_${item.id}'),
+                            background: Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF7C3AED),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              alignment: Alignment.centerLeft,
+                              padding: const EdgeInsets.symmetric(horizontal: 20),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _section == 'archived'
+                                        ? Icons.unarchive_rounded
+                                        : Icons.archive_rounded,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    _section == 'archived' ? 'Désarchiver' : 'Archiver',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            secondaryBackground: Container(
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDC2626),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              alignment: Alignment.centerRight,
+                              padding: const EdgeInsets.symmetric(horizontal: 20),
+                              child: const Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    'Corbeille',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  SizedBox(width: 8),
+                                  Icon(Icons.delete_outline_rounded, color: Colors.white),
+                                ],
+                              ),
+                            ),
+                            confirmDismiss: (direction) async {
+                              await _swipeArchiveOrDelete(item, direction);
+                              return false;
+                            },
+                            child: card,
+                          );
+                        },
                       ),
                     ),
         ),
@@ -1804,33 +2349,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   children: [
                     Row(
                       children: [
-                        Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: (audit.score >= 80 ? Colors.green : Colors.orange).withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            '${audit.score}',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                              color: audit.score >= 80 ? Colors.green.shade700 : Colors.orange.shade800,
-                            ),
-                          ),
-                        ),
+                        _SecurityScoreGauge(score: audit.score),
                         const SizedBox(width: 14),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text('Bilan de sécurité local', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                              const SizedBox(height: 2),
                               Text(
                                 '${audit.totalLogins} identifiant(s) analysé(s) en Rust sur cet appareil',
                                 style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
                               ),
+                              if (audit.totalLogins > 0) ...[
+                                const SizedBox(height: 8),
+                                _PasswordBreakdownBar(
+                                  total: audit.totalLogins,
+                                  weak: audit.weakIds.length,
+                                  reused: audit.reusedIds.length,
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -2271,6 +2809,139 @@ class _AuditRow extends StatelessWidget {
         ],
       ),
       onTap: onTap,
+    );
+  }
+}
+
+class _SecurityScoreGauge extends StatelessWidget {
+  final int score;
+
+  const _SecurityScoreGauge({required this.score});
+
+  @override
+  Widget build(BuildContext context) {
+    final clamped = score.clamp(0, 100);
+    final Color color = clamped >= 80
+        ? const Color(0xFF16A34A)
+        : clamped >= 55
+            ? const Color(0xFFD97706)
+            : const Color(0xFFDC2626);
+    final track = Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.35);
+
+    return SizedBox(
+      width: 78,
+      height: 54,
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        children: [
+          CustomPaint(
+            size: const Size(78, 48),
+            painter: _SemiCircleGaugePainter(
+              progress: clamped / 100.0,
+              color: color,
+              trackColor: track,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Text(
+              '$clamped',
+              style: TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+                color: color,
+                height: 1.0,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SemiCircleGaugePainter extends CustomPainter {
+  final double progress;
+  final Color color;
+  final Color trackColor;
+
+  const _SemiCircleGaugePainter({
+    required this.progress,
+    required this.color,
+    required this.trackColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = 7.0;
+    final rect = Rect.fromLTWH(
+      stroke / 2,
+      stroke / 2,
+      size.width - stroke,
+      (size.height - stroke / 2) * 2,
+    );
+    final bgPaint = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round;
+    final fgPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawArc(rect, math.pi, math.pi, false, bgPaint);
+    if (progress > 0) {
+      canvas.drawArc(rect, math.pi, math.pi * progress.clamp(0.0, 1.0), false, fgPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SemiCircleGaugePainter old) =>
+      old.progress != progress || old.color != color || old.trackColor != trackColor;
+}
+
+class _PasswordBreakdownBar extends StatelessWidget {
+  final int total;
+  final int weak;
+  final int reused;
+
+  const _PasswordBreakdownBar({
+    required this.total,
+    required this.weak,
+    required this.reused,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final flagged = (weak + reused).clamp(0, total);
+    final strong = (total - flagged).clamp(0, total);
+    final flexStrong = strong == 0 && flagged == 0 ? 1 : strong;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(999),
+      child: SizedBox(
+        height: 6,
+        child: Row(
+          children: [
+            if (flexStrong > 0)
+              Expanded(
+                flex: flexStrong,
+                child: Container(color: const Color(0xFF16A34A)),
+              ),
+            if (reused > 0)
+              Expanded(
+                flex: reused,
+                child: Container(color: const Color(0xFFD97706)),
+              ),
+            if (weak > 0)
+              Expanded(
+                flex: weak,
+                child: Container(color: const Color(0xFFDC2626)),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

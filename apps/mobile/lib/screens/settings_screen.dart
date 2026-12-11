@@ -4,12 +4,14 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/google_auth_import_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/widgets/password_generator_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 const _kAppVersion = '1.0.3';
@@ -681,11 +683,131 @@ class _AccountDetailPage extends StatefulWidget {
 
 class _AccountDetailPageState extends State<_AccountDetailPage> {
   late bool _hasRecovery;
+  late String _name;
+  late String _email;
+  late String _color;
 
   @override
   void initState() {
     super.initState();
     _hasRecovery = widget.hasRecovery;
+    final acc = widget.account;
+    _name = (acc?.name.isNotEmpty ?? false) ? acc!.name : 'LocalVault';
+    _email = acc?.email ?? '';
+    _color = acc?.color ?? 'blue';
+  }
+
+  Future<void> _editAccountProfile() async {
+    final acc = widget.account;
+    if (acc == null) return;
+    final nameCtrl = TextEditingController(text: _name);
+    final emailCtrl = TextEditingController(text: _email);
+    var selectedColor = _color;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: const Text('Modifier le profil du compte'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'Nom complet',
+                      hintText: 'Prénom Nom',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    decoration: const InputDecoration(
+                      labelText: 'Adresse e-mail',
+                      hintText: 'prenom@exemple.fr',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      for (final c in kAccountColors)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: GestureDetector(
+                            onTap: () => setLocal(() => selectedColor = c.id),
+                            child: Container(
+                              width: 26,
+                              height: 26,
+                              decoration: BoxDecoration(
+                                color: c.color,
+                                shape: BoxShape.circle,
+                                border: selectedColor == c.id
+                                    ? Border.all(color: scheme.onSurface, width: 2.5)
+                                    : null,
+                              ),
+                              child: selectedColor == c.id
+                                  ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
+                                  : null,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Annuler'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Enregistrer'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    final nextName = nameCtrl.text.trim();
+    final nextEmail = emailCtrl.text.trim();
+    nameCtrl.dispose();
+    emailCtrl.dispose();
+    if (saved != true || nextName.isEmpty) return;
+    try {
+      await renameAccount(
+        accountId: acc.id,
+        name: nextName,
+        email: nextEmail,
+        color: selectedColor,
+      );
+      await BiometricStore.saveLastAccountDisplay(
+        name: nextName,
+        email: nextEmail,
+        color: selectedColor,
+      );
+      if (!mounted) return;
+      setState(() {
+        _name = nextName;
+        _email = nextEmail;
+        _color = selectedColor;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profil du compte mis à jour.'), duration: Duration(seconds: 2)),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Mise à jour impossible : $err')),
+      );
+    }
   }
 
   @override
@@ -693,10 +815,9 @@ class _AccountDetailPageState extends State<_AccountDetailPage> {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
-    final acc = widget.account;
-    final accent = accountColorFromKey(acc?.color ?? 'blue');
-    final name = (acc?.name.isNotEmpty ?? false) ? acc!.name : 'LocalVault';
-    final email = (acc?.email.isNotEmpty ?? false) ? acc!.email : 'Compte local sur cet appareil';
+    final accent = accountColorFromKey(_color);
+    final name = _name;
+    final email = _email.isNotEmpty ? _email : 'Aucune adresse e-mail renseignée';
     final initials = name
         .trim()
         .split(RegExp(r'\s+'))
@@ -753,6 +874,14 @@ class _AccountDetailPageState extends State<_AccountDetailPage> {
                   name,
                   style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
                 ),
+                if (widget.account != null) ...[
+                  const SizedBox(height: 8),
+                  TextButton.icon(
+                    onPressed: _editAccountProfile,
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('Modifier le nom et l\'e-mail'),
+                  ),
+                ],
               ],
             ),
           ),
@@ -765,6 +894,10 @@ class _AccountDetailPageState extends State<_AccountDetailPage> {
                     ListTile(
                       title: Text('Adresse e-mail', style: TextStyle(fontSize: 12.5, color: scheme.primary)),
                       subtitle: Text(email, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
+                      trailing: widget.account != null
+                          ? Icon(Icons.edit_outlined, size: 18, color: scheme.onSurfaceVariant)
+                          : null,
+                      onTap: widget.account != null ? _editAccountProfile : null,
                     ),
                     ListTile(
                       title: Text('Stockage', style: TextStyle(fontSize: 12.5, color: scheme.primary)),
@@ -801,8 +934,8 @@ class _AccountDetailPageState extends State<_AccountDetailPage> {
                       iconBg: const Color(0xFFDBEAFE),
                       iconColor: const Color(0xFF1D4ED8),
                       title: widget.accountsCount > 1
-                          ? 'Changer ou ajouter un compte (${widget.accountsCount})'
-                          : 'Ajouter un autre compte',
+                          ? 'Changer ou connecter un compte (${widget.accountsCount})'
+                          : 'Se connecter à un autre compte',
                       onTap: widget.onManageAccounts,
                     ),
                   ],
@@ -838,12 +971,94 @@ class _VaultsPage extends StatefulWidget {
 class _VaultsPageState extends State<_VaultsPage> {
   late List<MobileVault> _vaults;
   String? _defaultId;
+  Map<String, VaultCustomMeta> _vaultMeta = const {};
 
   @override
   void initState() {
     super.initState();
     _vaults = List<MobileVault>.from(widget.vaults);
     _defaultId = widget.defaultVaultId;
+    _loadMeta();
+  }
+
+  Future<void> _loadMeta() async {
+    final map = await BiometricStore.readVaultMetaMap();
+    if (mounted) setState(() => _vaultMeta = map);
+  }
+
+  Future<void> _editVaultAppearance(MobileVault vault) async {
+    final current = _vaultMeta[vault.id] ?? const VaultCustomMeta();
+    var selectedIcon = current.iconKey.isEmpty
+        ? (vault.kind == 'personal' ? 'personal' : 'shared')
+        : current.iconKey;
+    final descCtrl = TextEditingController(text: current.description);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: Text('Personnaliser « ${vault.name} »'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: descCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      labelText: 'Description (optionnel)',
+                      hintText: 'Ex. Comptes pros, Factures, Famille…',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Icône du coffre',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final iconMeta in kVaultIcons)
+                        GestureDetector(
+                          onTap: () => setLocal(() => selectedIcon = iconMeta.id),
+                          child: Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              color: iconMeta.color.withValues(alpha: selectedIcon == iconMeta.id ? 0.24 : 0.10),
+                              borderRadius: BorderRadius.circular(11),
+                              border: selectedIcon == iconMeta.id
+                                  ? Border.all(color: iconMeta.color, width: 2)
+                                  : null,
+                            ),
+                            child: Icon(iconMeta.icon, color: iconMeta.color, size: 21),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Enregistrer')),
+            ],
+          );
+        },
+      ),
+    );
+    final nextDesc = descCtrl.text.trim();
+    descCtrl.dispose();
+    if (saved != true) return;
+    await BiometricStore.saveVaultMeta(
+      vault.id,
+      VaultCustomMeta(iconKey: selectedIcon, description: nextDesc),
+    );
+    await _loadMeta();
   }
 
   @override
@@ -872,26 +1087,51 @@ class _VaultsPageState extends State<_VaultsPage> {
           _SettingsGroup(
             children: [
               for (final vault in _vaults)
-                ListTile(
-                  leading: Icon(
-                    vault.kind == 'personal' ? Icons.person_rounded : Icons.folder_shared_rounded,
-                    color: scheme.primary,
-                  ),
-                  title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(
-                    '${vault.itemCount} élément(s)${vault.id == _defaultId ? ' · Par défaut' : ''}',
-                  ),
-                  trailing: vault.id == _defaultId
-                      ? Icon(Icons.check_rounded, color: scheme.primary)
-                      : null,
-                  onTap: () async {
-                    setState(() => _defaultId = vault.id);
-                    await widget.onSelectDefault(vault.id);
+                Builder(
+                  builder: (_) {
+                    final meta = _vaultMeta[vault.id];
+                    final iconMeta = vaultIconMetaOf(
+                      meta?.iconKey,
+                      isPersonal: vault.kind == 'personal',
+                    );
+                    final desc = meta?.description ?? '';
+                    final sub = desc.isNotEmpty
+                        ? '$desc · ${vault.itemCount} élément(s)${vault.id == _defaultId ? ' · Par défaut' : ''}'
+                        : '${vault.itemCount} élément(s)${vault.id == _defaultId ? ' · Par défaut' : ''}';
+                    return ListTile(
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: iconMeta.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
+                      ),
+                      title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      subtitle: Text(sub, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (vault.id == _defaultId)
+                            Icon(Icons.check_rounded, color: scheme.primary),
+                          IconButton(
+                            tooltip: 'Personnaliser icône et description',
+                            icon: Icon(Icons.edit_outlined, size: 19, color: scheme.onSurfaceVariant),
+                            onPressed: () => _editVaultAppearance(vault),
+                          ),
+                        ],
+                      ),
+                      onTap: () async {
+                        setState(() => _defaultId = vault.id);
+                        await widget.onSelectDefault(vault.id);
+                      },
+                    );
                   },
                 ),
             ],
           ),
-          const _Caption('Touchez un coffre pour en faire le coffre par défaut des nouveaux éléments.'),
+          const _Caption('Touchez un coffre pour en faire le coffre par défaut, ou l\'icône crayon pour choisir son icône et sa description.'),
           const SizedBox(height: 16),
           _SettingsGroup(
             children: [
@@ -902,7 +1142,13 @@ class _VaultsPageState extends State<_VaultsPage> {
                   await widget.onCreateVault();
                   try {
                     final fresh = await listVaults();
-                    if (mounted) setState(() => _vaults = fresh);
+                    final meta = await BiometricStore.readVaultMetaMap();
+                    if (mounted) {
+                      setState(() {
+                        _vaults = fresh;
+                        _vaultMeta = meta;
+                      });
+                    }
                   } catch (_) {}
                 },
               ),
@@ -1533,11 +1779,53 @@ class _AboutPage extends StatelessWidget {
                 trailing: Text(_kAppVersion, style: TextStyle(fontSize: 15)),
               ),
               ListTile(
-                title: const Text('Chiffrement', style: TextStyle(fontWeight: FontWeight.w600)),
+                title: const Text('100 % Rust · Chiffrement local', style: TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: Text(
                   'Coffre local Argon2id + XChaCha20-Poly1305, synchro chiffrée de bout en bout sans serveur.',
                   style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
                 ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const _SectionLabel('Conçu par Soflution'),
+          _SettingsGroup(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.code_rounded, size: 20),
+                title: const Text('GitHub', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('github.com/Soflutionltd/localvault'),
+                trailing: const Icon(Icons.copy_rounded, size: 17),
+                onTap: () {
+                  Clipboard.setData(const ClipboardData(text: 'https://github.com/Soflutionltd/localvault'));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Lien GitHub copié.'), duration: Duration(seconds: 2)),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.tag_rounded, size: 20),
+                title: const Text('X (@Soflutionltd)', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('x.com/Soflutionltd'),
+                trailing: const Icon(Icons.copy_rounded, size: 17),
+                onTap: () {
+                  Clipboard.setData(const ClipboardData(text: 'https://x.com/Soflutionltd'));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Lien X copié.'), duration: Duration(seconds: 2)),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.public_rounded, size: 20),
+                title: const Text('Site web', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('soflution.com'),
+                trailing: const Icon(Icons.copy_rounded, size: 17),
+                onTap: () {
+                  Clipboard.setData(const ClipboardData(text: 'https://soflution.com'));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Lien du site web copié.'), duration: Duration(seconds: 2)),
+                  );
+                },
               ),
             ],
           ),
@@ -2028,50 +2316,13 @@ class _DevicesPageState extends State<_DevicesPage> {
   }
 }
 
-class _GeneratorPage extends StatefulWidget {
+class _GeneratorPage extends StatelessWidget {
   final VoidCallback onDone;
 
   const _GeneratorPage({required this.onDone});
 
   @override
-  State<_GeneratorPage> createState() => _GeneratorPageState();
-}
-
-class _GeneratorPageState extends State<_GeneratorPage> {
-  int _length = 20;
-  bool _digits = true;
-  bool _symbols = true;
-  String _password = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _regenerate();
-  }
-
-  void _snack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
-    );
-  }
-
-  Future<void> _regenerate() async {
-    try {
-      final password = await generatePassword(
-        length: BigInt.from(_length),
-        digits: _digits,
-        symbols: _symbols,
-      );
-      if (mounted) setState(() => _password = password);
-    } catch (err) {
-      _snack('Erreur générateur : $err');
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF111216) : const Color(0xFFF3F4F6);
 
@@ -2084,104 +2335,20 @@ class _GeneratorPageState extends State<_GeneratorPage> {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
-            child: _DonePillButton(onPressed: widget.onDone),
+            child: _DonePillButton(onPressed: onDone),
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1C1E24) : Colors.white,
-              borderRadius: BorderRadius.circular(14),
+      body: PasswordGeneratorSheet(
+        standalone: true,
+        onCopied: (_) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Mot de passe copié.'),
+              duration: Duration(seconds: 2),
             ),
-            child: _password.isEmpty
-                ? const SizedBox(
-                    height: 22,
-                    width: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : SelectableText(
-                    _password,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-          ),
-          const SizedBox(height: 12),
-          _SettingsGroup(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 12, 4),
-                child: Row(
-                  children: [
-                    Text('Longueur : $_length', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                    Expanded(
-                      child: Slider(
-                        value: _length.toDouble(),
-                        min: 12,
-                        max: 40,
-                        divisions: 28,
-                        onChanged: (value) {
-                          setState(() => _length = value.round());
-                          _regenerate();
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              SwitchListTile.adaptive(
-                title: const Text('Chiffres'),
-                value: _digits,
-                onChanged: (value) {
-                  setState(() => _digits = value);
-                  _regenerate();
-                },
-              ),
-              SwitchListTile.adaptive(
-                title: const Text('Symboles'),
-                value: _symbols,
-                onChanged: (value) {
-                  setState(() => _symbols = value);
-                  _regenerate();
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _regenerate,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Régénérer'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _password.isEmpty
-                      ? null
-                      : () async {
-                          await BiometricStore.copySecretWithAutoClear(_password);
-                          _snack('Mot de passe copié.');
-                        },
-                  icon: const Icon(Icons.copy_rounded, size: 18),
-                  label: const Text('Copier'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Généré localement sur cet appareil.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

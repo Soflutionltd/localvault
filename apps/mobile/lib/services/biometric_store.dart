@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -6,6 +7,89 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:path_provider/path_provider.dart';
+
+enum ItemSortMode {
+  titleAsc,
+  titleDesc,
+  updatedDesc,
+  mostUsed,
+  recentlyUsed,
+}
+
+/// Reference to a field pinned on the Home screen. Never stores secret values outside the encrypted vault.
+class PinnedFieldRef {
+  final String itemId;
+  final String fieldKey; // 'username' | 'password' | 'url:0' | 'custom:<name>'
+  final String fieldLabel;
+  final bool secret;
+
+  const PinnedFieldRef({
+    required this.itemId,
+    required this.fieldKey,
+    required this.fieldLabel,
+    required this.secret,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'itemId': itemId,
+        'fieldKey': fieldKey,
+        'fieldLabel': fieldLabel,
+        'secret': secret,
+      };
+
+  static PinnedFieldRef? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final itemId = raw['itemId']?.toString() ?? '';
+    final fieldKey = raw['fieldKey']?.toString() ?? '';
+    final fieldLabel = raw['fieldLabel']?.toString() ?? '';
+    if (itemId.isEmpty || fieldKey.isEmpty) return null;
+    return PinnedFieldRef(
+      itemId: itemId,
+      fieldKey: fieldKey,
+      fieldLabel: fieldLabel.isEmpty ? fieldKey : fieldLabel,
+      secret: raw['secret'] == true,
+    );
+  }
+}
+
+class VaultCustomMeta {
+  final String iconKey;
+  final String description;
+
+  const VaultCustomMeta({this.iconKey = '', this.description = ''});
+
+  Map<String, dynamic> toJson() => {
+        'iconKey': iconKey,
+        'description': description,
+      };
+
+  static VaultCustomMeta fromJson(dynamic raw) {
+    if (raw is! Map) return const VaultCustomMeta();
+    return VaultCustomMeta(
+      iconKey: raw['iconKey']?.toString() ?? '',
+      description: raw['description']?.toString() ?? '',
+    );
+  }
+}
+
+class ItemUsageStats {
+  final int count;
+  final int lastUsedMs;
+
+  const ItemUsageStats({required this.count, required this.lastUsedMs});
+}
+
+class LastAccountDisplay {
+  final String name;
+  final String email;
+  final String color;
+
+  const LastAccountDisplay({
+    required this.name,
+    required this.email,
+    required this.color,
+  });
+}
 
 enum LockPolicy {
   balanced, // Auto-lock after 10 minutes in background
@@ -60,6 +144,11 @@ class BiometricStore {
   static const _hibpEnabledKey = 'localvault_hibp_enabled_v1';
   static const _autoClearClipboardKey = 'localvault_auto_clear_clipboard_v1';
   static const _defaultVaultIdKey = 'localvault_default_vault_id_v1';
+  static const _pinnedFieldsKey = 'localvault_pinned_fields_v1';
+  static const _vaultMetaKey = 'localvault_vault_meta_v1';
+  static const _itemSortKey = 'localvault_item_sort_v1';
+  static const _itemUsageKey = 'localvault_item_usage_v1';
+  static const _lastAccountKey = 'localvault_last_account_display_v1';
   static const _storage = FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   );
@@ -359,6 +448,173 @@ class BiometricStore {
     if (accountId.isEmpty || accountId == 'primary') return;
     try {
       await _storage.delete(key: _accountSecretKey(accountId));
+    } catch (_) {}
+  }
+
+  static Future<List<PinnedFieldRef>> readPinnedFields() async {
+    try {
+      final raw = await _storage.read(key: _pinnedFieldsKey);
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .map(PinnedFieldRef.fromJson)
+          .whereType<PinnedFieldRef>()
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<bool> togglePinnedField(PinnedFieldRef ref) async {
+    final current = List<PinnedFieldRef>.from(await readPinnedFields());
+    final idx = current.indexWhere(
+      (p) => p.itemId == ref.itemId && p.fieldKey == ref.fieldKey,
+    );
+    final bool nowPinned;
+    if (idx >= 0) {
+      current.removeAt(idx);
+      nowPinned = false;
+    } else {
+      current.insert(0, ref);
+      if (current.length > 12) {
+        current.removeRange(12, current.length);
+      }
+      nowPinned = true;
+    }
+    try {
+      await _writeSafely(
+        _pinnedFieldsKey,
+        jsonEncode(current.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+    return nowPinned;
+  }
+
+  static Future<void> removePinnedField(String itemId, String fieldKey) async {
+    final current = List<PinnedFieldRef>.from(await readPinnedFields());
+    current.removeWhere((p) => p.itemId == itemId && p.fieldKey == fieldKey);
+    try {
+      await _writeSafely(
+        _pinnedFieldsKey,
+        jsonEncode(current.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  static Future<Map<String, VaultCustomMeta>> readVaultMetaMap() async {
+    try {
+      final raw = await _storage.read(key: _vaultMetaKey);
+      if (raw == null || raw.isEmpty) return const {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final out = <String, VaultCustomMeta>{};
+      for (final entry in decoded.entries) {
+        out[entry.key.toString()] = VaultCustomMeta.fromJson(entry.value);
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<void> saveVaultMeta(String vaultId, VaultCustomMeta meta) async {
+    final map = Map<String, VaultCustomMeta>.from(await readVaultMetaMap());
+    map[vaultId] = meta;
+    try {
+      await _writeSafely(
+        _vaultMetaKey,
+        jsonEncode(map.map((k, v) => MapEntry(k, v.toJson()))),
+      );
+    } catch (_) {}
+  }
+
+  static Future<ItemSortMode> readItemSortMode() async {
+    try {
+      final raw = await _storage.read(key: _itemSortKey);
+      for (final mode in ItemSortMode.values) {
+        if (mode.name == raw) return mode;
+      }
+    } catch (_) {}
+    return ItemSortMode.titleAsc;
+  }
+
+  static Future<void> saveItemSortMode(ItemSortMode mode) async {
+    try {
+      await _writeSafely(_itemSortKey, mode.name);
+    } catch (_) {}
+  }
+
+  static Future<Map<String, ItemUsageStats>> readItemUsageMap() async {
+    try {
+      final raw = await _storage.read(key: _itemUsageKey);
+      if (raw == null || raw.isEmpty) return const {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final out = <String, ItemUsageStats>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is Map) {
+          final map = entry.value as Map;
+          out[entry.key.toString()] = ItemUsageStats(
+            count: (map['c'] as num?)?.toInt() ?? 0,
+            lastUsedMs: (map['t'] as num?)?.toInt() ?? 0,
+          );
+        }
+      }
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<void> recordItemUse(String itemId) async {
+    try {
+      final current = Map<String, ItemUsageStats>.from(await readItemUsageMap());
+      final prev = current[itemId];
+      current[itemId] = ItemUsageStats(
+        count: (prev?.count ?? 0) + 1,
+        lastUsedMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      final encoded = current.map(
+        (k, v) => MapEntry(k, {'c': v.count, 't': v.lastUsedMs}),
+      );
+      await _writeSafely(_itemUsageKey, jsonEncode(encoded));
+    } catch (_) {}
+  }
+
+  static Future<LastAccountDisplay?> readLastAccountDisplay() async {
+    try {
+      final raw = await _storage.read(key: _lastAccountKey);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final name = decoded['name']?.toString().trim() ?? '';
+      if (name.isEmpty) return null;
+      return LastAccountDisplay(
+        name: name,
+        email: decoded['email']?.toString().trim() ?? '',
+        color: decoded['color']?.toString().trim() ?? 'blue',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveLastAccountDisplay({
+    required String name,
+    required String email,
+    required String color,
+  }) async {
+    if (name.trim().isEmpty) return;
+    try {
+      await _writeSafely(
+        _lastAccountKey,
+        jsonEncode({
+          'name': name.trim(),
+          'email': email.trim(),
+          'color': color.trim(),
+        }),
+      );
     } catch (_) {}
   }
 }
