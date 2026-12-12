@@ -1246,89 +1246,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showCreateVaultDialog() async {
-    final nameCtrl = TextEditingController();
-    final descCtrl = TextEditingController();
-    var selectedIcon = 'work';
-    final submitted = await showDialog<bool>(
+    final draft = await showDialog<_NewVaultDraft>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) {
-          final scheme = Theme.of(ctx).colorScheme;
-          return AlertDialog(
-            title: const Text('Nouveau coffre'),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Nom du coffre',
-                      hintText: 'Travail, Famille…',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: descCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      labelText: 'Description (optionnel)',
-                      hintText: 'Ex. Comptes pros, Banques…',
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Icône',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final iconMeta in kVaultIcons)
-                        GestureDetector(
-                          onTap: () => setLocal(() => selectedIcon = iconMeta.id),
-                          child: Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: iconMeta.color.withValues(alpha: selectedIcon == iconMeta.id ? 0.24 : 0.10),
-                              borderRadius: BorderRadius.circular(10),
-                              border: selectedIcon == iconMeta.id
-                                  ? Border.all(color: iconMeta.color, width: 2)
-                                  : null,
-                            ),
-                            child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
-              FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Créer')),
-            ],
-          );
-        },
-      ),
+      builder: (_) => const _CreateVaultDialog(),
     );
-    final name = nameCtrl.text.trim();
-    final desc = descCtrl.text.trim();
-    nameCtrl.dispose();
-    descCtrl.dispose();
-    if (submitted != true || name.isEmpty) return;
+    if (draft == null) return;
     try {
-      final createdId = await createVault(name: name);
+      final createdId = await createVault(name: draft.name);
       await BiometricStore.saveVaultMeta(
         createdId,
-        VaultCustomMeta(iconKey: selectedIcon, description: desc),
+        VaultCustomMeta(iconKey: draft.iconKey, description: draft.description),
       );
-      _snack('Coffre « $name » créé.');
+      _snack('Coffre « ${draft.name} » créé.');
       await _refreshAll();
     } catch (err) {
       _snack(err.toString());
@@ -2942,6 +2871,112 @@ class _PasswordBreakdownBar extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _NewVaultDraft {
+  const _NewVaultDraft({required this.name, required this.description, required this.iconKey});
+
+  final String name;
+  final String description;
+  final String iconKey;
+}
+
+/// Owns its text controllers so they are disposed only once the dialog route
+/// is fully gone, not while its closing animation still renders the fields.
+class _CreateVaultDialog extends StatefulWidget {
+  const _CreateVaultDialog();
+
+  @override
+  State<_CreateVaultDialog> createState() => _CreateVaultDialogState();
+}
+
+class _CreateVaultDialogState extends State<_CreateVaultDialog> {
+  final _nameCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  var _selectedIcon = 'work';
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      Navigator.of(context).pop();
+      return;
+    }
+    Navigator.of(context).pop(
+      _NewVaultDraft(name: name, description: _descCtrl.text.trim(), iconKey: _selectedIcon),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('Nouveau coffre'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _nameCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Nom du coffre',
+                hintText: 'Travail, Famille…',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _descCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Description (optionnel)',
+                hintText: 'Ex. Comptes pros, Banques…',
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Icône',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final iconMeta in kVaultIcons)
+                  GestureDetector(
+                    onTap: () => setState(() => _selectedIcon = iconMeta.id),
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: iconMeta.color.withValues(alpha: _selectedIcon == iconMeta.id ? 0.24 : 0.10),
+                        borderRadius: BorderRadius.circular(10),
+                        border: _selectedIcon == iconMeta.id
+                            ? Border.all(color: iconMeta.color, width: 2)
+                            : null,
+                      ),
+                      child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Annuler')),
+        FilledButton(onPressed: _submit, child: const Text('Créer')),
+      ],
     );
   }
 }
