@@ -1057,8 +1057,28 @@ function isForeignFrame(rulesText = "") {
 
     popupLockedState = null;
 
+    // No answer is not an empty vault: the extension was reloaded or its worker is waking up.
+    // Ask once more, then close instead of claiming there is nothing for this site.
+    const askExtension = (message, onAnswer) => {
+      sendRuntimeMessage(message, (first) => {
+        if (first) {
+          onAnswer(first);
+          return;
+        }
+        setTimeout(() => {
+          sendRuntimeMessage(message, (second) => {
+            if (!second) {
+              closePopup();
+              return;
+            }
+            onAnswer(second);
+          });
+        }, 400);
+      });
+    };
+
     if (group === "card") {
-      sendRuntimeMessage({ cmd: "autofill_profiles" }, (response) => {
+      askExtension({ cmd: "autofill_profiles" }, (response) => {
         if (isLockedResponse(response)) {
           handleLockedFieldResponse(response);
           return;
@@ -1081,7 +1101,7 @@ function isForeignFrame(rulesText = "") {
     }
 
     if (group === "identity") {
-      sendRuntimeMessage({ cmd: "autofill_profiles" }, (response) => {
+      askExtension({ cmd: "autofill_profiles" }, (response) => {
         if (isLockedResponse(response)) {
           handleLockedFieldResponse(response);
           return;
@@ -1116,7 +1136,7 @@ function isForeignFrame(rulesText = "") {
       controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
     const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
-    sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
+    askExtension({ cmd: "matches", url: location.href }, (response) => {
       if (isLockedResponse(response)) {
         handleLockedFieldResponse(response);
         return;
