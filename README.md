@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/3e96ca47-b035-4c5f-9c4a-d23780b2ee55
 
 <div align="center">
 
-[Watch with sound](https://github.com/user-attachments/assets/3e96ca47-b035-4c5f-9c4a-d23780b2ee55) · Illustrated demo of autofill, password generation, verification codes and vaults.
+<sub>Unmute the player to hear the original soundtrack.</sub>
 
 [Switch from 1Password](#switch-from-1password) &nbsp; · &nbsp; [Features](#features) &nbsp; · &nbsp; [Security](#security) &nbsp; · &nbsp; [Developers](#developers) &nbsp; · &nbsp; [License](#license)
 
