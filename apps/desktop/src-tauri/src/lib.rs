@@ -94,6 +94,38 @@ struct BrowserUnlock {
 
 const BROWSER_UNLOCK_TTL: Duration = Duration::from_secs(120);
 
+/// The account a browser unlock request waits for, while it can still be approved.
+fn pending_browser_unlock_account(state: &AppState, request_id: &str) -> Result<String, String> {
+    let requests = state
+        .browser_unlocks
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    match requests.get(request_id) {
+        Some(req)
+            if req.needs_verify
+                && req.approved.is_none()
+                && req.created.elapsed() < BROWSER_UNLOCK_TTL =>
+        {
+            Ok(req.account_id.clone())
+        }
+        _ => Err("Cette demande du navigateur a expiré.".into()),
+    }
+}
+
+/// Lets the browser in once the person confirmed in the app (Touch ID or master password).
+fn approve_browser_unlock(state: &AppState, request_id: &str) -> Result<(), String> {
+    pending_browser_unlock_account(state, request_id)?;
+    if let Some(req) = state
+        .browser_unlocks
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get_mut(request_id)
+    {
+        req.approved = Some(true);
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq)]
 enum BrowserUnlockPoll {
     Pending,
@@ -1124,6 +1156,9 @@ enum Command {
         account_id: Option<String>,
         #[serde(default)]
         path: Option<String>,
+        /// Set when the person confirms a browser unlock request instead of opening an account.
+        #[serde(default)]
+        browser_request_id: Option<String>,
         x: f64,
         y: f64,
         width: f64,
@@ -2141,22 +2176,7 @@ async fn api(
             request_id,
             password,
         } => {
-            let account_id = {
-                let requests = state
-                    .browser_unlocks
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner());
-                match requests.get(&request_id) {
-                    Some(req)
-                        if req.needs_verify
-                            && req.approved.is_none()
-                            && req.created.elapsed() < BROWSER_UNLOCK_TTL =>
-                    {
-                        req.account_id.clone()
-                    }
-                    _ => return Err("Cette demande du navigateur a expiré.".into()),
-                }
-            };
+            let account_id = pending_browser_unlock_account(&state, &request_id)?;
             let password = password.map(Zeroizing::new).filter(|pw| !pw.is_empty());
             if let Some(password) = password {
                 let now = Instant::now();
@@ -2196,14 +2216,7 @@ async fn api(
                 )
                 .await?;
             }
-            if let Some(req) = state
-                .browser_unlocks
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .get_mut(&request_id)
-            {
-                req.approved = Some(true);
-            }
+            approve_browser_unlock(&state, &request_id)?;
             Ok(json!({ "approved": true }))
         }
         Command::BrowserUnlockDeny { request_id } => {
@@ -2220,23 +2233,30 @@ async fn api(
         Command::StartEmbeddedTouchId {
             account_id,
             path,
+            browser_request_id,
             x,
             y,
             width,
             height,
         } => {
-            let acc_id = account_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(PRIMARY_ACCOUNT_ID)
-                .to_string();
+            let browser_request_id = browser_request_id.filter(|id| !id.is_empty());
+            let acc_id = match browser_request_id.as_deref() {
+                Some(request_id) => pending_browser_unlock_account(&state, request_id)?,
+                None => account_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(PRIMARY_ACCOUNT_ID)
+                    .to_string(),
+            };
             let resolved_path = resolve_account_path(&state, &acc_id, path.as_deref());
             let policy = device_unlock_policy_for(&state, &acc_id);
             if !policy.allowed || !policy.allow_biometrics {
                 touch_embedded::cancel(&app_handle);
                 return Ok(json!({ "started": false }));
             }
-            let reason = if acc_id == PRIMARY_ACCOUNT_ID {
+            let reason = if browser_request_id.is_some() {
+                "autoriser le navigateur".to_string()
+            } else if acc_id == PRIMARY_ACCOUNT_ID {
                 "déverrouiller votre coffre".to_string()
             } else {
                 let (acc_name, _) = account_meta(&state, &acc_id);
@@ -2255,6 +2275,7 @@ async fn api(
                 resolved_path,
                 reason,
                 rect,
+                browser_request_id,
             )?;
             Ok(json!({ "started": started }))
         }

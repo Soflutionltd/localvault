@@ -511,6 +511,7 @@ function teardownEmbeddedTouchId(cancelNative = true) {
  *   slotEl: HTMLElement,
  *   accountId?: string,
  *   path?: string,
+ *   browserRequestId?: string,
  *   onSuccess: () => Promise<void> | void,
  *   onError: (payload: any) => void,
  *   onUnavailable: () => void,
@@ -520,6 +521,7 @@ function mountEmbeddedTouchId({
   slotEl,
   accountId = "",
   path = "",
+  browserRequestId = "",
   onSuccess,
   onError,
   onUnavailable,
@@ -541,7 +543,15 @@ function mountEmbeddedTouchId({
     onError,
     onUnavailable,
     remount: () => {
-      mountEmbeddedTouchId({ slotEl, accountId, path, onSuccess, onError, onUnavailable });
+      mountEmbeddedTouchId({
+        slotEl,
+        accountId,
+        path,
+        browserRequestId,
+        onSuccess,
+        onError,
+        onUnavailable,
+      });
     },
   };
   embeddedTouchSession = session;
@@ -592,6 +602,7 @@ function mountEmbeddedTouchId({
         cmd: "start_embedded_touch_id",
         account_id: accountId,
         path,
+        browser_request_id: browserRequestId || undefined,
         x: rect.left,
         y: rect.top,
         width: rect.width,
@@ -3675,6 +3686,7 @@ function clearBrowserUnlockRequest() {
  */
 function drawBrowserUnlockModal(acc, request) {
   const finish = () => {
+    teardownEmbeddedTouchId(true);
     clearBrowserUnlockRequest();
     draw().catch(() => {});
   };
@@ -3726,13 +3738,50 @@ function drawBrowserUnlockModal(acc, request) {
   };
 
   const bioUi = getBiometricUi();
-  if (bioUi.supported && acc.touch_id && acc.can_device_unlock) {
-    const touchBtn = el("button", `Autoriser avec ${bioUi.shortLabel}`, "btn btn-primary");
-    touchBtn.type = "button";
-    touchBtn.addEventListener("click", () => {
+  const canUseBiometrics = bioUi.supported && acc.touch_id && acc.can_device_unlock;
+  // Same fingerprint as the app's own unlock screen, asked at once: no button, no system window.
+  const useEmbedded = Boolean(
+    canUseBiometrics &&
+      currentStatus?.embedded_touch_id_available &&
+      currentStatus?.settings?.unlock_with_touch_id !== false,
+  );
+  /** @type {HTMLButtonElement | null} */
+  let fallbackTouchBtn = null;
+  if (canUseBiometrics) {
+    fallbackTouchBtn = /** @type {HTMLButtonElement} */ (
+      el("button", `Autoriser avec ${bioUi.shortLabel}`, "btn btn-primary")
+    );
+    fallbackTouchBtn.type = "button";
+    fallbackTouchBtn.addEventListener("click", () => {
       void approve();
     });
-    body.append(touchBtn, el("p", "ou avec votre mot de passe maître", "sec-note"));
+  }
+  /** @type {HTMLButtonElement | null} */
+  let embeddedSlot = null;
+  /** @type {HTMLElement | null} */
+  let embeddedPanel = null;
+  /** @type {HTMLElement | null} */
+  let embeddedCaption = null;
+  if (useEmbedded) {
+    embeddedPanel = el("div", "", "embedded-touch-panel is-modal");
+    embeddedSlot = /** @type {HTMLButtonElement} */ (el("button", "", "embedded-touch-slot"));
+    embeddedSlot.type = "button";
+    embeddedSlot.setAttribute("aria-label", `Autoriser avec ${bioUi.shortLabel}`);
+    embeddedSlot.title = bioUi.shortLabel;
+    embeddedSlot.append(icon(ICONS.touch, 28));
+    embeddedCaption = el(
+      "p",
+      `Autoriser avec ${bioUi.shortLabel} ou le mot de passe maître`,
+      "embedded-touch-caption",
+    );
+    embeddedPanel.append(embeddedSlot, embeddedCaption);
+    body.append(embeddedPanel);
+    if (fallbackTouchBtn) {
+      fallbackTouchBtn.hidden = true;
+      body.append(fallbackTouchBtn);
+    }
+  } else if (fallbackTouchBtn) {
+    body.append(fallbackTouchBtn, el("p", "ou avec votre mot de passe maître", "sec-note"));
   }
 
   const pwInput = document.createElement("input");
@@ -3763,6 +3812,47 @@ function drawBrowserUnlockModal(acc, request) {
   modal.append(head, body);
   backdrop.append(modal);
   document.body.append(backdrop);
+
+  if (useEmbedded && embeddedSlot && embeddedPanel && embeddedCaption) {
+    const slotEl = embeddedSlot;
+    const panelEl = embeddedPanel;
+    const captionEl = embeddedCaption;
+    const armBrowserEmbeddedTouch = () => {
+      errNode.hidden = true;
+      captionEl.textContent = `Autoriser avec ${bioUi.shortLabel} ou le mot de passe maître`;
+      mountEmbeddedTouchId({
+        slotEl,
+        accountId: acc.id,
+        browserRequestId: request.requestId,
+        onSuccess: () => {
+          showToast("Navigateur autorisé.");
+          finish();
+        },
+        onError: (payload) => {
+          const canceled = Boolean(payload?.canceled);
+          const msg = String(payload?.error || "");
+          slotEl.classList.add("is-retry");
+          captionEl.textContent = `Cliquez sur l'icône pour réessayer ${bioUi.shortLabel}`;
+          if (!canceled && msg) {
+            errNode.textContent = msg;
+            errNode.hidden = false;
+          }
+          pwInput.focus();
+        },
+        onUnavailable: () => {
+          panelEl.hidden = true;
+          if (fallbackTouchBtn) fallbackTouchBtn.hidden = false;
+          pwInput.focus();
+        },
+      });
+    };
+    slotEl.addEventListener("click", () => {
+      if (!slotEl.classList.contains("is-mounted")) {
+        armBrowserEmbeddedTouch();
+      }
+    });
+    armBrowserEmbeddedTouch();
+  }
 }
 
 /**

@@ -25,7 +25,7 @@ mod imp {
     use tauri::{AppHandle, Emitter, Manager};
 
     use super::EmbeddedTouchRect;
-    use crate::{AppState, open_account_vault, touch};
+    use crate::{AppState, approve_browser_unlock, open_account_vault, touch};
 
     fn to_view_rect(rect: EmbeddedTouchRect) -> ViewRect {
         ViewRect {
@@ -47,6 +47,7 @@ mod imp {
         resolved_path: PathBuf,
         reason: String,
         rect: EmbeddedTouchRect,
+        browser_request: Option<String>,
     ) -> Result<bool, String> {
         if !is_available() {
             cancel(&app_handle);
@@ -90,6 +91,7 @@ mod imp {
                 let acc_id_for_eval = account_id.clone();
                 let path_for_eval = resolved_path.clone();
                 let reason_for_eval = reason.clone();
+                let browser_request_for_eval = browser_request.clone();
 
                 // Let AppKit finish one layout/composite cycle before starting evaluatePolicy
                 // so coreauthd activates Touch ID immediately without requiring a click.
@@ -113,6 +115,7 @@ mod imp {
                         let state_for_outcome = Arc::clone(&state_for_eval);
                         let acc_id_for_outcome = acc_id_for_eval.clone();
                         let path_for_outcome = path_for_eval.clone();
+                        let browser_request_for_outcome = browser_request_for_eval.clone();
 
                         macos_embedded_touch::evaluate_on_main_thread(
                             ns_win_ptr,
@@ -124,6 +127,32 @@ mod imp {
                                 }
                                 match outcome {
                                     TouchOutcome::Success => {
+                                        if let Some(request_id) = browser_request_for_outcome.clone() {
+                                            let h = handle_for_outcome.clone();
+                                            let _ = h.run_on_main_thread(move || {
+                                                macos_embedded_touch::unmount_on_main_thread(Some(
+                                                    outcome_gen,
+                                                ));
+                                            });
+                                            let payload = match approve_browser_unlock(
+                                                &state_for_outcome,
+                                                &request_id,
+                                            ) {
+                                                Ok(()) => json!({
+                                                    "ok": true,
+                                                    "account_id": acc_id_for_outcome,
+                                                }),
+                                                Err(msg) => json!({
+                                                    "ok": false,
+                                                    "account_id": acc_id_for_outcome,
+                                                    "canceled": false,
+                                                    "error": msg,
+                                                }),
+                                            };
+                                            let _ = handle_for_outcome
+                                                .emit("embedded-touch-result", payload);
+                                            return;
+                                        }
                                         let handle_async = handle_for_outcome.clone();
                                         let state_async = Arc::clone(&state_for_outcome);
                                         let acc_id_async = acc_id_for_outcome.clone();
@@ -289,6 +318,7 @@ mod imp {
         _resolved_path: PathBuf,
         _reason: String,
         _rect: EmbeddedTouchRect,
+        _browser_request: Option<String>,
     ) -> Result<bool, String> {
         Ok(false)
     }
@@ -309,8 +339,9 @@ pub fn start(
     resolved_path: PathBuf,
     reason: String,
     rect: EmbeddedTouchRect,
+    browser_request: Option<String>,
 ) -> Result<bool, String> {
-    imp::start(app_handle, state, account_id, resolved_path, reason, rect)
+    imp::start(app_handle, state, account_id, resolved_path, reason, rect, browser_request)
 }
 
 pub fn update_rect(app_handle: &AppHandle, rect: EmbeddedTouchRect) {
