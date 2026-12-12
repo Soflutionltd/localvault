@@ -24,27 +24,37 @@ https://github.com/user-attachments/assets/3e96ca47-b035-4c5f-9c4a-d23780b2ee55
 
 ## LocalVault in your browser
 
-Your passwords live in an encrypted vault on your computer. The browser extension connects to LocalVault Desktop so you can sign in, create accounts and fill forms without leaving the page.
+Your passwords live in an encrypted vault on your computer. Sign in and fill forms without leaving the page.
 
-<img src="docs/assets/localvault-autofill.webp" width="100%" alt="LocalVault suggests a work account and a personal account for the same site, with the work account selected.">
+<table align="center">
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/assets/localvault-autofill.webp"><img src="docs/assets/thumb-autofill.webp" width="188" alt="Work and personal logins for the same site"></a><br>
+      <sub>Pick the right account</sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="docs/assets/localvault-generator.webp"><img src="docs/assets/thumb-generator.webp" width="188" alt="Password length, number and symbol options"></a><br>
+      <sub>Generate a password</sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="docs/assets/localvault-verification.webp"><img src="docs/assets/thumb-verification.webp" width="188" alt="A six-digit code with a Fill button"></a><br>
+      <sub>Fill a one-time code</sub>
+    </td>
+  </tr>
+</table>
 
-**Two accounts on the same site?** Choose the one you want, then select Autofill.
-
-<img src="docs/assets/localvault-generator.webp" width="100%" alt="The password generator shows a length slider and options for numbers and symbols.">
-
-**Creating an account?** Adjust the length and symbols to match the site's rules, then save the generated password in your vault.
-
-<img src="docs/assets/localvault-verification.webp" width="100%" alt="A saved login shows a six-digit verification code, a countdown and a Fill button.">
-
-**Asked for a verification code?** Fill it from the saved login, even if the form has a separate box for each digit.
-
-<img src="docs/assets/localvault-identities.webp" width="100%" alt="The identity list shows home and office addresses. The selected home address appears on the right.">
-
-**Shipping to home or work?** Pick a saved identity to fill your name, email and address together.
-
-<img src="docs/assets/localvault-vaults.webp" width="100%" alt="The browser has access to the Personal and Work vaults, while Family and Travel are unchecked.">
-
-**Choose what this browser can access.** Keep family logins out of your work browser by leaving the Family vault unchecked.
+<table align="center">
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/assets/localvault-identities.webp"><img src="docs/assets/thumb-identities.webp" width="188" alt="Saved contact and shipping details"></a><br>
+      <sub>Fill a shipping address</sub>
+    </td>
+    <td align="center" valign="top">
+      <a href="docs/assets/localvault-vaults.webp"><img src="docs/assets/thumb-vaults.webp" width="188" alt="Personal and Work vaults selected for this browser"></a><br>
+      <sub>Choose which vaults to use</sub>
+    </td>
+  </tr>
+</table>
 
 [Switch from 1Password](#switch-from-1password) &nbsp; · &nbsp; [Features](#features) &nbsp; · &nbsp; [Security](#security) &nbsp; · &nbsp; [Developers](#developers) &nbsp; · &nbsp; [License](#license)
 
