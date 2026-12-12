@@ -39,11 +39,11 @@ SÉCURITÉ
 • Chiffrement local, cœur écrit en Rust
 • Déverrouillage par empreinte digitale ou reconnaissance faciale
 • Code de récupération
-• Bilan de sécurité : mots de passe faibles, réutilisés ou apparus dans une fuite. La vérification est anonyme : seuls 5 caractères d'une empreinte quittent l'appareil.
+• Bilan de sécurité : mots de passe faibles ou réutilisés, et en option ceux apparus dans une fuite. Cette vérification est anonyme : seuls 5 caractères d'une empreinte quittent l'appareil.
 • Générateur de mots de passe
 
 SYNCHRONISATION SANS CLOUD
-Associez votre ordinateur ou un autre téléphone avec un code QR : vos coffres se synchronisent directement entre vos appareils, chiffrés de bout en bout.
+Associez votre ordinateur ou un autre téléphone avec un code QR : vos coffres se synchronisent entre vos appareils, directement sur le même réseau ou via un relais chiffré sinon, toujours chiffrés de bout en bout.
 
 OPEN SOURCE
 Le code source est public, sous licence Apache 2.0, sur GitHub (Soflutionltd/localvault).
@@ -74,11 +74,11 @@ SECURITY
 • Local encryption, core written in Rust
 • Fingerprint or face unlock
 • Recovery code
-• Password health: weak, reused or breached passwords. The breach check is anonymous: only 5 characters of a hash leave the device.
+• Password health: weak or reused passwords and, as an option, breached ones. The breach check is anonymous: only 5 characters of a hash leave the device.
 • Password generator
 
 SYNC WITHOUT THE CLOUD
-Pair your computer or another phone with a QR code: your vaults sync directly between your devices, end-to-end encrypted.
+Pair your computer or another phone with a QR code: your vaults sync between your devices, directly on the same network or through an encrypted relay otherwise, always end-to-end encrypted.
 
 OPEN SOURCE
 The source code is public under the Apache 2.0 license on GitHub (Soflutionltd/localvault).
