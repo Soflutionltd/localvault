@@ -3022,6 +3022,32 @@ async function startAppUnlock(accountId = null) {
   draw();
 }
 
+/**
+ * Asks macOS for Touch ID (or the Mac password) straight away, as 1Password does: the LocalVault
+ * app stays in the background and this popup unlocks in place.
+ */
+async function startTouchUnlock() {
+  if (unlockBusy) return;
+  unlockBusy = true;
+  unlockBusyLabel = "touch";
+  unlockError = "";
+  draw();
+  const res = await send({ cmd: "unlock_touch_id" });
+  if (res && res.ok !== false && res.unlocked) {
+    stopUnlockWatch();
+    unlockBusy = false;
+    unlockBusyLabel = "";
+    await loadState();
+    draw();
+    return;
+  }
+  unlockBusy = false;
+  unlockBusyLabel = "";
+  const message = (res && res.error) || "";
+  unlockError = message && !/annul/i.test(message) ? message : "";
+  draw();
+}
+
 async function cancelAppUnlock() {
   const requestId = appUnlockRequestId;
   appUnlockRequestId = null;
@@ -3159,6 +3185,7 @@ function renderOffline(container) {
 
     card.classList.add("unlock-card");
     const waitingForApp = unlockBusy && unlockBusyLabel === "app";
+    const waitingForTouch = unlockBusy && unlockBusyLabel === "touch";
     const confirmWith = statusState.touchIdAvailable ? "Touch ID ou votre mot de passe" : "votre mot de passe";
     card.append(
       el(
@@ -3175,9 +3202,13 @@ function renderOffline(container) {
           ? "Aucun compte configuré sur cet ordinateur. Ouvrez d'abord LocalVault sur votre Mac / PC pour créer votre compte."
           : waitingForApp
             ? `Confirmez dans LocalVault sur votre ordinateur, avec ${confirmWith}.`
-            : showMasterForm
-              ? "Saisissez votre mot de passe maître."
-              : `LocalVault s'ouvre sur votre ordinateur : confirmez avec ${confirmWith}.`,
+            : waitingForTouch
+              ? "Confirmez avec Touch ID ou le mot de passe de votre Mac."
+              : showMasterForm
+                ? "Saisissez votre mot de passe maître."
+                : statusState.touchIdAvailable
+                  ? "Déverrouillez avec Touch ID ou le mot de passe de votre Mac."
+                  : `LocalVault s'ouvre sur votre ordinateur : confirmez avec ${confirmWith}.`,
         "note",
       ),
     );
@@ -3193,10 +3224,11 @@ function renderOffline(container) {
       if (unlockError) {
         card.append(el("p", unlockError, "unlock-error"));
       }
-      const unlockBtn = el("button", "Déverrouiller", "btn");
+      const unlockBtn = el("button", waitingForTouch ? "Déverrouillage…" : "Déverrouiller", "btn");
       unlockBtn.type = "button";
+      unlockBtn.disabled = waitingForTouch;
       unlockBtn.addEventListener("click", () => {
-        void startAppUnlock();
+        void (statusState.touchIdAvailable ? startTouchUnlock() : startAppUnlock());
       });
       const masterLink = el("button", "Utiliser le mot de passe maître", "unlock-link");
       masterLink.type = "button";

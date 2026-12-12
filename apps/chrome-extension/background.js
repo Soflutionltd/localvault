@@ -691,6 +691,12 @@ async function resolveTargetTab(explicitTabId = null) {
   return normalTabs.find((tab) => tab && !isExtensionPopupTab(tab)) || null;
 }
 
+/** Chrome may close the popup while the macOS Touch ID window has the focus: show it again. */
+async function reopenPopupIfClosed() {
+  const popups = await chrome.runtime.getContexts({ contextTypes: ["POPUP"] });
+  if (popups.length === 0) await openActionPopup();
+}
+
 /**
  * Opens the extension popup hanging from its toolbar icon, in the window of the given tab.
  * @param {chrome.tabs.Tab | null} sourceTab
@@ -1631,6 +1637,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     ) {
       await markBrowserEnrolled();
       setActionLockIcon("unlocked");
+      if (message.cmd === "unlock_touch_id") reopenPopupIfClosed().catch(() => {});
       resolveTargetTab()
         .then((tab) => {
           if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});

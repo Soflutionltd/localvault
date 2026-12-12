@@ -4717,8 +4717,16 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         "status" => {
             let any_autofill_role = any_unlocked_autofill_only_vault(state, vault_ids.as_ref());
             let all_autofill_role = all_unlocked_vaults_autofill_only(state, vault_ids.as_ref());
+            // A locked extension unlocks with Touch ID on the first account, as `unlock_touch_id` does.
+            let touch_account_id = current_settings
+                .accounts
+                .first()
+                .map(|acc| acc.id.clone())
+                .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
+            let touch_policy = device_unlock_policy_for(state, &touch_account_id);
             Ok(json!({
                 "unlocked": true,
+                "touch_id_available": touch_policy.allowed,
                 "revision": total_sync_revision(state),
                 "active_account_id": current_settings.active_account_id,
                 "browser_restricted": restricted_browser,
