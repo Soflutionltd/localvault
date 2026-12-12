@@ -3672,10 +3672,15 @@ function isForeignFrame(rulesText = "") {
       `background:${bg}`,
       `color:${fg}`,
       `border:1px solid ${border}`,
-      "border-radius:14px",
-      "padding:14px 16px",
-      "width:360px",
-      "box-shadow:0 16px 42px rgba(0,0,0,0.24)",
+      "border-radius:16px",
+      "padding:16px",
+      "box-sizing:border-box",
+      "width:min(360px, calc(100vw - 28px))",
+      "max-height:calc(100dvh - 28px)",
+      "overflow:auto",
+      "overscroll-behavior:contain",
+      "overflow-wrap:anywhere",
+      "box-shadow:0 8px 30px rgba(15,23,42,0.14),0 2px 6px rgba(15,23,42,0.06)",
       'font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif',
       "display:flex",
       "flex-direction:column",
@@ -3692,7 +3697,7 @@ function isForeignFrame(rulesText = "") {
     titleWrap.style.cssText = "min-width:0;flex:1;";
     const heading = document.createElement("div");
     heading.textContent = "QR code 2FA détecté";
-    heading.style.cssText = "font-weight:700;font-size:13.5px;";
+    heading.style.cssText = "font-weight:650;font-size:15px;";
     const subline = document.createElement("div");
     const subtitleParts = [otp.issuer || location.hostname, pendingSave?.username || otp.account].filter(Boolean);
     subline.textContent = subtitleParts.join(" · ");
@@ -3707,14 +3712,15 @@ function isForeignFrame(rulesText = "") {
     let searchActive = false;
     let searchTimer = null;
 
-    // Header row above selector: label + "Autre compte" search toggle
+    // Search is offered in the picker; keep a way to close it beside the field label.
     const labelRow = document.createElement("div");
     labelRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
     const selectTitle = document.createElement("span");
     selectTitle.style.cssText = `font-size:11.5px;font-weight:600;color:${sub};`;
     const searchToggleBtn = document.createElement("button");
     searchToggleBtn.type = "button";
-    searchToggleBtn.textContent = "Autre compte";
+    searchToggleBtn.textContent = "Fermer la recherche";
+    searchToggleBtn.hidden = true;
     searchToggleBtn.style.cssText = `border:0;background:transparent;color:${ACCENT};font-size:11.5px;font-weight:600;cursor:pointer;padding:0;`;
     labelRow.append(selectTitle, searchToggleBtn);
 
@@ -3746,16 +3752,112 @@ function isForeignFrame(rulesText = "") {
     warnBanner.textContent =
       "Mode remplacement : cette action remplacera définitivement la clé 2FA actuelle du compte sélectionné.";
 
+    // Keep option selection semantics without letting the OS position a popup over the heading.
     const select = document.createElement("select");
-    select.style.cssText = [
-      `background:${surface}`,
-      `color:${fg}`,
-      `border:1px solid ${border}`,
-      "border-radius:9px",
-      "padding:7px 9px",
-      "font-size:12.5px",
-      "width:100%",
-    ].join(";");
+    const picker = document.createElement("div");
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.setAttribute("aria-controls", "otp-accounts");
+    trigger.setAttribute("aria-expanded", "false");
+    const current = document.createElement("span");
+    const chevron = document.createElement("span");
+    chevron.setAttribute("aria-hidden", "true");
+    trigger.append(current, chevron);
+    const choices = document.createElement("div");
+    choices.id = "otp-accounts";
+    choices.hidden = true;
+    choices.setAttribute("role", "group");
+    const pickerStyle = document.createElement("style");
+    pickerStyle.textContent = `
+      .otp-card > * { flex-shrink:0; min-width:0 }
+      .otp-card button, .otp-card input { font-family:inherit; box-sizing:border-box }
+      .otp-picker { border:1px solid ${border}; border-radius:11px; overflow:hidden }
+      .otp-picker button { display:flex; align-items:center; gap:8px; width:100%; padding:10px 12px;
+        font:inherit; text-align:left; color:inherit; border:0; background:transparent; cursor:pointer }
+      .otp-picker button:hover, .otp-picker button:focus-visible { background:${surface} }
+      .otp-picker button:focus-visible { outline:2px solid ${ACCENT}; outline-offset:-2px }
+      .otp-picker button > span:first-child { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+      #otp-accounts button:not(.action) > span { font-weight:600 }
+      .otp-picker > button { font-weight:600; background:${surface} }
+      .otp-picker > button > span:last-child { width:6px; height:6px; border:solid ${sub};
+        border-width:0 1.5px 1.5px 0; transform:rotate(45deg); margin:0 3px 3px }
+      .otp-picker > button[aria-expanded=true] > span:last-child { transform:rotate(225deg); margin:3px 3px 0 }
+      #otp-accounts { max-height:min(224px,40dvh); overflow:auto; border-top:1px solid ${border} }
+      #otp-accounts small { display:block; color:${sub}; font-size:12px; font-weight:400; overflow:hidden; text-overflow:ellipsis }
+      #otp-accounts button[aria-current=true], #otp-accounts .action { color:${dark ? "#91bdff" : "#125bce"} }
+      #otp-accounts .action { border-top:1px solid ${border}; font-weight:500 }
+    `;
+    card.className = "otp-card";
+    picker.className = "otp-picker";
+    picker.append(trigger, choices);
+
+    function toggleChoices(open) {
+      choices.hidden = !open;
+      trigger.setAttribute("aria-expanded", String(open));
+    }
+
+    function refreshPicker() {
+      toggleChoices(false);
+      current.textContent = select.selectedOptions[0]?.textContent || "Choisir un compte";
+      trigger.setAttribute("aria-label", `${selectTitle.textContent} : ${current.textContent}`);
+      choices.setAttribute("aria-label", selectTitle.textContent);
+      choices.replaceChildren();
+      for (const option of select.options) {
+        if (option.disabled || (!option.value && !select.value) || (searchOpen && option.value === "__search__")) continue;
+        const row = document.createElement("button");
+        row.type = "button";
+        const label = document.createElement("span");
+        const account = allAccounts.find((item) => item.id === option.value);
+        if (account) {
+          label.textContent = account.title || account.username;
+          const detail = document.createElement("small");
+          detail.textContent = [account.username, account.has_totp && "2FA active", !searchActive && !account._fromDomainMatch && "Autre site"].filter(Boolean).join(" · ");
+          label.append(detail);
+          row.title = option.textContent;
+        } else {
+          row.className = "action";
+          label.textContent = option.value ? option.textContent : "Effacer la sélection";
+        }
+        row.append(label);
+        if (option.selected) {
+          row.setAttribute("aria-current", "true");
+          row.append("✓");
+        }
+        row.addEventListener("click", () => {
+          select.value = option.value;
+          syncCreateVisibility();
+          trigger.focus();
+        });
+        choices.append(row);
+      }
+      trigger.disabled = !choices.childElementCount;
+      chevron.hidden = trigger.disabled;
+    }
+
+    trigger.addEventListener("click", () => toggleChoices(choices.hidden));
+    picker.addEventListener("focusout", (event) => {
+      if (!picker.contains(event.relatedTarget)) toggleChoices(false);
+    });
+    picker.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !choices.hidden) {
+        toggleChoices(false);
+        trigger.focus();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        toggleChoices(true);
+        const next = event.key === "ArrowDown"
+          ? event.target.nextElementSibling
+          : event.target.previousElementSibling;
+        if (event.target === trigger) {
+          (event.key === "ArrowDown" ? choices.firstElementChild : choices.lastElementChild)?.focus();
+        } else {
+          (next || trigger).focus();
+        }
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    });
 
     const emptyHint = document.createElement("div");
     emptyHint.style.cssText = `font-size:11.5px;color:${sub};line-height:1.35;display:none;`;
@@ -3892,12 +3994,13 @@ function isForeignFrame(rulesText = "") {
       if (val === "__search__") {
         searchOpen = true;
         searchInput.style.display = "block";
-        searchToggleBtn.textContent = "Fermer la recherche";
+        searchToggleBtn.hidden = false;
         select.value = "";
         newFieldsWrap.style.display = "none";
         confirmBtn.disabled = true;
         confirmBtn.style.opacity = "0.5";
-        confirmBtn.textContent = "Choisissez un compte ci-dessus";
+        confirmBtn.textContent = "Lier et remplir le code 2FA";
+        refreshPicker();
         updateReplaceToggleVisibility();
         requestAnimationFrame(() => searchInput.focus());
         return;
@@ -3916,13 +4019,10 @@ function isForeignFrame(rulesText = "") {
             ? "Mot de passe saisi récupéré automatiquement. Choisissez le coffre pour créer ce nouvel identifiant et sa 2FA."
             : "Créez un nouvel identifiant pour ce site avec son mot de passe et sa 2FA dans le coffre de votre choix.";
         }
-      } else if (!replaceMode && !hasChoice) {
-        emptyHint.style.display = "block";
-        emptyHint.textContent =
-          "Aucune correspondance certaine : sélectionnez le compte exact ou recherchez un autre compte dans LocalVault.";
       } else if (!replaceMode) {
         emptyHint.style.display = "none";
       }
+      refreshPicker();
       updateReplaceToggleVisibility();
       if (replaceMode) {
         confirmBtn.textContent = "Remplacer la 2FA et remplir";
@@ -3930,11 +4030,7 @@ function isForeignFrame(rulesText = "") {
         confirmBtn.disabled = !hasChoice;
         confirmBtn.style.opacity = confirmBtn.disabled ? "0.5" : "1";
       } else {
-        confirmBtn.textContent = isNew
-          ? "Enregistrer et remplir le code"
-          : hasChoice
-            ? "Lier et remplir le code 2FA"
-            : "Choisissez un compte";
+        confirmBtn.textContent = isNew ? "Enregistrer et remplir le code" : "Lier et remplir le code 2FA";
         confirmBtn.style.background = ACCENT;
         confirmBtn.disabled = !hasChoice;
         confirmBtn.style.opacity = confirmBtn.disabled ? "0.5" : "1";
@@ -3968,7 +4064,7 @@ function isForeignFrame(rulesText = "") {
           if (!hasConfidentReplace) {
             const pickOpt = document.createElement("option");
             pickOpt.value = "";
-            pickOpt.textContent = "— Choisir le compte à remplacer… —";
+            pickOpt.textContent = "Choisir le compte à remplacer";
             pickOpt.selected = true;
             select.append(pickOpt);
           }
@@ -4022,7 +4118,7 @@ function isForeignFrame(rulesText = "") {
           if (visibleWithout.length > 0 && !autoSelectedId) {
             const pickOpt = document.createElement("option");
             pickOpt.value = "";
-            pickOpt.textContent = "— Choisir un compte (plusieurs comptes possibles)… —";
+            pickOpt.textContent = "Choisir un compte";
             pickOpt.selected = true;
             select.append(pickOpt);
           }
@@ -4056,17 +4152,15 @@ function isForeignFrame(rulesText = "") {
     }
 
     searchToggleBtn.addEventListener("click", () => {
-      searchOpen = !searchOpen;
-      searchInput.style.display = searchOpen ? "block" : "none";
-      searchToggleBtn.textContent = searchOpen ? "Fermer la recherche" : "Autre compte";
-      if (searchOpen) {
-        searchInput.focus();
-      } else if (searchActive) {
-        searchActive = false;
-        searchInput.value = "";
-        allAccounts = Array.isArray(accounts) ? [...accounts] : [];
-        rebuildSelector();
-      }
+      clearTimeout(searchTimer);
+      searchOpen = false;
+      searchActive = false;
+      searchToggleBtn.hidden = true;
+      searchInput.style.display = "none";
+      searchInput.value = "";
+      allAccounts = Array.isArray(accounts) ? [...accounts] : [];
+      rebuildSelector();
+      trigger.focus();
     });
 
     searchInput.addEventListener("input", () => {
@@ -4080,6 +4174,7 @@ function isForeignFrame(rulesText = "") {
       }
       searchTimer = setTimeout(() => {
         sendRuntimeMessage({ cmd: "search", query }, (res) => {
+          if (!searchOpen || searchInput.value.trim() !== query) return;
           searchActive = true;
           const hits = Array.isArray(res?.items)
             ? res.items.filter((item) => !item.kind || item.kind === "login").slice(0, 15)
@@ -4097,7 +4192,6 @@ function isForeignFrame(rulesText = "") {
       rebuildSelector();
     });
 
-    select.addEventListener("change", syncCreateVisibility);
     rebuildSelector();
 
     closeBtn.addEventListener("click", () => {
@@ -4150,7 +4244,7 @@ function isForeignFrame(rulesText = "") {
           sendRuntimeMessage({ cmd: "clear-pending-save" });
         }
         const code = res.totp || "";
-        const savedItemId = res.item_id || (isNew ? null : select.value);
+        const savedItemId = res.item_id || payload.itemId || null;
         lastLinkedItemId = savedItemId;
         lastLinkedAt = Date.now();
         if (savedItemId) {
@@ -4204,14 +4298,14 @@ function isForeignFrame(rulesText = "") {
       labelRow,
       searchInput,
       warnBanner,
-      select,
+      picker,
       emptyHint,
       newFieldsWrap,
       replaceToggleBtn,
       statusLine,
       actions,
     );
-    bannerShadow.replaceChildren(card);
+    bannerShadow.replaceChildren(pickerStyle, card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
 
