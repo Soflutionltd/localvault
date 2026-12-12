@@ -79,7 +79,9 @@ for helper in vault-mcp vault-native-host vault-cli; do
   [[ ! -e "$APP_BUNDLE/Contents/MacOS/$helper" ]] \
     || { echo "ERREUR : $helper ne doit pas être dans l'édition App Store." >&2; exit 1; }
 done
-plutil -replace ITSAppUsesNonExemptEncryption -bool YES "$INFO"
+# No ITSAppUsesNonExemptEncryption key: a YES needs the ITSEncryptionExportComplianceCode of an
+# approved declaration, so export compliance is answered per build in App Store Connect instead.
+plutil -remove ITSAppUsesNonExemptEncryption "$INFO" 2>/dev/null || true
 if [[ -n "$BUILD_NUMBER" ]]; then
   plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$INFO"
 fi
