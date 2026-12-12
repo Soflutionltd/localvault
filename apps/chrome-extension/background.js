@@ -607,46 +607,49 @@ function sendNative(command) {
   });
 }
 
+// Shown on the toolbar icon and on any right click in a page, grouped under « LocalVault » as 1Password does.
+const MENU_CONTEXTS = ["action", "all"];
+
 function setupContextMenus() {
   if (!chrome.contextMenus) return;
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "lv-settings",
       title: "Paramètres",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
     chrome.contextMenus.create({
       id: "lv-lock",
       title: "Verrouiller LocalVault",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
     chrome.contextMenus.create({
       id: "lv-save-parent",
       title: "Enregistrer",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
     chrome.contextMenus.create({
       id: "lv-save-login",
       parentId: "lv-save-parent",
       title: "Identifiant pour ce site…",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
     chrome.contextMenus.create({
       id: "lv-save-identity",
       parentId: "lv-save-parent",
       title: "Nouvelle identité…",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
     chrome.contextMenus.create({
       id: "lv-save-card",
       parentId: "lv-save-parent",
       title: "Nouvelle carte bancaire…",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
     chrome.contextMenus.create({
       id: "lv-help",
       title: "Aide",
-      contexts: ["action"],
+      contexts: MENU_CONTEXTS,
     });
   });
 }
