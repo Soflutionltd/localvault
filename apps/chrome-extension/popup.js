@@ -2,9 +2,7 @@ const ext = globalThis.browser || globalThis.chrome;
 const detect = globalThis.LocalVaultDetect;
 const root = document.querySelector("#app");
 const popupUrlParams = new URLSearchParams(location.search);
-const IS_DETACHED_POPUP = popupUrlParams.get("popupWindow") === "1";
 const SOURCE_TAB_ID = Number(popupUrlParams.get("tabId")) || null;
-const popupOpenedAt = Date.now();
 
 let statusState = {
   ok: false,
@@ -560,15 +558,8 @@ async function resolveActiveTabInfo() {
     }
   }
   if (!tab) {
-    const queryOpts = IS_DETACHED_POPUP
-      ? { active: true, windowType: "normal", lastFocusedWindow: true }
-      : { active: true, currentWindow: true };
-    const [queried] = await ext.tabs.query(queryOpts);
+    const [queried] = await ext.tabs.query({ active: true, currentWindow: true });
     tab = queried || null;
-    if (!tab && IS_DETACHED_POPUP) {
-      const normalTabs = await ext.tabs.query({ active: true, windowType: "normal" });
-      tab = normalTabs[0] || null;
-    }
   }
   activeTabId = tab?.id || null;
   if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
@@ -3839,48 +3830,7 @@ document.addEventListener("keydown", (event) => {
     } else if (showMenu) {
       showMenu = false;
       renderPanesOnly();
-    } else if (IS_DETACHED_POPUP && !isUserEditingRightPane()) {
-      window.close();
     }
   }
 });
 
-function shouldKeepDetachedPopupOpen() {
-  return (
-    unlockBusy ||
-    isUserEditingRightPane() ||
-    showTotpSetup ||
-    showRecoverySetup ||
-    rightMode === "generator"
-  );
-}
-
-if (IS_DETACHED_POPUP) {
-  let blurCloseTimer = null;
-  window.addEventListener("blur", () => {
-    if (Date.now() - popupOpenedAt < 400) return;
-    if (shouldKeepDetachedPopupOpen()) return;
-    if (blurCloseTimer) clearTimeout(blurCloseTimer);
-    blurCloseTimer = setTimeout(() => {
-      blurCloseTimer = null;
-      if (!document.hasFocus() && !shouldKeepDetachedPopupOpen()) {
-        let closed = false;
-        const finishClose = () => {
-          if (closed) return;
-          closed = true;
-          window.close();
-        };
-        setTimeout(finishClose, 60);
-        chrome.runtime
-          .sendMessage({ cmd: "popup-blur-closing" })
-          .then(finishClose, finishClose);
-      }
-    }, 220);
-  });
-  window.addEventListener("focus", () => {
-    if (blurCloseTimer) {
-      clearTimeout(blurCloseTimer);
-      blurCloseTimer = null;
-    }
-  });
-}

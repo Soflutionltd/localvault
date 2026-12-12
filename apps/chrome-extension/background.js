@@ -133,7 +133,7 @@ async function watchAppUnlock(requestId, openPopupWhenDone = true) {
       await markBrowserEnrolled();
       setActionLockIcon("unlocked");
       await session.remove(APP_UNLOCK_KEY);
-      if (openPopupWhenDone) chrome.action.openPopup?.().catch(() => {});
+      if (openPopupWhenDone) openActionPopup().catch(() => {});
       return;
     }
     if (res && (res.denied || res.expired)) {
@@ -651,44 +651,12 @@ function setupContextMenus() {
   });
 }
 
-const POPUP_WINDOW_WIDTH = 600;
-const POPUP_WINDOW_HEIGHT = 492;
-const POPUP_BLUR_TOGGLE_GUARD_MS = 400;
-let popupWindowId = null;
-let lastPopupBlurClosedAt = 0;
 let lastNormalWindowId = null;
 let lastNormalTabId = null;
 
 function isExtensionPopupTab(tab) {
   if (!tab || typeof tab.url !== "string") return false;
   return tab.url.startsWith(chrome.runtime.getURL("popup.html"));
-}
-
-async function findExistingPopupWindowId() {
-  if (popupWindowId !== null) {
-    try {
-      const existing = await chrome.windows.get(popupWindowId);
-      if (existing?.id) return existing.id;
-    } catch {
-      popupWindowId = null;
-    }
-  }
-  try {
-    const popupWindows = await chrome.windows.getAll({
-      windowTypes: ["popup"],
-      populate: true,
-    });
-    const match = popupWindows.find((win) =>
-      Array.isArray(win.tabs) && win.tabs.some((tab) => isExtensionPopupTab(tab)),
-    );
-    if (match?.id) {
-      popupWindowId = match.id;
-      return match.id;
-    }
-  } catch {
-    // Ignore enumeration errors
-  }
-  return null;
 }
 
 async function resolveTargetTab(explicitTabId = null) {
@@ -723,71 +691,26 @@ async function resolveTargetTab(explicitTabId = null) {
   return normalTabs.find((tab) => tab && !isExtensionPopupTab(tab)) || null;
 }
 
-async function openOrTogglePopupWindow(sourceTab = null, { createKind = null } = {}) {
-  const existingId = await findExistingPopupWindowId();
-  if (existingId !== null) {
-    await chrome.windows.remove(existingId).catch(() => {});
-    popupWindowId = null;
-    lastPopupBlurClosedAt = 0;
-    if (!createKind) return;
-  } else if (!createKind && Date.now() - lastPopupBlurClosedAt < POPUP_BLUR_TOGGLE_GUARD_MS) {
-    // Popup just closed via blur on mousedown over the toolbar icon: keep it closed.
-    lastPopupBlurClosedAt = 0;
-    return;
-  }
-
-  lastPopupBlurClosedAt = 0;
-
+/**
+ * Opens the extension popup hanging from its toolbar icon, in the window of the given tab.
+ * @param {chrome.tabs.Tab | null} sourceTab
+ */
+async function openActionPopup(sourceTab = null) {
   const targetTab =
     sourceTab && !isExtensionPopupTab(sourceTab) ? sourceTab : await resolveTargetTab();
   if (targetTab?.id) lastNormalTabId = targetTab.id;
   if (targetTab?.windowId) lastNormalWindowId = targetTab.windowId;
-
-  const params = new URLSearchParams({ popupWindow: "1" });
-  if (targetTab?.id) params.set("tabId", String(targetTab.id));
-  if (createKind) params.set("create", createKind);
-
-  const createOptions = {
-    url: chrome.runtime.getURL(`popup.html?${params.toString()}`),
-    type: "popup",
-    width: POPUP_WINDOW_WIDTH,
-    height: POPUP_WINDOW_HEIGHT,
-    focused: true,
-  };
-
-  const anchorWindowId = targetTab?.windowId || lastNormalWindowId;
-  if (anchorWindowId) {
-    try {
-      const anchorWin = await chrome.windows.get(anchorWindowId);
-      if (
-        anchorWin &&
-        anchorWin.state !== "fullscreen" &&
-        typeof anchorWin.left === "number" &&
-        typeof anchorWin.top === "number" &&
-        typeof anchorWin.width === "number"
-      ) {
-        createOptions.left = Math.max(
-          0,
-          Math.round(anchorWin.left + Math.max(0, anchorWin.width - POPUP_WINDOW_WIDTH - 14)),
-        );
-        createOptions.top = Math.max(0, Math.round(anchorWin.top + 82));
-      }
-    } catch {
-      // Ignore anchor window lookup errors
-    }
+  const windowId = targetTab?.windowId || lastNormalWindowId;
+  if (windowId) {
+    await chrome.windows.update(windowId, { focused: true }).catch(() => {});
+    await chrome.action.openPopup({ windowId });
+    return;
   }
-
-  const created = await chrome.windows.create(createOptions);
-  popupWindowId = created?.id ?? null;
+  await chrome.action.openPopup();
 }
 
 chrome.windows?.onRemoved?.addListener((windowId) => {
-  if (windowId === popupWindowId) popupWindowId = null;
   if (windowId === lastNormalWindowId) lastNormalWindowId = null;
-});
-
-chrome.action?.onClicked?.addListener((tab) => {
-  openOrTogglePopupWindow(tab).catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -819,7 +742,7 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 });
 
 chrome.windows?.onFocusChanged?.addListener((windowId) => {
-  if (windowId && windowId !== chrome.windows.WINDOW_ID_NONE && windowId !== popupWindowId) {
+  if (windowId && windowId !== chrome.windows.WINDOW_ID_NONE) {
     syncLockIconWithDesktop().catch(() => {});
   }
 });
@@ -847,7 +770,7 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
           ? "identity"
           : "login";
     await chrome.storage.session.set({ openCreateKind: kind });
-    await openOrTogglePopupWindow(tab || null, { createKind: kind }).catch(() => {
+    await openActionPopup(tab || null).catch(() => {
       chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?create=${kind}`) });
     });
     return;
@@ -977,7 +900,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
     const tab = await chrome.tabs.get(tabId);
     if (tab && !isExtensionPopupTab(tab)) {
       lastNormalTabId = tabId;
-      if (windowId && windowId !== popupWindowId) lastNormalWindowId = windowId;
+      if (windowId) lastNormalWindowId = windowId;
     }
     await updateBadgeForTab(tabId, tab.url);
   } catch {
@@ -992,7 +915,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.windows?.onFocusChanged?.addListener((windowId) => {
-  if (windowId === chrome.windows.WINDOW_ID_NONE || windowId === popupWindowId) return;
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return;
   chrome.windows.get(windowId, (win) => {
     if (chrome.runtime.lastError || !win || win.type !== "normal") return;
     lastNormalWindowId = windowId;
@@ -1011,19 +934,13 @@ chrome.commands.onCommand.addListener(async (command) => {
   if (!tab || !tab.id) return;
   if (await evaluateBrowserAutoLock()) {
     setActionLockIcon("browser_locked");
-    await openOrTogglePopupWindow(tab).catch(() => {});
+    await openActionPopup(tab).catch(() => {});
     return;
   }
   chrome.tabs.sendMessage(tab.id, { cmd: "shortcut-autofill" }).catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.cmd === "popup-blur-closing") {
-    lastPopupBlurClosedAt = Date.now();
-    sendResponse({ ok: true });
-    return false;
-  }
-
   if (message.cmd === "get-prefs") {
     getPrefs().then(sendResponse);
     return true;
@@ -1589,7 +1506,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     const prefs = await getPrefs();
     if (message.cmd === "open-popup") {
-      await openOrTogglePopupWindow(sender.tab || null).catch(() => {});
+      await openActionPopup(sender.tab || null).catch(() => {});
       sendResponse({ ok: true });
       return;
     }
