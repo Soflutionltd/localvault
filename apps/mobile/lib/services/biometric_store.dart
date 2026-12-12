@@ -274,7 +274,7 @@ class BiometricStore {
         case LocalAuthExceptionCode.biometricLockout:
         case LocalAuthExceptionCode.temporaryLockout:
           return const BiometricAuthResult.unavailable(
-            'Face ID est temporairement verrouillé. Utilisez votre code iPhone ou votre mot de passe maître.',
+            'Face ID est temporairement verrouillé. Utilisez le code de votre appareil ou votre mot de passe maître.',
           );
         case LocalAuthExceptionCode.noBiometricHardware:
         case LocalAuthExceptionCode.noBiometricsEnrolled:

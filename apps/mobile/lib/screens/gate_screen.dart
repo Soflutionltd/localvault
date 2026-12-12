@@ -916,7 +916,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                               _error = null;
                             }),
                     child: const Text(
-                      'Créer un nouveau coffre sur cet iPhone',
+                      'Créer un nouveau coffre sur cet appareil',
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -1088,7 +1088,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                                 setState(() {
                                   _error = err != null
                                       ? 'Trousseau iOS indisponible ($err). Saisissez votre mot de passe maître.'
-                                      : 'Saisissez votre mot de passe maître une fois pour enregistrer $_biometricLabel sur cet iPhone.';
+                                      : 'Saisissez votre mot de passe maître une fois pour enregistrer $_biometricLabel sur cet appareil.';
                                 });
                               }
                             },

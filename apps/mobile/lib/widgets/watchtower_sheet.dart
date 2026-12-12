@@ -295,7 +295,7 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
         builder: (ctx) => AlertDialog(
           title: const Text('Vérifier les fuites (HIBP) ?'),
           content: const Text(
-            'LocalVault utilise le protocole anonyme k-anonymity de Have I Been Pwned : seuls les 5 premiers caractères d\'une empreinte SHA-1 locale sont envoyés. Aucun mot de passe, site ni e-mail ne quitte votre iPhone.',
+            'LocalVault utilise le protocole anonyme k-anonymity de Have I Been Pwned : seuls les 5 premiers caractères d\'une empreinte SHA-1 locale sont envoyés. Aucun mot de passe, site ni e-mail ne quitte votre appareil.',
           ),
           actions: [
             TextButton(

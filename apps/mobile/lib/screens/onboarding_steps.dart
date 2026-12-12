@@ -568,7 +568,7 @@ class _AutofillSetupScreenState extends State<AutofillSetupScreen> with WidgetsB
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Comment l\'activer sur votre iPhone :', style: TextStyle(fontWeight: FontWeight.w700)),
+                        const Text('Comment l\'activer sur votre appareil :', style: TextStyle(fontWeight: FontWeight.w700)),
                         const SizedBox(height: 10),
                         Text(
                           '1. Ouvrez Réglages iOS > Général > Remplissage automatique et mots de passe.\n'

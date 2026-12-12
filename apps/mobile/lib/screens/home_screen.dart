@@ -1019,7 +1019,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       builder: (ctx) => AlertDialog(
         title: Text('Retirer « ${account.name} » ?'),
         content: const Text(
-          'Ce compte sera déconnecté de cet iPhone et son mot de passe mémorisé sera effacé. '
+          'Ce compte sera déconnecté de cet appareil et son mot de passe mémorisé sera effacé. '
           'Les données synchronisées sur vos autres appareils restent intactes.',
         ),
         actions: [
@@ -1130,7 +1130,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           if (!acc.isPrimary)
                             const PopupMenuItem(
                               value: 'remove',
-                              child: Text('Retirer de cet iPhone'),
+                              child: Text('Retirer de cet appareil'),
                             ),
                         ],
                       ),
