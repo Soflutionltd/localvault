@@ -1,0 +1,101 @@
+# LocalVault mobile: store listings
+
+Assets and texts used for the App Store and Google Play. Screenshots come from the real app (simulator, fictional data: "Alex Rivers", example.com addresses).
+
+| Folder | Store | Size |
+| --- | --- | --- |
+| `ios/iphone-6.9/` | App Store, iPhone 6.9" | 1320 × 2868 |
+| `ios/ipad-13/` | App Store, iPad 13" | 2064 × 2752 |
+| `android/phone/` | Google Play, phone | 1304 × 2608 (2:1) |
+| `android/tablet-10/` | Google Play, 10" tablet | 1548 × 2064 |
+| `android/icon-512.png` | Google Play icon | 512 × 512 |
+| `android/feature-graphic.png` | Google Play feature graphic | 1024 × 500 |
+
+Identifiers: App Store Connect app `6846352307`, bundle `com.soflution.localvault`; Google Play package `com.soflution.localvault`.
+Privacy policy: https://github.com/Soflutionltd/localvault/blob/main/PRIVACY.md · Support: https://github.com/Soflutionltd/localvault/issues
+
+## Google Play listing
+
+The app interface is in French, so the default language is French (fr-FR), with an English (en-US) translation of the listing.
+
+### fr-FR
+
+- **App name (30):** LocalVault
+- **Short description (80):** Vos mots de passe restent sur vos appareils. Sans compte, sans cloud.
+- **Full description:**
+
+```
+LocalVault garde vos mots de passe sur vos appareils, pas dans le cloud de quelqu'un d'autre.
+
+Pas de compte à créer, pas d'abonnement, pas de serveur LocalVault. Votre coffre est chiffré sur votre téléphone avec votre mot de passe principal, et vous seul pouvez l'ouvrir.
+
+TOUT AU MÊME ENDROIT
+• Identifiants, cartes, identités, notes sécurisées, réseaux Wi-Fi, clés API et plus, rangés en 11 catégories
+• Codes de double authentification (2FA) qui se renouvellent en direct
+• Plusieurs coffres pour séparer le perso et le travail
+• Partage d'un réseau Wi-Fi par code QR
+
+SÉCURITÉ
+• Chiffrement local, cœur écrit en Rust
+• Déverrouillage par empreinte digitale ou reconnaissance faciale
+• Code de récupération
+• Bilan de sécurité : mots de passe faibles, réutilisés ou apparus dans une fuite. La vérification est anonyme : seuls 5 caractères d'une empreinte quittent l'appareil.
+• Générateur de mots de passe
+
+SYNCHRONISATION SANS CLOUD
+Associez votre ordinateur ou un autre téléphone avec un code QR : vos coffres se synchronisent directement entre vos appareils, chiffrés de bout en bout.
+
+OPEN SOURCE
+Le code source est public, sous licence Apache 2.0, sur GitHub (Soflutionltd/localvault).
+
+Gratuit, sans publicité et sans aucune collecte de données.
+```
+
+### en-US
+
+- **App name (30):** LocalVault Password Manager
+- **Short description (80):** Your passwords stay on your devices. No account, no cloud, no subscription.
+- **Full description:**
+
+```
+LocalVault keeps your passwords on your devices, not in someone else's cloud.
+
+No account to create, no subscription, no LocalVault server. Your vault is encrypted on your phone with your master password, and only you can open it.
+
+The app interface is currently in French.
+
+EVERYTHING IN ONE PLACE
+• Logins, cards, identities, secure notes, Wi-Fi networks, API keys and more, in 11 categories
+• Two-factor authentication (2FA) codes that refresh live
+• Several vaults to keep work and home separate
+• Share a Wi-Fi network with a QR code
+
+SECURITY
+• Local encryption, core written in Rust
+• Fingerprint or face unlock
+• Recovery code
+• Password health: weak, reused or breached passwords. The breach check is anonymous: only 5 characters of a hash leave the device.
+• Password generator
+
+SYNC WITHOUT THE CLOUD
+Pair your computer or another phone with a QR code: your vaults sync directly between your devices, end-to-end encrypted.
+
+OPEN SOURCE
+The source code is public under the Apache 2.0 license on GitHub (Soflutionltd/localvault).
+
+Free, with no ads and no data collection.
+```
+
+- **Category:** Tools · **Tags:** Password manager, Security
+- **Contact email:** contact@soflution.com · **Website:** https://github.com/Soflutionltd/localvault
+
+## Declarations (answers to give, both stores)
+
+These are legal statements: the account owner confirms them.
+
+- **Data collected / shared:** none. No account, no analytics, no ads, no crash reporting. All vault data stays on the device, encrypted. Optional sync is device to device, end-to-end encrypted.
+- **Data encrypted in transit:** yes. **Users can delete their data:** yes (delete the vault in the app or uninstall).
+- **Ads:** no. **In-app purchases:** no. **Target audience:** 18 and over (general utility, not for children).
+- **Content rating (IARC):** utility, no violence, no user-generated content shared between users, no location sharing, no purchases. Expected rating: Everyone / PEGI 3.
+- **Government app / news app / health app / financial features:** no. **Sign-in required:** no, so no review account.
+- **Encryption:** standard, published algorithms (Argon2id, XChaCha20-Poly1305, HKDF-SHA-256, TLS 1.3 over QUIC) from open-source libraries, no proprietary cryptography. Exempt as a mass-market product under U.S. EAR Category 5 Part 2. Distribution in France on the App Store needs a French (ANSSI) encryption declaration uploaded in App Store Connect.
