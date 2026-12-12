@@ -337,7 +337,7 @@
         blob,
       ) ||
       (/(^|\b)nom(\b|$)/.test(blob) &&
-        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|pays|domaine|reseau)/.test(
+        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|voie|lieu.?dit|street|address|adresse|commune|pays|domaine|reseau)/.test(
           blob,
         ))
     ) {
@@ -374,7 +374,7 @@
       return "postal-code";
     }
     if (
-      /(street.?address|address.?line.?1|addr1|adresse postale|adresse de livraison|adresse de facturation|numero et rue|\baddress\b|\badresse\b|\bstreet\b|\brue\b)/.test(
+      /(street.?address|address.?line.?1|addr1|adresse postale|adresse de livraison|adresse de facturation|numero et rue|nom de voie|lieu.?dit|\bvoie\b|\baddress\b|\badresse\b|\bstreet\b|\brue\b)/.test(
         blob,
       )
     ) {
@@ -643,6 +643,11 @@
 
     for (let i = 1; i < parts.length; i += 1) {
       const part = parts[i];
+      const ukPostcode = part.match(/^([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d|\d{4}\s?[A-Z]{2})$/i);
+      if (ukPostcode && !postalCode) {
+        postalCode = ukPostcode[1].toUpperCase();
+        continue;
+      }
       const frZipCity = part.match(/^(\d{4,5})\s+(.+)$/);
       if (frZipCity && !postalCode) {
         postalCode = frZipCity[1];

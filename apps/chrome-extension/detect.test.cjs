@@ -919,3 +919,31 @@ test("inferBrandTitleFromUrl handles PaaS hosts, multi-part TLDs, known brands a
 
 
 
+
+test("a street field labeled 'Numéro et nom de voie' is an address, not a family name", () => {
+  assert.equal(
+    detect.classifyDetailedField({
+      type: "text",
+      label: "Numéro et nom de voie, ou lieu-dit Exemple : 12 Main Street",
+      name: "dossier[champs_public_attributes][5618576][street_address]",
+    }),
+    "street-address",
+  );
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom", name: "nom" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Lieu-dit", name: "lieu" }), "street-address");
+});
+
+test("parseIdentityRecord reads UK, Canadian and Dutch postcodes from a combined address", () => {
+  const uk = detect.parseIdentityRecord({
+    custom_fields: [{ name: "Adresse", value: "27 Old Gloucester St, London, London, WC1N 3AX, gb" }],
+  });
+  assert.equal(uk["street-address"], "27 Old Gloucester St");
+  assert.equal(uk["postal-code"], "WC1N 3AX");
+  assert.equal(uk.city, "London");
+  assert.equal(uk.country, "gb");
+  const ca = detect.parseIdentityRecord({ custom_fields: [{ name: "Address", value: "1 Main St, Toronto, M5V 2T6, Canada" }] });
+  assert.equal(ca["postal-code"], "M5V 2T6");
+  const nl = detect.parseIdentityRecord({ custom_fields: [{ name: "Address", value: "Damrak 1, 1012 LG, Amsterdam" }] });
+  assert.equal(nl["postal-code"], "1012 LG");
+  assert.equal(nl.city, "Amsterdam");
+});
