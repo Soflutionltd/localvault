@@ -2,7 +2,6 @@ const ext = globalThis.browser || globalThis.chrome;
 const detect = globalThis.LocalVaultDetect;
 const root = document.querySelector("#app");
 const popupUrlParams = new URLSearchParams(location.search);
-const SOURCE_TAB_ID = Number(popupUrlParams.get("tabId")) || null;
 
 let statusState = {
   ok: false,
@@ -549,18 +548,8 @@ function deriveProfilesFromAllItems(items) {
 }
 
 async function resolveActiveTabInfo() {
-  let tab = null;
-  if (SOURCE_TAB_ID) {
-    try {
-      tab = await ext.tabs.get(SOURCE_TAB_ID);
-    } catch {
-      tab = null;
-    }
-  }
-  if (!tab) {
-    const [queried] = await ext.tabs.query({ active: true, currentWindow: true });
-    tab = queried || null;
-  }
+  const [queried] = await ext.tabs.query({ active: true, currentWindow: true });
+  const tab = queried || null;
   activeTabId = tab?.id || null;
   if (tab && tab.url && /^https?:\/\//i.test(tab.url)) {
     const parsed = new URL(tab.url);
