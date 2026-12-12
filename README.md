@@ -167,7 +167,7 @@ The Android robot is reproduced or modified from work created and shared by Goog
 
 <a href="https://soflution.com/"><img src="docs/assets/soflution-logo.png" width="54" alt="Soflution"></a>
 
-### Built by [Soflution](https://soflution.com/)
+### Made with ❤️ by [Soflution](https://soflution.com/)
 
 Want to help? [Report a bug](https://github.com/Soflutionltd/localvault/issues) with a fictional example, suggest a feature or share LocalVault with someone who wants to keep their passwords offline.
 
