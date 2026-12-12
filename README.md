@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://github.com/Soflutionltd/localvault/releases/latest"><img src="docs/assets/hero-banner.svg" width="100%" alt="LocalVault by Soflution. Your passwords. Your computer. Your control. 100% Rust core. 100% local encryption."></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/latest"><img src="docs/assets/localvault-banner.png" width="100%" alt="LocalVault by Soflution. Your passwords. Your computer. Your control."></a>
 
 ### Download LocalVault 0.1.12
 
@@ -11,6 +11,16 @@
 [Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_x64_en-US.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_amd64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
 
 **A free, local-first password manager. No cloud account. No subscription.**
+
+</div>
+
+### LocalVault in 30 seconds
+
+https://github.com/user-attachments/assets/3e96ca47-b035-4c5f-9c4a-d23780b2ee55
+
+<div align="center">
+
+[Watch with sound](https://github.com/user-attachments/assets/3e96ca47-b035-4c5f-9c4a-d23780b2ee55) · Illustrated demo of autofill, password generation, verification codes and vaults.
 
 [Switch from 1Password](#switch-from-1password) &nbsp; · &nbsp; [Features](#features) &nbsp; · &nbsp; [Security](#security) &nbsp; · &nbsp; [Developers](#developers) &nbsp; · &nbsp; [License](#license)
 
@@ -117,6 +127,15 @@ The [desktop guide](apps/desktop/README.md) covers local development on Mac. For
 ## License
 
 LocalVault is **source available** under the [PolyForm Shield License 1.0.0](LICENSE). You can inspect the code, use it for personal or internal business purposes and contribute changes. The license restricts competing products and services. See the [contributor agreement](CLA.md) before submitting a pull request.
+
+<details>
+<summary>Platform and browser icons</summary>
+
+The icons represent desktop platforms, mobile projects, browser integrations and import sources. They do not imply endorsement or an extension for every browser shown.
+
+The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/). Android and Google Chrome are trademarks of Google LLC.
+
+</details>
 
 ---
 
