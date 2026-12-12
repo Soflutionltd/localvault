@@ -1,274 +1,133 @@
 <div align="center">
 
-<a href="https://github.com/Soflutionltd/localvault/releases/latest">
-  <img src="docs/assets/hero-banner.svg" alt="LocalVault — Local-first password manager powered by a 100% Rust core" width="100%" />
-</a>
+<a href="https://github.com/Soflutionltd/localvault/releases/latest"><img src="docs/assets/hero-banner.svg" width="100%" alt="LocalVault by Soflution. Your passwords. Your computer. Your control. 100% Rust core. 100% local encryption."></a>
 
-<br />
-<br />
+### Download LocalVault 0.1.12
 
-<!-- Top Metrics & Downloads Counter -->
-<p>
-  <a href="https://github.com/Soflutionltd/localvault/releases">
-    <img src="https://img.shields.io/github/downloads/Soflutionltd/localvault/total?style=for-the-badge&logo=github&label=Total%20Downloads&color=2563EB&labelColor=0F172A" alt="Total Downloads" />
-  </a>
-  <a href="https://github.com/Soflutionltd/localvault/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Soflutionltd/localvault?style=for-the-badge&label=Latest%20Release&color=0891B2&labelColor=0F172A" alt="Latest Release" />
-  </a>
-  <a href="#-100-rust-core--built-for-speed">
-    <img src="https://img.shields.io/badge/Core-100%25%20Rust%20(%23!%5Bforbid(unsafe)%5D)-EA580C?style=for-the-badge&logo=rust&logoColor=white&labelColor=0F172A" alt="100% Rust Core" />
-  </a>
-  <a href="https://github.com/Soflutionltd/localvault/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/Soflutionltd/localvault/ci.yml?branch=main&style=for-the-badge&label=CI%20macOS%20%7C%20Linux%20%7C%20Windows&labelColor=0F172A" alt="CI Status" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-PolyForm%20Shield%201.0.0-10B981?style=for-the-badge&labelColor=0F172A" alt="PolyForm Shield 1.0.0 License" />
-  </a>
-</p>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/localvault-0.1.12-macos-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_x64-setup.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_amd64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
 
-<h3>The local-first, zero-cloud password manager engineered in Rust.</h3>
+[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_x64_en-US.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_amd64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
 
-<p>
-  <strong>No cloud accounts. No monthly subscription. No Electron bloat.</strong><br />
-  Your encrypted vault lives on your own disk and syncs directly across your devices over Wi-Fi.<br />
-  <sub>Built by <a href="https://soflution.com"><strong>Soflution</strong></a> · <a href="https://x.com/Soflutionltd">X (@Soflutionltd)</a> · <a href="https://github.com/Soflutionltd">GitHub</a></sub>
-</p>
+**A free, local-first password manager. No cloud account. No subscription.**
 
-<br />
-
-<!-- Download Buttons for macOS, Linux, Windows -->
-<p>
-  <a href="https://github.com/Soflutionltd/localvault/releases/latest">
-    <img src="https://img.shields.io/badge/Download%20for%20macOS-Apple%20Silicon%20%26%20Intel%20(.dmg)-2563EB?style=for-the-badge&logo=apple&logoColor=white&labelColor=0F172A" alt="Download LocalVault for macOS" height="40" />
-  </a>
-  &nbsp;
-  <a href="https://github.com/Soflutionltd/localvault/releases/latest">
-    <img src="https://img.shields.io/badge/Download%20for%20Linux-AppImage%20%26%20.deb-0D9488?style=for-the-badge&logo=linux&logoColor=white&labelColor=0F172A" alt="Download LocalVault for Linux" height="40" />
-  </a>
-  &nbsp;
-  <a href="https://github.com/Soflutionltd/localvault/releases/latest">
-    <img src="https://img.shields.io/badge/Download%20for%20Windows-Installer%20(.exe%20%2F%20.msi)-0284C7?style=for-the-badge&logo=windows&logoColor=white&labelColor=0F172A" alt="Download LocalVault for Windows" height="40" />
-  </a>
-</p>
-
-<p>
-  <a href="#-download">All Installers &amp; Checksums</a> ·
-  <a href="#-why-localvault">Why LocalVault</a> ·
-  <a href="#-100-rust-core--built-for-speed">Rust Performance</a> ·
-  <a href="#-verifiable-security--cryptography">Security</a> ·
-  <a href="#-reliability--data-durability">Reliability</a> ·
-  <a href="#-complete-ecosystem">Ecosystem</a> ·
-  <a href="#-build-from-source">Build from Source</a>
-</p>
+[Switch from 1Password](#switch-from-1password) &nbsp; · &nbsp; [Features](#features) &nbsp; · &nbsp; [Security](#security) &nbsp; · &nbsp; [Developers](#developers) &nbsp; · &nbsp; [License](#license)
 
 </div>
 
----
+## What if your password manager went offline?
 
-<div align="center">
-  <img src="docs/assets/app-showcase.svg" alt="LocalVault Desktop App and Browser Extension Showcase" width="100%" />
-</div>
+With LocalVault, you can still unlock your vault, find a login, generate a password and get a verification code. Try it in airplane mode. Your computer has everything it needs.
 
----
+LocalVault stores your encrypted items on your own device. You can keep a single copy on one computer, pair devices over Wi-Fi or share a vault with your team. None of those choices requires a Soflution account.
 
-## 📦 Download
+## Switch from 1Password
 
-All official installers and SHA-256 checksums are published on [GitHub Releases](https://github.com/Soflutionltd/localvault/releases/latest).
+1. **Create a vault.** Choose a master password, generate a recovery code and store the recovery kit somewhere safe, away from your computer.
+2. **Bring your logins over.** Open the import preview for a 1Password `.1pux` export. Keep your existing vaults separate or bring them into one vault. The importer handles custom fields, tags, favorites, one-time codes and attachments.
+3. **Check before you switch.** Compare a few important items, open an attachment and test a sign-in. Make an encrypted backup before retiring your old password manager.
 
-| Platform | Package Formats | Architecture | Notes | Download |
-| :--- | :--- | :--- | :--- | :--- |
-| **macOS** | `.dmg` | Apple Silicon (`arm64`) & Intel (`x86_64`) | macOS 12+ · Touch ID & Keychain support | [**Download for macOS →**](https://github.com/Soflutionltd/localvault/releases/latest) |
-| **Linux** | `.AppImage`, `.deb` | `x86_64` | Native GTK / WebKitGTK · XDG autostart | [**Download for Linux →**](https://github.com/Soflutionltd/localvault/releases/latest) |
-| **Windows** | `.exe` (NSIS), `.msi` | `x86_64` | Windows 10 / 11 · Native WebView2 | [**Download for Windows →**](https://github.com/Soflutionltd/localvault/releases/latest) |
-| **Browser Extension** | Chrome · Brave · Edge · Chromium | All desktop OS | Persistent native port · Autofill & TOTP | [**Download Extension →**](https://github.com/Soflutionltd/localvault/releases/latest) |
-| **Mobile** | iOS & Android | ARM64 | Credential Provider + Wi-Fi P2P sync | [`apps/mobile`](apps/mobile) · [`apps/ios`](apps/ios) |
+> **Keep exports private.** A `.1pux` or CSV export can contain readable passwords. Keep it out of shared folders and remove the unencrypted copy once you've verified the import.
 
-> **Note:** Linux and Windows release bundles are built automatically by the [multi-platform Release workflow](.github/workflows/release.yml) starting with the next tagged release (prior `v0.1.0` ships macOS `.dmg` only). You can also compile natively on all three platforms in seconds via [Build from Source](#-build-from-source).
+Coming from somewhere else? LocalVault also reads [CSV files](crates/vault-core/src/import_csv.rs), [Credential Exchange Format](crates/vault-core/src/import_cxf.rs) and [Google Authenticator transfer QR codes](crates/vault-core/src/import_gauth.rs).
 
----
+## Features
 
-## 💡 Why LocalVault?
+### One site, two accounts
 
-Most modern password managers force a false trade-off: either hand your entire digital life to a centralized cloud vendor (with recurring subscriptions, vendor lock-in, and high-value server breaches) or settle for clunky, dated tools that lack autofill, mobile sync, and team sharing.
+Use a personal account and a work account on the same website? Choose the one you want in the sign-in form. The [browser extension](apps/chrome-extension) works with LocalVault Desktop in Chrome, Brave, Edge and other Chromium browsers.
 
-**LocalVault gives you the polish of a modern password manager while keeping 100% physical sovereignty over your vault.**
+- **Sign in** with passwords or passkeys on supported sites. Fill verification codes even when a site gives each digit its own box.
+- **Sign up** with a generated password. Save the new login or update an existing one when you change a password.
+- **Fill forms** with saved identities and payment cards. Choose which vaults the browser can access.
+- **Use the keyboard.** Press <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Mac or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Windows and Linux to request autofill.
 
-| Capability | **LocalVault** | Typical Cloud / Electron Managers |
+**Browser setup:** Install LocalVault Desktop first. The [0.1.12 release](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.12) includes `LocalVault-Browser-Extension.zip`. Extract it and select the folder containing `manifest.json` when you [load the extension](apps/desktop/README.md#chrome).
+
+**New on `main`, not in 0.1.12:** approval for a new browser with your master password, an offer to save newly generated API keys and tokens, and a dedicated API key or token field on any item.
+
+### Everything that goes with a login
+
+Keep a recovery code next to a login, a receipt with a software license or an encrypted attachment with a secure note. Search across accounts, organize items with tags and favorites, or archive what you no longer use.
+
+- **Personal:** logins, passkeys, one-time codes, identities, cards, bank details, secure notes and Wi-Fi credentials.
+- **Work:** API credentials, SSH keys, servers, databases, software licenses and custom fields.
+- **Password health:** find weak or reused passwords, insecure HTTP addresses and sites where two-factor authentication is available. Online breach checks are optional.
+
+### Share one vault, keep the rest private
+
+Create a separate vault for a project or household. Exchange a public identity card, choose **Editor**, **Read-only** or **Autofill-only**, then send the invitation. Your other vaults stay separate.
+
+Removing a member rotates the vault key. The change reaches other devices when they sync. It cannot erase information someone already copied. Change shared passwords when access ends.
+
+### Move between devices and recover from a loss
+
+- **Pair devices** with a QR code. Sync directly on a local network, use an encrypted relay connection across networks or exchange encrypted changes through a folder you choose.
+- **Back up independently of sync.** Save an encrypted backup, keep rotating snapshots in a configured backup folder or use a trusted device as a backup guardian.
+- **Recover offline.** A recovery code can help you regain access to an existing vault or a compatible backup. The code alone cannot recreate a missing vault.
+- **Mobile:** explore the [Flutter client for iOS and Android](apps/mobile), [iOS AutoFill provider](apps/mobile/ios/LocalVaultAutofill) and [Rust bindings](crates/vault-ffi). The download buttons above are for desktop.
+
+## Security
+
+**What does “local” mean?** Your primary vault lives on your device. LocalVault encrypts item contents before writing them to SQLite. You do not need a hosted vault or a remote sign-in to unlock it.
+
+**Does LocalVault use the network?** Yes. Desktop settings enable local sync and remote relay support by default. You can turn off relay sync for local network pairing. If you select a cloud-backed sync folder, that provider handles the encrypted files. Updates and optional breach checks also use the network. See the [desktop defaults](apps/desktop/src-tauri/src/settings.rs) and [sync implementation](crates/vault-sync/src/lib.rs).
+
+### Follow the code
+
+| What it protects | How it works | Source |
 | :--- | :--- | :--- |
-| **Where your vault lives** | Single encrypted SQLite file on **your disk** (`~/.localvault/vault.db`) | Vendor cloud servers (centralized honeypot) |
-| **Account or subscription required** | **Never** — free & source-available (`PolyForm Shield 1.0.0`) | Mandatory account + recurring per-seat fee |
-| **Core engine** | **100% Rust** (`unsafe_code = "forbid"`) | JavaScript / Electron / closed-source runtime |
-| **Desktop installer size** | **10.97 MB** (measured on macOS `v0.1.0` `.dmg`) | ~120–200 MB (estimated typical Electron bundles) |
-| **Works 100% offline forever** | **Yes** — zero network required to unlock, edit, or search | Often degraded or locked behind cloud auth |
-| **Device-to-device sync** | Direct **end-to-end encrypted Wi-Fi LAN P2P** (or your own folder) | Vendor servers required |
-| **Shared team vaults & revocation** | Built-in **X25519 + Ed25519** cryptographic invites & instant key revocation | Paid team tier on vendor infrastructure |
-| **Browser extension speed** | **Persistent native port** + memory-only session cache (instant paint) | Cloud sync latency / heavy background scripts |
-| **AI agent integration (MCP)** | **Native local MCP server** (`vault-mcp`) with explicit opt-in & per-vault scoping | Rarely native or requires cloud tokens |
-| **1Password migration** | Native **`.1pux`** (vaults, categories, TOTP, tags, attachments) & **CSV** import | Varies |
+| Master password | Argon2id derives a key using a salt. Defaults: 64 MiB, three passes, four lanes. | [Key derivation](crates/vault-core/src/kdf.rs) |
+| Saved items | XChaCha20-Poly1305 encrypts and authenticates the contents. | [Cryptography](crates/vault-core/src/crypto.rs) · [Storage](crates/vault-core/src/store.rs) |
+| Shared vaults | X25519 protects shared keys. Ed25519 signatures authenticate identities and signed messages. | [Sharing](crates/vault-core/src/store.rs) · [Sync](crates/vault-sync) |
+| Browser connection | A native messaging host connects the extension to the desktop app over an encrypted local channel. | [Native host](crates/vault-native-host) |
+| An unattended computer | Configurable automatic locking, clipboard clearing and Touch ID on supported Macs. | [Desktop settings](apps/desktop/src-tauri/src/settings.rs) |
+| Recovery | Encrypted backups, an offline recovery code and snapshots before in-app updates. | [Backups](crates/vault-sync/src/backup.rs) · [Recovery](crates/vault-core/src/store.rs) |
 
----
+Found a security issue? **Please report it privately** using the [security policy](SECURITY.md). Never post a vault, recovery code or real credentials in a public issue.
 
-## ⚡ 100% Rust Core — Built for Speed
+## Developers
 
-<div align="center">
-  <img src="docs/assets/performance-comparison.svg" alt="LocalVault Performance and Footprint Comparison" width="100%" />
-</div>
+**The vault core is 100% Rust.** The same [Rust library](crates/vault-core) handles cryptography, storage, migration, passkeys and one-time codes. It inherits the workspace rule that forbids unsafe Rust in that crate. The [desktop app](apps/desktop) uses Tauri and the system WebView. The desktop UI and browser extension use web technologies; the mobile clients use Dart and Swift.
 
-Every single performance-critical and security-critical component of LocalVault is written in **100% safe Rust** (`edition = "2024"`, `[workspace.lints.rust] unsafe_code = "forbid"`):
+- [Command-line interface](crates/vault-cli) for working with LocalVault from the terminal.
+- [Local MCP server](crates/vault-mcp) for compatible assistants. It is disabled by default. Only connect clients you trust with the data they receive.
+- [Core tests](crates/vault-core/src/tests.rs) and [continuous integration](.github/workflows/ci.yml) for the Rust workspace and browser extension.
 
-- **`vault-core`**: Cryptographic primitives (Argon2id, XChaCha20-Poly1305, X25519, Ed25519, HKDF), encrypted SQLite store, `.1pux` / CSV importers, TOTP RFC 6238 engine, password generator, and recovery flows.
-- **`vault-sync`**: Peer-to-peer Wi-Fi LAN synchronization (Iroh) and conflict-free offline folder sync.
-- **`vault-native-host`**: Encrypted local IPC bridge between your browser extension and the desktop app using a persistent native port.
-- **`vault-cli`**: Fast native command-line interface for automation, scripting, password generation, and TOTP codes.
-- **`vault-mcp`**: Model Context Protocol server exposing strictly scoped, opt-in vault access to local AI coding assistants.
-- **`vault-ffi`**: UniFFI Rust bindings powering the mobile apps with the exact same cryptographic engine.
-- **`vault-desktop` (`src-tauri`)**: Lightweight Tauri 2 native host using the OS system WebView — **no bundled Chromium, no Node.js runtime, no Electron overhead**.
+<details>
+<summary><strong>Run the desktop app and tests from source</strong></summary>
 
-> **Full architectural transparency:** While the entire backend, cryptography, storage, sync, IPC, CLI, and MCP engine is **100% Rust**, the desktop UI renders inside the OS native WebView (HTML/CSS/JS), the browser extension uses standard browser JS/CSS (required by Chrome/Brave/Edge), and the mobile client uses Flutter/Swift wired directly to our Rust `vault-ffi` core.
+Install Rust 1.91 or newer, Node.js for the extension tests and the [Tauri prerequisites for your system](https://v2.tauri.app/start/prerequisites/). From the repository root:
 
----
-
-## 🔐 Verifiable Security & Cryptography
-
-<div align="center">
-  <img src="docs/assets/architecture.svg" alt="LocalVault Zero-Cloud Security and Architecture Diagram" width="100%" />
-</div>
-
-Security in LocalVault is verifiable directly in the source code — not hidden behind marketing claims:
-
-| Layer | Implementation | Source |
-| :--- | :--- | :--- |
-| **Key Derivation (KDF)** | **Argon2id `v0x13`** — 64 MiB memory, 3 iterations, 4 parallel lanes, 256-bit KEK | [`crates/vault-core/src/kdf.rs`](crates/vault-core/src/kdf.rs) |
-| **Authenticated Encryption** | **XChaCha20-Poly1305** AEAD with 192-bit OS CSPRNG nonces (`getrandom`) & strict AAD binding | [`crates/vault-core/src/crypto.rs`](crates/vault-core/src/crypto.rs) |
-| **Shared Vaults & Revocation** | Ephemeral **X25519** DEK wrapping + **Ed25519** signatures; revoking a member rotates keys and purges access on next sync | [`crates/vault-core/src/crypto.rs`](crates/vault-core/src/crypto.rs) |
-| **Memory Hygiene** | Sensitive key material wrapped in `zeroize` / `Zeroizing` and wiped on drop or lock | Workspace-wide |
-| **Rust Safety Guarantee** | `unsafe_code = "forbid"` enforced across the entire Cargo workspace | [`Cargo.toml`](Cargo.toml) |
-| **Browser & MCP IPC** | End-to-end encrypted local channel (**X25519 + XChaCha20-Poly1305**) with explicit user approval per host key | [`crates/vault-native-host/src/lib.rs`](crates/vault-native-host/src/lib.rs) |
-| **Clipboard Protection** | Auto-clear timer + macOS concealed pasteboard markers (`TransientType`, `ConcealedType`, `AutoGeneratedType`) | [`apps/desktop/src-tauri/src/macos.rs`](apps/desktop/src-tauri/src/macos.rs) |
-| **Lock & Rate Limiting** | Auto-lock on idle, sleep, or screen lock; IPC unlock rate limiting; Touch ID + Keychain on macOS | [`apps/desktop/src-tauri/src/lib.rs`](apps/desktop/src-tauri/src/lib.rs) |
-| **Strict Desktop CSP** | `default-src 'self'; style-src 'self'; img-src 'self' data:` — zero external scripts or network calls | [`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) |
-
-See [SECURITY.md](SECURITY.md) for our vulnerability disclosure policy.
-
----
-
-## 🛡️ Reliability & Data Durability
-
-A password manager must never lose data and must never corrupt your vault:
-
-- **Single Atomic Local Database**: All items, vaults, tags, custom fields, TOTP secrets, and encrypted attachments live in `~/.localvault/vault.db` with `0600` file permissions on Unix.
-- **Atomic Config Saves & Backups**: Settings are written to a temporary file, synced to disk (`sync_all()`), backed up (`settings.json.bak`), and atomically renamed.
-- **Automatic Pre-Update Snapshots**: Before applying an in-app update, LocalVault creates an encrypted local snapshot of `vault.db` (and multi-account vaults) in `~/.localvault/backups/`, retaining the latest 5 snapshots.
-- **Offline Recovery Code**: Reset your master password safely without losing any vault data using your offline recovery code.
-- **Conflict-Free Offline Sync**: Concurrent edits made offline on multiple devices converge deterministically when devices reconnect over Wi-Fi or shared encrypted folder sync.
-- **Continuous Cross-Platform Testing**: Automated Rust workspace tests (crypto round-trips, tamper rejection, `.1pux`/CSV import, sharing & revocation, offline sync convergence, IPC security & rate limiting) + browser extension detection unit tests run on **macOS, Linux, and Windows** on every push.
-
----
-
-## 🌐 Complete Ecosystem
-
-- **Multi-Account & Multi-Vault Desktop App**: Personal and shared vaults, favorites, Watchtower health audit, rich item categories (Logins, Credit Cards, Identities, Secure Notes, API Credentials, SSH Keys, Servers, Databases, Wi-Fi QR, Software Licenses), encrypted attachments, and instant global search.
-- **Browser Extension (Chrome, Brave, Edge, Chromium)**: Instant popup open via persistent native port, 1Password-style `Accounts & Vaults` switcher, intelligent domain matching, autofill for logins, 2FA OTP split fields, credit cards, and identities, plus one-click password generator.
-- **Zero-Server Shared Vaults**:
-  1. Your teammate shares their public identity card (QR code or text — public keys only).
-  2. You paste the card, choose **Editor**, **Read-Only**, or **Autofill-Only**, and send the invitation file yourself.
-  3. Items synchronize automatically the next time devices connect over Wi-Fi or synced folder.
-  4. Revoking a member rotates keys and removes the vault on their next contact.
-- **Native AI Agent MCP Server (`vault-mcp`)**: Disabled by default; opt-in per vault so local coding agents can request scoped credentials securely without ever dumping your master vault into `.env` files.
-- **One-Click Migration**: Full **1Password `.1pux`** archive importer (preserving vaults, categories, custom fields, TOTP, tags, favorites, archives, and attachments) and **CSV** import.
-
----
-
-## 🛠️ Build from Source
-
-### Prerequisites
-
-- **Rust 1.91+** (`rustup` recommended)
-- **Linux only**: `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `libssl-dev`, `libgtk-3-dev`, `libxdo-dev`
-
-### Run Tests & Launch Desktop App
-
-```bash
-# Run the full Rust test suite (crypto, sync, IPC, MCP, CLI, desktop backend)
-cargo test --workspace
-
-# Run the browser extension unit tests
-node apps/chrome-extension/detect.test.cjs
-
-# Run the desktop application in development mode
+```sh
+cargo build -p vault-desktop -p vault-native-host
 cargo run -p vault-desktop
 ```
 
-### Build a Native Installer
-
-```bash
-# Install Tauri CLI v2 (once)
-cargo install tauri-cli --version "^2" --locked
-
-# Build sidecar binaries (vault-cli, vault-mcp, vault-native-host) and desktop installer
-sh apps/desktop/scripts/prepare-sidecars.sh
-cd apps/desktop/src-tauri
-cargo tauri build
+```sh
+cargo test --workspace
+node --test apps/chrome-extension/detect.test.cjs
 ```
 
-### Load the Browser Extension Locally
+The [desktop guide](apps/desktop/README.md) covers local development on Mac. For packaging, see the [release workflow](.github/workflows/release.yml).
 
-1. Open `chrome://extensions` (or `brave://extensions` / `edge://extensions`).
-2. Enable **Developer mode** and click **Load unpacked**.
-3. Select `apps/chrome-extension`.
-4. Open **LocalVault Desktop → Settings → Browser** and register the extension ID to install the encrypted native messaging host.
+</details>
 
----
+## License
 
-## 📁 Workspace Structure
-
-```text
-localvault/
-├── crates/
-│   ├── vault-core/          # Crypto (Argon2id, XChaCha20, X25519, Ed25519), SQLite store, .1pux/CSV import
-│   ├── vault-sync/          # Peer-to-peer Wi-Fi LAN (Iroh) & offline folder sync
-│   ├── vault-native-host/   # Encrypted X25519 local IPC bridge for browser extensions
-│   ├── vault-cli/           # Native Rust command-line tool
-│   ├── vault-mcp/           # Opt-in Model Context Protocol server for AI agents
-│   └── vault-ffi/           # UniFFI bindings for iOS & Android
-├── apps/
-│   ├── desktop/             # Tauri 2 desktop app (macOS, Linux, Windows)
-│   ├── chrome-extension/    # Chrome / Brave / Edge / Chromium extension
-│   ├── mobile/              # Flutter mobile client (iOS & Android)
-│   └── ios/                 # Native iOS Credential Provider Extension
-└── docs/assets/             # Architecture & showcase visuals
-```
-
----
-
-## 📄 License
-
-LocalVault is source-available software licensed under the **PolyForm Shield License 1.0.0**. You may download, audit, use (for personal or internal business purposes), and submit improvements for free, but you may not use the code to build, resell, or redistribute a competing product or service. See [LICENSE](LICENSE) for the full terms and [CLA.md](CLA.md) for contributor terms.
+LocalVault is **source available** under the [PolyForm Shield License 1.0.0](LICENSE). You can inspect the code, use it for personal or internal business purposes and contribute changes. The license restricts competing products and services. See the [contributor agreement](CLA.md) before submitting a pull request.
 
 ---
 
 <div align="center">
 
-<a href="https://soflution.com">
-  <img src="docs/assets/soflution-logo.png" width="56" height="56" alt="Soflution" />
-</a>
+<a href="https://soflution.com/"><img src="docs/assets/soflution-logo.png" width="54" alt="Soflution"></a>
 
-### Built by [Soflution](https://soflution.com)
+### Built by [Soflution](https://soflution.com/)
 
-*Structure. Products. Execution.*
+Want to help? [Report a bug](https://github.com/Soflutionltd/localvault/issues) with a fictional example, suggest a feature or share LocalVault with someone who wants to keep their passwords offline.
 
-<p>
-  <a href="https://soflution.com">
-    <img src="https://img.shields.io/badge/Website-soflution.com-2563EB?style=for-the-badge&logo=googlechrome&logoColor=white&labelColor=0F172A" alt="Soflution Website" />
-  </a>
-  &nbsp;
-  <a href="https://x.com/Soflutionltd">
-    <img src="https://img.shields.io/badge/X-@Soflutionltd-111827?style=for-the-badge&logo=x&logoColor=white&labelColor=0F172A" alt="Soflution on X" />
-  </a>
-  &nbsp;
-  <a href="https://github.com/Soflutionltd">
-    <img src="https://img.shields.io/badge/GitHub-Soflutionltd-181717?style=for-the-badge&logo=github&logoColor=white&labelColor=0F172A" alt="Soflution on GitHub" />
-  </a>
-</p>
+[Soflution on GitHub](https://github.com/Soflutionltd) &nbsp; · &nbsp; [Website](https://soflution.com/) &nbsp; · &nbsp; [Back to downloads](https://github.com/Soflutionltd/localvault/releases/latest)
 
 </div>

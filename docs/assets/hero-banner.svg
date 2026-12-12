@@ -1,167 +1,81 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="LocalVault — Local-first password manager powered by a 100% Rust core">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#070B14"/>
-      <stop offset="52%" stop-color="#0C1428"/>
-      <stop offset="100%" stop-color="#0A192F"/>
-    </linearGradient>
-    <radialGradient id="glowBlue" cx="22%" cy="32%" r="55%">
-      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.34"/>
-      <stop offset="60%" stop-color="#2563EB" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#2563EB" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowCyan" cx="84%" cy="68%" r="48%">
-      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="logoFill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#1D4ED8"/>
-    </linearGradient>
-    <linearGradient id="cardBg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#131C31"/>
-      <stop offset="100%" stop-color="#0D1424"/>
-    </linearGradient>
-    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#3B82F6"/>
-      <stop offset="50%" stop-color="#06B6D4"/>
-      <stop offset="100%" stop-color="#10B981"/>
-    </linearGradient>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94A3B8" stroke-opacity="0.06" stroke-width="1"/>
-    </pattern>
-    <filter id="shadow" x="-15%" y="-15%" width="130%" height="140%">
-      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
-    </filter>
-    <clipPath id="roundHero">
-      <rect x="0" y="0" width="1280" height="420" rx="22"/>
-    </clipPath>
-  </defs>
-
-  <g clip-path="url(#roundHero)">
-    <rect width="1280" height="420" fill="url(#bg)"/>
-    <rect width="1280" height="420" fill="url(#grid)"/>
-    <rect width="1280" height="420" fill="url(#glowBlue)"/>
-    <rect width="1280" height="420" fill="url(#glowCyan)"/>
-
-    <!-- Subtle top highlight line -->
-    <rect x="0" y="0" width="1280" height="3" fill="url(#accentBar)" opacity="0.85"/>
-
-    <!-- Left column: Brand + headline + feature pills -->
-    <g transform="translate(64, 58)">
-      <!-- App Icon -->
-      <rect x="0" y="0" width="62" height="62" rx="16" fill="url(#logoFill)" stroke="#60A5FA" stroke-opacity="0.45" stroke-width="1.2"/>
-      <rect x="14" y="14" width="34" height="34" rx="9" fill="none" stroke="#FFFFFF" stroke-width="2.4" opacity="0.95"/>
-      <circle cx="31" cy="31" r="8" fill="none" stroke="#FFFFFF" stroke-width="2.4"/>
-      <circle cx="31" cy="31" r="2.6" fill="#FFFFFF"/>
-      <line x1="31" y1="23" x2="31" y2="27.5" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
-
-      <!-- Version pill -->
-      <rect x="78" y="16" width="224" height="30" rx="15" fill="#1E293B" stroke="#334155" stroke-width="1"/>
-      <circle cx="94" cy="31" r="4" fill="#10B981"/>
-      <text x="106" y="36" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600" letter-spacing="0.2">LOCAL-FIRST · OPEN SOURCE</text>
-
-      <!-- Title -->
-      <text x="0" y="128" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.6">LocalVault</text>
-
-      <!-- Subtitle -->
-      <text x="0" y="168" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="20" font-weight="400">Your passwords belong on your devices — never on a cloud server.</text>
-      <text x="0" y="196" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16.5" font-weight="400">100% Rust cryptographic core · Zero Electron · End-to-end Wi-Fi sync · Native MCP</text>
-
-      <!-- Spec pills row -->
-      <g transform="translate(0, 228)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="13" font-weight="600">
-        <rect x="0" y="0" width="152" height="36" rx="10" fill="#111C33" stroke="#2563EB" stroke-opacity="0.55" stroke-width="1"/>
-        <text x="76" y="23" text-anchor="middle" fill="#93C5FD">100% Rust Core</text>
-
-        <rect x="164" y="0" width="186" height="36" rx="10" fill="#111C33" stroke="#06B6D4" stroke-opacity="0.5" stroke-width="1"/>
-        <text x="257" y="23" text-anchor="middle" fill="#67E8F9">Argon2id + XChaCha20</text>
-
-        <rect x="362" y="0" width="144" height="36" rx="10" fill="#111C33" stroke="#10B981" stroke-opacity="0.5" stroke-width="1"/>
-        <text x="434" y="23" text-anchor="middle" fill="#6EE7B7">10.9 MB Binary</text>
-
-        <rect x="518" y="0" width="146" height="36" rx="10" fill="#111C33" stroke="#475569" stroke-width="1"/>
-        <text x="591" y="23" text-anchor="middle" fill="#E2E8F0">PolyForm Shield</text>
-      </g>
-    </g>
-
-    <!-- Right column: Floating mini app card -->
-    <g transform="translate(768, 46)" filter="url(#shadow)">
-      <rect x="0" y="0" width="452" height="328" rx="16" fill="url(#cardBg)" stroke="#334155" stroke-width="1.2"/>
-
-      <!-- Window chrome -->
-      <rect x="0" y="0" width="452" height="38" rx="16" fill="#0F172A"/>
-      <rect x="0" y="24" width="452" height="14" fill="#0F172A"/>
-      <line x1="0" y1="38" x2="452" y2="38" stroke="#1E293B" stroke-width="1"/>
-      <circle cx="20" cy="19" r="5" fill="#EF4444" opacity="0.85"/>
-      <circle cx="36" cy="19" r="5" fill="#F59E0B" opacity="0.85"/>
-      <circle cx="52" cy="19" r="5" fill="#10B981" opacity="0.85"/>
-      <rect x="132" y="10" width="188" height="18" rx="6" fill="#1E293B"/>
-      <text x="226" y="23" text-anchor="middle" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11" font-weight="500">~/.localvault/vault.db · Locked locally</text>
-
-      <!-- Mini sidebar -->
-      <rect x="1" y="39" width="128" height="288" rx="0" fill="#0B1221"/>
-      <line x1="129" y1="39" x2="129" y2="327" stroke="#1E293B" stroke-width="1"/>
-      <g transform="translate(14, 54)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">
-        <rect x="0" y="0" width="100" height="28" rx="7" fill="#1E293B"/>
-        <circle cx="14" cy="14" r="7" fill="#3B82F6"/>
-        <text x="14" y="17.5" text-anchor="middle" fill="#FFFFFF" font-size="8.5" font-weight="700">AM</text>
-        <text x="27" y="18" fill="#F1F5F9" font-size="11.5" font-weight="600">Alex Mercer</text>
-
-        <text x="4" y="50" fill="#64748B" font-size="9.5" font-weight="700" letter-spacing="0.6">VAULTS</text>
-        <rect x="0" y="58" width="100" height="24" rx="6" fill="#1D4ED8" fill-opacity="0.22"/>
-        <circle cx="12" cy="70" r="4" fill="#60A5FA"/>
-        <text x="24" y="74" fill="#E2E8F0" font-size="11.5" font-weight="600">Personal</text>
-
-        <circle cx="12" cy="96" r="4" fill="#10B981"/>
-        <text x="24" y="100" fill="#94A3B8" font-size="11.5">Engineering</text>
-
-        <circle cx="12" cy="122" r="4" fill="#F59E0B"/>
-        <text x="24" y="126" fill="#94A3B8" font-size="11.5">Infrastructure</text>
-
-        <circle cx="12" cy="148" r="4" fill="#A855F7"/>
-        <text x="24" y="152" fill="#94A3B8" font-size="11.5">Finance</text>
-
-        <!-- LAN Sync status badge -->
-        <rect x="0" y="218" width="100" height="36" rx="8" fill="#0F1E2E" stroke="#0E7490" stroke-opacity="0.45" stroke-width="1"/>
-        <circle cx="14" cy="236" r="4" fill="#10B981"/>
-        <text x="25" y="233" fill="#E2E8F0" font-size="10" font-weight="600">Wi-Fi P2P</text>
-        <text x="25" y="246" fill="#67E8F9" font-size="9">2 devices synced</text>
-      </g>
-
-      <!-- Detail preview pane -->
-      <g transform="translate(148, 56)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">
-        <!-- Item header -->
-        <rect x="0" y="0" width="38" height="38" rx="10" fill="#1E293B" stroke="#334155"/>
-        <text x="19" y="24" text-anchor="middle" fill="#F8FAFC" font-size="15" font-weight="700">G</text>
-        <text x="50" y="16" fill="#F8FAFC" font-size="15" font-weight="700">GitHub Enterprise</text>
-        <text x="50" y="34" fill="#94A3B8" font-size="11.5">Personal · Updated 2m ago</text>
-
-        <!-- Field 1: username -->
-        <rect x="0" y="54" width="284" height="46" rx="9" fill="#0F172A" stroke="#1E293B"/>
-        <text x="12" y="71" fill="#64748B" font-size="10" font-weight="600">USERNAME</text>
-        <text x="12" y="89" fill="#E2E8F0" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">alex.mercer@example.dev</text>
-
-        <!-- Field 2: password -->
-        <rect x="0" y="110" width="284" height="54" rx="9" fill="#0F172A" stroke="#1E293B"/>
-        <text x="12" y="127" fill="#64748B" font-size="10" font-weight="600">PASSWORD · 128-BIT ENTROPY</text>
-        <text x="12" y="146" fill="#F8FAFC" font-size="13.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">••••••••••••••••••••</text>
-        <rect x="208" y="135" width="64" height="8" rx="4" fill="#10B981" fill-opacity="0.22"/>
-        <rect x="208" y="135" width="60" height="8" rx="4" fill="#10B981"/>
-
-        <!-- Field 3: TOTP -->
-        <rect x="0" y="174" width="284" height="54" rx="9" fill="#0F172A" stroke="#1D4ED8" stroke-opacity="0.55"/>
-        <text x="12" y="191" fill="#60A5FA" font-size="10" font-weight="600">ONE-TIME PASSWORD (TOTP)</text>
-        <text x="12" y="214" fill="#F8FAFC" font-size="19" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" letter-spacing="2">482 917</text>
-        <circle cx="262" cy="201" r="11" fill="none" stroke="#1E293B" stroke-width="3"/>
-        <circle cx="262" cy="201" r="11" fill="none" stroke="#3B82F6" stroke-width="3" stroke-dasharray="52 70" stroke-linecap="round" transform="rotate(-90 262 201)"/>
-        <text x="262" y="204.5" text-anchor="middle" fill="#93C5FD" font-size="8.5" font-weight="700">22</text>
-
-        <!-- Bottom crypto footer -->
-        <text x="0" y="254" fill="#64748B" font-size="10.5">XChaCha20-Poly1305 · Zeroize on lock · No telemetry</text>
-      </g>
-    </g>
-
-    <!-- Outer border -->
-    <rect x="0.75" y="0.75" width="1278.5" height="418.5" rx="21.5" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1.5"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="536" viewBox="0 0 1440 536" role="img" aria-label="LocalVault by Soflution. Your passwords. Your computer. Your control.">
+<title>LocalVault by Soflution. Your passwords. Your computer. Your control.</title>
+<defs>
+<clipPath id="bounds"><rect x="1" y="1" width="1438" height="534" rx="38"/></clipPath>
+<linearGradient id="paper" x2="100%" y2="20%"><stop offset="0%" stop-color="#fff"/><stop offset="42%" stop-color="#fff"/><stop offset="81%" stop-color="#edf6ff"/><stop offset="100%" stop-color="#f2f1ff"/></linearGradient>
+<linearGradient id="blue" x2="100%" y2="0%"><stop offset="0%" stop-color="#193bca"/><stop offset="50%" stop-color="#155bf5"/><stop offset="100%" stop-color="#0089d9"/></linearGradient>
+<linearGradient id="ice" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff"/><stop offset="32%" stop-color="#d8edff"/><stop offset="61%" stop-color="#fff"/><stop offset="100%" stop-color="#cee0fc"/></linearGradient>
+<linearGradient id="bevel" x2="100%" y2="100%"><stop offset="0%" stop-color="#b0d8ff"/><stop offset="16%" stop-color="#fff"/><stop offset="36%" stop-color="#82aff7"/><stop offset="51%" stop-color="#f5fdff"/><stop offset="69%" stop-color="#6594f0"/><stop offset="90%" stop-color="#b6daff"/><stop offset="100%" stop-color="#fff"/></linearGradient>
+<linearGradient id="electric" x2="100%" y2="100%"><stop offset="0%" stop-color="#a6f4ff"/><stop offset="22%" stop-color="#47c7ff"/><stop offset="44%" stop-color="#177bfc"/><stop offset="62%" stop-color="#2246db"/><stop offset="83%" stop-color="#4849fc"/><stop offset="100%" stop-color="#a981ff"/></linearGradient>
+<linearGradient id="key" x2="100%" y2="100%"><stop offset="0%" stop-color="#b8d7ff"/><stop offset="28%" stop-color="#ffffff"/><stop offset="71%" stop-color="#f7fffe"/><stop offset="100%" stop-color="#b4e0ff"/></linearGradient>
+<radialGradient id="air"><stop stop-color="#5baaff" stop-opacity=".47"/><stop offset="1" stop-color="#6faaff" stop-opacity="0"/></radialGradient>
+<radialGradient id="shade"><stop stop-color="#12379a" stop-opacity=".32"/><stop offset="1" stop-color="#274baf" stop-opacity="0"/></radialGradient>
+<radialGradient id="gloss" cx=".27" cy=".13" r=".86"><stop stop-color="#c5ffff" stop-opacity=".86"/><stop offset=".55" stop-color="#ccfeff" stop-opacity="0"/><stop offset="1" stop-color="#1422ba" stop-opacity=".32"/></radialGradient>
+<pattern id="dots" width="27" height="27" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.65" fill="#5389dc" opacity=".19"/></pattern>
+<path id="pin" d="M-19 11 A49 49 0 1 1 19 11 L28 61 Q29 71 18 71 H-18 Q-29 71 -28 61Z"/>
+</defs>
+<g clip-path="url(#bounds)">
+<rect width="1440" height="536" fill="url(#paper)"/>
+<rect x="748" width="700" height="536" fill="url(#dots)"/>
+<g transform="translate(1106 248)">
+<circle cx="0" cy="0" r="387" fill="url(#air)" />
+<circle cx="0" cy="0" r="248" fill="none" stroke="#fff" stroke-width="2.4" opacity=".94"/>
+<circle cx="0" cy="0" r="282" fill="none" stroke="#fff" stroke-width="2.4" opacity=".94"/>
+<circle cx="0" cy="0" r="333" fill="none" stroke="#fff" stroke-width="2.4" opacity=".94"/>
+<circle cx="0" cy="0" r="404" fill="none" stroke="#fff" stroke-width="2.4" opacity=".94"/>
+<circle cx="0" cy="0" r="497" fill="none" stroke="#fff" stroke-width="2.4" opacity=".94"/>
+<circle cx="267" cy="92" r="8" fill="#5297ff" stroke="white" stroke-width="3"/>
+<circle cx="-265" cy="-96" r="6" fill="#5297ff" stroke="white" stroke-width="3"/>
+<circle cx="213" cy="-185" r="9" fill="#5297ff" stroke="white" stroke-width="3"/>
+<circle cx="-214" cy="255" r="5" fill="#5297ff" stroke="white" stroke-width="3"/>
+<circle cx="-251" cy="-218" r="7" fill="#5297ff" stroke="white" stroke-width="3"/>
+<circle cx="262" cy="205" r="5" fill="#5297ff" stroke="white" stroke-width="3"/>
+<circle cx="-247" cy="137" r="8" fill="#5297ff" stroke="white" stroke-width="3"/>
+<ellipse cx="8" cy="59" rx="271" ry="244" fill="url(#shade)"/>
+<circle cx="0" cy="12" r="212" fill="url(#bevel)" stroke="#fff" stroke-width="3"/>
+<circle cx="0" cy="0" r="212" fill="url(#ice)" stroke="white" stroke-width="4"/>
+<circle cx="0" cy="0" r="202" fill="url(#bevel)" />
+<circle cx="0" cy="0" r="198" fill="url(#ice)" />
+<circle cx="0" cy="0" r="190" fill="#edf5ff" stroke="#ffffff" stroke-width="3"/>
+<path d="M184.7 9.7l-8.0 -0.4M184.0 19.3l-8.0 -0.8M182.7 28.9l-7.9 -1.3M181.0 38.5l-7.8 -1.7M175.9 57.2l-7.6 -2.5M172.7 66.3l-7.5 -2.9M169.0 75.2l-7.3 -3.3M164.8 84.0l-7.1 -3.6M155.2 100.8l-6.7 -4.4M149.7 108.7l-6.5 -4.7M143.8 116.4l-6.2 -5.0M137.5 123.8l-5.9 -5.4M123.8 137.5l-5.4 -5.9M116.4 143.8l-5.0 -6.2M108.7 149.7l-4.7 -6.5M100.8 155.2l-4.4 -6.7M84.0 164.8l-3.6 -7.1M75.2 169.0l-3.3 -7.3M66.3 172.7l-2.9 -7.5M57.2 175.9l-2.5 -7.6M38.5 181.0l-1.7 -7.8M28.9 182.7l-1.3 -7.9M19.3 184.0l-0.8 -8.0M9.7 184.7l-0.4 -8.0M-9.7 184.7l0.4 -8.0M-19.3 184.0l0.8 -8.0M-28.9 182.7l1.3 -7.9M-38.5 181.0l1.7 -7.8M-57.2 175.9l2.5 -7.6M-66.3 172.7l2.9 -7.5M-75.2 169.0l3.3 -7.3M-84.0 164.8l3.6 -7.1M-100.8 155.2l4.4 -6.7M-108.7 149.7l4.7 -6.5M-116.4 143.8l5.0 -6.2M-123.8 137.5l5.4 -5.9M-137.5 123.8l5.9 -5.4M-143.8 116.4l6.2 -5.0M-149.7 108.7l6.5 -4.7M-155.2 100.8l6.7 -4.4M-164.8 84.0l7.1 -3.6M-169.0 75.2l7.3 -3.3M-172.7 66.3l7.5 -2.9M-175.9 57.2l7.6 -2.5M-181.0 38.5l7.8 -1.7M-182.7 28.9l7.9 -1.3M-184.0 19.3l8.0 -0.8M-184.7 9.7l8.0 -0.4M-184.7 -9.7l8.0 0.4M-184.0 -19.3l8.0 0.8M-182.7 -28.9l7.9 1.3M-181.0 -38.5l7.8 1.7M-175.9 -57.2l7.6 2.5M-172.7 -66.3l7.5 2.9M-169.0 -75.2l7.3 3.3M-164.8 -84.0l7.1 3.6M-155.2 -100.8l6.7 4.4M-149.7 -108.7l6.5 4.7M-143.8 -116.4l6.2 5.0M-137.5 -123.8l5.9 5.4M-123.8 -137.5l5.4 5.9M-116.4 -143.8l5.0 6.2M-108.7 -149.7l4.7 6.5M-100.8 -155.2l4.4 6.7M-84.0 -164.8l3.6 7.1M-75.2 -169.0l3.3 7.3M-66.3 -172.7l2.9 7.5M-57.2 -175.9l2.5 7.6M-38.5 -181.0l1.7 7.8M-28.9 -182.7l1.3 7.9M-19.3 -184.0l0.8 8.0M-9.7 -184.7l0.4 8.0M9.7 -184.7l-0.4 8.0M19.3 -184.0l-0.8 8.0M28.9 -182.7l-1.3 7.9M38.5 -181.0l-1.7 7.8M57.2 -175.9l-2.5 7.6M66.3 -172.7l-2.9 7.5M75.2 -169.0l-3.3 7.3M84.0 -164.8l-3.6 7.1M100.8 -155.2l-4.4 6.7M108.7 -149.7l-4.7 6.5M116.4 -143.8l-5.0 6.2M123.8 -137.5l-5.4 5.9M137.5 -123.8l-5.9 5.4M143.8 -116.4l-6.2 5.0M149.7 -108.7l-6.5 4.7M155.2 -100.8l-6.7 4.4M164.8 -84.0l-7.1 3.6M169.0 -75.2l-7.3 3.3M172.7 -66.3l-7.5 2.9M175.9 -57.2l-7.6 2.5M181.0 -38.5l-7.8 1.7M182.7 -28.9l-7.9 1.3M184.0 -19.3l-8.0 0.8M184.7 -9.7l-8.0 0.4" fill="none" stroke="#7195cf" stroke-linecap="round" stroke-width="2"/>
+<path d="M185.0 0.0l-20.7 -0.0M178.7 47.9l-20.0 -5.4M160.2 92.5l-17.9 -10.3M130.8 130.8l-14.6 -14.6M92.5 160.2l-10.3 -17.9M47.9 178.7l-5.4 -20.0M0.0 185.0l-0.0 -20.7M-47.9 178.7l5.4 -20.0M-92.5 160.2l10.3 -17.9M-130.8 130.8l14.6 -14.6M-160.2 92.5l17.9 -10.3M-178.7 47.9l20.0 -5.4M-185.0 0.0l20.7 -0.0M-178.7 -47.9l20.0 5.4M-160.2 -92.5l17.9 10.3M-130.8 -130.8l14.6 14.6M-92.5 -160.2l10.3 17.9M-47.9 -178.7l5.4 20.0M-0.0 -185.0l0.0 20.7M47.9 -178.7l-5.4 20.0M92.5 -160.2l-10.3 17.9M130.8 -130.8l-14.6 14.6M160.2 -92.5l-17.9 10.3M178.7 -47.9l-20.0 5.4" fill="none" stroke="#214ca5" stroke-linecap="round" stroke-width="4"/>
+<path d="M-9 -188H9L0 -173Z" fill="#154fff"/>
+<circle cx="0" cy="0" r="155" fill="url(#bevel)" />
+<circle cx="0" cy="0" r="150" fill="#fff" />
+<circle cx="0" cy="0" r="144" fill="#2738c6" />
+<circle cx="0" cy="-3" r="142" fill="url(#electric)" stroke="#528fff" stroke-width="2"/>
+<circle cx="0" cy="-3" r="137" fill="url(#gloss)" stroke="#d0f4ff" stroke-width="1.5"/>
+<path d="M-128 31 A132 132 0 0 1 106 -82 Q-24 -104 -128 31Z" fill="white" opacity=".16"/>
+<path d="M-86 91 Q62 124 131 -34 A132 132 0 0 1 -86 91" fill="#54eaff" opacity=".13"/>
+<g xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#pin" fill="#1839b2" y="7"/><use xlink:href="#pin" fill="url(#key)" stroke="white" stroke-width="3" y="-2"/></g>
+</g>
+<g transform="translate(910 380)">
+<ellipse cx="203" cy="77" rx="255" ry="55" fill="url(#shade)"/>
+<rect width="408" y="5" height="88" rx="26" fill="url(#bevel)"/>
+<rect width="408" height="88" rx="26" fill="#ffffff" stroke="#d7e7ff" stroke-width="2"/>
+<g fill="none" stroke="#2062dc" stroke-width="5.5" stroke-linejoin="round"><rect x="32" y="39" width="34" height="28" rx="7"/><path d="M38 39V31A11 11 0 0 1 60 31V39"/></g>
+<circle cx="107" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="135" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="163" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="191" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="219" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="247" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="275" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="303" cy="45" r="7.8" fill="#101e3a" />
+<circle cx="357" cy="44" r="25" fill="#087e68" />
+<path d="M345 44l8 8 16-17" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<g transform="translate(75 51) scale(.486)"><rect width="156" height="156" rx="38" fill="#1d1a17"/><g fill="#e8d6af"><rect x="32" y="28" width="92" height="99" rx="12" fill="none" stroke="#e8d6af" stroke-width="5"/><circle cx="78" cy="70" r="16"/><rect x="72" y="83" width="12" height="26" rx="3"/><circle cx="78" cy="70" r="8" fill="#1d1a17"/></g></g>
+<text x="173" y="106" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="49" font-weight="700" fill="#101e3a" letter-spacing="-2.3">LocalVault</text>
+<text x="451" y="104" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="28" font-weight="500" fill="#49617d" letter-spacing="-0.85">by Soflution</text>
+<text x="69" y="232" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="87" font-weight="700" fill="#101e3a" letter-spacing="-4.7">Your passwords.</text>
+<text x="69" y="318" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="87" font-weight="700" fill="#101e3a" letter-spacing="-4.7">Your computer.</text>
+<text x="69" y="404" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="87" font-weight="700" fill="url(#blue)" letter-spacing="-4.7">Your control.</text>
+<path d="M79 462l14 6v9c0 9-6 14-14 18-8-4-14-9-14-18v-9z" fill="#1167e6" transform="translate(9 -6)"/>
+<path d="M82 470l5 5 8-10" stroke="white" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="119" y="482" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="29" font-weight="600" fill="#324664" letter-spacing="-0.85">100% Rust core</text>
+<circle cx="362" cy="472" r="3.8" fill="#7f9bc3" />
+<text x="390" y="482" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="29" font-weight="600" fill="#324664" letter-spacing="-0.85">100% local encryption</text>
+</g>
+<rect x="1" y="1" width="1438" height="534" rx="38" fill="none" stroke="#d9e4f4" stroke-width="2"/>
 </svg>

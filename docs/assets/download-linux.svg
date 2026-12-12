@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="162" viewBox="0 0 480 162" role="img" aria-label="Download LocalVault for Linux: AppImage (x64)">
+<title>Download LocalVault for Linux: AppImage (x64)</title>
+<defs>
+<linearGradient id="fill" x2="100%" y2="100%"><stop offset="0%" stop-color="#17b9b0"/><stop offset="38%" stop-color="#007983"/><stop offset="72%" stop-color="#03526c"/><stop offset="100%" stop-color="#1acad1"/></linearGradient>
+<linearGradient id="shine" x2="100%" y2="100%"><stop offset="0%" stop-color="#fff"/><stop offset="45%" stop-color="#cfeaff"/><stop offset="100%" stop-color="#fff"/></linearGradient>
+<radialGradient id="shadow"><stop stop-color="#03526c" stop-opacity=".37"/><stop offset="1" stop-color="#03526c" stop-opacity="0"/></radialGradient>
+</defs>
+<ellipse cx="240" cy="138" rx="226" ry="25" fill="url(#shadow)"/>
+<rect x="6" y="7" width="468" height="133" rx="66.5" fill="#03526c"/>
+<rect x="6" y="4" width="468" height="133" rx="66.5" fill="url(#fill)"/>
+<rect x="9" y="7" width="462" height="127" rx="63" fill="none" stroke="url(#shine)" stroke-opacity=".65" stroke-width="2"/>
+<path d="M19 64Q25 11 78 11H406Q448 11 461 53Q361 32 222 53T19 64" fill="white" opacity=".115"/>
+<path d="M310 134Q363 78 467 75Q460 132 406 133Z" fill="white" opacity=".07"/>
+<g transform="translate(41 34) scale(.76)"><path d="M20 59C32 42 26 31 31 16 36-1 56-3 64 14 70 30 62 34 75 51 87 65 84 77 77 80L62 88H29L12 77Q8 70 20 59Z" fill="#093e57" stroke="white" stroke-width="3"/>
+<path d="M33 38Q47 44 60 37C57 46 83 67 60 80Q43 91 29 79C15 68 35 45 33 38Z" fill="white"/>
+<g fill="white"><ellipse cx="39" cy="25" rx="6" ry="9"/><ellipse cx="54" cy="25" rx="7" ry="9"/></g>
+<g fill="#064667"><ellipse cx="41" cy="27" rx="3" ry="5"/><ellipse cx="52" cy="27" rx="3.3" ry="5"/></g>
+<path d="M32 35Q45 25 61 35L48 43Q45 45 32 35ZM14 67Q19 61 26 73L36 85Q39 94 27 92L4 86Q1 84 7 78L6 72Z M63 69Q67 64 72 70L83 69 87 79 92 82Q92 86 76 90 54 97 58 86Z" fill="#ffcc59" stroke="#12445e" stroke-width="2"/></g>
+<text x="130" y="71" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="48" font-weight="700" fill="#ffffff" letter-spacing="-2">Linux</text>
+<text x="131" y="104" font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="23.5" font-weight="600" fill="#ffffff" letter-spacing="-0.55">AppImage (x64)</text>
+<circle cx="404" cy="71" r="40" fill="white" fill-opacity=".12" stroke="#fff" stroke-opacity=".65" stroke-width="2"/>
+<path d="M404 49v31m-13-12 13 13 13-13m-31 14v6q0 5 5 5h26q5 0 5-5v-6" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>
