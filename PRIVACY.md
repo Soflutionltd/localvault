@@ -1,0 +1,41 @@
+# LocalVault Privacy Policy
+
+Last updated: December 12, 2026
+
+LocalVault is published by Soflution Ltd ("Soflution", "we"). This policy covers the LocalVault apps for iPhone, iPad, Android, Mac, Windows and Linux, and the LocalVault browser extension.
+
+## The short version
+
+LocalVault keeps your vault on your own devices. We do not run a LocalVault account service, we do not store your vault on our servers, and we cannot read your passwords, notes, passkeys or two-factor codes. The apps contain no advertising, no analytics and no tracking.
+
+## Data stored on your device
+
+Everything you put in LocalVault (logins, passwords, passkeys, two-factor secrets, notes, cards, identities, files and settings) is stored on your device in a vault encrypted with your master password. Your master password never leaves your device and is never sent to Soflution. If you enable Face ID, Touch ID or fingerprint unlock, the key that opens your vault is kept in your device's secure storage (Keychain on Apple devices, Keystore on Android). Biometric data itself is handled by your operating system and is never accessible to LocalVault.
+
+## Data that leaves your device, and only when you choose it
+
+- **Sync between your devices.** When you pair two of your devices, they exchange your encrypted vault directly with each other over your local network. If the devices are not on the same network, the connection can pass through a relay server of the open-source iroh network. The connection is end-to-end encrypted: the relay only forwards encrypted traffic and cannot read it.
+- **iCloud Drive (Apple devices).** If you save a backup or export to iCloud Drive, the file is stored in your own iCloud account under Apple's terms. Soflution has no access to it.
+- **Breached password check.** When you run the password health check, LocalVault hashes each password locally and sends only the first five characters of that hash to the Have I Been Pwned "Pwned Passwords" service (api.pwnedpasswords.com). Your password, its full hash and your identity are never sent.
+- **Camera.** The camera is used only to scan QR codes (for example to pair a device or add a two-factor code). Images are processed on the device and are not stored or sent anywhere.
+
+## Data we collect
+
+None. Soflution does not collect, sell, share or receive any personal data from LocalVault. There are no user accounts, no crash reports sent to us and no usage statistics.
+
+## Children
+
+LocalVault is a general-audience utility and is not directed at children under 13. It does not collect personal data from anyone.
+
+## Deleting your data
+
+Because your data lives only on your devices, you stay in control of it. Deleting a vault in the app, or uninstalling the app, removes the data from that device. Copies on your other paired devices or in your own iCloud Drive remain until you delete them there.
+
+## Changes
+
+If this policy changes, the new version will be published at this address with a new date.
+
+## Contact
+
+Soflution Ltd
+Questions about privacy: open an issue at https://github.com/Soflutionltd/localvault/issues or write to us through https://soflution.com
