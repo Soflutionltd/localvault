@@ -13601,7 +13601,7 @@ function drawWelcomeOnboardingModal(status) {
     el("h3", "Extension navigateur"),
     el(
       "p",
-      "Remplissage automatique des mots de passe, passkeys et codes 2FA directement dans vos navigateurs (Chrome, Brave, Firefox, Safari, Edge).",
+      "Remplissage automatique des mots de passe, passkeys et codes 2FA dans Chrome, Brave et Edge, et dans Safari par le remplissage automatique de macOS.",
       "welcome-card-desc",
     ),
   );
@@ -13657,18 +13657,6 @@ function drawWelcomeOnboardingModal(status) {
               settingsOpen = true;
               await draw();
             }
-          } catch (err) {
-            showToast(errorMessage(err));
-          }
-        },
-      },
-      {
-        name: "Firefox",
-        badge: "WebExtension",
-        actionLabel: "Télécharger",
-        onClick: async () => {
-          try {
-            await api({ cmd: "open_external_url", url: mobileReleasesUrl });
           } catch (err) {
             showToast(errorMessage(err));
           }
