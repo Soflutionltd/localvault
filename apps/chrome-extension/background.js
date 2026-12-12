@@ -118,8 +118,9 @@ async function touchBrowserActivity() {
  * Follows an unlock the person confirms in the desktop app. Polls instead of holding one long
  * native call, so the native queue keeps serving the popup meanwhile.
  * @param {string} requestId
+ * @param {boolean} openPopupWhenDone false when a page asked: the page carries on by itself.
  */
-async function watchAppUnlock(requestId) {
+async function watchAppUnlock(requestId, openPopupWhenDone = true) {
   const session = chrome.storage.session;
   await session.set({ [APP_UNLOCK_KEY]: { requestId, state: "pending", startedAt: Date.now() } });
   const deadline = Date.now() + 125_000;
@@ -132,7 +133,7 @@ async function watchAppUnlock(requestId) {
       await markBrowserEnrolled();
       setActionLockIcon("unlocked");
       await session.remove(APP_UNLOCK_KEY);
-      chrome.action.openPopup?.().catch(() => {});
+      if (openPopupWhenDone) chrome.action.openPopup?.().catch(() => {});
       return;
     }
     if (res && (res.denied || res.expired)) {
@@ -1605,6 +1606,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    if (message.cmd === "app_unlock_state") {
+      // Read by pages, which cannot see session storage: where an unlock confirmed in the app stands.
+      const stored = await chrome.storage.session.get(APP_UNLOCK_KEY).catch(() => null);
+      const outcome = stored?.[APP_UNLOCK_KEY];
+      if (!outcome || outcome.requestId !== message.requestId) {
+        sendResponse({ ok: true, state: "ended" });
+        return;
+      }
+      sendResponse({ ok: true, state: outcome.state, error: outcome.error || "" });
+      return;
+    }
+
     const browserLocked = await evaluateBrowserAutoLock();
 
     if (
@@ -1662,7 +1675,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     const response = await sendNative(command);
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
-      watchAppUnlock(String(response.request_id)).catch(() => {});
+      watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
 
     if (message.cmd === "status") {

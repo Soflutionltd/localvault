@@ -1502,7 +1502,7 @@ function isForeignFrame(rulesText = "") {
         touchBtn.type = "button";
         touchBtn.disabled = popupLockedState.busy;
         touchBtn.textContent = popupLockedState.busy
-          ? "En attente de Touch ID…"
+          ? "Confirmez dans LocalVault…"
           : "Déverrouiller avec Touch ID";
         touchBtn.style.cssText = `border:0;border-radius:8px;padding:8px 10px;background:${ACCENT};color:#fff;font:600 12.5px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;cursor:${popupLockedState.busy ? "default" : "pointer"};opacity:${popupLockedState.busy ? "0.7" : "1"};`;
         touchBtn.addEventListener("mousedown", (event) => {
@@ -1511,8 +1511,8 @@ function isForeignFrame(rulesText = "") {
           popupLockedState.busy = true;
           popupLockedState.error = "";
           paintPopup();
-          sendRuntimeMessage({ cmd: "unlock_touch_id" }, (res) => {
-            if (res && res.ok && res.unlocked) {
+          unlockViaApp().then((res) => {
+            if (res.unlocked) {
               popupLockedState = null;
               if (currentField) {
                 openSuggestionsForField(currentField, { forceOpen: true, userAsked: true });
@@ -1521,8 +1521,7 @@ function isForeignFrame(rulesText = "") {
               }
             } else if (popupLockedState) {
               popupLockedState.busy = false;
-              const msg = (res && res.error) || "";
-              popupLockedState.error = msg && !/annul/i.test(msg) ? msg : "";
+              popupLockedState.error = res.error && !/annul/i.test(res.error) ? res.error : "";
               paintPopup();
             }
           });
@@ -5968,6 +5967,35 @@ function isForeignFrame(rulesText = "") {
   let activePasskeyOverlay = null;
   let activePasskeyReqId = null;
 
+  /**
+   * Opens LocalVault on the computer on its unlock screen: the person confirms there, with
+   * Touch ID inside the app, instead of the system's Touch ID window over the browser.
+   * @returns {Promise<{unlocked: boolean, error: string}>}
+   */
+  async function unlockViaApp() {
+    const started = await sendRuntimeMessageAsync({ cmd: "unlock_via_app", fromPage: true });
+    if (!started || started.ok === false || !started.pending || !started.request_id) {
+      return {
+        unlocked: false,
+        error: started?.error || "LocalVault ne répond pas. Ouvrez l'app sur votre ordinateur.",
+      };
+    }
+    const requestId = String(started.request_id);
+    const deadline = Date.now() + 130_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (!isRuntimeAlive()) return { unlocked: false, error: "" };
+      const res = await sendRuntimeMessageAsync({ cmd: "app_unlock_state", requestId });
+      if (res?.state === "pending") continue;
+      if (res?.state === "denied" || res?.state === "expired") {
+        return { unlocked: false, error: res.error || "" };
+      }
+      const status = await sendRuntimeMessageAsync({ cmd: "status" });
+      return { unlocked: Boolean(status?.unlocked), error: "" };
+    }
+    return { unlocked: false, error: "La demande a expiré. Réessayez." };
+  }
+
   function sendRuntimeMessageAsync(payload) {
     return new Promise((resolve) => {
       if (!isRuntimeAlive()) {
@@ -6223,13 +6251,15 @@ function isForeignFrame(rulesText = "") {
           unlockBtn.disabled = true;
           errBox.hidden = true;
           if (currentStatus.touchIdAvailable) {
-            const res = await sendRuntimeMessageAsync({ cmd: "unlock_touch_id" });
-            if (res && res.ok !== false && res.unlocked) {
+            unlockBtn.textContent = "Confirmez dans LocalVault…";
+            const res = await unlockViaApp();
+            if (res.unlocked) {
               const refreshed = await sendRuntimeMessageAsync({ cmd: "status" });
               await renderCreateView(refreshed);
               return;
             }
-            errBox.textContent = res?.error || "Impossible de déverrouiller LocalVault.";
+            unlockBtn.textContent = "Déverrouiller LocalVault (Touch ID)";
+            errBox.textContent = res.error || "LocalVault n'a pas été déverrouillé.";
             errBox.hidden = false;
             unlockBtn.disabled = false;
           } else {
