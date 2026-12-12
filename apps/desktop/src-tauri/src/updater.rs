@@ -143,6 +143,9 @@ async fn probe_update(app: &AppHandle, allow_prefetch: bool) -> Option<UpdateInf
 /// Never fails boot when offline: network errors return `Ok(None)`.
 #[tauri::command]
 pub async fn check_for_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    if cfg!(feature = "app-store") {
+        return Ok(None);
+    }
     let auto_prefetch = settings::Settings::load().auto_update;
     let info = probe_update(&app, auto_prefetch).await;
     if let Some(ref info) = info {
@@ -155,6 +158,9 @@ pub async fn check_for_update(app: AppHandle) -> Result<Option<UpdateInfo>, Stri
 /// Silently downloads verified updates when `auto_update` is enabled and emits
 /// `localvault-update-available` with `ready: true` once ready to install.
 pub fn start_background_checks(app: AppHandle) {
+    if cfg!(feature = "app-store") {
+        return;
+    }
     std::thread::Builder::new()
         .name("localvault-updater".into())
         .spawn(move || {
@@ -177,6 +183,9 @@ pub fn start_background_checks(app: AppHandle) {
 /// installs the pre-downloaded signed bundle (or downloads it on demand), and restarts the app.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
+    if cfg!(feature = "app-store") {
+        return Err("Les mises à jour passent par le Mac App Store.".into());
+    }
     // Always snapshot encrypted vault data + settings before replacing the app bundle.
     settings::snapshot_vault_data(env!("CARGO_PKG_VERSION"))
         .map_err(|err| format!("Échec de la sauvegarde locale avant mise à jour : {err}"))?;

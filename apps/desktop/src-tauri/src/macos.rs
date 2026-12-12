@@ -1,3 +1,4 @@
+#[cfg(not(feature = "app-store"))]
 use std::process::{Child, Command};
 
 #[cfg(target_os = "macos")]
@@ -97,11 +98,39 @@ pub fn copy_to_clipboard(text: &str, allow_universal: bool) -> Result<(), String
     }
 }
 
+#[cfg(feature = "app-store")]
+#[derive(Default)]
+pub struct KeepAwake {
+    assertion: Option<u32>,
+}
+
+/// App Store edition: a power assertion instead of a `caffeinate` child process.
+#[cfg(feature = "app-store")]
+impl KeepAwake {
+    pub fn set_active(&mut self, active: bool) {
+        if active {
+            if self.assertion.is_none() {
+                self.assertion = macos_autofill_bridge::system::keep_awake_begin();
+            }
+        } else {
+            self.stop();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(assertion) = self.assertion.take() {
+            macos_autofill_bridge::system::keep_awake_end(assertion);
+        }
+    }
+}
+
+#[cfg(not(feature = "app-store"))]
 #[derive(Default)]
 pub struct KeepAwake {
     child: Option<Child>,
 }
 
+#[cfg(not(feature = "app-store"))]
 impl KeepAwake {
     pub fn set_active(&mut self, active: bool) {
         if active {

@@ -686,6 +686,11 @@ let settingsTab = "account";
 let initialViewApplied = false;
 /** @type {any} */
 let currentSettings = null;
+
+/** Mac App Store edition: no browser link, no developer tools, updates through the store. */
+function isAppStoreEdition() {
+  return currentStatus?.edition === "app_store";
+}
 /** @type {any[]} */
 let cachedAllItems = [];
 /** @type {any[]} */
@@ -2889,7 +2894,7 @@ async function drawShell(status, gen = drawGeneration) {
     ),
   );
 
-  if (settings.show_developer) {
+  if (settings.show_developer && !isAppStoreEdition()) {
     smartSection.append(
       makeNavItem(
         "Développeur",
@@ -10887,7 +10892,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   side.append(sideTitle, sideScroll);
 
   /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string, sepBefore?: boolean}>} */
-  const tabs = [
+  const allTabs = [
     { id: "account", label: "Mon compte", ic: ICONS.user, color: "c-indigo" },
     { id: "general", label: "Général", ic: ICONS.gear, color: "c-blue" },
     { id: "pairing", label: "Appareillage", ic: ICONS.qr, color: "c-teal" },
@@ -10903,6 +10908,9 @@ function drawSettingsModal(status, vaults = cachedVaults) {
     { id: "advanced", label: "Avancé", ic: ICONS.sliders, color: "c-teal" },
     { id: "about", label: "À propos", ic: ICONS.info, color: "c-indigo" },
   ];
+  const tabs = allTabs.filter(
+    (tab) => !(isAppStoreEdition() && (tab.id === "browser" || tab.id === "developer")),
+  );
 
   /** @type {Map<typeof settingsTab, HTMLButtonElement>} */
   const tabButtons = new Map();
@@ -11712,7 +11720,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         await draw();
       },
     );
-    grp.append(autoUpdateChk.wrap);
+    if (!isAppStoreEdition()) grp.append(autoUpdateChk.wrap);
     if (availableUpdate && availableUpdate.version) {
       const banner = buildSettingsUpdateBanner();
       if (banner) grp.append(banner);
@@ -12590,7 +12598,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     return;
   }
 
-  if (settingsTab === "browser") {
+  if (settingsTab === "browser" && !isAppStoreEdition()) {
     if (!defaultManagerEnvRequested) {
       defaultManagerEnvRequested = true;
       refreshDefaultManagerEnv(false)
@@ -12917,7 +12925,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     return;
   }
 
-  if (settingsTab === "developer") {
+  if (settingsTab === "developer" && !isAppStoreEdition()) {
     const devGrp = el("div", "", "setting-group");
     devGrp.append(el("h3", "Section Développeur"));
     const showDev = createSwitchRow(

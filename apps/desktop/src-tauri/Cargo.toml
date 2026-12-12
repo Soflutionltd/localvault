@@ -15,6 +15,14 @@ crate-type = ["rlib"]
 name = "vault-desktop"
 path = "src/main.rs"
 
+[features]
+default = ["login-item-plugin"]
+# Opens the app at login through tauri-plugin-autostart (GitHub editions).
+login-item-plugin = ["dep:tauri-plugin-autostart"]
+# Mac App Store edition, built with --no-default-features: App Sandbox, no self-update,
+# no helpers outside the app, login item through ServiceManagement.
+app-store = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -33,7 +41,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
-tauri-plugin-autostart = "2.7"
+tauri-plugin-autostart = { version = "2.7", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 vault-core = { path = "../../../crates/vault-core" }

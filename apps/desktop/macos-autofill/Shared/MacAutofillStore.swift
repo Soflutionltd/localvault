@@ -47,9 +47,17 @@ struct MacAutofillPasskey: Identifiable, Codable {
 }
 
 enum MacAutofillStore {
-    static let appGroup = "TB8CC687M3.com.localvault.desktop"
-    static let keychainGroup = "TB8CC687M3.com.localvault.desktop"
-    static let serviceName = "com.localvault.desktop.autofill"
+    /// The app's bundle identifier, read from whichever bundle runs this code (the app or its
+    /// `.autofill` extension), so the GitHub edition (com.localvault.desktop) and the Mac App
+    /// Store edition (com.soflution.localvault) each use their own group.
+    static let appIdentifier: String = {
+        let own = Bundle.main.bundleIdentifier ?? "com.localvault.desktop"
+        let suffix = ".autofill"
+        return own.hasSuffix(suffix) ? String(own.dropLast(suffix.count)) : own
+    }()
+    static let appGroup = "TB8CC687M3.\(appIdentifier)"
+    static let keychainGroup = "TB8CC687M3.\(appIdentifier)"
+    static let serviceName = "\(appIdentifier).autofill"
     static let entriesFileName = "autofill.idx"
     static let passkeysFileName = "autofill_passkeys.idx"
     static let pendingPasskeysFileName = "pending_passkeys.idx"

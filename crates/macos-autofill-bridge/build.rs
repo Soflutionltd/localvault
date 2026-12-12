@@ -7,6 +7,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=swift/Bridge.swift");
+    println!("cargo:rerun-if-changed=swift/System.swift");
     let store = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/desktop/macos-autofill/Shared/MacAutofillStore.swift");
     println!("cargo:rerun-if-changed={}", store.display());
@@ -39,6 +40,7 @@ fn main() {
         .args(["-sdk", &sdk])
         .arg(&store)
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift/Bridge.swift"))
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift/System.swift"))
         .arg("-o")
         .arg(out_dir.join("libLocalVaultAutofillBridge.a"))
         .status()
@@ -58,8 +60,11 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", toolchain_lib.display());
     println!("cargo:rustc-link-lib=static=LocalVaultAutofillBridge");
     for framework in [
+        "AppKit",
         "AuthenticationServices",
         "CryptoKit",
+        "IOKit",
+        "ServiceManagement",
         "Security",
         "Foundation",
     ] {

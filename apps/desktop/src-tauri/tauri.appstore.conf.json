@@ -1,0 +1,18 @@
+{
+  "identifier": "com.soflution.localvault",
+  "build": {
+    "beforeBuildCommand": "true"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "targets": [
+      "app"
+    ],
+    "category": "Productivity",
+    "externalBin": [],
+    "macOS": {
+      "signingIdentity": null,
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

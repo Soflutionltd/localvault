@@ -72,3 +72,83 @@ mod imp {
 }
 
 pub use imp::{clear_pending, open_settings, peek_pending, sync};
+
+/// System services through Apple's APIs (ServiceManagement, NSWorkspace, IOKit, security-scoped
+/// bookmarks), usable inside the App Sandbox of the Mac App Store edition.
+#[cfg(target_os = "macos")]
+pub mod system {
+    use std::ffi::{CString, c_char};
+    use std::path::Path;
+
+    unsafe extern "C" {
+        fn lv_open_url(url: *const c_char) -> i32;
+        fn lv_open_path(path: *const c_char, reveal: i32) -> i32;
+        fn lv_login_item_set(enabled: i32) -> i32;
+        fn lv_keep_awake_begin() -> u32;
+        fn lv_keep_awake_end(assertion: u32);
+        fn lv_folder_access_remember(path: *const c_char) -> i32;
+        fn lv_folder_access_restore_all() -> i32;
+    }
+
+    fn c_path(path: &Path) -> Result<CString, String> {
+        CString::new(path.to_string_lossy().as_bytes()).map_err(|_| "chemin invalide".to_string())
+    }
+
+    pub fn open_url(url: &str) -> Result<(), String> {
+        let url = CString::new(url).map_err(|_| "adresse invalide".to_string())?;
+        // SAFETY: `url` is a valid NUL-terminated string that outlives the call.
+        match unsafe { lv_open_url(url.as_ptr()) } {
+            0 => Ok(()),
+            1 => Err("adresse invalide".into()),
+            _ => Err("macOS n'a pas pu ouvrir l'adresse".into()),
+        }
+    }
+
+    pub fn open_path(path: &Path, reveal: bool) -> Result<(), String> {
+        let path = c_path(path)?;
+        // SAFETY: `path` is a valid NUL-terminated string that outlives the call.
+        match unsafe { lv_open_path(path.as_ptr(), i32::from(reveal)) } {
+            0 => Ok(()),
+            _ => Err("ouverture dans le Finder impossible".into()),
+        }
+    }
+
+    pub fn set_login_item(enabled: bool) -> Result<(), String> {
+        // SAFETY: plain integer argument; the bridge only calls SMAppService.
+        match unsafe { lv_login_item_set(i32::from(enabled)) } {
+            0 => Ok(()),
+            1 => Err("demande macOS 13 ou plus récent".into()),
+            _ => Err("refusée par macOS (Réglages Système > Ouverture)".into()),
+        }
+    }
+
+    pub fn keep_awake_begin() -> Option<u32> {
+        // SAFETY: no arguments; returns an IOPM assertion id or 0.
+        let assertion = unsafe { lv_keep_awake_begin() };
+        (assertion != 0).then_some(assertion)
+    }
+
+    pub fn keep_awake_end(assertion: u32) {
+        // SAFETY: releases an assertion id previously returned by `keep_awake_begin`.
+        unsafe { lv_keep_awake_end(assertion) }
+    }
+
+    pub fn remember_folder_access(path: &Path) -> Result<(), String> {
+        let path = c_path(path)?;
+        // SAFETY: `path` is a valid NUL-terminated string that outlives the call.
+        match unsafe { lv_folder_access_remember(path.as_ptr()) } {
+            0 => Ok(()),
+            _ => Err("macOS n'a pas accordé l'accès durable à ce dossier".into()),
+        }
+    }
+
+    /// Reopens every folder the person picked earlier. Folders that moved or were deleted
+    /// stay closed: the sync then reports them as unreachable.
+    pub fn restore_folder_access() {
+        // SAFETY: no arguments; the bridge reads its own preferences.
+        let failed = unsafe { lv_folder_access_restore_all() };
+        if failed > 0 {
+            eprintln!("LocalVault: {failed} dossier(s) autorisé(s) introuvable(s).");
+        }
+    }
+}

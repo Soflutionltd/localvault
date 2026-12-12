@@ -207,16 +207,21 @@ pub fn run() {
     let menu_event_state = state.clone();
     let run_state = state.clone();
 
-    let app = otpauth_link::builder()
+    let builder = otpauth_link::builder()
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    // The Mac App Store edition updates through the store and opens at login through
+    // ServiceManagement: neither plugin is loaded there.
+    #[cfg(not(feature = "app-store"))]
+    let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .app_name("LocalVault")
                 .args([HIDDEN_START_ARG])
                 .build(),
-        )
+        );
+    let app = builder
         .manage(state)
         .manage(otpauth_link::PendingOtpauthLink::default())
         .on_menu_event(move |app_handle, event| {
@@ -263,6 +268,8 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            #[cfg(feature = "app-store")]
+            macos_autofill_bridge::system::restore_folder_access();
             updater::start_background_checks(app.handle().clone());
             otpauth_link::listen(app.handle());
             let _ = build_and_set_app_menu(app.handle(), &menu_state);
@@ -550,12 +557,15 @@ fn parse_relaunch_window_hidden(state: &str) -> Option<bool> {
 /// At launch: registers the login item where the app now lives, without overriding a login
 /// item the person switched off in the system (Windows keeps that apart from the entry).
 fn sync_launch_at_login(app_handle: &AppHandle, enabled: bool) -> Result<(), String> {
-    use tauri_plugin_autostart::ManagerExt;
     if enabled && !login_item_location_is_stable() {
         return Ok(());
     }
-    if enabled && cfg!(windows) && app_handle.autolaunch().is_enabled().unwrap_or(false) {
-        return Ok(());
+    #[cfg(not(feature = "app-store"))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        if enabled && cfg!(windows) && app_handle.autolaunch().is_enabled().unwrap_or(false) {
+            return Ok(());
+        }
     }
     set_launch_at_login(app_handle, enabled)
 }
@@ -573,17 +583,26 @@ fn login_item_location_is_stable() -> bool {
 
 /// Registers or removes the login item. Development builds never register themselves.
 fn set_launch_at_login(app_handle: &AppHandle, enabled: bool) -> Result<(), String> {
-    use tauri_plugin_autostart::ManagerExt;
     if cfg!(debug_assertions) {
         return Ok(());
     }
-    let autolaunch = app_handle.autolaunch();
-    let outcome = if enabled {
-        autolaunch.enable()
-    } else {
-        autolaunch.disable()
-    };
-    outcome.map_err(|err| format!("ouverture avec la session : {err}"))
+    #[cfg(feature = "app-store")]
+    {
+        let _ = app_handle;
+        macos_autofill_bridge::system::set_login_item(enabled)
+            .map_err(|err| format!("ouverture avec la session : {err}"))
+    }
+    #[cfg(not(feature = "app-store"))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let autolaunch = app_handle.autolaunch();
+        let outcome = if enabled {
+            autolaunch.enable()
+        } else {
+            autolaunch.disable()
+        };
+        outcome.map_err(|err| format!("ouverture avec la session : {err}"))
+    }
 }
 
 fn hide_to_menu_bar(app_handle: &AppHandle) {
@@ -606,7 +625,11 @@ fn show_main_window(app_handle: &AppHandle) {
 }
 
 fn open_path_in_os(path: &Path, reveal: bool) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "app-store"))]
+    {
+        macos_autofill_bridge::system::open_path(path, reveal)
+    }
+    #[cfg(all(target_os = "macos", not(feature = "app-store")))]
     {
         let mut cmd = std::process::Command::new("open");
         if reveal {
@@ -650,7 +673,11 @@ fn open_path_in_os(path: &Path, reveal: bool) -> Result<(), String> {
 }
 
 fn open_url_in_os(url: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "app-store"))]
+    {
+        macos_autofill_bridge::system::open_url(url)
+    }
+    #[cfg(all(target_os = "macos", not(feature = "app-store")))]
     {
         std::process::Command::new("open")
             .arg(url)
@@ -3868,6 +3895,12 @@ async fn api(
                 let _ = tx.send(path);
             });
             let selected = rx.await.ok().flatten();
+            // In the App Sandbox the folder stays reachable after a restart only through
+            // a security-scoped bookmark taken now, while the open panel's access is live.
+            #[cfg(feature = "app-store")]
+            if let Some(path) = selected.as_deref() {
+                macos_autofill_bridge::system::remember_folder_access(Path::new(path))?;
+            }
             Ok(json!({ "path": selected }))
         }
         Command::SetSyncFolder { path, account_id } => {
@@ -6490,6 +6523,7 @@ fn status(state: &AppState) -> Value {
         "mcp_path": suggested_binary_path("vault-mcp"),
         "cli_path": suggested_binary_path("vault-cli"),
         "macos_autofill_available": macos::macos_autofill_available(),
+        "edition": if cfg!(feature = "app-store") { "app_store" } else { "direct" },
         "biometric_supported": touch::is_supported(),
         "embedded_touch_id_available": touch_embedded::is_available(),
         "biometric_label": touch::platform_label(),
@@ -7459,6 +7493,12 @@ fn search_items_filtered_for(
 }
 
 fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
+    if cfg!(feature = "app-store") {
+        return Err(
+            "Le lien avec l'extension Chrome n'existe pas encore dans l'édition Mac App Store."
+                .into(),
+        );
+    }
     if !host_path.is_file() {
         return Err("binaire de l'hôte introuvable".into());
     }
