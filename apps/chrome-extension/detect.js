@@ -1439,7 +1439,7 @@
   }
 
   function extractManualTotpFromCandidates(candidates, { pageText = "", issuer = "", account = "" } = {}) {
-    if (!isOtpSetupContext(pageText, true)) return null;
+    if (!isOtpSetupContext(pageText, false)) return null;
     if (!Array.isArray(candidates)) return null;
     for (const raw of candidates) {
       const text = String(raw || "").trim();

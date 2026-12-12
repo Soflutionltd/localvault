@@ -3481,8 +3481,9 @@ function isForeignFrame(rulesText = "") {
   }
 
   function scanManualTotpFromPage() {
+    if (foreign || pageExcluded || !prefs.desktopIntegration) return null;
     const pageText = (document.body?.innerText || "").slice(0, 8000);
-    if (!detect.isOtpSetupContext(pageText, true)) return null;
+    if (!detect.isOtpSetupContext(pageText, false)) return null;
     const candidates = [];
     for (const link of document.querySelectorAll('a[href^="otpauth://"]')) {
       const href = link.getAttribute("href");
@@ -3526,7 +3527,8 @@ function isForeignFrame(rulesText = "") {
         if (checked >= 24) break;
         const rect = el.getBoundingClientRect();
         if (!detect.isQrCandidateRect(rect.width, rect.height)) continue;
-        if (rect.bottom < 0 || rect.top > window.innerHeight * 2) continue;
+        if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.right <= 0 || rect.left >= window.innerWidth) continue;
+        if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
 
         const sig = qrElementSignature(el, rect);
         if (!force && scannedQrNodes.get(el) === sig) continue;
@@ -3544,10 +3546,7 @@ function isForeignFrame(rulesText = "") {
         if (capturedOtp) return capturedOtp;
       }
 
-      // Fallback: read visible manual Base32 setup key when on a 2FA setup page
-      const manualOtp = scanManualTotpFromPage();
-      if (manualOtp) return manualOtp;
-
+      // Only a decoded QR may trigger the automatic banner. Text belongs to the explicit scan.
       return null;
     } finally {
       qrScanBusy = false;
@@ -5655,6 +5654,7 @@ function isForeignFrame(rulesText = "") {
 
     if (message.cmd === "scan-qr-on-page") {
       scanPageForOtpQr({ force: true, allowCapture: true })
+        .then((otp) => otp || scanManualTotpFromPage())
         .then((otp) => {
           if (otp) sendResponse({ ok: true, otp });
           else sendResponse({ ok: false, error: "Aucun QR code 2FA détecté sur cette page." });

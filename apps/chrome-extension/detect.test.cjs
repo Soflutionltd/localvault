@@ -870,6 +870,22 @@ test("partitionOtpAccounts refuses ambiguous guesses and manual TOTP setup extra
   assert.equal(ignored, null);
 });
 
+test("repository text mentioning 2FA is not a manual authenticator setup", () => {
+  for (const pageText of [
+    "GitHub · README · Passwords, passkeys and 2FA codes",
+    "Two-factor authentication is supported by this extension.",
+    "Enter the 6-digit code from your authenticator",
+  ]) {
+    assert.equal(
+      detect.extractManualTotpFromCandidates(
+        ["localvault-browser-extension", "automatic verification codes"],
+        { pageText, issuer: "github.com" },
+      ),
+      null,
+    );
+  }
+});
+
 test("finds a generated API key and ignores ordinary text", () => {
   const openRouter = "sk-or-v1-45e0c8f1a2b34d5e6f708192a3b4c5d6e7f8091a";
   assert.equal(detect.findApiToken(openRouter, ""), openRouter);
