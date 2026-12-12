@@ -171,6 +171,6 @@ The Android robot is reproduced or modified from work created and shared by Goog
 
 Want to help? [Report a bug](https://github.com/Soflutionltd/localvault/issues) with a fictional example, suggest a feature or share LocalVault with someone who wants to keep their passwords offline.
 
-[Soflution on GitHub](https://github.com/Soflutionltd) &nbsp; · &nbsp; [Website](https://soflution.com/) &nbsp; · &nbsp; [Back to downloads](https://github.com/Soflutionltd/localvault/releases/latest)
+[Soflution on GitHub](https://github.com/Soflutionltd) &nbsp; · &nbsp; [@Soflutionltd on X](https://x.com/Soflutionltd) &nbsp; · &nbsp; [Website](https://soflution.com/) &nbsp; · &nbsp; [Back to downloads](https://github.com/Soflutionltd/localvault/releases/latest)
 
 </div>
