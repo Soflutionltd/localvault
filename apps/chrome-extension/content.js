@@ -232,6 +232,18 @@ function isForeignFrame(rulesText = "") {
         ...next,
         defaultAutosubmit: next.defaultAutosubmitExplicit ? Boolean(next.defaultAutosubmit) : true,
       };
+      // « Masquer sur cette page » or the excluded sites in the settings apply at once.
+      const host = location.hostname.replace(/^www\./, "").toLowerCase();
+      const nextExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
+      if (nextExcluded !== pageExcluded) {
+        pageExcluded = nextExcluded;
+        if (pageExcluded) {
+          closePopup();
+          clearBadges();
+        } else if (!foreign && prefs.desktopIntegration) {
+          scheduleScan();
+        }
+      }
     });
   }
 

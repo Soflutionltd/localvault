@@ -455,6 +455,26 @@ function baseHost(urlStr) {
   }
 }
 
+/**
+ * Adds the page's site to the excluded sites: no LocalVault icon or menu there any more.
+ * The person brings it back in the settings, under the excluded sites.
+ * @param {string} pageUrl
+ */
+async function hideOnSite(pageUrl) {
+  let host = "";
+  try {
+    host = new URL(pageUrl).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return;
+  }
+  if (!host) return;
+  const stored = await chrome.storage.local.get("lv_prefs");
+  const raw = stored.lv_prefs || {};
+  const excluded = new Set(Array.isArray(raw.excludedDomains) ? raw.excludedDomains : []);
+  excluded.add(host);
+  await chrome.storage.local.set({ lv_prefs: { ...raw, excludedDomains: [...excluded] } });
+}
+
 async function getPrefs() {
   const stored = await chrome.storage.local.get("lv_prefs");
   const raw = stored.lv_prefs || {};
@@ -651,6 +671,18 @@ function setupContextMenus() {
       title: "Aide",
       contexts: MENU_CONTEXTS,
     });
+    chrome.contextMenus.create({
+      id: "lv-hide-separator",
+      type: "separator",
+      contexts: ["all"],
+      documentUrlPatterns: ["http://*/*", "https://*/*"],
+    });
+    chrome.contextMenus.create({
+      id: "lv-hide-site",
+      title: "Masquer sur cette page",
+      contexts: ["all"],
+      documentUrlPatterns: ["http://*/*", "https://*/*"],
+    });
   });
 }
 
@@ -759,6 +791,12 @@ chrome.windows?.onFocusChanged?.addListener((windowId) => {
 chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "lv-settings") {
     chrome.runtime.openOptionsPage();
+    return;
+  }
+  if (info.menuItemId === "lv-hide-site") {
+    const pageUrl = tab?.url || info.pageUrl || "";
+    await hideOnSite(pageUrl);
+    if (tab?.id && pageUrl) updateBadgeForTab(tab.id, pageUrl).catch(() => {});
     return;
   }
   if (info.menuItemId === "lv-lock") {

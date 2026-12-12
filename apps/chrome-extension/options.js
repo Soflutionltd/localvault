@@ -558,3 +558,16 @@ function draw() {
 }
 
 load().then(() => draw());
+
+// A site hidden from the page right-click menu shows up here at once.
+ext.storage?.onChanged?.addListener((changes, areaName) => {
+  const next = changes.lv_prefs?.newValue;
+  if (areaName !== "local" || !next || !Array.isArray(next.excludedDomains)) return;
+  const current = prefs.excludedDomains || [];
+  const same =
+    current.length === next.excludedDomains.length &&
+    current.every((domain) => next.excludedDomains.includes(domain));
+  if (same) return;
+  prefs = { ...prefs, excludedDomains: next.excludedDomains };
+  draw();
+});
