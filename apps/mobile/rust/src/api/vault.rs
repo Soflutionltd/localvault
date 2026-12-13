@@ -2687,10 +2687,10 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                     .collect();
                 let mut domains: Vec<String> = Vec::new();
                 for url in &non_blocked_urls {
-                    if let Some(domain) = normalize_domain(url) {
-                        if !domains.contains(&domain) {
-                            domains.push(domain);
-                        }
+                    if let Some(domain) = normalize_domain(url)
+                        && !domains.contains(&domain)
+                    {
+                        domains.push(domain);
                     }
                 }
                 if item.urls.is_empty() {
