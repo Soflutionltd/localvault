@@ -35,6 +35,7 @@
 		B3349B55A80947D6A46FF59B /* public_suffix_list.dat in Resources */ = {isa = PBXBuildFile; fileRef = AADBD41F58262253B98EFDAE /* public_suffix_list.dat */; };
 		C13BA1D1156EE749C3539913 /* AutofillSharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 25C18963E8C96CB38141FD1E /* AutofillSharedStore.swift */; };
 		D5107957EEEE738B8D0366A3 /* detect.js in Resources */ = {isa = PBXBuildFile; fileRef = E1CB50B3C0E25DB08C10E07E /* detect.js */; };
+		A1F1E1D50000000000000001 /* fields.js in Resources */ = {isa = PBXBuildFile; fileRef = A1F1E1D50000000000000002 /* fields.js */; };
 		D60037F4AE92109780A7D31E /* popup.html in Resources */ = {isa = PBXBuildFile; fileRef = 94CF7C648851E041C532266A /* popup.html */; };
 		F5757EC506C43BC8E2A801FD /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = DC3B44AF949EB0B0AF8CF0A0 /* manifest.json */; };
 		FB2AE3A4BC9DB7D66344C7F0 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = CB7A8DD460AE4057E0C3BBCA /* Foundation.framework */; };
@@ -138,6 +139,7 @@
 		DE7714CE9D8CD5CD96F0DD9F /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
 		E035AEE82122B903CCFE3A4F /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		E1CB50B3C0E25DB08C10E07E /* detect.js */ = {isa = PBXFileReference; includeInIndex = 1; path = detect.js; sourceTree = "<group>"; };
+		A1F1E1D50000000000000002 /* fields.js */ = {isa = PBXFileReference; includeInIndex = 1; path = fields.js; sourceTree = "<group>"; };
 		F33F5880719DD2441AA9813D /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -283,6 +285,7 @@
 				DC3B44AF949EB0B0AF8CF0A0 /* manifest.json */,
 				868A177218102155267E0F4E /* background.js */,
 				E1CB50B3C0E25DB08C10E07E /* detect.js */,
+				A1F1E1D50000000000000002 /* fields.js */,
 				CB33EF11E48C7C13B0C5A0EF /* content.js */,
 				94CF7C648851E041C532266A /* popup.html */,
 				5AD4DD37AF1692685B101FE4 /* popup.css */,
@@ -468,6 +471,7 @@
 				F5757EC506C43BC8E2A801FD /* manifest.json in Resources */,
 				FD88E7670AFC564E112B8C81 /* background.js in Resources */,
 				D5107957EEEE738B8D0366A3 /* detect.js in Resources */,
+				A1F1E1D50000000000000001 /* fields.js in Resources */,
 				2ADC4A95315CA1E3D1B881AE /* content.js in Resources */,
 				D60037F4AE92109780A7D31E /* popup.html in Resources */,
 				B0A17B43B7FFAD6282B0D542 /* popup.css in Resources */,

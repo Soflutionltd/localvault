@@ -81,55 +81,7 @@ function isForeignFrame() {
       });
   }
 
-  function isFieldVisible(el) {
-    if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
-    if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return false;
-    const rect = el.getBoundingClientRect();
-    return rect.width >= 32 && rect.height >= 18 && rect.bottom > 0 && rect.right > 0;
-  }
-
-  function describeElement(el) {
-    let labelText = "";
-    if ("labels" in el && el.labels && el.labels[0]) {
-      labelText = el.labels[0].textContent || "";
-    } else if (el.id) {
-      const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (explicit) labelText = explicit.textContent || "";
-    }
-    if (!labelText && el.parentElement) {
-      const nearestLabel = el.parentElement.closest("label");
-      if (nearestLabel) labelText = nearestLabel.textContent || "";
-    }
-    if (!labelText) {
-      const prev = el.previousElementSibling || el.parentElement?.previousElementSibling;
-      if (prev && !(prev instanceof HTMLInputElement || prev instanceof HTMLButtonElement)) {
-        const candidate = (prev.textContent || "").trim();
-        if (candidate && candidate.length <= 60) labelText = candidate;
-      }
-    }
-    return {
-      tagName: el.tagName.toLowerCase(),
-      type: el instanceof HTMLInputElement ? el.type : "select",
-      name: el.name || "",
-      id: el.id || "",
-      autocomplete: el.autocomplete || "",
-      placeholder: el instanceof HTMLInputElement ? el.placeholder || "" : "",
-      label: labelText.trim(),
-      ariaLabel: el.getAttribute("aria-label") || "",
-      dataTestId: el.getAttribute("data-testid") || el.getAttribute("data-elements-stable-field-name") || "",
-      maxLength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : undefined,
-      required: el.required,
-      value: el.value || "",
-    };
-  }
-
-  function collectFormControls(rootEl) {
-    const scope = rootEl || document;
-    return [...scope.querySelectorAll("input, select")]
-      .filter((el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement)
-      .filter(isFieldVisible)
-      .map((el) => ({ ...describeElement(el), element: el }));
-  }
+  const { isFieldVisible, describeElement, collectFormControls } = globalThis.LocalVaultFields;
 
   function getFieldContext(target) {
     const scope = target.form || document;

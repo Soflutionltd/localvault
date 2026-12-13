@@ -11,8 +11,12 @@
     "continuer",
     "continue",
     "connexion",
+    "me connecter",
+    "je me connecte",
+    "s'identifier",
     "sign in",
     "log in",
+    "login",
     "se connecter",
   ];
   const PENDING_MS = 45000;
@@ -53,6 +57,9 @@
     "state",
     "country",
     "bday",
+    "bday-day",
+    "bday-month",
+    "bday-year",
   ]);
 
   const MONTH_NAMES = [
@@ -116,6 +123,19 @@
     return stripAccents(value).toLowerCase().trim();
   }
 
+  function isWebsiteField(field, type, blob) {
+    if (type === "password" || type === "email" || type === "tel") return false;
+    if (/(^|\b)(e-?mail|courriel|username|user.?name|identifiant)(\b|$)/.test(blob)) return false;
+    if (type === "url") return true;
+    const inputMode = norm(field.inputMode || field.inputmode || "");
+    if (inputMode === "url") return true;
+    return (
+      /(^|\b)(site web|website|page web|url du site|adresse du site|adresse web|adresse url|site url|lien du site)(\b|$)/.test(
+        blob,
+      ) || /https?:\/\//.test(blob)
+    );
+  }
+
   function buildBlob(field) {
     return norm(
       [
@@ -138,7 +158,19 @@
       .filter((t) => t && !t.startsWith("section-") && t !== "shipping" && t !== "billing");
   }
 
+  /**
+   * A code the site just sent by SMS, call or e-mail is not one the vault can generate:
+   * offering stored 2FA codes there only gets in the way.
+   */
   function classifyDetailedField(field) {
+    const kind = classifyDetailedFieldIgnoringDelivery(field);
+    if ((kind === "totp" || kind === "totp-digit") && field.deliveredCodeContext === true) {
+      return "ignore";
+    }
+    return kind;
+  }
+
+  function classifyDetailedFieldIgnoringDelivery(field) {
     if (!field) return "ignore";
     const tag = norm(field.tagName || "input");
     const type = norm(field.type || (tag === "select" ? "select" : "text"));
@@ -215,13 +247,36 @@
         return "country";
       case "bday":
         return "bday";
+      case "bday-day":
+        return "bday-day";
+      case "bday-month":
+        return "bday-month";
+      case "bday-year":
+        return "bday-year";
       default:
         break;
     }
 
+    // A site address is not a login, even when the hint mentions a password or 2FA.
+    if (isWebsiteField(field, type, blob)) return "ignore";
+
     // 2. Password fields (must come before generic heuristics)
-    if (type === "password" || tokens.some((t) => t.includes("password"))) {
-      if (/(new|nouveau|confirm|repeat|create|creer|choisir|choose)/.test(blob)) {
+    if (
+      type === "password" ||
+      tokens.some((t) => t.includes("password")) ||
+      (tag !== "select" &&
+        type !== "email" &&
+        type !== "tel" &&
+        type !== "url" &&
+        /(^|\b)mot de passe(\b|$)/.test(blob))
+    ) {
+      if (/(^|\b)(new|nouveau|repeat|create|creer|choisir|choose)(\b|$)/.test(blob)) {
+        return "new-password";
+      }
+      if (
+        /(^|\b)(confirm|confirmer|confirmation)(\b|$)/.test(blob) &&
+        field.siblingPasswordCount !== 1
+      ) {
         return "new-password";
       }
       return "password";
@@ -236,7 +291,7 @@
       /(^|\b)totp/.test(blob) ||
       /^0(\s*0){5}$/.test(norm(field.placeholder || ""))
     ) {
-      if (field.maxLength === undefined || field.maxLength <= 12) {
+      if (field.maxLength === undefined || field.maxLength <= 16) {
         return field.maxLength === 1 ? "totp-digit" : "totp";
       }
     }
@@ -281,7 +336,7 @@
     if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
       return "email";
     }
-    if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo)(\b|$)/.test(blob)) {
+    if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo|nom d.?utilisateur|handle)(\b|$)/.test(blob)) {
       return "username";
     }
 
@@ -350,7 +405,50 @@
       return "country";
     }
     if (/(birth.?date|date de naissance|birthday|dob\b)/.test(blob)) {
+      if (/(^|\b)(day|jour|dd|jj)(\b|$)/.test(blob)) return "bday-day";
+      if (/(^|\b)(month|mois|mm)(\b|$)/.test(blob)) return "bday-month";
+      if (/(^|\b)(year|annee|yyyy|aaaa)(\b|$)/.test(blob)) return "bday-year";
       return "bday";
+    }
+    if (tag === "select" || field.isCombobox) {
+      if (/(^|\b)(jour|day|bday.?day|birth.?day)(\b|$)/.test(blob)) return "bday-day";
+      if (/(^|\b)(mois|month|bday.?month|birth.?month)(\b|$)/.test(blob)) return "bday-month";
+      if (/(^|\b)(annee|year|bday.?year|birth.?year)(\b|$)/.test(blob)) return "bday-year";
+    }
+
+    // 7. Short generic "Code" 2FA/OTP fields (only after postal/card/promo/identity rules)
+    if (
+      tag !== "select" &&
+      type !== "email" &&
+      type !== "url" &&
+      (field.maxLength === undefined || field.maxLength <= 16) &&
+      !/(promo|coupon|postal|zip|pays|country|area|dial|tel|phone|card|carte|cvv|cvc|iban|bic|swift|bank|routing|sort|branch|product|sku|article|client|customer|company|org|invite|referral|gift|voucher|discount|captcha|color|colour|hex|source|embed|html|css|js|lang|currency|airport|iata|hs.?code|naf|ape|siret|siren|tva|vat|tax|ein)/.test(
+        blob,
+      )
+    ) {
+      const exactShort = [field.label, field.placeholder, field.ariaLabel, field.name, field.id]
+        .map((v) => norm(v))
+        .filter(Boolean);
+      const isShortCodeField =
+        exactShort.some((v) => v === "code" || v === "code 2fa" || v === "2fa code") ||
+        /(^|\b)(enter code|enter the code|input code|entrez le code|entrer le code|saisir le code|saisissez le code|code de confirmation|confirmation code|code d.?authentification|authentication code|code de l.?application|app code|code de connexion|login code|sign.?in code|code recu|code sms|code email|code temporaire|code unique|code genere|generated code)(\b|$)/.test(
+          blob,
+        );
+      if (isShortCodeField) {
+        return field.maxLength === 1 ? "totp-digit" : "totp";
+      }
+    }
+
+    if (
+      field.totpModalContext === true &&
+      tag !== "select" &&
+      type !== "email" &&
+      type !== "url" &&
+      type !== "password" &&
+      type !== "search" &&
+      (field.maxLength === undefined || field.maxLength <= 32)
+    ) {
+      return field.maxLength === 1 ? "totp-digit" : "totp";
     }
 
     return "ignore";
@@ -414,6 +512,7 @@
       if (kind === "ignore") continue;
       if (kind === "username") {
         if (!buckets.login.username) buckets.login.username = field;
+        if (!buckets.identity.username) buckets.identity.username = field;
       } else if (kind === "email") {
         if (!buckets.login.email) buckets.login.email = field;
         if (!buckets.login.username) buckets.login.username = field;
@@ -434,6 +533,102 @@
       }
     }
     return buckets;
+  }
+
+  function pickClosestControl(candidates, anchor, preferBelow) {
+    if (!Array.isArray(candidates) || !candidates.length) return null;
+    if (!anchor || !anchor.rect) return candidates[0];
+    const a = anchor.rect;
+    const aCx = (a.left + a.right) / 2;
+    const aCy = (a.top + a.bottom) / 2;
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      if (!c || !c.rect) continue;
+      const r = c.rect;
+      const rCx = (r.left + r.right) / 2;
+      const rCy = (r.top + r.bottom) / 2;
+      const dx = Math.abs(rCx - aCx);
+      const dy = Math.abs(rCy - aCy);
+      const horizontalOverlap = Math.min(r.right, a.right) - Math.max(r.left, a.left);
+      const sameColumnPenalty = horizontalOverlap > 0 ? 0 : dx * 2 + 400;
+      const wrongDirectionPenalty = preferBelow
+        ? r.top >= a.top - 4
+          ? 0
+          : 500
+        : r.bottom <= a.bottom + 4
+          ? 0
+          : 500;
+      const verticalGap = preferBelow
+        ? Math.abs(r.top - a.bottom)
+        : Math.abs(a.top - r.bottom);
+      const score = sameColumnPenalty + wrongDirectionPenalty + verticalGap + dy * 0.25 + dx * 0.5;
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  function pickLoginPairForField(fields, targetElement) {
+    const usernames = [];
+    const passwords = [];
+    const newPasswords = [];
+    const totps = [];
+    const totpDigits = [];
+    let targetControl = null;
+    let targetKind = "ignore";
+
+    for (const field of fields || []) {
+      const kind = classifyDetailedField(field);
+      const isTarget =
+        Boolean(targetElement) && (field.element === targetElement || field === targetElement);
+      if (isTarget) {
+        targetControl = field;
+        targetKind = kind;
+      }
+      if (kind === "username" || kind === "email") {
+        usernames.push(field);
+      } else if (kind === "password") {
+        passwords.push(field);
+      } else if (kind === "new-password") {
+        newPasswords.push(field);
+        passwords.push(field);
+      } else if (kind === "totp") {
+        totps.push(field);
+      } else if (kind === "totp-digit") {
+        totpDigits.push(field);
+      }
+    }
+
+    let username = null;
+    let password = null;
+
+    if (targetControl && (targetKind === "username" || targetKind === "email")) {
+      username = targetControl;
+      password = pickClosestControl(passwords, targetControl, true);
+    } else if (targetControl && (targetKind === "password" || targetKind === "new-password")) {
+      password = targetControl;
+      username = pickClosestControl(usernames, targetControl, false);
+    } else if (targetControl) {
+      username = pickClosestControl(usernames, targetControl, false);
+      password = pickClosestControl(passwords, targetControl, true);
+    } else {
+      username = usernames[0] || null;
+      password = pickClosestControl(passwords, username, true);
+    }
+
+    const totpAnchor = password || username || targetControl;
+    const totp = pickClosestControl(totps, totpAnchor, true);
+
+    return {
+      username,
+      password,
+      newPasswords,
+      totp,
+      totpDigits,
+    };
   }
 
   function findCustomField(fields, patterns, exclude) {
@@ -496,6 +691,76 @@
     return { street, postalCode, city, country };
   }
 
+  function parseBirthDate(raw) {
+    const cleaned = String(raw || "").trim();
+    if (!cleaned) return { day: "", month: "", year: "" };
+
+    // ISO: YYYY-MM-DD or YYYY/MM/DD
+    const iso = cleaned.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/);
+    if (iso) {
+      return {
+        year: iso[1],
+        month: iso[2].padStart(2, "0"),
+        day: iso[3].padStart(2, "0"),
+      };
+    }
+
+    // European: DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
+    const dmy = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (dmy) {
+      const p1 = parseInt(dmy[1], 10);
+      const p2 = parseInt(dmy[2], 10);
+      // If second number > 12, assume MM/DD/YYYY
+      if (p2 > 12 && p1 <= 12) {
+        return {
+          year: dmy[3],
+          month: String(p1).padStart(2, "0"),
+          day: String(p2).padStart(2, "0"),
+        };
+      }
+      return {
+        year: dmy[3],
+        month: String(p2).padStart(2, "0"),
+        day: String(p1).padStart(2, "0"),
+      };
+    }
+
+    // Unix epoch seconds (e.g. 1PUX birthDate integer)
+    if (/^-?\d{7,11}$/.test(cleaned)) {
+      const secs = parseInt(cleaned, 10);
+      const date = new Date(secs * 1000);
+      if (!Number.isNaN(date.getTime())) {
+        return {
+          year: String(date.getUTCFullYear()),
+          month: String(date.getUTCMonth() + 1).padStart(2, "0"),
+          day: String(date.getUTCDate()).padStart(2, "0"),
+        };
+      }
+    }
+
+    // Textual FR/EN month: "14 juillet 1992" or "July 14, 1992"
+    const normalized = norm(cleaned);
+    const yearMatch = normalized.match(/\b(19\d{2}|20\d{2})\b/);
+    let monthIdx = -1;
+    for (let i = 0; i < MONTH_NAMES.length; i += 1) {
+      if (MONTH_NAMES[i].some((alias) => alias.length >= 3 && normalized.includes(alias))) {
+        monthIdx = i;
+        break;
+      }
+    }
+    if (yearMatch && monthIdx >= 0) {
+      const withoutYear = normalized.replace(yearMatch[0], " ");
+      const dayMatch = withoutYear.match(/\b([1-9]|[12]\d|3[01])\b/);
+      return {
+        year: yearMatch[1],
+        month: String(monthIdx + 1).padStart(2, "0"),
+        day: dayMatch ? dayMatch[1].padStart(2, "0") : "",
+      };
+    }
+
+    return { day: "", month: "", year: "" };
+  }
+
   function parseIdentityRecord(item) {
     const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
     let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
@@ -513,9 +778,26 @@
       if (!lastName && parts.length > 1) lastName = parts.slice(1).join(" ");
     }
 
-    const email =
-      findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []) ||
-      String(item?.username || "").trim();
+    const explicitUsername = findCustomField(
+      fields,
+      [
+        "identifiant / pseudo",
+        "identifiant",
+        "pseudo",
+        "nom d'utilisateur",
+        "nom d utilisateur",
+        "username",
+        "handle",
+        "alias",
+        "login",
+      ],
+      ["e-mail", "email", "mail", "client", "api", "fiscale", "siret", "siren"],
+    );
+    const rawItemUsername = String(item?.username || "").trim();
+    const emailFromFields = findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []);
+    const email = emailFromFields || (rawItemUsername.includes("@") ? rawItemUsername : "");
+    const username =
+      explicitUsername || (!rawItemUsername.includes("@") ? rawItemUsername : "");
     const tel = findCustomField(fields, ["telephone", "phone", "mobile", "portable", "tel"], []);
     const organization = findCustomField(
       fields,
@@ -543,8 +825,10 @@
     const country =
       findCustomField(fields, ["pays", "country"], []) || parsedAddr.country;
     const bday = findCustomField(fields, ["date de naissance", "birth", "birthday"], []);
+    const parsedBday = parseBirthDate(bday);
 
     return {
+      username,
       "given-name": firstName,
       "family-name": lastName,
       "full-name": fullName,
@@ -558,6 +842,9 @@
       state,
       country,
       bday,
+      "bday-day": parsedBday.day,
+      "bday-month": parsedBday.month,
+      "bday-year": parsedBday.year,
     };
   }
 
@@ -683,8 +970,22 @@
       if (norm(opt.value) === target || norm(opt.text) === target) return opt.value;
     }
 
-    // 2. Month select matching ("08" -> "8", "08 - Août", "August", etc.)
-    if (fieldKind === "cc-exp-month") {
+    // 2. Day select matching ("07" <-> "7")
+    if (fieldKind === "bday-day") {
+      const targetDay = parseInt(target, 10);
+      if (targetDay >= 1 && targetDay <= 31) {
+        const plain = String(targetDay);
+        const padded = plain.padStart(2, "0");
+        for (const opt of options) {
+          const v = norm(opt.value);
+          const t = norm(opt.text);
+          if (v === plain || v === padded || t === plain || t === padded) return opt.value;
+        }
+      }
+    }
+
+    // 3. Month select matching ("08" -> "8", "08 - Août", "August", etc.)
+    if (fieldKind === "cc-exp-month" || fieldKind === "bday-month") {
       const monthIdx = parseInt(target, 10) - 1;
       if (monthIdx >= 0 && monthIdx < 12) {
         const aliases = MONTH_NAMES[monthIdx];
@@ -699,14 +1000,16 @@
       }
     }
 
-    // 3. Year select matching ("2029" <-> "29")
-    if (fieldKind === "cc-exp-year") {
+    // 4. Year select matching ("2029" <-> "29", "1992")
+    if (fieldKind === "cc-exp-year" || fieldKind === "bday-year") {
       const y4 = target.length === 2 ? `20${target}` : target;
       const y2 = y4.slice(-2);
       for (const opt of options) {
         const v = norm(opt.value);
         const t = norm(opt.text);
-        if (v === y4 || v === y2 || t === y4 || t === y2) return opt.value;
+        if (v === y4 || t === y4 || (fieldKind === "cc-exp-year" && (v === y2 || t === y2))) {
+          return opt.value;
+        }
       }
     }
 
@@ -871,15 +1174,100 @@
     );
   }
 
+  function isSignupContext({
+    text = "",
+    hasLoginSubmit = false,
+    passwordCount = 0,
+    hasNewPassword = false,
+  } = {}) {
+    if (hasNewPassword) return true;
+    if (passwordCount >= 2) return true;
+    if (hasLoginSubmit) return false;
+    return isSignup(text);
+  }
+
   function hasCaptcha(text) {
     return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(
       String(text || "").toLowerCase(),
     );
   }
 
+  function hasTotpModalContext(text) {
+    const cleaned = norm(text);
+    if (!cleaned) return false;
+    return /(^|\b)(code a 6 chiffres|6.?digit code|six.?digit code|application d.?authentification|authenticator app|google authenticator|code de verification|verification code|code d.?authentification|authentication code|double authentification|authentification a deux facteurs|two.?factor|2.?factor|2fa|one.?time code|one.?time password|code a usage unique|code de confirmation|confirmation code|entrez le code|enter the code|saisissez le code|code genere|generated code)(\b|$)/.test(
+      cleaned,
+    );
+  }
+
+  /**
+   * Text around a code field saying the code was sent by SMS, call or e-mail, with no mention
+   * of an authenticator app (which the vault can stand in for).
+   */
+  function hasDeliveredCodeContext(text) {
+    const cleaned = norm(text);
+    if (!cleaned) return false;
+    if (
+      /(authenticator|application d.?authentification|appli d.?authentification|authentication app|authenticator app|code de l.?application|code from (your|the) app|totp)/.test(
+        cleaned,
+      )
+    ) {
+      return false;
+    }
+    return /(^|\b)(sms|texto|text message|appel vocal|voice call|m.?appeler|call me|par e-?mail|by e-?mail|via e-?mail|nous venons de vous envoyer|nous vous avons envoye|we (just )?sent|we.?ve sent|has been sent|a ete envoye)(\b|$)/.test(
+      cleaned,
+    );
+  }
+
+  /**
+   * "Se connecter avec Google", "Continue with OpenRouter"… open another service: such a button
+   * never submits the page's own login form.
+   */
+  function isThirdPartySignInLabel(text) {
+    const cleaned = norm(text).replace(/\s+/g, " ").trim();
+    return /(^|\s)(avec|with|via|using)\s+\S/.test(cleaned);
+  }
+
   function isSubmitLabel(text) {
     const value = String(text || "").trim().toLowerCase();
     return SUBMIT_LABELS.some((label) => value === label || value.startsWith(`${label} `));
+  }
+
+  function isTotpConfirmLabel(text) {
+    const cleaned = norm(text).replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length > 42) return false;
+    if (
+      /(^|\b)(annuler|cancel|fermer|close|retour|back|precedent|previous|ignorer|skip|renvoyer|resend|reessayer|try again|autre|other|aide|help|secours|recovery|backup)(\b|$)/.test(
+        cleaned,
+      )
+    ) {
+      return false;
+    }
+    if (isSubmitLabel(cleaned)) return true;
+    const confirmLabels = [
+      "suivant",
+      "next",
+      "continuer",
+      "continue",
+      "poursuivre",
+      "valider",
+      "confirmer",
+      "confirm",
+      "verifier",
+      "verify",
+      "activer",
+      "enable",
+      "activate",
+      "terminer",
+      "done",
+      "finish",
+      "envoyer",
+      "submit",
+      "enregistrer",
+      "save",
+      "ok",
+    ];
+    return confirmLabels.some((label) => cleaned === label || cleaned.startsWith(`${label} `));
   }
 
   function shouldAutoSubmit(context) {
@@ -888,10 +1276,57 @@
     return true;
   }
 
+  const TRUSTED_AUTH_GROUPS = [
+    new Set(["apple.com", "icloud.com", "me.com", "mac.com"]),
+    new Set([
+      "microsoft.com",
+      "microsoftonline.com",
+      "live.com",
+      "outlook.com",
+      "office.com",
+      "office365.com",
+      "xbox.com",
+    ]),
+    new Set(["google.com", "youtube.com", "gmail.com"]),
+  ];
+
+  function areSameSiteOrTrustedAuth(hostA, hostB, rulesText) {
+    if (!rulesText || !String(rulesText).trim()) return false;
+    const siteA = registrableDomain(hostA, rulesText);
+    const siteB = registrableDomain(hostB, rulesText);
+    if (!siteA || !siteB || !siteA.includes(".") || !siteB.includes(".")) return false;
+    if (siteA === siteB) return true;
+    return TRUSTED_AUTH_GROUPS.some((group) => group.has(siteA) && group.has(siteB));
+  }
+
   function inCrossOriginFrame(accessThrew, pageOrigin, parentOrigin) {
     if (accessThrew) return true;
     if (!parentOrigin) return false;
     return pageOrigin !== parentOrigin;
+  }
+
+  function isForeignLoginFrame(accessThrew, pageOrigin, parentOrigin, ancestorOrigins, rulesText) {
+    if (!inCrossOriginFrame(accessThrew, pageOrigin, parentOrigin)) {
+      return false;
+    }
+    const ancestors = Array.isArray(ancestorOrigins)
+      ? ancestorOrigins.filter((o) => typeof o === "string" && o.length > 0)
+      : [];
+    if (!ancestors.length || !pageOrigin) return true;
+    try {
+      const frameUrl = new URL(pageOrigin);
+      if (frameUrl.protocol !== "https:") return true;
+      for (const anc of ancestors) {
+        const ancUrl = new URL(anc);
+        if (ancUrl.protocol !== "https:") return true;
+        if (!areSameSiteOrTrustedAuth(frameUrl.hostname, ancUrl.hostname, rulesText)) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   function remember(itemId, now) {
@@ -957,20 +1392,121 @@
     return ratio >= 0.78 && ratio <= 1.28;
   }
 
+  function scoreAccountForOtp(account, otp) {
+    let score = 0;
+    const targetAccount = norm(otp?.account || "");
+    const targetIssuer = norm(otp?.issuer || "");
+    const user = norm(account?.username || "");
+    const title = norm(account?.title || "");
+    if (targetAccount && user) {
+      if (user === targetAccount) score += 100;
+      else if (targetAccount.includes(user) || user.includes(targetAccount)) score += 45;
+    }
+    if (targetIssuer && title) {
+      if (title === targetIssuer) score += 35;
+      else if (title.includes(targetIssuer) || targetIssuer.includes(title)) score += 25;
+    }
+    if (account?._fromDomainMatch) score += 15;
+    return score;
+  }
+
+  function partitionOtpAccounts(matches, otp) {
+    if (!Array.isArray(matches) || !matches.length) {
+      return {
+        withoutTotp: [],
+        withTotp: [],
+        bestWithoutTotp: null,
+        confidentWithoutTotp: null,
+        exactWithTotp: null,
+      };
+    }
+    const seen = new Set();
+    const deduped = [];
+    for (const entry of matches) {
+      if (!entry || !entry.id || seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      deduped.push(entry);
+    }
+    const sortByScore = (a, b) => scoreAccountForOtp(b, otp) - scoreAccountForOtp(a, otp);
+    const withoutTotp = deduped.filter((m) => !m.has_totp).sort(sortByScore);
+    const withTotp = deduped.filter((m) => Boolean(m.has_totp)).sort(sortByScore);
+    const targetAccount = norm(otp?.account || "");
+    const exactWithTotp = targetAccount
+      ? withTotp.find((m) => norm(m.username || "") === targetAccount) || null
+      : null;
+
+    let confidentWithoutTotp = null;
+    if (targetAccount) {
+      const exactMatches = withoutTotp.filter((m) => norm(m.username || "") === targetAccount);
+      if (exactMatches.length === 1) {
+        confidentWithoutTotp = exactMatches[0];
+      }
+    }
+    if (
+      !confidentWithoutTotp &&
+      deduped.length === 1 &&
+      withoutTotp.length === 1 &&
+      withoutTotp[0]._fromDomainMatch === true
+    ) {
+      const onlyUser = norm(withoutTotp[0].username || "");
+      if (!targetAccount || !onlyUser || onlyUser === targetAccount) {
+        confidentWithoutTotp = withoutTotp[0];
+      }
+    }
+
+    return {
+      withoutTotp,
+      withTotp,
+      bestWithoutTotp: withoutTotp[0] || null,
+      confidentWithoutTotp,
+      exactWithTotp,
+    };
+  }
+
+  function isOtpSetupContext(pageText, hasQrCandidate = false) {
+    const t = norm(pageText || "");
+    if (!t) return false;
+    const strongSetup =
+      /(cle manuelle|impossible de scanner|manual entry|manual key|setup key|can.?t scan|unable to scan|scannez ce qr|scan this qr|scan the qr|code qr)/.test(
+        t,
+      );
+    if (strongSetup) return true;
+    if (!hasQrCandidate) return false;
+    return /(authenticator|application d.?authentification|double authentification|authentification a deux facteurs|two.?factor|2fa|securisez votre compte|mot de passe a usage unique|code a 6 chiffres|6.?digit)/.test(
+      t,
+    );
+  }
+
+  function extractManualTotpFromCandidates(candidates, { pageText = "", issuer = "", account = "" } = {}) {
+    if (!isOtpSetupContext(pageText, false)) return null;
+    if (!Array.isArray(candidates)) return null;
+    for (const raw of candidates) {
+      const text = String(raw || "").trim();
+      if (!text || text.length < 16 || text.length > 260) continue;
+      if (/^otpauth:\/\//i.test(text)) {
+        const parsed = parseOtpAuthUri(text);
+        if (parsed) return parsed;
+      }
+      // Collapse whitespace/newlines/hyphens inside a manual Base32 block (e.g. wrapped across 2 lines)
+      const compact = text.replace(/[\s-]+/g, "").toUpperCase();
+      if (compact.length >= 16 && compact.length <= 128 && /^[A-Z2-7]+=*$/.test(compact)) {
+        // Require a mix of letters and Base32 digits or >= 24 chars to avoid matching normal prose words
+        const hasDigit = /[2-7]/.test(compact);
+        const hasLetter = /[A-Z]/.test(compact);
+        if (!hasLetter || (!hasDigit && compact.length < 24)) continue;
+        const uri = normalizeTotpInput(compact, { issuer, account });
+        const parsed = uri ? parseOtpAuthUri(uri) : null;
+        if (parsed) return parsed;
+      }
+    }
+    return null;
+  }
+
   function matchAccountForOtp(matches, otp) {
     if (!Array.isArray(matches) || !matches.length) return null;
-    const targetAccount = norm(otp?.account || "");
-    if (targetAccount) {
-      const exact = matches.find((m) => norm(m.username) === targetAccount);
-      if (exact) return exact;
-      const partial = matches.find(
-        (m) =>
-          (m.username && targetAccount.includes(norm(m.username))) ||
-          (m.username && norm(m.username).includes(targetAccount)),
-      );
-      if (partial) return partial;
-    }
-    return matches[0];
+    const { withoutTotp, withTotp } = partitionOtpAccounts(matches, otp);
+    if (withoutTotp.length) return withoutTotp[0];
+    return withTotp[0] || matches[0];
   }
 
   function parseRecoveryCodes(raw) {
@@ -1043,17 +1579,79 @@
     }
     const grouped = trimmed.match(/^([A-Za-z0-9]{3,8})(?:([- ])([A-Za-z0-9]{3,8})){1,3}$/);
     if (grouped) {
-      const sep = trimmed.includes("-") ? "-" : " ";
+      const hasDash = trimmed.includes("-");
+      const hasSpace = trimmed.includes(" ");
+      if (hasDash && hasSpace) return null;
+      const sep = hasDash ? "-" : " ";
       const parts = trimmed.split(sep);
       const hasDigit = /\d/.test(trimmed);
-      const hasUpperAndLower = /[A-Z]/.test(trimmed) && /[a-z]/.test(trimmed);
-      if (!hasDigit && !hasUpperAndLower && parts.every((p) => p.length >= 4)) return null;
+      const hasUpper = /[A-Z]/.test(trimmed);
+      const hasLower = /[a-z]/.test(trimmed);
+      const equalLengths = parts.every((p) => p.length === parts[0].length);
+
+      // Reject Title-Case words like "Lire-moi" or "Local-Vault".
+      if (hasUpper && hasLower && parts.some((p) => /^[A-Z][a-z]+$/.test(p))) {
+        return null;
+      }
+
+      if (!hasDigit) {
+        // Purely alphabetic recovery codes only occur as uniform ALL-CAPS equal-length groups (e.g. ABCD-EFGH).
+        const allUpperAlpha = parts.every((p) => /^[A-Z]{4,8}$/.test(p));
+        if (!allUpperAlpha || !equalLengths) return null;
+      } else if (!equalLengths) {
+        // Asymmetric groups (e.g. 5-3) are only plausible if the length delta is at most 1 and digits are spread out.
+        const lengths = parts.map((p) => p.length);
+        if (Math.max(...lengths) - Math.min(...lengths) > 1) return null;
+        if ((trimmed.match(/\d/g) || []).length < 2) return null;
+      }
+
       return `${sep}:${parts.map((p) => p.length).join("-")}`;
     }
     if (/^[A-Za-z0-9]{8,20}$/.test(trimmed) && /\d/.test(trimmed)) {
+      // Reject ordinary version strings or single words ending in a lone digit (e.g. "release1").
+      if (/^[A-Za-z]{5,}\d$/.test(trimmed)) return null;
       return `solid:${trimmed.length}`;
     }
     return null;
+  }
+
+  function recoveryCodeCaseClass(code) {
+    const hasUpper = /[A-Z]/.test(code);
+    const hasLower = /[a-z]/.test(code);
+    if (hasUpper && hasLower) return "mixed";
+    if (hasUpper) return "upper";
+    if (hasLower) return "lower";
+    return "digits";
+  }
+
+  function isValidRecoveryBatch(list) {
+    if (list.length < 4 || list.length > 24) return false;
+
+    // A batch cannot mix all-lowercase codes with all-uppercase or mixed-case codes.
+    const nonDigitClasses = new Set(
+      list.map(recoveryCodeCaseClass).filter((cls) => cls !== "digits"),
+    );
+    if (nonDigitClasses.size > 1) return false;
+
+    const digitsCount = list.filter((code) => /\d/.test(code)).length;
+    const allUpperGrouped = list.every((code) => /^[A-Z]{4,8}(?:[- ][A-Z]{4,8}){1,3}$/.test(code));
+    if (!allUpperGrouped && digitsCount / list.length < 0.75) {
+      return false;
+    }
+
+    // Real random recovery codes do not share the same 4-character prefix across more than half the batch.
+    const prefixCounts = new Map();
+    for (const code of list) {
+      const prefix = code.replace(/[- ]/g, "").slice(0, 4).toLowerCase();
+      if (prefix.length >= 4) {
+        prefixCounts.set(prefix, (prefixCounts.get(prefix) || 0) + 1);
+      }
+    }
+    for (const count of prefixCounts.values()) {
+      if (count / list.length > 0.5) return false;
+    }
+
+    return true;
   }
 
   function extractRecoveryCodesFromCandidates(pageText, candidates, { requireContext = true } = {}) {
@@ -1063,19 +1661,24 @@
 
     for (const raw of candidates || []) {
       const text = String(raw || "").trim();
-      if (!text || text.length > 60) continue;
-      const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean);
+      if (!text || text.length > 1200) continue;
+      const lines = text.split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l && l.length <= 60);
       for (const item of lines) {
         const shape = recoveryCodeShape(item);
         if (!shape || seenGlobal.has(item)) continue;
         seenGlobal.add(item);
-        if (!byShape.has(shape)) byShape.set(shape, []);
-        byShape.get(shape).push(item);
+        const cls = recoveryCodeCaseClass(item);
+        const keys = cls === "digits" ? [`${shape}:digits`, `${shape}:lower`, `${shape}:upper`, `${shape}:mixed`] : [`${shape}:${cls}`];
+        for (const key of keys) {
+          if (!byShape.has(key)) byShape.set(key, []);
+          byShape.get(key).push(item);
+        }
       }
     }
 
     let best = [];
     for (const list of byShape.values()) {
+      if (!isValidRecoveryBatch(list)) continue;
       if (list.length > best.length) best = list;
     }
     if (best.length < 4 || best.length > 24) return [];
@@ -1105,8 +1708,448 @@
     return clean;
   }
 
+  function normalizedAlphaTitle(raw) {
+    const cleaned = String(raw || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .replace(/^www\./i, "")
+      .replace(/\/+$/, "");
+    const rootDomainMatch = cleaned.match(/^([a-z0-9-]+)\.[a-z]{2,}$/);
+    return rootDomainMatch ? rootDomainMatch[1] : cleaned;
+  }
+
+  function compareItemsAlphabetically(a, b) {
+    const titleCmp = normalizedAlphaTitle(a?.title).localeCompare(
+      normalizedAlphaTitle(b?.title),
+      "fr",
+      { sensitivity: "base", numeric: true },
+    );
+    if (titleCmp !== 0) return titleCmp;
+    const userA = String(a?.username || a?.subtitle || "").trim();
+    const userB = String(b?.username || b?.subtitle || "").trim();
+    const userCmp = userA.localeCompare(userB, "fr", { sensitivity: "base", numeric: true });
+    if (userCmp !== 0) return userCmp;
+    const rawA = String(a?.title || "").trim();
+    const rawB = String(b?.title || "").trim();
+    return rawA.localeCompare(rawB, "fr", { sensitivity: "base", numeric: true });
+  }
+
+  function compareSiteLoginsAlphabetically(a, b) {
+    const userA = String(a?.username || "").trim();
+    const userB = String(b?.username || "").trim();
+    const primaryA = userA || normalizedAlphaTitle(a?.title);
+    const primaryB = userB || normalizedAlphaTitle(b?.title);
+    const primaryCmp = primaryA.localeCompare(primaryB, "fr", {
+      sensitivity: "base",
+      numeric: true,
+    });
+    if (primaryCmp !== 0) return primaryCmp;
+    return compareItemsAlphabetically(a, b);
+  }
+
+  function compareFavoritesFirstAlphabetically(a, b) {
+    const favDiff = (b?.favorite ? 1 : 0) - (a?.favorite ? 1 : 0);
+    if (favDiff !== 0) return favDiff;
+    return compareItemsAlphabetically(a, b);
+  }
+
+  function compareRecentThenFavAlpha(a, b, preferredLower = "") {
+    if (preferredLower) {
+      const aExact = String(a?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
+      const bExact = String(b?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+    }
+    const scoreDiff = (Number(b && b._recentScore) || 0) - (Number(a && a._recentScore) || 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const atDiff = (Number(b && b._recentAt) || 0) - (Number(a && a._recentAt) || 0);
+    if (atDiff !== 0) return atDiff;
+    const favDiff = (b?.favorite ? 1 : 0) - (a?.favorite ? 1 : 0);
+    if (favDiff !== 0) return favDiff;
+    return compareSiteLoginsAlphabetically(a, b);
+  }
+
+  const DISPLAY_IDENTITY_STOPWORDS = new Set([
+    "connexion",
+    "connecter",
+    "inscription",
+    "mot",
+    "passe",
+    "password",
+    "login",
+    "log",
+    "sign",
+    "signin",
+    "compte",
+    "comptes",
+    "account",
+    "continuer",
+    "continue",
+    "suivant",
+    "next",
+    "oublie",
+    "forgot",
+    "identifiant",
+    "identifiants",
+    "email",
+    "mail",
+    "adresse",
+    "securite",
+    "security",
+    "valider",
+    "entrer",
+    "enter",
+    "confirmer",
+    "confirm",
+    "verifier",
+    "verify",
+    "facebook",
+    "google",
+    "microsoft",
+    "apple",
+    "linkedin",
+    "instagram",
+    "github",
+    "localvault",
+    "avatar",
+    "photo",
+    "profil",
+    "profile",
+    "logo",
+  ]);
+
+  const USERNAME_TLD_STOPWORDS = new Set([
+    "com",
+    "net",
+    "org",
+    "gov",
+    "edu",
+    "app",
+    "dev",
+    "www",
+    "http",
+    "https",
+  ]);
+
+  function normalizeIdentityTokens(raw) {
+    return String(raw || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !DISPLAY_IDENTITY_STOPWORDS.has(t));
+  }
+
+  /**
+   * Matches visible identity labels (e.g. full name or email displayed in a password-only
+   * re-auth modal) against candidate login entries' usernames without false positives from site titles.
+   * @param {Array<{ username?: string, title?: string }>} matches
+   * @param {string[]} candidateTexts
+   */
+  function matchDisplayedIdentityToEntry(matches, candidateTexts) {
+    if (!Array.isArray(matches) || !matches.length || !Array.isArray(candidateTexts)) return null;
+    const cleanedCandidates = candidateTexts
+      .map((t) => String(t || "").trim())
+      .filter((t) => t.length >= 3 && t.length <= 160);
+    if (!cleanedCandidates.length) return null;
+
+    // 1. Exact email match takes immediate precedence
+    const emailRe = /[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[a-z]{2,}/i;
+    for (const text of cleanedCandidates) {
+      const m = text.match(emailRe);
+      if (!m) continue;
+      const needle = m[0].toLowerCase();
+      const exact = matches.find(
+        (entry) => String(entry?.username || "").trim().toLowerCase() === needle,
+      );
+      if (exact) return exact;
+    }
+
+    // 2. Score each candidate text in priority order against entry usernames only
+    for (const text of cleanedCandidates) {
+      const tokens = [...new Set(normalizeIdentityTokens(text))];
+      if (!tokens.length || tokens.length > 6) continue;
+
+      let best = null;
+      let bestScore = 0;
+      let tied = false;
+
+      for (const entry of matches) {
+        const rawUser = String(entry?.username || "")
+          .trim()
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "");
+        if (!rawUser) continue;
+        const userTokens = rawUser
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 2 && !USERNAME_TLD_STOPWORDS.has(t));
+
+        let score = 0;
+        let matchedCount = 0;
+        for (const tok of tokens) {
+          if (userTokens.includes(tok)) {
+            score += 3;
+            matchedCount += 1;
+          } else if (tok.length >= 4 && rawUser.includes(tok)) {
+            score += 1.5;
+            matchedCount += 1;
+          }
+        }
+        if (tokens.length >= 2 && matchedCount === tokens.length) {
+          score += 2;
+        }
+        if (score > bestScore) {
+          best = entry;
+          bestScore = score;
+          tied = false;
+        } else if (score > 0 && score === bestScore) {
+          tied = true;
+        }
+      }
+
+      if (best && bestScore >= 3 && !tied) {
+        return best;
+      }
+    }
+    return null;
+  }
+
+  function rankLoginMatchesForQuery(matches, query, preferredUsername = "") {
+    if (!Array.isArray(matches)) return [];
+    const needle = String(query || "").trim().toLowerCase();
+    const preferredLower = String(preferredUsername || "").trim().toLowerCase();
+    if (!needle) {
+      return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower));
+    }
+
+    const scored = [];
+    for (let index = 0; index < matches.length; index += 1) {
+      const item = matches[index];
+      if (!item) continue;
+      const username = String(item.username || "").trim().toLowerCase();
+      const title = String(item.title || "").trim().toLowerCase();
+      let rank = -1;
+      if (username === needle) rank = 0;
+      else if (username.startsWith(needle)) rank = 1;
+      else if (username.includes(needle)) rank = 2;
+      else if (title.startsWith(needle)) rank = 3;
+      else if (title.includes(needle)) rank = 4;
+      if (rank >= 0) scored.push({ item, rank, index });
+    }
+    scored.sort(
+      (a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item, preferredLower),
+    );
+    return scored.map((entry) => entry.item);
+  }
+
+  const BRAND_HOSTING_SUFFIXES = [
+    "workers.dev",
+    "pages.dev",
+    "vercel.app",
+    "netlify.app",
+    "fly.dev",
+    "github.io",
+    "gitlab.io",
+    "onrender.com",
+    "railway.app",
+    "herokuapp.com",
+    "web.app",
+    "firebaseapp.com",
+    "azurewebsites.net",
+    "appspot.com",
+    "cloudfront.net",
+    "trycloudflare.com",
+    "ngrok-free.app",
+    "ngrok.io",
+    "replit.app",
+    "lovable.app",
+    "bolt.host",
+    "deno.dev",
+    "surge.sh",
+    "pythonanywhere.com",
+    "myshopify.com",
+    "webflow.io",
+    "framer.website",
+    "notion.site",
+    "carrd.co",
+    "supabase.co",
+  ];
+
+  const BRAND_MULTI_PART_TLDS = new Set([
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp",
+    "co.nz", "com.br", "com.mx", "co.za", "co.in", "com.sg", "com.hk", "com.tw", "com.tr",
+    "com.ar", "com.co", "gouv.fr", "asso.fr", "com.fr", "co.il", "co.kr", "com.cn", "com.es",
+    "com.pl", "com.ua",
+  ]);
+
+  const BRAND_NOISE_SUBDOMAINS = new Set([
+    "www", "app", "apps", "login", "signin", "auth", "oauth", "account", "accounts", "my",
+    "portal", "dashboard", "dash", "console", "admin", "id", "sso", "mail", "m", "mobile",
+    "secure", "web", "client", "clients", "api", "staging", "stage", "dev", "beta", "preview",
+    "prod",
+  ]);
+
+  const KNOWN_BRAND_BY_DOMAIN = {
+    "github.com": "GitHub",
+    "gitlab.com": "GitLab",
+    "cloudflare.com": "Cloudflare",
+    "ovh.com": "OVHcloud",
+    "ovhcloud.com": "OVHcloud",
+    "google.com": "Google",
+    "google.fr": "Google",
+    "gmail.com": "Google",
+    "apple.com": "Apple",
+    "icloud.com": "Apple",
+    "microsoft.com": "Microsoft",
+    "live.com": "Microsoft",
+    "outlook.com": "Microsoft",
+    "linkedin.com": "LinkedIn",
+    "youtube.com": "YouTube",
+    "youtu.be": "YouTube",
+    "tiktok.com": "TikTok",
+    "paypal.com": "PayPal",
+    "openai.com": "OpenAI",
+    "chatgpt.com": "OpenAI",
+    "claude.ai": "Anthropic",
+    "anthropic.com": "Anthropic",
+    "whatsapp.com": "WhatsApp",
+    "revenuecat.com": "RevenueCat",
+    "1password.com": "1Password",
+  };
+
+  const BRAND_COMPOUND_PARTS = new Set([
+    "air", "auto", "back", "bank", "base", "bill", "bit", "block", "blue", "book", "bot", "box",
+    "brand", "bridge", "build", "card", "cart", "cast", "chat", "check", "clear", "click", "cloud",
+    "code", "coin", "compress", "connect", "core", "craft", "credit", "cross", "cyber", "dark",
+    "dash", "data", "deep", "dep", "desk", "dev", "doc", "drive", "drop", "easy", "edge", "email",
+    "ever", "fast", "file", "fire", "first", "flow", "font", "forge", "form", "frame", "free",
+    "front", "full", "gate", "genius", "git", "glint", "good", "green", "grid", "guard", "hash",
+    "help", "high", "home", "host", "hotel", "hub", "hyper", "icon", "image", "inbox", "info",
+    "insta", "keep", "key", "kiln", "kit", "lab", "labs", "land", "launch", "lead", "lens", "life",
+    "light", "line", "link", "list", "live", "load", "lobby", "local", "lock", "log", "logic",
+    "mail", "make", "map", "mark", "master", "media", "meet", "memory", "meta", "micro", "mind",
+    "mobile", "money", "motion", "name", "net", "next", "node", "note", "nova", "one", "open",
+    "pack", "page", "pages", "panel", "pass", "pay", "peak", "photo", "pilot", "pixel", "plan",
+    "play", "plus", "pocket", "point", "port", "post", "power", "press", "prime", "print", "pro",
+    "proof", "proton", "pulse", "push", "quick", "rail", "rapid", "read", "real", "red", "rocket",
+    "safe", "sale", "sales", "scan", "screen", "script", "search", "secure", "seed", "send",
+    "sense", "server", "share", "sheet", "shield", "shift", "ship", "shop", "short", "show",
+    "side", "sign", "site", "sky", "slack", "slate", "smart", "snap", "social", "soft", "solar",
+    "solid", "sonar", "sound", "source", "space", "spark", "speed", "split", "spot", "spring",
+    "square", "stack", "stage", "star", "start", "stat", "stock", "store", "story", "stream",
+    "studio", "style", "suite", "super", "sure", "swap", "swift", "sync", "table", "tag", "talk",
+    "task", "team", "tech", "test", "text", "theme", "think", "time", "tool", "tools", "top",
+    "touch", "track", "trade", "tree", "trust", "tube", "turbo", "type", "ultra", "unit", "user",
+    "vault", "vector", "video", "view", "voice", "wallet", "watch", "wave", "way", "web", "white",
+    "wiki", "wire", "wise", "word", "work", "works", "world", "wright", "write", "zero", "zone",
+  ]);
+
+  function titleCaseBrandWord(word) {
+    if (!word) return "";
+    if (word.length <= 2 && /^[a-z]+$/.test(word)) return word.toUpperCase();
+    return word[0].toUpperCase() + word.slice(1).toLowerCase();
+  }
+
+  function formatBrandSlug(slug) {
+    const clean = String(slug || "").trim().toLowerCase();
+    if (!clean) return "";
+    if (clean.includes("-") || clean.includes("_")) {
+      return clean
+        .split(/[-_]+/)
+        .filter(Boolean)
+        .map(titleCaseBrandWord)
+        .join(" ");
+    }
+    if (/^[a-z]{6,24}$/.test(clean) && !BRAND_COMPOUND_PARTS.has(clean)) {
+      for (let i = 3; i <= clean.length - 3; i += 1) {
+        const left = clean.slice(0, i);
+        const right = clean.slice(i);
+        if (BRAND_COMPOUND_PARTS.has(left) && BRAND_COMPOUND_PARTS.has(right)) {
+          return titleCaseBrandWord(left) + titleCaseBrandWord(right);
+        }
+      }
+    }
+    return clean[0].toUpperCase() + clean.slice(1);
+  }
+
+  const API_TOKEN_STRONG =
+    /sk-or-v1-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj|live|test)-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9_-]{20,}|cfat_[A-Za-z0-9_-]{20,}/;
+  const API_TOKEN_CONTEXT =
+    /\b(api[\s_-]?key|api[\s_-]?token|access[\s_-]?token|secret[\s_-]?key|client[\s_-]?secret|bearer token|jeton|your new key)\b|(?:^|[^0-9A-Za-z_])cl[ée](?=[^0-9A-Za-z_]|$)/i;
+  const API_TOKEN_GENERIC =
+    /\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,128}\b/;
+  const API_TOKEN_UUID =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  /**
+   * A freshly shown API key or token. Known prefixes are enough.
+   * A generic secret still needs a nearby label (clé, jeton, API token…).
+   * @param {string} value
+   * @param {string} context
+   * @returns {string}
+   */
+  function findApiToken(value, context) {
+    const raw = String(value || "").replace(/\s+/g, " ").trim();
+    if (!raw || raw.length > 500) return "";
+    const strong = raw.match(API_TOKEN_STRONG);
+    if (strong && strong[0].length >= 20 && strong[0].length <= 256) return strong[0];
+    const around = `${context || ""} ${raw.slice(0, 80)}`;
+    if (!API_TOKEN_CONTEXT.test(around)) return "";
+    const generic = raw.match(API_TOKEN_GENERIC);
+    if (!generic || API_TOKEN_UUID.test(generic[0])) return "";
+    if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(generic[0])) {
+      if (!/\b(api|cl[ée]|jeton|secret key|access token)\b/i.test(String(context || ""))) return "";
+    }
+    return generic[0];
+  }
+
+  function inferBrandTitleFromUrl(rawUrl) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return "";
+    let host = "";
+    try {
+      const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      host = new URL(normalized).hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      return "";
+    }
+    if (!host) return "";
+    if (host === "localhost" || host === "127.0.0.1") return "Localhost";
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return host;
+
+    for (const [domain, brandName] of Object.entries(KNOWN_BRAND_BY_DOMAIN)) {
+      if (host === domain || host.endsWith(`.${domain}`)) {
+        return brandName;
+      }
+    }
+
+    for (const suffix of BRAND_HOSTING_SUFFIXES) {
+      if (host.endsWith(`.${suffix}`)) {
+        const prefix = host.slice(0, -(suffix.length + 1));
+        const labels = prefix.split(".").filter(Boolean);
+        const meaningful = labels.filter((l) => !BRAND_NOISE_SUBDOMAINS.has(l));
+        const picked = meaningful[0] || labels[0] || "";
+        return formatBrandSlug(picked);
+      }
+    }
+
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length < 2) return formatBrandSlug(parts[0] || "");
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    const tldLen = parts.length >= 3 && BRAND_MULTI_PART_TLDS.has(lastTwo) ? 2 : 1;
+    return formatBrandSlug(parts[parts.length - tldLen - 1] || parts[0]);
+  }
+
   return {
     PENDING_MS,
+    normalizedAlphaTitle,
+    inferBrandTitleFromUrl,
+    findApiToken,
+    compareItemsAlphabetically,
+    compareFavoritesFirstAlphabetically,
     classifyField,
     classifyDetailedField,
     isPaymentFieldKind,
@@ -1114,6 +2157,8 @@
     detectFieldGroup,
     pickFields,
     pickStructuredFields,
+    pickLoginPairForField,
+    parseBirthDate,
     parseIdentityRecord,
     parseCardRecord,
     formatCardValueForField,
@@ -1122,19 +2167,30 @@
     parseOtpAuthUri,
     normalizeTotpInput,
     isQrCandidateRect,
+    isOtpSetupContext,
+    extractManualTotpFromCandidates,
     matchAccountForOtp,
+    partitionOtpAccounts,
     parseRecoveryCodes,
     serializeRecoveryCodes,
     hasRecoveryContext,
     extractRecoveryCodesFromCandidates,
     evaluatePasswordStrength,
     formatTotpDisplay,
+    rankLoginMatchesForQuery,
+    matchDisplayedIdentityToEntry,
     registrableDomain,
     isSignup,
+    isSignupContext,
     hasCaptcha,
+    hasTotpModalContext,
+    hasDeliveredCodeContext,
     isSubmitLabel,
+    isThirdPartySignInLabel,
+    isTotpConfirmLabel,
     shouldAutoSubmit,
     inCrossOriginFrame,
+    isForeignLoginFrame,
     remember,
     readRemembered,
   };
