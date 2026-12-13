@@ -441,3 +441,37 @@ fn a_replayed_older_role_never_comes_back() {
     }
     assert!(!bob.can_manage(vault).unwrap());
 }
+
+#[test]
+fn a_change_wins_over_an_earlier_one_from_a_computer_whose_clock_runs_ahead() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    share(&mut alice, vault, &mut bob, Role::Admin);
+    let carol_id = share(&mut alice, vault, &mut carol, Role::Editor);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+
+    // Alice's computer runs an hour ahead when she names Carol administrator.
+    alice.set_time_ms(START_MS + 3_600_000);
+    alice
+        .set_member_role(vault, &carol_id.ed25519, Role::Admin)
+        .unwrap();
+    sync(&mut alice, &mut bob);
+
+    // Ten minutes later by the right time, Bob takes it back.
+    bob.set_time_ms(START_MS + 600_000);
+    bob.set_member_role(vault, &carol_id.ed25519, Role::Editor)
+        .unwrap();
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+    sync(&mut alice, &mut bob);
+
+    for device in [&alice, &bob, &carol] {
+        assert_eq!(
+            role_in(device, vault, &carol_id.ed25519),
+            Some((Role::Editor, false))
+        );
+    }
+}

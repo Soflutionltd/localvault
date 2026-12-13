@@ -3304,6 +3304,7 @@ impl Store {
                 continue;
             }
             insert_member(&tx, member)?;
+            observe_member_clock(&mut ts, &mut counter, member);
         }
         for vault_id in &vault_ids {
             let admins = db_admins(&tx, *vault_id)?;
@@ -3336,6 +3337,7 @@ impl Store {
                 continue;
             }
             insert_member(&tx, member)?;
+            observe_member_clock(&mut ts, &mut counter, member);
             if member.ed25519 == me && member.removed {
                 revoked_for_me.push(member.vault_id);
             }
@@ -4771,6 +4773,15 @@ fn apply_vault_record(tx: &Transaction<'_>, bundle: &SyncBundle, vault: &VaultRe
         return Err(Error::Corrupt);
     }
     insert_vault(tx, vault)
+}
+
+/// A membership change accepted from another device moves this device's clock past it, so the
+/// next change made here is dated after it even when the two computers' clocks disagree.
+fn observe_member_clock(ts: &mut u64, counter: &mut u32, member: &MemberRecord) {
+    if (member.removal_ts, member.removal_counter) > (*ts, *counter) {
+        *ts = member.removal_ts;
+        *counter = member.removal_counter;
+    }
 }
 
 /// In a protected vault a membership only moves forward in time: a replayed older record, even
