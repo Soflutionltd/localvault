@@ -290,7 +290,7 @@ pub fn build_request(tool_name: &str, args: &Value) -> Option<Result<Value, Stri
         | "audit_log" => Ok(forward(&format!("mcp_{tool_name}"), args)),
         "generate_password" => Ok(generate_request(args)),
         "add_attachment" => attachment_upload(args),
-        "get_attachment" => Ok(forward("mcp_get_attachment", args)),
+        "get_attachment" => check_save_to(args).map(|()| forward("mcp_get_attachment", args)),
         _ => return None,
     };
     Some(request)
@@ -379,6 +379,25 @@ fn attachment_upload(args: &Value) -> Result<Value, String> {
         );
     }
     Ok(request)
+}
+
+/// Checked before the app is asked (and Touch ID shown), so a bad destination costs the person nothing.
+fn check_save_to(args: &Value) -> Result<(), String> {
+    let path = args
+        .get("save_to")
+        .and_then(Value::as_str)
+        .map(Path::new)
+        .ok_or("save_to is required")?;
+    if !path.is_absolute() {
+        return Err("save_to must be an absolute path".into());
+    }
+    if path.exists() {
+        return Err(format!("{} already exists: choose a new file name", path.display()));
+    }
+    match path.parent() {
+        Some(parent) if parent.is_dir() => Ok(()),
+        _ => Err(format!("the folder of {} does not exist", path.display())),
+    }
 }
 
 /// Writes a new file readable only by the user; refuses to replace an existing file.

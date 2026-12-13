@@ -287,16 +287,25 @@ fn create_item(state: &AppState, request: &Value) -> Result<Value, String> {
     let confirmed = flag(request, "confirm");
 
     with_account_store_mut(state, &account_id, |store| {
-        let vault_id = match requested_vault {
-            Some(vault_id) => vault_id,
-            None => ui(store.ensure_personal_vault())?,
+        // A plan must not write: the personal vault is only created once the change is confirmed.
+        let existing_personal = ui(store.list_vaults())?
+            .into_iter()
+            .find(|vault| vault.kind == VaultKind::Personal)
+            .map(|vault| vault.id);
+        let vault_id = match (requested_vault, existing_personal) {
+            (Some(vault_id), _) => Some(vault_id),
+            (None, Some(personal)) => Some(personal),
+            (None, None) if confirmed => Some(ui(store.ensure_personal_vault())?),
+            (None, None) => None,
         };
-        require_writable(store, vault_id)?;
+        if let Some(vault_id) = vault_id {
+            require_writable(store, vault_id)?;
+        }
         let summary = format!(
             "Create the {} item “{}” in the vault “{}”",
             kind.as_str(),
             title,
-            vault_name(store, vault_id)
+            vault_id.map_or_else(|| "Personnel (created with it)".to_string(), |id| vault_name(store, id))
         );
         if !confirmed {
             let mut changes = Vec::new();
@@ -336,6 +345,7 @@ fn create_item(state: &AppState, request: &Value) -> Result<Value, String> {
             attachments: Vec::new(),
             passkeys: Vec::new(),
         };
+        let vault_id = vault_id.ok_or("coffre de destination introuvable")?;
         let saved = ui(store.put_item(vault_id, draft))?;
         record_agent_access(store, "created by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "vault_id": saved.vault_id })))
@@ -630,16 +640,16 @@ fn delete_item(state: &AppState, request: &Value) -> Result<Value, String> {
             };
             return Ok(plan(summary, changes, permanent && sensitive_enabled(state)));
         }
-        record_agent_access(
-            store,
-            if permanent { "deleted permanently by an agent" } else { "moved to the trash by an agent" },
-            &item,
-        );
         if permanent {
             ui(store.purge_item(item_id))?;
         } else {
             ui(store.delete_item(item_id))?;
         }
+        record_agent_access(
+            store,
+            if permanent { "deleted permanently by an agent" } else { "moved to the trash by an agent" },
+            &item,
+        );
         Ok(applied(summary, json!({ "item_id": item_id })))
     })
 }
