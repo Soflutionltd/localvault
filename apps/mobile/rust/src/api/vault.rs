@@ -1858,8 +1858,13 @@ pub fn pairing_needs_two_factor() -> Result<bool, String> {
 }
 
 /// The pairing code. `totp_code` is the account's two-factor code, required when
-/// [`pairing_needs_two_factor`]; the app asks Face ID or the passcode before calling.
-pub fn get_pairing_payload(totp_code: Option<String>) -> Result<String, String> {
+/// [`pairing_needs_two_factor`]; the app asks Face ID or the passcode before calling, or else
+/// the master password, passed as `current_password` and checked here.
+pub fn get_pairing_payload(
+    totp_code: Option<String>,
+    current_password: Option<String>,
+) -> Result<String, String> {
+    let current_password = current_password.map(Zeroizing::new);
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("coffre verrouillé")?;
     let active_id = if !guard.active_account_id.is_empty() {
@@ -1886,6 +1891,12 @@ pub fn get_pairing_payload(totp_code: Option<String>) -> Result<String, String> 
                 return Err("Code 2FA à 6 chiffres requis.".into());
             }
             check_two_factor_rate_limit()?;
+            if let Some(password) = &current_password
+                && !store.verify_master_password(password).map_err(|e| e.to_string())?
+            {
+                record_two_factor_failure();
+                return Err("Mot de passe maître incorrect.".into());
+            }
             if !store.verify_account_totp(&code).map_err(|e| e.to_string())? {
                 record_two_factor_failure();
                 return Err("Code 2FA incorrect ou déjà utilisé.".into());

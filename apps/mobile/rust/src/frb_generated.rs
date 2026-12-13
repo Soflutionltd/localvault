@@ -978,10 +978,14 @@ fn wire__crate__api__vault__get_pairing_payload_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_totp_code = <Option<String>>::sse_decode(&mut deserializer);
+            let api_current_password = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::vault::get_pairing_payload(api_totp_code)?;
+                    let output_ok = crate::api::vault::get_pairing_payload(
+                        api_totp_code,
+                        api_current_password,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }

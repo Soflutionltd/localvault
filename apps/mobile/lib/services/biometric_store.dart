@@ -245,26 +245,27 @@ class BiometricStore {
   }
 
   /// Face ID, Touch ID or the device passcode, to confirm the person holding the phone.
-  /// Null when confirmed, otherwise why not.
-  static Future<String?> confirmPresence(String reason) async {
+  /// [PresenceCheck.unavailable] when the phone has none of them: the app then asks the
+  /// master password instead.
+  static Future<PresenceCheck> confirmPresence(String reason) async {
     try {
       final confirmed = await _auth.authenticate(
         localizedReason: reason,
         biometricOnly: false,
         persistAcrossBackgrounding: false,
       );
-      return confirmed ? null : 'Action annulée.';
+      return confirmed ? PresenceCheck.confirmed : PresenceCheck.canceled;
     } on LocalAuthException catch (err) {
       switch (err.code) {
         case LocalAuthExceptionCode.userCanceled:
         case LocalAuthExceptionCode.userRequestedFallback:
         case LocalAuthExceptionCode.systemCanceled:
-          return 'Action annulée.';
-        case LocalAuthExceptionCode.noCredentialsSet:
-          return 'Définissez un code sur cet appareil pour confirmer cette action.';
+          return PresenceCheck.canceled;
         default:
-          return 'Confirmation impossible : ${err.description ?? err.code.name}';
+          return PresenceCheck.unavailable;
       }
+    } on PlatformException {
+      return PresenceCheck.unavailable;
     }
   }
 
@@ -846,3 +847,5 @@ class CredentialExchangeBridge {
     return res ?? false;
   }
 }
+
+enum PresenceCheck { confirmed, canceled, unavailable }

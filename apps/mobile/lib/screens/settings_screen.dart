@@ -2228,6 +2228,59 @@ class _TwoFactorCodeDialogState extends State<_TwoFactorCodeDialog> {
   }
 }
 
+/// Asks the master password, when the phone has no Face ID, Touch ID or passcode. Null when
+/// cancelled.
+Future<String?> _askMasterPassword(BuildContext context) =>
+    showDialog<String>(context: context, builder: (_) => const _MasterPasswordDialog());
+
+class _MasterPasswordDialog extends StatefulWidget {
+  const _MasterPasswordDialog();
+
+  @override
+  State<_MasterPasswordDialog> createState() => _MasterPasswordDialogState();
+}
+
+class _MasterPasswordDialogState extends State<_MasterPasswordDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_controller.text.isNotEmpty) Navigator.pop(context, _controller.text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Mot de passe maître'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Cet appareil n\'a ni Face ID, ni Touch ID, ni code : confirmez avec votre mot de passe maître.'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            obscureText: true,
+            autofillHints: const [AutofillHints.password],
+            decoration: const InputDecoration(hintText: 'Mot de passe maître'),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+        FilledButton(onPressed: _submit, child: const Text('Confirmer')),
+      ],
+    );
+  }
+}
+
 /// Turns on the account's two-factor code from the phone, for someone without a computer.
 class _AccountTotpSetupPage extends StatefulWidget {
   const _AccountTotpSetupPage();
@@ -2446,6 +2499,7 @@ class _DevicesPageState extends State<_DevicesPage> {
   Future<void> _showQr() async {
     try {
       String? code;
+      String? password;
       if (await pairingNeedsTwoFactor()) {
         if (!await accountTotpEnabled()) {
           _snack('Activez d\'abord la double authentification du compte (Réglages > Sécurité).');
@@ -2454,15 +2508,21 @@ class _DevicesPageState extends State<_DevicesPage> {
         if (!mounted) return;
         code = await _askTwoFactorCode(context);
         if (code == null) return;
-        final refused = await BiometricStore.confirmPresence(
+        final presence = await BiometricStore.confirmPresence(
           'Confirmez l\'ajout d\'un nouvel appareil',
         );
-        if (refused != null) {
-          _snack(refused);
+        if (presence == PresenceCheck.canceled) {
+          _snack('Action annulée.');
           return;
         }
+        if (presence == PresenceCheck.unavailable) {
+          // No Face ID, Touch ID or passcode on this phone: the master password stands in.
+          if (!mounted) return;
+          password = await _askMasterPassword(context);
+          if (password == null) return;
+        }
       }
-      final pairing = await getPairingPayload(totpCode: code);
+      final pairing = await getPairingPayload(totpCode: code, currentPassword: password);
       if (mounted) setState(() => _pairingPayload = pairing);
     } catch (err) {
       if (mounted) setState(() => _pairingPayload = '');

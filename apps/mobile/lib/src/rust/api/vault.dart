@@ -307,9 +307,13 @@ Future<bool> pairingNeedsTwoFactor() =>
     RustLib.instance.api.crateApiVaultPairingNeedsTwoFactor();
 
 /// The pairing code. `totp_code` is the account's two-factor code, required when
-/// [`pairing_needs_two_factor`]; the app asks Face ID or the passcode before calling.
-Future<String> getPairingPayload({String? totpCode}) =>
-    RustLib.instance.api.crateApiVaultGetPairingPayload(totpCode: totpCode);
+/// [`pairing_needs_two_factor`]; the app asks Face ID or the passcode before calling, or else
+/// the master password, passed as `current_password` and checked here.
+Future<String> getPairingPayload({String? totpCode, String? currentPassword}) =>
+    RustLib.instance.api.crateApiVaultGetPairingPayload(
+      totpCode: totpCode,
+      currentPassword: currentPassword,
+    );
 
 Future<void> acceptPairing({required String payload}) =>
     RustLib.instance.api.crateApiVaultAcceptPairing(payload: payload);

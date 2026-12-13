@@ -165,7 +165,10 @@ abstract class RustLibApi extends BaseApi {
 
   Future<MobileItemDetail> crateApiVaultGetItem({required String itemId});
 
-  Future<String> crateApiVaultGetPairingPayload({String? totpCode});
+  Future<String> crateApiVaultGetPairingPayload({
+    String? totpCode,
+    String? currentPassword,
+  });
 
   Future<String> crateApiVaultGetSyncFolder();
 
@@ -1195,12 +1198,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_item", argNames: ["itemId"]);
 
   @override
-  Future<String> crateApiVaultGetPairingPayload({String? totpCode}) {
+  Future<String> crateApiVaultGetPairingPayload({
+    String? totpCode,
+    String? currentPassword,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_opt_String(totpCode, serializer);
+          sse_encode_opt_String(currentPassword, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1213,7 +1220,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiVaultGetPairingPayloadConstMeta,
-        argValues: [totpCode],
+        argValues: [totpCode, currentPassword],
         apiImpl: this,
       ),
     );
@@ -1222,7 +1229,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiVaultGetPairingPayloadConstMeta =>
       const TaskConstMeta(
         debugName: "get_pairing_payload",
-        argNames: ["totpCode"],
+        argNames: ["totpCode", "currentPassword"],
       );
 
   @override
