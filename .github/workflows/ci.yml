@@ -62,3 +62,11 @@ jobs:
           node --check apps/chrome-extension/background.js
           node --check apps/chrome-extension/popup.js
           node apps/chrome-extension/detect.test.cjs
+      - name: Saved pages replayed with the real extension
+        working-directory: apps/chrome-extension-corpus
+        env:
+          NO_UPDATE_NOTIFIER: "1"
+        run: |
+          npm ci --no-audit --no-fund
+          npx rocketwright install-browser --with-deps
+          npm test

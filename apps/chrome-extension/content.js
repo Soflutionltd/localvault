@@ -664,24 +664,33 @@ function isForeignFrame(rulesText = "") {
     });
   }
 
+  /** What LocalVault makes of every visible field of the page: its kind and the menu it opens. */
+  function analyzePageFields() {
+    const controls = collectFormControls(document);
+    const allKinds = controls.map((c) => detect.classifyDetailedField(c));
+    return controls.map((desc, i) => ({
+      element: desc.element,
+      kind: allKinds[i],
+      group: detect.detectFieldGroup(allKinds[i], allKinds),
+    }));
+  }
+
+  // Read by the page corpus test through the DevTools protocol. This lives in the extension's
+  // isolated world: the page's own scripts cannot see it.
+  globalThis.__localVaultAnalyzePageFields = analyzePageFields;
+
   function scanAndPlaceIcons() {
     if (pageExcluded || !prefs.desktopIntegration || !prefs.showInlineIcons) {
       clearBadges();
       return;
     }
-    const controls = collectFormControls(document);
-    const allKinds = controls.map((c) => detect.classifyDetailedField(c));
     const seen = new Set();
 
-    for (let i = 0; i < controls.length; i += 1) {
-      const desc = controls[i];
-      const el = desc.element;
+    for (const { element: el, kind, group } of analyzePageFields()) {
       if (!(el instanceof HTMLInputElement)) continue;
-      const kind = allKinds[i];
       if (kind === "ignore" || kind === "totp-digit") continue;
       // Strict cross-origin policy: only payment card fields get icons in foreign frames
       if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(kind))) continue;
-      const group = detect.detectFieldGroup(kind, allKinds);
       if (group === "ignore") continue;
 
       seen.add(el);

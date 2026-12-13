@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Mes informations</title>
+<style>body{font:15px system-ui;max-width:560px;margin:40px auto}label{display:block;margin:14px 0 4px}input,select{width:100%;padding:8px;font:inherit}</style>
+</head>
+<body>
+<!-- Personal details with a birth date in three lists. -->
+<h1>Mes informations</h1>
+<form>
+  <label for="prenom">Prénom</label><input id="prenom" name="prenom" data-lv-group="identity" data-lv-kind="given-name">
+  <label for="nom">Nom</label><input id="nom" name="nom" data-lv-group="identity" data-lv-kind="family-name">
+  <fieldset><legend>Date de naissance</legend>
+    <select name="birth_day" aria-label="Jour de naissance" data-lv-group="identity" data-lv-kind="bday-day"><option>1</option><option>2</option></select>
+    <select name="birth_month" aria-label="Mois de naissance" data-lv-group="identity" data-lv-kind="bday-month"><option>Janvier</option><option>Février</option></select>
+    <select name="birth_year" aria-label="Année de naissance" data-lv-group="identity" data-lv-kind="bday-year"><option>1990</option><option>1991</option></select>
+  </fieldset>
+  <label for="soc">Société</label><input id="soc" name="company" data-lv-group="identity" data-lv-kind="organization">
+  <button>Enregistrer</button>
+</form>
+</body>
+</html>

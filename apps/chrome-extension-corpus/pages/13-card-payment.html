@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Payment</title>
+<style>body{font:15px system-ui;max-width:560px;margin:40px auto}label{display:block;margin:14px 0 4px}input,select{width:100%;padding:8px;font:inherit}</style>
+</head>
+<body>
+<!-- Card payment form. -->
+<h1>Pay</h1>
+<form>
+  <label for="cardnumber">Card number</label><input id="cardnumber" name="cardnumber" placeholder="1234 1234 1234 1234" inputmode="numeric" data-lv-group="card" data-lv-kind="cc-number">
+  <label for="exp">Expiry</label><input id="exp" name="exp-date" placeholder="MM / YY" data-lv-group="card" data-lv-kind="cc-exp">
+  <label for="cvc">CVC</label><input id="cvc" name="cvc" placeholder="CVC" data-lv-group="card" data-lv-kind="cc-csc">
+  <label for="holder">Name on card</label><input id="holder" name="ccname" data-lv-group="card" data-lv-kind="cc-name">
+  <button>Pay</button>
+</form>
+</body>
+</html>

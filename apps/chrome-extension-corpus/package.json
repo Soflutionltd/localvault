@@ -1,0 +1,12 @@
+{
+  "name": "localvault-extension-corpus",
+  "private": true,
+  "type": "module",
+  "description": "Replays saved pages in a throwaway browser with the real LocalVault extension and checks how every field is read.",
+  "scripts": {
+    "test": "rocketwright test corpus.test.mjs"
+  },
+  "devDependencies": {
+    "rocketwright": "github:Soflutionltd/rocketwright#2d489f1"
+  }
+}

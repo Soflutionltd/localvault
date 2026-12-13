@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Two-factor authentication</title>
+<style>body{font:15px system-ui;max-width:560px;margin:40px auto}label{display:block;margin:14px 0 4px}input,select{width:100%;padding:8px;font:inherit}</style>
+</head>
+<body>
+<!-- An authenticator code split over six boxes. -->
+<h1>Two-factor authentication</h1>
+<form>
+  <p>Enter the 6-digit code from your authenticator app.</p>
+  <div>
+    <input maxlength="1" inputmode="numeric" aria-label="Digit 1" data-lv-group="totp" data-lv-kind="totp-digit">
+    <input maxlength="1" inputmode="numeric" aria-label="Digit 2" data-lv-group="totp" data-lv-kind="totp-digit">
+    <input maxlength="1" inputmode="numeric" aria-label="Digit 3" data-lv-group="totp" data-lv-kind="totp-digit">
+    <input maxlength="1" inputmode="numeric" aria-label="Digit 4" data-lv-group="totp" data-lv-kind="totp-digit">
+    <input maxlength="1" inputmode="numeric" aria-label="Digit 5" data-lv-group="totp" data-lv-kind="totp-digit">
+    <input maxlength="1" inputmode="numeric" aria-label="Digit 6" data-lv-group="totp" data-lv-kind="totp-digit">
+  </div>
+  <button>Verify</button>
+</form>
+</body>
+</html>

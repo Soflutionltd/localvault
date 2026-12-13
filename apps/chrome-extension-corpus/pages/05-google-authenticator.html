@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>2-Step Verification</title>
+<style>body{font:15px system-ui;max-width:560px;margin:40px auto}label{display:block;margin:14px 0 4px}input,select{width:100%;padding:8px;font:inherit}</style>
+</head>
+<body>
+<!-- Google 2-step verification with an authenticator app: the vault's 2FA code belongs here. -->
+<h1>2-Step Verification</h1>
+<form>
+  <p>Get a verification code from the Google Authenticator app</p>
+  <label for="totpPin">Enter code</label>
+  <input id="totpPin" type="tel" name="totpPin" data-lv-group="totp">
+  <button>Next</button>
+</form>
+</body>
+</html>

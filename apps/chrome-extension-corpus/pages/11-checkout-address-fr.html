@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Adresse de livraison</title>
+<style>body{font:15px system-ui;max-width:560px;margin:40px auto}label{display:block;margin:14px 0 4px}input,select{width:100%;padding:8px;font:inherit}</style>
+</head>
+<body>
+<!-- French checkout address: every field is part of an identity. -->
+<h1>Adresse de livraison</h1>
+<form>
+  <label for="fn">Prénom</label><input id="fn" name="firstname" data-lv-group="identity" data-lv-kind="given-name">
+  <label for="ln">Nom</label><input id="ln" name="lastname" data-lv-group="identity" data-lv-kind="family-name">
+  <label for="street">Numéro et nom de voie</label><input id="street" name="street" data-lv-group="identity" data-lv-kind="street-address">
+  <label for="street2">Complément d'adresse</label><input id="street2" name="street2" data-lv-group="identity" data-lv-kind="address-line2">
+  <label for="zip">Code postal</label><input id="zip" name="zip" data-lv-group="identity" data-lv-kind="postal-code">
+  <label for="city">Ville</label><input id="city" name="city" data-lv-group="identity" data-lv-kind="city">
+  <label for="country">Pays</label><select id="country" name="country" data-lv-group="identity" data-lv-kind="country"><option>France</option><option>Belgique</option></select>
+  <label for="tel">Téléphone</label><input id="tel" type="tel" name="phone" data-lv-group="identity" data-lv-kind="tel">
+  <label for="mail">E-mail</label><input id="mail" type="email" name="email" data-lv-group="identity" data-lv-kind="email">
+  <button>Continuer</button>
+</form>
+</body>
+</html>
