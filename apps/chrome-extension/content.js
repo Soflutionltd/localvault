@@ -2519,12 +2519,12 @@ function isForeignFrame(rulesText = "") {
     } catch {
       // keep location.hostname
     }
-    const cleanDefaultTitle = (() => {
-      const hostParts = defaultHost.split(".").filter(Boolean);
-      const base = hostParts.length >= 2 ? hostParts[hostParts.length - 2] : defaultHost;
-      if (!base) return candidate.title || "Connexion";
-      return base[0].toUpperCase() + base.slice(1);
-    })();
+    // Same naming as the popup: a site hosted on workers.dev, pages.dev… is named after its own
+    // subdomain (« Lightframe »), not after the host (« Workers »).
+    const cleanDefaultTitle =
+      detect.inferBrandTitleFromUrl(candidate.url || location.href) ||
+      candidate.title ||
+      "Connexion";
 
     const vaultsById = new Map(vaults.map((v) => [v.id, v]));
     const updatableMatches = Array.isArray(domainMatches)
