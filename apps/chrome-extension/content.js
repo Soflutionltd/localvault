@@ -272,263 +272,22 @@ function isForeignFrame(rulesText = "") {
       });
   }
 
-  function isClippedByOverflowAncestor(el, rect) {
-    let parent = el.parentElement;
-    let depth = 0;
-    while (parent && parent !== document.documentElement && depth < 16) {
-      const style = window.getComputedStyle(parent);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.visibility === "collapse" ||
-        parseFloat(style.opacity || "1") <= 0.05
-      ) {
-        return true;
-      }
-      const ox = style.overflowX;
-      const oy = style.overflowY;
-      const clipsX = ox === "hidden" || ox === "clip" || ox === "scroll" || ox === "auto";
-      const clipsY = oy === "hidden" || oy === "clip" || oy === "scroll" || oy === "auto";
-      if (clipsX || clipsY) {
-        const pRect = parent.getBoundingClientRect();
-        if (clipsX) {
-          const visW = Math.min(rect.right, pRect.right) - Math.max(rect.left, pRect.left);
-          if (visW < 24) return true;
-        }
-        if (clipsY) {
-          const visH = Math.min(rect.bottom, pRect.bottom) - Math.max(rect.top, pRect.top);
-          if (visH < 14) return true;
-        }
-      }
-      parent = parent.parentElement;
-      depth += 1;
-    }
-    return false;
-  }
+  const {
+    isElementVisible,
+    isFieldVisible,
+    isAriaCombobox,
+    describeElement,
+    collectFormControls,
+    findModalContainer,
+  } = globalThis.LocalVaultFields;
 
-  function isElementVisible(el) {
-    if (!(el instanceof HTMLElement)) return false;
-    if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
-    const style = window.getComputedStyle(el);
-    if (
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      style.visibility === "collapse" ||
-      parseFloat(style.opacity || "1") <= 0.05
-    ) {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    return rect.width >= 4 && rect.height >= 4 && rect.bottom > 0 && rect.right > 0;
-  }
-
-  function isFieldVisible(el) {
-    if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
-    if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return false;
-    if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
-    const style = window.getComputedStyle(el);
-    if (
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      style.visibility === "collapse" ||
-      parseFloat(style.opacity || "1") <= 0.05
-    ) {
-      return false;
-    }
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 24 || rect.height < 14 || rect.bottom <= 0 || rect.right <= 0) {
-      return false;
-    }
-    if (isClippedByOverflowAncestor(el, rect)) return false;
-    return true;
-  }
-
-  function isAriaCombobox(el) {
-    if (!(el instanceof HTMLElement)) return false;
-    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) return false;
-    const role = (el.getAttribute("role") || "").toLowerCase();
-    const hasPopup = (el.getAttribute("aria-haspopup") || "").toLowerCase();
-    return role === "combobox" || hasPopup === "listbox";
-  }
-
-  function labelCaption(labelEl) {
-    if (!(labelEl instanceof HTMLElement)) return String(labelEl?.textContent || "").trim();
-    const clone = labelEl.cloneNode(true);
-    clone.querySelectorAll("input, textarea, select, button, a, small").forEach((node) => node.remove());
-    clone
-      .querySelectorAll("[class*='hint'], [class*='help'], [class*='note'], [class*='error']")
-      .forEach((node) => node.remove());
-    return (clone.textContent || "").replace(/\s+/g, " ").trim();
-  }
-
-  function describeElement(el) {
-    const combobox = isAriaCombobox(el);
-    let labelText = "";
-    if ("labels" in el && el.labels && el.labels[0]) {
-      labelText = labelCaption(el.labels[0]);
-    } else if (el.id) {
-      const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (explicit) labelText = labelCaption(explicit);
-    }
-    if (!labelText && el.parentElement) {
-      const nearestLabel = el.parentElement.closest("label");
-      if (nearestLabel) labelText = labelCaption(nearestLabel);
-    }
-    if (!labelText) {
-      const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
-      if (labelledBy) {
-        labelText = labelledBy
-          .split(/\s+/)
-          .map((id) => {
-            const node = document.getElementById(id);
-            return node ? labelCaption(node) : "";
-          })
-          .join(" ")
-          .trim();
-      }
-    }
-    if (!labelText && combobox) {
-      const ownText = (el.textContent || "").trim();
-      if (ownText && ownText.length <= 40) labelText = ownText;
-    }
-    if (!labelText) {
-      const siblingCandidates = [];
-      let cur = el;
-      for (let depth = 0; cur && depth < 3; depth += 1) {
-        if (cur.previousElementSibling) siblingCandidates.push(cur.previousElementSibling);
-        if (cur.nextElementSibling) siblingCandidates.push(cur.nextElementSibling);
-        cur = cur.parentElement;
-        if (!cur || cur === document.body || cur === document.documentElement) break;
-      }
-      for (const sib of siblingCandidates) {
-        if (
-          !sib ||
-          sib instanceof HTMLInputElement ||
-          sib instanceof HTMLButtonElement ||
-          sib.querySelector("input, button, select")
-        ) {
-          continue;
-        }
-        const candidate = (sib.textContent || "").trim();
-        if (candidate && candidate.length <= 60) {
-          labelText = candidate;
-          break;
-        }
-      }
-    }
-    const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "select";
-    const totpModalContext =
-      el instanceof HTMLInputElement &&
-      (inputType === "text" || inputType === "tel" || inputType === "number")
-        ? hasStandaloneTotpContext(el)
-        : false;
-    const deliveredCodeContext =
-      el instanceof HTMLInputElement && inputType !== "password" ? hasDeliveredCodeNearby(el) : false;
-    const siblingPasswordCount =
-      el instanceof HTMLInputElement && inputType === "password"
-        ? [
-            ...(findModalContainer(el) || el.form || document).querySelectorAll(
-              'input[type="password"]',
-            ),
-          ].filter(isFieldVisible).length
-        : undefined;
-    return {
-      tagName: combobox ? "select" : el.tagName.toLowerCase(),
-      isCombobox: combobox,
-      type: el instanceof HTMLInputElement ? el.type : "select",
-      name: el.name || "",
-      id: el.id || "",
-      autocomplete: el.autocomplete || "",
-      inputMode: el instanceof HTMLInputElement ? el.inputMode || el.getAttribute("inputmode") || "" : "",
-      placeholder: el instanceof HTMLInputElement ? el.placeholder || "" : "",
-      label: labelText.trim(),
-      ariaLabel: el.getAttribute("aria-label") || "",
-      dataTestId: el.getAttribute("data-testid") || el.getAttribute("data-elements-stable-field-name") || "",
-      maxLength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : undefined,
-      required: Boolean(el.required),
-      value: "value" in el && typeof el.value === "string" ? el.value : "",
-      totpModalContext,
-      deliveredCodeContext,
-      siblingPasswordCount,
-    };
-  }
-
-  /** Reads the few lines around a field, nearest first, for "we sent you a code by SMS". */
-  function hasDeliveredCodeNearby(el) {
-    let cur = el.parentElement;
-    for (let depth = 0; cur && depth < 5; depth += 1) {
-      if (cur === document.body || cur === document.documentElement) break;
-      const text = (cur.innerText || "").trim();
-      if (text.length > 900) break;
-      if (text.length >= 10 && detect.hasDeliveredCodeContext(text)) return true;
-      cur = cur.parentElement;
-    }
-    return false;
-  }
-
-  function hasStandaloneTotpContext(el) {
-    if (!(el instanceof HTMLInputElement)) return false;
-    let container = el.closest('dialog, [role="dialog"], [aria-modal="true"]') || el.form;
-    if (!container) {
-      let cur = el.parentElement;
-      for (let depth = 0; cur && depth < 6; depth += 1) {
-        if (cur === document.body || cur === document.documentElement) break;
-        const txt = (cur.innerText || "").trim();
-        if (txt.length >= 20 && txt.length <= 1200 && detect.hasTotpModalContext(txt)) {
-          container = cur;
-          break;
-        }
-        cur = cur.parentElement;
-      }
-    }
-    if (!container || !(container instanceof HTMLElement)) return false;
-    const text = (container.innerText || "").trim();
-    if (!text || text.length > 1800 || !detect.hasTotpModalContext(text)) return false;
-    const visibleInputs = [...container.querySelectorAll("input")].filter((inp) => {
-      if (!(inp instanceof HTMLInputElement)) return false;
-      const t = (inp.type || "text").toLowerCase();
-      if (
-        t === "hidden" ||
-        t === "checkbox" ||
-        t === "radio" ||
-        t === "submit" ||
-        t === "button" ||
-        t === "file"
-      ) {
-        return false;
-      }
-      return isFieldVisible(inp);
-    });
-    if (visibleInputs.length === 1 && visibleInputs[0] === el) return true;
-    if (
-      visibleInputs.length >= 6 &&
-      visibleInputs.length <= 8 &&
-      visibleInputs.every((inp) => inp.maxLength === 1) &&
-      visibleInputs.includes(el)
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  function collectFormControls(rootEl) {
-    const scope = rootEl || document;
-    const nativeControls = [...scope.querySelectorAll("input, select")].filter(
-      (el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement,
+  /** Builds a fixed SVG icon from markup without innerHTML (parsed as an SVG document, never as page HTML). */
+  function svgIcon(markup) {
+    const svgDocument = new DOMParser().parseFromString(
+      markup.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" '),
+      "image/svg+xml",
     );
-    const ariaComboboxes = [
-      ...scope.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"]'),
-    ].filter(isAriaCombobox);
-    return [...nativeControls, ...ariaComboboxes]
-      .filter(isFieldVisible)
-      .map((el) => {
-        const r = el.getBoundingClientRect();
-        return {
-          ...describeElement(el),
-          element: el,
-          rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right },
-        };
-      });
+    return document.importNode(svgDocument.documentElement, true);
   }
 
   function hasLoginUserAndPassword(controls) {
@@ -543,31 +302,6 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
-  function findModalContainer(targetField) {
-    if (!(targetField instanceof Element)) return null;
-    const semantic = targetField.closest('dialog, [role="dialog"], [aria-modal="true"]');
-    if (semantic && isElementVisible(semantic)) return semantic;
-    // Detect legacy overlay modals (e.g. classic Facebook Business Manager dialogs without role="dialog")
-    let cur = targetField.parentElement;
-    let depth = 0;
-    while (cur && cur !== document.body && cur !== document.documentElement && depth < 14) {
-      if (cur instanceof HTMLElement && isElementVisible(cur)) {
-        const style = window.getComputedStyle(cur);
-        const z = parseInt(style.zIndex || "0", 10) || 0;
-        const rect = cur.getBoundingClientRect();
-        const isOverlay =
-          (style.position === "fixed" || (style.position === "absolute" && z >= 100)) &&
-          rect.width >= 200 &&
-          rect.height >= 100 &&
-          rect.width < window.innerWidth * 0.96 &&
-          rect.height < window.innerHeight * 0.96;
-        if (isOverlay) return cur;
-      }
-      cur = cur.parentElement;
-      depth += 1;
-    }
-    return null;
-  }
 
   function resolveLoginContext(targetField) {
     const modalRoot = findModalContainer(targetField);
@@ -2881,9 +2615,9 @@ function isForeignFrame(rulesText = "") {
 
       const vaultDot = document.createElement("span");
       vaultDot.style.cssText = `width:16px;height:16px;border-radius:999px;background:${isPersonal ? "#6366f1" : "#10b981"};color:#fff;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;`;
-      vaultDot.innerHTML = isPersonal
+      vaultDot.append(svgIcon(isPersonal
         ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
-        : '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>';
+        : '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>'));
 
       const vaultTxt = document.createElement("span");
       vaultTxt.textContent = vaultName;
