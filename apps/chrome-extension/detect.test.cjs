@@ -973,3 +973,10 @@ test("does not offer stored 2FA codes for a code sent by SMS or e-mail", () => {
     "ignore",
   );
 });
+
+test("reads an authenticator code typed into a number field as a 2FA code, not a phone number", () => {
+  assert.equal(detect.classifyDetailedField({ type: "tel", name: "totpPin", id: "totpPin", label: "Enter code" }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "tel", label: "Code", totpModalContext: true }), "totp");
+  assert.equal(detect.classifyDetailedField({ type: "tel", label: "Numéro de téléphone" }), "tel");
+  assert.equal(detect.classifyDetailedField({ type: "tel", name: "phone" }), "tel");
+});

@@ -287,6 +287,8 @@
       /(^|\b)(otp|totp|2fa|mfa|one.?time|passcode|auth.?code|verification.?code|code de verification|code 2fa|code a usage unique|code a 6 chiffres|6.?digit.?code|six.?digit|authenticator)(\b|$)/.test(
         blob,
       ) ||
+      // Names such as "totpPin" or "totp_code" glue the word to another one.
+      /(^|\b)totp/.test(blob) ||
       /^0(\s*0){5}$/.test(norm(field.placeholder || ""))
     ) {
       if (field.maxLength === undefined || field.maxLength <= 16) {
@@ -359,7 +361,8 @@
       return "full-name";
     }
     if (
-      type === "tel" ||
+      // A lone number field in a 2FA screen ("Enter code" under "from your authenticator app") is the code.
+      (type === "tel" && field.totpModalContext !== true) ||
       /(^|\b)(phone|tel|telephone|mobile|portable|gsm|cellphone|numero de telephone)(\b|$)/.test(
         blob,
       )
