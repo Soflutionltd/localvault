@@ -2054,29 +2054,32 @@ fn account_totp_guard_lifecycle_anti_replay_and_recovery_reset() {
         .unwrap();
     assert!(store.has_account_totp().unwrap().is_some());
 
-    // Disabling with wrong password or replayed code fails
-    let disable_code = crate::totp::totp_for_base32_at(&secret, t0 + 60).unwrap();
+    // Moving to another authenticator app takes the password, the current code and a code
+    // from the new app; a wrong password or a replayed code changes nothing.
+    let new_secret = crate::generate_totp_secret().unwrap();
+    let current_code = crate::totp::totp_for_base32_at(&secret, t0 + 60).unwrap();
+    let new_code = crate::totp::totp_for_base32_at(&new_secret, t0 + 60).unwrap();
     store.set_time_ms((t0 + 60) * 1000);
     assert!(matches!(
-        store.disable_account_totp("wrong-pass", &disable_code),
+        store.replace_account_totp("wrong-pass", &current_code, &new_secret, &new_code),
         Err(Error::BadPassword)
     ));
     assert!(matches!(
-        store.disable_account_totp("new-strong-pass-123", &next_code),
+        store.replace_account_totp("new-strong-pass-123", &next_code, &new_secret, &new_code),
         Err(Error::Totp(_))
     ));
-    // Valid disable succeeds
+    assert!(matches!(
+        store.replace_account_totp("new-strong-pass-123", &current_code, &new_secret, "000000"),
+        Err(Error::Totp(_))
+    ));
     store
-        .disable_account_totp("new-strong-pass-123", &disable_code)
+        .replace_account_totp("new-strong-pass-123", &current_code, &new_secret, &new_code)
         .unwrap();
-    assert!(store.has_account_totp().unwrap().is_none());
-
-    // Re-enable and verify recovering with Emergency Kit resets totp_guard cleanly
-    let reenable_code = crate::totp::totp_for_base32_at(&secret, t0 + 90).unwrap();
     store.set_time_ms((t0 + 90) * 1000);
-    store
-        .enable_account_totp("new-strong-pass-123", &secret, &reenable_code)
-        .unwrap();
+    let old_app_code = crate::totp::totp_for_base32_at(&secret, t0 + 90).unwrap();
+    let new_app_code = crate::totp::totp_for_base32_at(&new_secret, t0 + 90).unwrap();
+    assert!(!store.verify_account_totp(&old_app_code).unwrap());
+    assert!(store.verify_account_totp(&new_app_code).unwrap());
     assert!(store.has_account_totp().unwrap().is_some());
 
     drop(store);

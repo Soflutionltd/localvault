@@ -534,14 +534,65 @@ fn the_account_two_factor_code_follows_the_person_to_their_paired_devices_only()
     let pushed = bob_mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
     assert!(!phone.apply_account_guard(&pushed).unwrap());
 
-    // Turning it off on the Mac turns it off on the phone.
+    // Moving to another authenticator app on the Mac moves the phone too.
     mac.set_time_ms(START_MS + 90_000);
-    let off_code = crate::totp::totp_for_base32_at(&secret, t0 + 90).unwrap();
-    mac.disable_account_totp("correct-horse", &off_code).unwrap();
-    let off = mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
-    assert!(!off.enabled);
-    assert!(phone.apply_account_guard(&off).unwrap());
-    assert!(phone.has_account_totp().unwrap().is_none());
+    phone.set_time_ms(START_MS + 90_000);
+    let new_secret = crate::generate_totp_secret().unwrap();
+    let current_code = crate::totp::totp_for_base32_at(&secret, t0 + 90).unwrap();
+    let new_code = crate::totp::totp_for_base32_at(&new_secret, t0 + 90).unwrap();
+    mac.replace_account_totp("correct-horse", &current_code, &new_secret, &new_code)
+        .unwrap();
+    let moved = mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
+    assert!(phone.apply_account_guard(&moved).unwrap());
+    phone.set_time_ms(START_MS + 120_000);
+    let phone_code = crate::totp::totp_for_base32_at(&new_secret, t0 + 120).unwrap();
+    assert!(phone.verify_account_totp(&phone_code).unwrap());
+}
+
+#[test]
+fn a_vault_opened_on_a_device_that_never_saw_the_two_factor_code_asks_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let mut mac = Store::create(&path, "correct-horse", &KdfParams::testing()).unwrap();
+    mac.set_time_ms(START_MS);
+    mac.set_device_id("mac-hardware-id").unwrap();
+    // No code yet: nothing to ask.
+    assert!(!mac.needs_totp_on_this_device().unwrap());
+    let t0 = START_MS / 1000;
+    let secret = crate::generate_totp_secret().unwrap();
+    let code = crate::totp::totp_for_base32_at(&secret, t0).unwrap();
+    mac.enable_account_totp("correct-horse", &secret, &code).unwrap();
+    // The device that set the code up already holds it.
+    assert!(!mac.needs_totp_on_this_device().unwrap());
+    drop(mac);
+
+    // The very same file opened on another computer asks for the code once.
+    let mut other = Store::open(&path, "correct-horse").unwrap();
+    other.set_time_ms(START_MS + 30_000);
+    other.set_device_id("other-hardware-id").unwrap();
+    assert!(other.needs_totp_on_this_device().unwrap());
+    assert!(!other.confirm_device_with_totp("000000").unwrap());
+    assert!(other.needs_totp_on_this_device().unwrap());
+    let next = crate::totp::totp_for_base32_at(&secret, t0 + 30).unwrap();
+    assert!(other.confirm_device_with_totp(&next).unwrap());
+    drop(other);
+
+    // Each device is remembered on its own; an unnamed device always counts as new.
+    let mut reopened = Store::open(&path, "correct-horse").unwrap();
+    assert!(reopened.needs_totp_on_this_device().unwrap());
+    reopened.set_device_id("other-hardware-id").unwrap();
+    assert!(!reopened.needs_totp_on_this_device().unwrap());
+    reopened.set_device_id("mac-hardware-id").unwrap();
+    assert!(!reopened.needs_totp_on_this_device().unwrap());
+    // A backup keeps the code: restored with the master password, it still asks for it.
+    let backup = reopened.export_backup("correct-horse").unwrap();
+    drop(reopened);
+    let restored_path = dir.path().join("restored.db");
+    Store::restore_backup(&restored_path, "correct-horse", &backup).unwrap();
+    let mut restored = Store::open(&restored_path, "correct-horse").unwrap();
+    restored.set_device_id("stolen-laptop").unwrap();
+    assert!(restored.has_account_totp().unwrap().is_some());
+    assert!(restored.needs_totp_on_this_device().unwrap());
 }
 
 #[test]

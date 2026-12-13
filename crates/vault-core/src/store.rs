@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::codec::random_uuid;
@@ -137,6 +138,9 @@ struct Unlocked {
 
 pub struct Store {
     conn: Connection,
+    /// This computer or phone, as the app identifies it: the account's two-factor code is asked
+    /// once on each device, never stored in the vault file.
+    device_tag: Option<[u8; 32]>,
     unlocked: Option<Unlocked>,
     kdf: KdfParams,
     time_override: Option<u64>,
@@ -197,6 +201,7 @@ impl Store {
         let exchange_seed = Zeroizing::new(exchange.to_bytes());
         Ok(Self {
             conn,
+            device_tag: None,
             unlocked: Some(Unlocked {
                 signing_seed,
                 exchange_seed,
@@ -260,6 +265,7 @@ impl Store {
         let x25519 = x25519_public(&exchange);
         let mut store = Self {
             conn,
+            device_tag: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -429,7 +435,73 @@ impl Store {
         );
         self.store_totp_guard(&clean_secret, now, matched_step)?;
         set_totp_guard_updated_at(&self.conn, now)?;
+        // Whoever just scanned the code on this device holds it: no need to ask again here.
+        if self.device_tag.is_some() {
+            self.trust_this_device()?;
+        }
         Ok(now)
+    }
+
+    /// Names the device this vault is opened on, from an identifier the app reads from the
+    /// computer or phone itself (never from the vault file, which can be copied elsewhere).
+    pub fn set_device_id(&mut self, device_id: &str) -> Result<()> {
+        let trimmed = device_id.trim();
+        if trimmed.is_empty() {
+            return Err(Error::Message("identifiant d'appareil vide".into()));
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(b"localvault-device-trust-v1");
+        hasher.update(self.actor()?);
+        hasher.update(trimmed.as_bytes());
+        self.device_tag = Some(hasher.finalize().into());
+        Ok(())
+    }
+
+    /// True when the account has a two-factor code that this device has never been shown: the
+    /// same vault copied onto another computer then takes the code before it opens. A device
+    /// the app has not named counts as new.
+    pub fn needs_totp_on_this_device(&self) -> Result<bool> {
+        if self.has_account_totp()?.is_none() {
+            return Ok(false);
+        }
+        let Some(tag) = self.device_tag else {
+            return Ok(true);
+        };
+        ensure_device_trust(&self.conn)?;
+        let trusted = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM device_trust WHERE tag = ?1",
+                params![tag.as_slice()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        Ok(!trusted)
+    }
+
+    /// Remembers that the account's two-factor code was proven on this device.
+    pub fn trust_this_device(&mut self) -> Result<()> {
+        let _ = self.unlocked()?;
+        let tag = self
+            .device_tag
+            .ok_or_else(|| Error::Message("appareil non identifié".into()))?;
+        ensure_device_trust(&self.conn)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO device_trust (tag, trusted_at) VALUES (?1, ?2)",
+            params![tag.as_slice(), self.now() as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Checks the account's two-factor code on a device that has not seen it yet and, when it
+    /// matches, trusts the device from now on.
+    pub fn confirm_device_with_totp(&mut self, code: &str) -> Result<bool> {
+        if !self.verify_account_totp(code)? {
+            return Ok(false);
+        }
+        self.trust_this_device()?;
+        Ok(true)
     }
 
     fn totp_guard_key(&self) -> Result<[u8; 32]> {
@@ -512,21 +584,45 @@ impl Store {
         }
     }
 
-    pub fn disable_account_totp(
+    /// Moves the account's two-factor code to another authenticator app: the master password,
+    /// the current code and a code from the new app. The account is never left without one.
+    pub fn replace_account_totp(
         &mut self,
         current_master_password: &str,
-        totp_code: &str,
-    ) -> Result<()> {
+        current_code: &str,
+        new_secret_base32: &str,
+        new_code: &str,
+    ) -> Result<u64> {
+        if self.has_account_totp()?.is_none() {
+            return Err(Error::Message(
+                "la double authentification n'est pas encore active sur ce compte".into(),
+            ));
+        }
         if !self.verify_master_password(current_master_password)? {
             return Err(Error::BadPassword);
         }
-        if !self.verify_account_totp(totp_code)? {
-            return Err(Error::Totp("code 2FA incorrect ou déjà utilisé".into()));
+        let now = self.now();
+        let matched_step =
+            crate::totp::verify_totp_code(new_secret_base32, new_code, now / 1000, None)?
+                .ok_or_else(|| {
+                    Error::Totp("code de la nouvelle application 2FA invalide".into())
+                })?;
+        if !self.verify_account_totp(current_code)? {
+            return Err(Error::Totp("code 2FA actuel incorrect ou déjà utilisé".into()));
         }
-        ensure_totp_guard(&self.conn)?;
-        self.conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
-        set_totp_guard_updated_at(&self.conn, self.now())?;
-        Ok(())
+        let clean_secret = Zeroizing::new(
+            new_secret_base32
+                .chars()
+                .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '=')
+                .map(|ch| ch.to_ascii_uppercase())
+                .collect::<String>(),
+        );
+        self.store_totp_guard(&clean_secret, now, matched_step)?;
+        set_totp_guard_updated_at(&self.conn, now)?;
+        if self.device_tag.is_some() {
+            self.trust_this_device()?;
+        }
+        Ok(now)
     }
 
     /// Marks `device` as one of this person's own devices, paired by QR: `enrolled` when it
@@ -595,12 +691,12 @@ impl Store {
         Ok(known || self.in_my_personal_vault("ed25519_pub", ed25519)?)
     }
 
-    /// True when the account already has a two-factor code. Replacing it takes turning it off
-    /// first, with the current code, so a master password alone never swaps it.
+    /// True when the account already has a two-factor code. Replacing it takes the current
+    /// code too, so a master password alone never swaps it.
     fn refuse_replacing_totp(&self) -> Result<()> {
         if self.has_account_totp()?.is_some() {
             return Err(Error::Message(
-                "la double authentification est déjà active : désactivez-la d'abord avec le code actuel"
+                "la double authentification est déjà active : changez d'application 2FA dans Réglages > Sécurité, avec le code actuel"
                     .into(),
             ));
         }
@@ -1014,6 +1110,7 @@ impl Store {
         let x25519 = x25519_public(&exchange);
         let mut store = Self {
             conn,
+            device_tag: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -3858,7 +3955,16 @@ impl Store {
         snapshot.salt = new_salt.to_vec();
         snapshot.identity_nonce = new_nonce.to_vec();
         snapshot.identity_ct = new_ct;
-        write_restored_snapshot(path, &snapshot)
+        // As with an Emergency Kit recovery on this device, the recovery code also resets the
+        // account's two-factor code, on every device of the account.
+        snapshot.totp_guard = None;
+        write_restored_snapshot(path, &snapshot)?;
+        let conn = open_conn(path, false)?;
+        let reset_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Corrupt)?
+            .as_millis() as u64;
+        set_totp_guard_updated_at(&conn, reset_at)
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -3932,6 +4038,7 @@ impl Store {
                     items: Vec::new(),
                     labels: Vec::new(),
                     recovery_slot: None,
+                    totp_guard: None,
                 })
             },
         )?;
@@ -3953,6 +4060,24 @@ impl Store {
                         nonce: row.get(0)?,
                         identity_ct: row.get(1)?,
                         created_at: get_u64(row, 2)?,
+                    })
+                },
+            )
+            .optional()?;
+        ensure_totp_guard(&self.conn)?;
+        let updated_at = totp_guard_updated_at(&self.conn)?;
+        snapshot.totp_guard = self
+            .conn
+            .query_row(
+                "SELECT nonce, secret_ct, created_at, last_used_step FROM totp_guard WHERE id = 1",
+                [],
+                |row| {
+                    Ok(TotpGuardBackup {
+                        nonce: row.get(0)?,
+                        secret_ct: row.get(1)?,
+                        created_at: get_u64(row, 2)?,
+                        last_used_step: get_u64(row, 3)?,
+                        updated_at,
                     })
                 },
             )
@@ -4577,6 +4702,20 @@ fn write_restored_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
             params![slot.nonce.as_slice(), slot.identity_ct.as_slice(), sql_i64(slot.created_at)],
         )?;
     }
+    if let Some(guard) = &snapshot.totp_guard {
+        ensure_totp_guard(&tx)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO totp_guard (id, nonce, secret_ct, created_at, last_used_step)
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            params![
+                guard.nonce.as_slice(),
+                guard.secret_ct.as_slice(),
+                sql_i64(guard.created_at),
+                sql_i64(guard.last_used_step)
+            ],
+        )?;
+        set_totp_guard_updated_at(&tx, guard.updated_at)?;
+    }
     for vault in &snapshot.vaults {
         insert_vault(&tx, vault)?;
     }
@@ -4620,6 +4759,19 @@ struct Snapshot {
     labels: Vec<MemberLabel>,
     #[serde(default)]
     recovery_slot: Option<RecoverySlotRecord>,
+    /// The account's two-factor code, still sealed with the account's own key, so a restored
+    /// vault keeps asking for it.
+    #[serde(default)]
+    totp_guard: Option<TotpGuardBackup>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TotpGuardBackup {
+    nonce: Vec<u8>,
+    secret_ct: Vec<u8>,
+    created_at: u64,
+    last_used_step: u64,
+    updated_at: u64,
 }
 
 trait SignerOk {
@@ -5234,6 +5386,18 @@ fn set_totp_guard_updated_at(conn: &Connection, at: u64) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO totp_guard_sync (id, updated_at) VALUES (1, ?1)",
         params![at as i64],
+    )?;
+    Ok(())
+}
+
+/// One row per device on which the account's two-factor code has been proven, keyed by a hash of
+/// the device's own identifier: a copy of the file on another device matches no row.
+fn ensure_device_trust(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS device_trust (
+            tag BLOB PRIMARY KEY,
+            trusted_at INTEGER NOT NULL
+        );",
     )?;
     Ok(())
 }
