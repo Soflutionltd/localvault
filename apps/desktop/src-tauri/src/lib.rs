@@ -3943,6 +3943,7 @@ async fn api(
         } => {
             let vid = parse_uuid(&vault_id)?;
             let tid = parse_uuid(&transfer_id)?;
+            transfer_of_vault(&state, vid, tid)?;
             if accept {
                 confirm_member_change(
                     &state,
@@ -3970,6 +3971,7 @@ async fn api(
         } => {
             let vid = parse_uuid(&vault_id)?;
             let tid = parse_uuid(&transfer_id)?;
+            transfer_of_vault(&state, vid, tid)?;
             let node = node_for_vault(&state, vid)?;
             {
                 let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
@@ -6698,6 +6700,20 @@ fn verify_sensitive_action(
     }
 }
 
+fn transfer_of_vault(state: &AppState, vault_id: Uuid, transfer_id: Uuid) -> Result<(), String> {
+    let account_id = find_account_for_vault(state, vault_id)?;
+    let known = with_account_store(state, &account_id, |store| {
+        Ok(ui(store.list_vault_transfers())?
+            .iter()
+            .any(|transfer| transfer.transfer_id == transfer_id && transfer.vault_id == vault_id))
+    })?;
+    if known {
+        Ok(())
+    } else {
+        Err("Transfert introuvable pour ce coffre.".into())
+    }
+}
+
 struct MemberChangeProof<'a> {
     totp_code: Option<&'a str>,
     /// Stands in for Touch ID / Windows Hello where the computer has neither.
@@ -6744,10 +6760,12 @@ async fn confirm_member_change(
         if password.is_empty() {
             return Err("Mot de passe maître requis pour confirmer.".into());
         }
+        check_totp_guard_rate_limit(state, &account_id)?;
         let ok = with_account_store(state, &account_id, |store| {
             ui(store.verify_master_password(password))
         })?;
         if !ok {
+            record_totp_guard_failure(state, &account_id);
             return Err("Mot de passe maître incorrect.".into());
         }
     }
@@ -6937,22 +6955,23 @@ fn vaults_json_for(
     account_name: &str,
     account_color: &str,
 ) -> Result<Vec<Value>, String> {
-    Ok(store
+    store
         .list_vaults()
         .map_err(|err| err.to_string())?
         .into_iter()
         .map(|vault| {
-            json!({
+            Ok(json!({
                 "id": vault.id,
                 "name": vault.name,
                 "kind": vault.kind.as_str(),
                 "role": vault.role.as_str(),
+                "can_manage": ui(store.can_manage(vault.id))?,
                 "account_id": account_id,
                 "account_name": account_name,
                 "account_color": account_color,
-            })
+            }))
         })
-        .collect())
+        .collect()
 }
 
 fn items_public_for_with_dates(
