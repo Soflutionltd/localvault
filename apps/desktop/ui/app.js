@@ -781,6 +781,14 @@ async function api(command) {
 /** Refusal sent when a vault is opened on a computer that has never been shown the 2FA code. */
 const NEW_DEVICE_NEEDS_TOTP = "Nouvel appareil : saisissez le code 2FA du compte pour l'ouvrir ici.";
 
+/** Puts the lock screen's unlock form back in place of the new-device code step. */
+function restoreGateAfterCode() {
+  const gateScreen = document.querySelector(".gate-screen");
+  gateScreen?.querySelector(":scope > .gate-code-step")?.remove();
+  const gateCard = gateScreen?.querySelector(":scope > .gate-card");
+  if (gateCard instanceof HTMLElement) gateCard.hidden = false;
+}
+
 /**
  * Asks for the account's 2FA code the first time a vault opens on this computer.
  * @param {string} problem the previous attempt's error, if any
@@ -791,16 +799,22 @@ function askNewDeviceCode(problem) {
     // On the lock screen the step takes the place of the unlock form, in the same window;
     // elsewhere (an account opened from inside the app) it opens over the page.
     const gateScreen = document.querySelector(".gate-screen");
-    const gateCard = gateScreen?.querySelector(":scope > .gate-card") || null;
+    gateScreen?.querySelector(":scope > .gate-code-step")?.remove();
+    const gateCard = gateScreen?.querySelector(":scope > .gate-card:not(.gate-code-step)") || null;
     const inline = Boolean(gateScreen && gateCard && !document.querySelector(".modal-backdrop"));
     if (inline) teardownEmbeddedTouchId(true);
     const backdrop = el("div", "", "modal-backdrop");
     /** @param {string | null} value */
     const close = (value) => {
       document.removeEventListener("keydown", onKey);
-      if (inline) {
-        modal.remove();
-        if (gateCard instanceof HTMLElement) gateCard.hidden = false;
+      if (inline && value) {
+        // Stays on screen while the vault opens, so the unlock form never flashes back.
+        codeInput.disabled = true;
+        cancelBtn.disabled = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = "Ouverture…";
+      } else if (inline) {
+        restoreGateAfterCode();
       } else {
         backdrop.remove();
       }
@@ -811,7 +825,7 @@ function askNewDeviceCode(problem) {
       if (event.key === "Escape") close(null);
     };
     document.addEventListener("keydown", onKey);
-    const modal = el("form", "", inline ? "gate-card" : "compact-modal");
+    const modal = el("form", "", inline ? "gate-card gate-code-step" : "compact-modal");
     modal.addEventListener("click", (event) => event.stopPropagation());
     const intro =
       "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
@@ -886,7 +900,10 @@ async function unlockApi(command, options = {}) {
       return await api({ ...command, totp_code: code });
     } catch (err) {
       const msg = errorMessage(err);
-      if (!msg.startsWith("Code 2FA incorrect")) throw err;
+      if (!msg.startsWith("Code 2FA incorrect")) {
+        restoreGateAfterCode();
+        throw err;
+      }
       problem = msg;
     }
   }
