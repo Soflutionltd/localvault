@@ -2176,6 +2176,7 @@ class _TwoFactorCodeDialog extends StatefulWidget {
 
 class _TwoFactorCodeDialogState extends State<_TwoFactorCodeDialog> {
   final _controller = TextEditingController();
+  bool _incomplete = false;
 
   @override
   void dispose() {
@@ -2185,7 +2186,11 @@ class _TwoFactorCodeDialogState extends State<_TwoFactorCodeDialog> {
 
   void _submit() {
     final digits = _controller.text.replaceAll(RegExp(r'\D'), '');
-    if (digits.length == 6) Navigator.pop(context, digits);
+    if (digits.length == 6) {
+      Navigator.pop(context, digits);
+    } else {
+      setState(() => _incomplete = true);
+    }
   }
 
   @override
@@ -2206,7 +2211,11 @@ class _TwoFactorCodeDialogState extends State<_TwoFactorCodeDialog> {
             keyboardType: TextInputType.number,
             autofillHints: const [AutofillHints.oneTimeCode],
             maxLength: 6,
-            decoration: const InputDecoration(hintText: 'Code à 6 chiffres', counterText: ''),
+            decoration: InputDecoration(
+              hintText: 'Code à 6 chiffres',
+              counterText: '',
+              errorText: _incomplete ? 'Saisissez les 6 chiffres.' : null,
+            ),
             onSubmitted: (_) => _submit(),
           ),
         ],
@@ -2273,6 +2282,16 @@ class _AccountTotpSetupPageState extends State<_AccountTotpSetupPage> {
       _error = '';
     });
     try {
+      // Another device may already hold the account's code: fetch it first, never replace it.
+      try {
+        await syncNow();
+      } catch (_) {
+        // Offline: enabling goes on; a code this phone already holds is still never replaced.
+      }
+      if (await accountTotpEnabled()) {
+        if (mounted) Navigator.of(context).pop(true);
+        return;
+      }
       await enableAccountTotp(currentPassword: _password.text, secret: setup.secret, code: digits);
       if (mounted) Navigator.of(context).pop(true);
     } catch (err) {

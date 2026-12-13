@@ -541,3 +541,24 @@ fn the_account_two_factor_code_follows_the_person_to_their_paired_devices_only()
     assert!(phone.apply_account_guard(&off).unwrap());
     assert!(phone.has_account_totp().unwrap().is_none());
 }
+
+#[test]
+fn a_vault_co_member_never_counts_as_one_of_my_devices() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let vault = bob.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    share(&mut bob, vault, &mut alice, Role::Editor);
+    let bob_id = bob.identity().unwrap();
+
+    let t0 = START_MS / 1000;
+    let secret = crate::generate_totp_secret().unwrap();
+    let code = crate::totp::totp_for_base32_at(&secret, t0).unwrap();
+    alice.enable_account_totp("correct-horse", &secret, &code).unwrap();
+    assert!(alice.account_guard_for(&bob_id.x25519).unwrap().is_none());
+
+    // A second code never silently replaces the first.
+    let other = crate::generate_totp_secret().unwrap();
+    alice.set_time_ms(START_MS + 30_000);
+    let other_code = crate::totp::totp_for_base32_at(&other, t0 + 30).unwrap();
+    assert!(alice.enable_account_totp("correct-horse", &other, &other_code).is_err());
+}

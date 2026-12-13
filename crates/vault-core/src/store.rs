@@ -411,6 +411,7 @@ impl Store {
         secret_base32: &str,
         verification_code: &str,
     ) -> Result<u64> {
+        self.refuse_replacing_totp()?;
         if !self.verify_master_password(current_master_password)? {
             return Err(Error::BadPassword);
         }
@@ -547,12 +548,13 @@ impl Store {
         Ok(())
     }
 
-    /// Members of the Personal vault this device created: only its own devices can be added.
+    /// Devices this device itself added to a Personal vault: its own signature on the membership
+    /// is the proof, since a vault's kind and creator come from whoever sent it.
     fn in_my_personal_vault(&self, column: &str, key: &[u8; 32]) -> Result<bool> {
         let me = self.actor()?;
         let sql = format!(
             "SELECT 1 FROM members m JOIN vaults v ON v.id = m.vault_id
-             WHERE v.kind = ?1 AND v.creator_ed25519 = ?2 AND m.removed = 0 AND m.{column} = ?3"
+             WHERE v.kind = ?1 AND m.signer_ed25519 = ?2 AND m.removed = 0 AND m.{column} = ?3"
         );
         Ok(self
             .conn
@@ -591,6 +593,18 @@ impl Store {
             .optional()?
             .is_some();
         Ok(known || self.in_my_personal_vault("ed25519_pub", ed25519)?)
+    }
+
+    /// True when the account already has a two-factor code. Replacing it takes turning it off
+    /// first, with the current code, so a master password alone never swaps it.
+    fn refuse_replacing_totp(&self) -> Result<()> {
+        if self.has_account_totp()?.is_some() {
+            return Err(Error::Message(
+                "la double authentification est déjà active : désactivez-la d'abord avec le code actuel"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The account's two-factor state sealed for `peer_x25519`, when it is one of this person's
@@ -1498,20 +1512,25 @@ impl Store {
         Ok(())
     }
 
-    /// This device and the other devices of the same person: the members of its Personal vault,
-    /// which is never shared.
+    /// This device and the other devices of the same person: those paired with it by QR, and
+    /// those this device itself added to a Personal vault. A vault's kind and creator come from
+    /// whoever sent it, so only this device's own signature or a pairing proves a device is ours.
     fn own_devices(&self) -> Result<HashSet<[u8; 32]>> {
-        let mut own = HashSet::from([self.actor()?]);
-        if let Some(personal) = self
-            .list_vaults()?
-            .into_iter()
-            .find(|vault| vault.kind == VaultKind::Personal)
-        {
-            own.extend(
-                self.active_members(personal.id)?
-                    .into_iter()
-                    .map(|member| member.ed25519),
-            );
+        let me = self.actor()?;
+        ensure_own_devices(&self.conn)?;
+        let mut own = HashSet::from([me]);
+        let mut stmt = self.conn.prepare(
+            "SELECT ed25519 FROM own_device
+             UNION
+             SELECT m.ed25519_pub FROM members m JOIN vaults v ON v.id = m.vault_id
+             WHERE v.kind = ?1 AND m.removed = 0 AND m.signer_ed25519 = ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![VaultKind::Personal.as_str(), me.as_slice()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
+        for row in rows {
+            own.insert(as_array::<32>(row?)?);
         }
         Ok(own)
     }
@@ -4933,7 +4952,9 @@ fn bundled_admins(bundle: &SyncBundle, vault: &VaultRecord) -> Result<Option<Has
 /// Stores a vault record whose signer was trusted, unless an equal or newer key is already known.
 fn apply_vault_record(tx: &Transaction<'_>, bundle: &SyncBundle, vault: &VaultRecord) -> Result<()> {
     if let Some(existing) = load_vault(tx, vault.id)? {
-        if existing.creator_ed25519 != vault.creator_ed25519 {
+        // A vault never changes creator or kind: a shared vault turned Personal would make its
+        // members pass for the person's own devices.
+        if existing.creator_ed25519 != vault.creator_ed25519 || existing.kind != vault.kind {
             return Err(Error::Corrupt);
         }
         if vault.key_version < existing.key_version {
