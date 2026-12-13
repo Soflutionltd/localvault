@@ -62,6 +62,16 @@ struct Copied {
     generation: u64,
 }
 
+/// How long a password released by Touch ID waits for the new-device 2FA code.
+const TOUCH_AWAITING_CODE_TTL: Duration = Duration::from_secs(120);
+
+struct TouchAwaitingCode {
+    account_id: String,
+    path: PathBuf,
+    password: Zeroizing<String>,
+    at: Instant,
+}
+
 struct AppState {
     sessions: Mutex<HashMap<String, Session>>,
     last_activity: Mutex<Instant>,
@@ -72,6 +82,9 @@ struct AppState {
     master_unlocked_this_run: Mutex<HashSet<String>>,
     ipc_unlock_failures: Mutex<Vec<Instant>>,
     totp_guard_failures: Mutex<HashMap<String, Vec<Instant>>>,
+    /// A Touch ID unlock refused only because this computer must first be shown the account's 2FA
+    /// code: the password it released, so the code alone finishes the unlock (no second prompt).
+    touch_awaiting_code: Mutex<Option<TouchAwaitingCode>>,
     touch_unlock_lock: tokio::sync::Mutex<()>,
     app_handle: Mutex<Option<AppHandle>>,
     persist_settings: bool,
@@ -189,6 +202,7 @@ pub fn run() {
         settings: Mutex::new(initial_settings),
         master_unlocked_this_run: Mutex::new(HashSet::new()),
         ipc_unlock_failures: Mutex::new(Vec::new()),
+        touch_awaiting_code: Mutex::new(None),
         totp_guard_failures: Mutex::new(HashMap::new()),
         touch_unlock_lock: tokio::sync::Mutex::new(()),
         app_handle: Mutex::new(None),
@@ -2268,12 +2282,21 @@ async fn api(
                     "saisissez votre mot de passe maître pour déverrouiller".into()
                 }));
             }
-            let password = touch::load_password_for(
-                &acc_id,
-                policy.allow_biometrics,
-                policy.allow_mac_password,
-            )
-            .await?;
+            // Touch ID already passed and only the 2FA code was missing: the code finishes it.
+            let awaiting = totp_code
+                .as_deref()
+                .and_then(|_| touch_password_awaiting_code(&state, &acc_id, &resolved_path));
+            let password = match awaiting {
+                Some(password) => password,
+                None => {
+                    touch::load_password_for(
+                        &acc_id,
+                        policy.allow_biometrics,
+                        policy.allow_mac_password,
+                    )
+                    .await?
+                }
+            };
             open_account_vault(
                 &state,
                 &acc_id,
@@ -6086,7 +6109,7 @@ async fn open_account_vault(
             return Err(err.to_string());
         }
     };
-    bind_account_store(
+    let opened = bind_account_store(
         state,
         account_id,
         store,
@@ -6095,7 +6118,48 @@ async fn open_account_vault(
         ensure_personal,
         totp_code,
     )
-    .await
+    .await;
+    let mut awaiting = state
+        .touch_awaiting_code
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    match &opened {
+        Err(err) if !via_master_password && err.as_str() == NEW_DEVICE_NEEDS_TOTP => {
+            *awaiting = Some(TouchAwaitingCode {
+                account_id: account_id.to_string(),
+                path: path.to_path_buf(),
+                password: Zeroizing::new(password.to_string()),
+                at: Instant::now(),
+            });
+        }
+        Ok(_) => *awaiting = None,
+        Err(_) => {}
+    }
+    drop(awaiting);
+    opened
+}
+
+/// The password Touch ID released moments ago for this vault, when the unlock only waits for
+/// the new-device 2FA code.
+fn touch_password_awaiting_code(
+    state: &AppState,
+    account_id: &str,
+    path: &Path,
+) -> Option<Zeroizing<String>> {
+    let mut awaiting = state
+        .touch_awaiting_code
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let fresh = awaiting.as_ref().is_some_and(|pending| {
+        pending.at.elapsed() < TOUCH_AWAITING_CODE_TTL
+            && pending.account_id == account_id
+            && pending.path == path
+    });
+    if !fresh {
+        *awaiting = None;
+        return None;
+    }
+    awaiting.as_ref().map(|pending| pending.password.clone())
 }
 
 async fn bind_account_store(
@@ -8887,6 +8951,7 @@ mod tests {
             settings: Mutex::new(settings.normalized()),
             master_unlocked_this_run: Mutex::new(HashSet::new()),
             ipc_unlock_failures: Mutex::new(Vec::new()),
+            touch_awaiting_code: Mutex::new(None),
             totp_guard_failures: Mutex::new(HashMap::new()),
             touch_unlock_lock: tokio::sync::Mutex::new(()),
             app_handle: Mutex::new(None),
