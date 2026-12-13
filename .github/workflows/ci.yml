@@ -61,7 +61,17 @@ jobs:
         run: |
           node --check apps/chrome-extension/background.js
           node --check apps/chrome-extension/popup.js
-          node apps/chrome-extension/detect.test.cjs
+          node --check apps/chrome-extension/content.js
+          node --check apps/mobile/ios/LocalVaultSafari/Resources/content.js
+          node --test packages/autofill-engine/detect.test.cjs
+      - name: Every extension carries the same autofill engine
+        run: node scripts/sync-autofill-engine.mjs --check
+      - name: Firefox edition builds and passes Mozilla's checks
+        env:
+          NO_UPDATE_NOTIFIER: "1"
+        run: |
+          node scripts/build-firefox-extension.mjs
+          npx --yes web-ext@10.10.0 lint --source-dir dist/firefox-extension --warnings-as-errors
       - name: Saved pages replayed with the real extension
         working-directory: apps/chrome-extension-corpus
         env:
