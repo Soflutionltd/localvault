@@ -2039,6 +2039,8 @@ function isForeignFrame(rulesText = "") {
             cmd: "set-login-flow",
             itemId,
             url: location.href,
+            username: item.username || "",
+            passwordDone: filledPassword,
             autoSubmit: Boolean(options.forceSubmit || isAutofillOnly),
           });
         }
@@ -5078,6 +5080,12 @@ function isForeignFrame(rulesText = "") {
     }, 260);
   }
 
+  /** Ends a multi-page sign-in without filling anything, and says why. @param {string} reason */
+  function stopLoginFlow(reason) {
+    sendRuntimeMessage({ cmd: "clear-login-flow" });
+    showSaveToast(reason);
+  }
+
   function scheduleLoginFlowCheck() {
     if (foreign || pageExcluded || !prefs.desktopIntegration) return;
     if (flowCheckTimer) clearTimeout(flowCheckTimer);
@@ -5095,20 +5103,37 @@ function isForeignFrame(rulesText = "") {
 
         if (pwEl && !pwEl.value) {
           const stepKey = `${flow.itemId}:password:${location.pathname}`;
-          if (!completedFlowSteps.has(stepKey)) {
-            completedFlowSteps.add(stepKey);
-            revealAndFillLogin(flow.itemId, pwEl, false, {
-              forceSubmit: Boolean(flow.autoSubmit),
-              fromFlow: true,
-            });
+          if (completedFlowSteps.has(stepKey)) return;
+          completedFlowSteps.add(stepKey);
+          // Asked again after LocalVault filled it: refused, never filled and sent a second time.
+          if (flow.passwordDone) {
+            stopLoginFlow("LocalVault s'est arrêté : le site redemande le mot de passe. Vérifiez le compte, puis choisissez-le dans la liste.");
             return;
           }
+          // The site may switch to another of the person's accounts between two pages.
+          const shownEmail = detectDisplayedAccountEmail(pwEl).toLowerCase();
+          const flowUser = String(flow.username || "").trim().toLowerCase();
+          if (shownEmail && flowUser.includes("@") && shownEmail !== flowUser) {
+            stopLoginFlow(`LocalVault n'a rien rempli : cette page est pour ${shownEmail}, pas pour ${flowUser}.`);
+            return;
+          }
+          sendRuntimeMessage({ cmd: "login-flow-step", step: "password" });
+          revealAndFillLogin(flow.itemId, pwEl, false, {
+            forceSubmit: Boolean(flow.autoSubmit),
+            fromFlow: true,
+          });
+          return;
         }
         if (totpEl && !totpEl.value) {
           if (pendingOtpConfirmation || hasOtpSetupOnPage()) return;
           const stepKey = `${flow.itemId}:totp:${location.pathname}`;
           if (!completedFlowSteps.has(stepKey)) {
             completedFlowSteps.add(stepKey);
+            if (flow.totpDone) {
+              stopLoginFlow("LocalVault s'est arrêté : le site redemande le code 2FA. Saisissez-le ou choisissez-le dans la liste.");
+              return;
+            }
+            sendRuntimeMessage({ cmd: "login-flow-step", step: "totp" });
             revealAndFillLogin(flow.itemId, totpEl, true, {
               forceSubmit: false,
               fromFlow: true,

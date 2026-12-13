@@ -343,7 +343,12 @@ const TAB_RECENT_TTL_MS = 30 * 60_000;
 const RECENT_BY_DOMAIN_KEY = "lv_recent_by_domain";
 const MAX_RECENT_PER_DOMAIN = 5;
 const MAX_RECENT_DOMAINS = 200;
-/** @type {Map<number, { itemId: string, host: string, autoSubmit: boolean, expiresAt: number }>} */
+/**
+ * A sign-in that spans several pages, per tab: which item, for which account, and the steps
+ * already filled. A step is filled once: when the site asks for it again, the password or code
+ * was refused, or the site switched to another account, and the flow stops.
+ * @type {Map<number, { itemId: string, host: string, username: string, autoSubmit: boolean, autoSubmitTotp: boolean, passwordDone: boolean, totpDone: boolean, expiresAt: number }>}
+ */
 const loginFlows = new Map();
 /** @type {Map<number, { username: string, host: string, expiresAt: number }>} */
 const tabDraftUsernames = new Map();
@@ -1296,11 +1301,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       loginFlows.set(tabId, {
         itemId: message.itemId,
         host,
+        username: String(message.username || ""),
         autoSubmit: Boolean(message.autoSubmit),
         autoSubmitTotp: Boolean(message.autoSubmitTotp),
+        passwordDone: Boolean(message.passwordDone),
+        totpDone: false,
         expiresAt: Date.now() + LOGIN_FLOW_TTL_MS,
       });
     }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.cmd === "login-flow-step") {
+    const flow = sender.tab?.id ? loginFlows.get(sender.tab.id) : null;
+    if (flow && message.step === "password") flow.passwordDone = true;
+    if (flow && message.step === "totp") flow.totpDone = true;
     sendResponse({ ok: true });
     return false;
   }
