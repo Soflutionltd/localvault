@@ -312,6 +312,21 @@ pub fn native_manifest(host_path: &Path, extension_id: &str) -> Result<String> {
     serde_json::to_string_pretty(&manifest).map_err(|_| Error::Protocol)
 }
 
+/// The add-on id of the Firefox edition (manifest `browser_specific_settings.gecko.id`).
+pub const FIREFOX_EXTENSION_ID: &str = "localvault@soflution.com";
+
+/// The native messaging manifest Firefox reads: same host, but Firefox names allowed add-ons by id.
+pub fn native_manifest_firefox(host_path: &Path) -> Result<String> {
+    let manifest = serde_json::json!({
+        "name": "com.localvault.host",
+        "description": "LocalVault",
+        "path": host_path,
+        "type": "stdio",
+        "allowed_extensions": [FIREFOX_EXTENSION_ID]
+    });
+    serde_json::to_string_pretty(&manifest).map_err(|_| Error::Protocol)
+}
+
 pub async fn read_native_message() -> Result<Value> {
     let mut len_buf = [0u8; 4];
     let mut stdin = tokio::io::stdin();

@@ -850,10 +850,18 @@ async function cacheTabFaviconLocally(tabId, url) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     // Only cache when the page actually provided a favicon (skip Chrome's generic grey globe)
     if (!tab || !tab.favIconUrl || tab.favIconUrl.startsWith("chrome://")) return;
-    const localFaviconUrl = new URL(chrome.runtime.getURL("/_favicon/"));
-    localFaviconUrl.searchParams.set("pageUrl", url);
-    localFaviconUrl.searchParams.set("size", "64");
-    const res = await fetch(localFaviconUrl.toString());
+    // Chrome serves page icons from its own cache (the "favicon" permission); Firefox has no such cache but
+    // hands the icon itself (usually a data: URL) in tab.favIconUrl.
+    let faviconSource = tab.favIconUrl;
+    if (chrome.runtime.getManifest().permissions?.includes("favicon")) {
+      const localFaviconUrl = new URL(chrome.runtime.getURL("/_favicon/"));
+      localFaviconUrl.searchParams.set("pageUrl", url);
+      localFaviconUrl.searchParams.set("size", "64");
+      faviconSource = localFaviconUrl.toString();
+    } else if (!/^(data:image\/|https:)/.test(faviconSource)) {
+      return;
+    }
+    const res = await fetch(faviconSource);
     if (!res.ok) return;
     const blob = await res.blob();
     if (!blob || blob.size === 0 || blob.size > 64 * 1024) return;

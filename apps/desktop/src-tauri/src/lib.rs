@@ -33,7 +33,7 @@ use vault_core::{
 };
 use vault_native_host::{
     IpcServer, decode_key, host_key_path, load_or_create_host_key, load_trusted_hosts,
-    localvault_dir, mcp_key_path, mcp_pub_path, native_manifest, public_key_of, save_trusted_hosts,
+    localvault_dir, mcp_key_path, mcp_pub_path, native_manifest, native_manifest_firefox, public_key_of, save_trusted_hosts,
     socket_path, trusted_hosts_path,
 };
 use vault_sync::{Node, NodeOptions, SyncMode};
@@ -7504,6 +7504,9 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
     }
     let manifest = native_manifest(host_path, extension_id)
         .map_err(|_| "identifiant d'extension invalide".to_string())?;
+    // Firefox reads its own manifest, naming the add-on by id: written where Firefox is installed.
+    let firefox_manifest =
+        native_manifest_firefox(host_path).map_err(|_| "manifeste Firefox invalide".to_string())?;
 
     #[cfg(target_os = "macos")]
     {
@@ -7527,6 +7530,14 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
             }
             std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
             std::fs::write(dir.join("com.localvault.host.json"), &manifest)
+                .map_err(|err| err.to_string())?;
+            wrote = true;
+        }
+        let mozilla = home.join("Library/Application Support/Mozilla");
+        if mozilla.exists() {
+            let dir = mozilla.join("NativeMessagingHosts");
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            std::fs::write(dir.join("com.localvault.host.json"), &firefox_manifest)
                 .map_err(|err| err.to_string())?;
             wrote = true;
         }
@@ -7560,6 +7571,14 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
                 .map_err(|err| err.to_string())?;
             wrote = true;
         }
+        let mozilla = home.join(".mozilla");
+        if mozilla.exists() {
+            let dir = mozilla.join("native-messaging-hosts");
+            std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+            std::fs::write(dir.join("com.localvault.host.json"), &firefox_manifest)
+                .map_err(|err| err.to_string())?;
+            wrote = true;
+        }
         if !wrote {
             return Err("aucun dossier de navigateur".into());
         }
@@ -7585,12 +7604,27 @@ fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> {
                 .args(["add", key, "/ve", "/t", "REG_SZ", "/d", &manifest_str, "/f"])
                 .output();
         }
+        let firefox_path = localvault_dir().join("com.localvault.host.firefox.json");
+        std::fs::write(&firefox_path, &firefox_manifest).map_err(|err| err.to_string())?;
+        let firefox_str = firefox_path.display().to_string();
+        let _ = std::process::Command::new("reg")
+            .args([
+                "add",
+                r"HKCU\Software\Mozilla\NativeMessagingHosts\com.localvault.host",
+                "/ve",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &firefox_str,
+                "/f",
+            ])
+            .output();
         Ok(())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = manifest;
+        let _ = (manifest, firefox_manifest);
         Err("système non pris en charge".into())
     }
 }

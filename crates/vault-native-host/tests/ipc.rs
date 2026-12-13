@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use serde_json::json;
-use vault_native_host::{IpcClient, IpcServer, load_or_create_host_key, native_manifest};
+use vault_native_host::{
+    FIREFOX_EXTENSION_ID, IpcClient, IpcServer, load_or_create_host_key, native_manifest,
+    native_manifest_firefox,
+};
 use x25519_dalek::PublicKey;
 
 #[tokio::test]
@@ -73,6 +76,15 @@ fn manifest_rejects_a_bad_extension_id() {
     .unwrap();
     assert!(manifest.contains("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"));
     assert!(manifest.contains("com.localvault.host"));
+}
+
+#[test]
+fn firefox_manifest_names_the_add_on_by_id() {
+    let manifest = native_manifest_firefox(std::path::Path::new("/tmp/vault-native-host")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(value["name"], "com.localvault.host");
+    assert_eq!(value["allowed_extensions"][0], FIREFOX_EXTENSION_ID);
+    assert!(value.get("allowed_origins").is_none());
 }
 
 async fn wait_for_file(path: &std::path::Path) {
