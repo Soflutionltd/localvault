@@ -2,6 +2,7 @@ mod default_manager;
 mod emergency_kit_pdf;
 mod favicons;
 mod macos;
+mod mcp_tools;
 mod otpauth_link;
 mod screen_capture;
 mod settings;
@@ -4632,6 +4633,30 @@ async fn handle_ipc_async(
         _ => {}
     }
 
+    if is_mcp
+        && let Some(reason) = mcp_tools::touch_reason(cmd, &request)
+    {
+        let (enabled, required) = {
+            let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+            (settings.mcp_enabled, settings.mcp_confirm_sensitive)
+        };
+        let unlocked = !state
+            .sessions
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_empty();
+        if enabled && required && unlocked {
+            let _guard = state.touch_unlock_lock.lock().await;
+            if let Err(err) = touch::confirm_presence(reason).await {
+                return Ok(json!({
+                    "id": id,
+                    "ok": false,
+                    "error": format!("Action non autorisée sur l'ordinateur : {err}")
+                }));
+            }
+        }
+    }
+
     handle_ipc(&state, request)
 }
 
@@ -4745,6 +4770,22 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         &current_settings.browser_allowed_vault_ids,
         requested_vault_ids,
     );
+
+    if mcp_tools::is_agent_command(cmd) {
+        if !is_mcp {
+            return Ok(json!({ "id": id, "ok": false, "error": "commande réservée aux agents MCP" }));
+        }
+        return Ok(match mcp_tools::handle(state, cmd, &request) {
+            Ok(mut value) => {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("id".into(), id);
+                    object.entry("ok").or_insert(json!(true));
+                }
+                value
+            }
+            Err(err) => json!({ "id": id, "ok": false, "error": err }),
+        });
+    }
 
     let result: Result<Value, String> = (|| match cmd {
         "status" => {
@@ -5050,6 +5091,19 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .unwrap_or(true);
                 Ok((acc_id.to_string(), found, force_autofill_only || role_af))
             })?;
+            if is_mcp {
+                let _ = with_item_store(state, id, |_, store| {
+                    let action = if cmd == "totp" {
+                        "two-factor code read by an agent"
+                    } else if is_af_only {
+                        "item opened by an agent (secrets withheld)"
+                    } else {
+                        "item read by an agent"
+                    };
+                    mcp_tools::record_agent_access(store, action, &item);
+                    Ok(())
+                });
+            }
             if cmd == "totp" {
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
                 let code = ui(totp_now(uri))?;
@@ -9454,5 +9508,132 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn agent_test_state() -> (AppState, Uuid, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lv-agent-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+        let mut store = Store::create(&db, "master-pass-1234", &KdfParams::default()).unwrap();
+        let vault_id = store.ensure_personal_vault().unwrap();
+        let mut opts = NodeOptions::new("Mac Test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let state = test_state(Settings {
+            mcp_enabled: true,
+            ..Settings::default()
+        });
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(PRIMARY_ACCOUNT_ID.into(), Session { node, path: db });
+        (state, vault_id, dir)
+    }
+
+    fn agent_call(state: &AppState, mut request: Value) -> Value {
+        request["id"] = json!(1);
+        request["client"] = json!("mcp");
+        handle_ipc(state, request).unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_changes_are_planned_then_applied_only_when_confirmed() {
+        let (state, vault_id, dir) = agent_test_state().await;
+        let create = json!({
+            "cmd": "mcp_create_item",
+            "vault_id": vault_id.to_string(),
+            "kind": "api",
+            "title": "MonApp API",
+            "username": "deploy",
+            "generate": { "length": 32 },
+        });
+        let planned = agent_call(&state, create.clone());
+        assert_eq!(planned["status"], "plan", "{planned}");
+        assert_eq!(planned["applied"], false);
+        let listed = with_account_store(&state, PRIMARY_ACCOUNT_ID, |store| ui(store.list_items(vault_id))).unwrap();
+        assert!(listed.is_empty(), "a plan must not change the vault");
+
+        let mut confirmed = create;
+        confirmed["confirm"] = json!(true);
+        let created = agent_call(&state, confirmed);
+        assert_eq!(created["status"], "applied", "{created}");
+        let item_id = Uuid::parse_str(created["item_id"].as_str().unwrap()).unwrap();
+        let item = with_item_store(&state, item_id, |_, store| ui(store.get_item(item_id))).unwrap();
+        assert_eq!(item.password.chars().count(), 32);
+        assert!(!created.to_string().contains(item.password.as_str()), "generated password returned");
+
+        // The field asked for, and only it.
+        let field = agent_call(&state, json!({ "cmd": "mcp_get_field", "item_id": item_id.to_string(), "field": "username" }));
+        assert_eq!(field["value"], "deploy");
+
+        // A new password keeps the previous one in the history.
+        let changed = agent_call(&state, json!({
+            "cmd": "mcp_set_password",
+            "item_id": item_id.to_string(),
+            "password": "next-secret-value",
+            "confirm": true,
+        }));
+        assert_eq!(changed["status"], "applied", "{changed}");
+        assert!(!changed.to_string().contains("next-secret-value"));
+        let item_after = with_item_store(&state, item_id, |_, store| ui(store.get_item(item_id))).unwrap();
+        assert_eq!(item_after.password.as_str(), "next-secret-value");
+        let history: Vec<_> = item_after
+            .custom_fields
+            .iter()
+            .filter(|field| field.section == "Anciens mots de passe")
+            .collect();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].value.as_str(), item.password.as_str());
+        assert_eq!(history[0].kind, "password");
+
+        // Trash, then restore.
+        let trashed = agent_call(&state, json!({ "cmd": "mcp_delete_item", "item_id": item_id.to_string(), "confirm": true }));
+        assert_eq!(trashed["status"], "applied", "{trashed}");
+        let restored = agent_call(&state, json!({ "cmd": "mcp_restore_item", "item_id": item_id.to_string(), "confirm": true }));
+        assert_eq!(restored["status"], "applied", "{restored}");
+
+        // Every step is in the agent's log, newest first.
+        let log = agent_call(&state, json!({ "cmd": "mcp_audit_log" }));
+        let actions: Vec<&str> = log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(actions.first(), Some(&"restored by an agent"), "{log}");
+        assert!(actions.contains(&"created by an agent"));
+        assert!(actions.contains(&"field “username” read by an agent"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agent_commands_are_refused_to_other_clients_and_when_mcp_is_off() {
+        let (state, vault_id, dir) = agent_test_state().await;
+        let from_browser = handle_ipc(
+            &state,
+            json!({ "id": 1, "cmd": "mcp_create_item", "vault_id": vault_id.to_string(), "title": "X", "confirm": true }),
+        )
+        .unwrap();
+        assert_eq!(from_browser["ok"], false);
+
+        state.settings.lock().unwrap().mcp_enabled = false;
+        let disabled = agent_call(&state, json!({ "cmd": "mcp_password_health" }));
+        assert_eq!(disabled["ok"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensitive_agent_actions_wait_for_touch_id_only_when_applied() {
+        let delete_plan = json!({ "permanent": true });
+        let delete_now = json!({ "permanent": true, "confirm": true });
+        let trash_now = json!({ "confirm": true });
+        assert!(mcp_tools::touch_reason("mcp_delete_item", &delete_plan).is_none());
+        assert!(mcp_tools::touch_reason("mcp_delete_item", &delete_now).is_some());
+        assert!(mcp_tools::touch_reason("mcp_delete_item", &trash_now).is_none());
+        assert!(mcp_tools::touch_reason("mcp_move_item", &trash_now).is_some());
+        assert!(mcp_tools::touch_reason("mcp_get_attachment", &json!({})).is_some());
+        assert!(mcp_tools::touch_reason("mcp_create_item", &trash_now).is_none());
     }
 }

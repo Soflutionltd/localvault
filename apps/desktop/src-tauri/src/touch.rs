@@ -151,6 +151,19 @@ mod imp {
         allow_biometrics: bool,
         allow_device_password: bool,
     ) -> Result<(), String> {
+        authenticate_for("déverrouiller LocalVault", allow_biometrics, allow_device_password).await
+    }
+
+    /// Asks for Touch ID (or the macOS session password) to approve an action, without reading the keychain.
+    pub async fn confirm_presence(reason: &str) -> Result<(), String> {
+        authenticate_for(reason, true, true).await
+    }
+
+    async fn authenticate_for(
+        reason: &str,
+        allow_biometrics: bool,
+        allow_device_password: bool,
+    ) -> Result<(), String> {
         let policy = build_policy(allow_biometrics, allow_device_password)
             .ok_or_else(|| "Authentification système indisponible.".to_string())?;
         let text = Text {
@@ -159,7 +172,7 @@ mod imp {
                 subtitle: None,
                 description: None,
             },
-            apple: "déverrouiller LocalVault",
+            apple: reason,
             windows: WindowsText::new_truncated("LocalVault", "Ouvrir le coffre"),
         };
         let (tx, rx) = oneshot::channel::<Result<(), String>>();
@@ -263,6 +276,15 @@ mod imp {
     }
 
     async fn authenticate() -> Result<(), String> {
+        authenticate_for("Déverrouiller votre coffre").await
+    }
+
+    /// Asks for Windows Hello to approve an action, without reading the credential store.
+    pub async fn confirm_presence(reason: &str) -> Result<(), String> {
+        authenticate_for(reason).await
+    }
+
+    async fn authenticate_for(reason: &str) -> Result<(), String> {
         // On Windows, robius-authentication requires both biometrics and password fallback enabled
         // because Windows Hello always allows PIN / Windows credentials fallback.
         let policy: Policy = PolicyBuilder::new()
@@ -277,7 +299,7 @@ mod imp {
                 description: None,
             },
             apple: "déverrouiller LocalVault",
-            windows: WindowsText::new_truncated("LocalVault", "Déverrouiller votre coffre"),
+            windows: WindowsText::new_truncated("LocalVault", reason),
         };
         let (tx, rx) = oneshot::channel::<Result<(), String>>();
         let sender = Arc::new(Mutex::new(Some(tx)));
@@ -343,6 +365,10 @@ mod imp {
     ) -> Result<Zeroizing<String>, String> {
         Err("Utilisez votre mot de passe maître pour déverrouiller LocalVault sur cet appareil.".to_string())
     }
+
+    pub async fn confirm_presence(_reason: &str) -> Result<(), String> {
+        Err("Aucune confirmation système (Touch ID, Windows Hello) sur cet appareil : désactivez la confirmation des actions de l'agent dans Réglages > Sécurité pour les autoriser.".to_string())
+    }
 }
 
 pub fn is_supported() -> bool {
@@ -391,6 +417,12 @@ pub async fn load_password_for(
     allow_device_password: bool,
 ) -> Result<Zeroizing<String>, String> {
     imp::load_password_for(account_id, allow_biometrics, allow_device_password).await
+}
+
+/// Asks the person at the computer to approve an action (Touch ID, Windows Hello); `reason` completes the system
+/// prompt ("LocalVault veut <reason>" on macOS).
+pub async fn confirm_presence(reason: &str) -> Result<(), String> {
+    imp::confirm_presence(reason).await
 }
 
 #[cfg(target_os = "macos")]

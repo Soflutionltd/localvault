@@ -8997,7 +8997,7 @@ function appendMcpSetup(parent, status) {
   step1Copy.append(el("strong", "Intégrer le serveur MCP aux outils de développement"));
   const mcpToggle = createSwitchRow(
     "Autoriser les clients MCP",
-    "Cursor, Claude Code ou McpHub peuvent lire vos coffres tant que LocalVault est déverrouillé.",
+    "Cursor, Claude Code ou McpHub peuvent lire et modifier vos coffres tant que LocalVault est déverrouillé. Chaque modification montre d'abord un plan, appliqué seulement après accord.",
     Boolean(status.settings?.mcp_enabled),
     { plain: true },
   );
@@ -12448,6 +12448,33 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     );
     maskedGrp.append(awakeChk.row, alwaysRevealChk.row, optRevealChk.row, wifiQrChk.row);
 
+    /* 6. Agents IA (MCP) */
+    const agentGrp = el("div", "", "setting-group");
+    agentGrp.append(el("h3", "Agents IA (MCP)"));
+    const agentConfirmChk = makeCheckbox(
+      "Confirmer les actions sensibles des agents avec Touch ID",
+      settings.mcp_confirm_sensitive !== false,
+      async (next) => {
+        await updateSettings({ mcp_confirm_sensitive: next });
+        showToast(
+          next
+            ? "Les actions sensibles des agents attendront votre confirmation."
+            : "Les agents peuvent agir sans votre confirmation.",
+        );
+        await draw();
+      },
+    );
+    agentGrp.append(
+      agentConfirmChk.row,
+      el(
+        "p",
+        settings.mcp_confirm_sensitive !== false
+          ? "Suppression définitive, déplacement vers un autre coffre et lecture d'une pièce jointe attendent votre empreinte ou le mot de passe de votre session. Seule l'app peut changer ce réglage, jamais un agent."
+          : "Moins sûr : un agent, ou un programme qui se fait passer pour lui, peut supprimer, déplacer ou lire une pièce jointe sans vous. Le plan avant chaque modification reste demandé.",
+        "sec-note",
+      ),
+    );
+
     pane.append(
       presetGrp,
       el("div", "", "sec-divider"),
@@ -12458,6 +12485,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       clipGrp,
       el("div", "", "sec-divider"),
       maskedGrp,
+      el("div", "", "sec-divider"),
+      agentGrp,
     );
     return;
   }

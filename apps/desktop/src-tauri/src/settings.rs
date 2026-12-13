@@ -258,6 +258,10 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub show_developer: bool,
     pub mcp_enabled: bool,
+    /// Sensitive agent actions (permanent deletion, moving items between vaults, reading attachments) wait for
+    /// Touch ID / Windows Hello. Changed only in the app's settings: the MCP bridge has no command for it.
+    #[serde(default = "default_true")]
+    pub mcp_confirm_sensitive: bool,
 
     /* Labs & Network */
     #[serde(default = "default_true")]
@@ -339,6 +343,7 @@ impl Default for Settings {
             browser_show_badge: true,
             show_developer: true,
             mcp_enabled: false,
+            mcp_confirm_sensitive: true,
             labs_qr_2fa_detect: true,
             labs_recovery_codes_detect: true,
             labs_lan_auto_sync: true,

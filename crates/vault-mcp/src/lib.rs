@@ -1,11 +1,21 @@
 use std::future::Future;
 
+mod write_tools;
+
 use serde_json::{Value, json};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-03-26", "2024-11-05"];
 const DEFAULT_VERSION: &str = "2024-11-05";
 
 pub fn tools_schema() -> Value {
+    let mut tools = read_tools_schema();
+    if let Some(list) = tools.as_array_mut() {
+        list.extend(write_tools::schemas());
+    }
+    tools
+}
+
+fn read_tools_schema() -> Value {
     json!([
         {
             "name": "list_vaults",
@@ -161,7 +171,10 @@ where
                             .unwrap_or("LocalVault error");
                         Some(rpc_ok(id, tool_error(msg)))
                     } else {
-                        Some(rpc_ok(id, tool_ok(&reply)))
+                        match write_tools::finish(name, &args, reply) {
+                            Ok(done) => Some(rpc_ok(id, tool_ok(&done))),
+                            Err(msg) => Some(rpc_ok(id, tool_error(&msg))),
+                        }
                     }
                 }
                 Err(msg) => Some(rpc_ok(id, tool_error(&msg))),
@@ -228,7 +241,8 @@ fn build_ipc_request(tool_name: &str, args: &Value) -> Result<Value, String> {
                 "item_id": item_id
             }))
         }
-        other => Err(format!("Unknown tool: {other}")),
+        other => write_tools::build_request(other, args)
+            .unwrap_or_else(|| Err(format!("Unknown tool: {other}"))),
     }
 }
 
@@ -293,7 +307,92 @@ mod tests {
         .await
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 19);
+        for tool in tools {
+            assert!(tool["inputSchema"]["type"] == "object", "{}", tool["name"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn write_tools_forward_arguments_and_generate_without_a_password() {
+        let reply = handle_rpc(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "generate_password",
+                    "arguments": { "item_id": "abc", "length": 32 }
+                }
+            }),
+            |req| async move {
+                assert_eq!(req["client"], "mcp");
+                assert_eq!(req["cmd"], "mcp_set_password");
+                assert_eq!(req["generate"]["length"], 32);
+                assert_eq!(req["confirm"], false);
+                assert!(req.get("password").is_none());
+                Ok(json!({ "ok": true, "status": "plan" }))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["result"]["isError"], false);
+    }
+
+    #[tokio::test]
+    async fn attachments_travel_by_file_and_never_reach_the_agent() {
+        let dir = std::env::temp_dir().join(format!("vault-mcp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("AuthKey.p8");
+        std::fs::write(&source, b"-----BEGIN PRIVATE KEY-----").unwrap();
+        let upload = handle_rpc(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_attachment",
+                    "arguments": { "item_id": "abc", "path": source.to_str().unwrap() }
+                }
+            }),
+            |req| async move {
+                assert_eq!(req["cmd"], "mcp_add_attachment");
+                assert_eq!(req["name"], "AuthKey.p8");
+                assert!(req.get("path").is_none());
+                assert_eq!(req["data_b64"], "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t");
+                Ok(json!({ "ok": true, "status": "plan" }))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(upload["result"]["isError"], false);
+
+        let target = dir.join("copy.p8");
+        let download = handle_rpc(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_attachment",
+                    "arguments": { "item_id": "abc", "name": "AuthKey.p8", "save_to": target.to_str().unwrap() }
+                }
+            }),
+            |_| async {
+                Ok(json!({ "ok": true, "name": "AuthKey.p8", "data_b64": "LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t" }))
+            },
+        )
+        .await
+        .unwrap();
+        let text = download["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("LS0tLS1C"), "file content leaked to the agent");
+        assert_eq!(std::fs::read(&target).unwrap(), b"-----BEGIN PRIVATE KEY-----");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
