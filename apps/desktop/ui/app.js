@@ -6821,7 +6821,7 @@ async function drawItemView(inner, vaults, vaultMap) {
       });
       actions.append(shareBtn);
 
-      if (activeVault.role === "admin" || activeVault.role === "owner") {
+      if (activeVault.can_manage) {
         const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
         delVault.type = "button";
         delVault.addEventListener("click", async () => {
@@ -9510,7 +9510,10 @@ async function drawShareView(inner, vaults) {
       accountId: targetVault.account_id,
       needsTotp: true,
     });
-    if (!proof) return;
+    if (!proof) {
+      await draw();
+      return;
+    }
     try {
       await run(proof);
       showToast(done);
@@ -9545,7 +9548,8 @@ async function drawShareView(inner, vaults) {
         const roleSelect = document.createElement("select");
         roleSelect.className = "input";
         roleSelect.setAttribute("aria-label", `Rôle de ${who}`);
-        for (const role of roleChoices) {
+        const choices = roleChoices.includes(member.role) ? roleChoices : [member.role, ...roleChoices];
+        for (const role of choices) {
           const opt = document.createElement("option");
           opt.value = role;
           opt.textContent = roleLabel(role);
@@ -9573,7 +9577,7 @@ async function drawShareView(inner, vaults) {
           );
         });
         row.append(roleSelect, removeBtn);
-        if (access.protected && vault.role === "admin" && member.label) {
+        if (access.protected && vault.role === "admin") {
           const transferBtn = el("button", "Transférer le coffre", "btn btn-secondary btn-sm");
           transferBtn.type = "button";
           transferBtn.addEventListener("click", async () => {
