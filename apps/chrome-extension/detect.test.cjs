@@ -947,3 +947,29 @@ test("parseIdentityRecord reads UK, Canadian and Dutch postcodes from a combined
   assert.equal(nl["postal-code"], "1012 LG");
   assert.equal(nl.city, "Amsterdam");
 });
+
+test("does not take the name of an app, project or product for a family name", () => {
+  for (const label of ["Nom de l'application", "Nom du projet", "Nom du produit", "Nom de l'équipe", "Nom du fichier"]) {
+    assert.equal(detect.classifyDetailedField({ type: "text", label }), "ignore", label);
+  }
+  assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom" }), "family-name");
+});
+
+test("does not offer stored 2FA codes for a code sent by SMS or e-mail", () => {
+  const smsText =
+    "Nous venons de vous envoyer un code de validation à six chiffres par SMS. Sélectionnez \"M'appeler\" pour recevoir le code par appel vocal";
+  assert.equal(detect.hasDeliveredCodeContext(smsText), true);
+  assert.equal(detect.hasDeliveredCodeContext("We sent a code to your email address"), true);
+  assert.equal(
+    detect.hasDeliveredCodeContext("Enter the code from your authenticator app, or get a code by SMS"),
+    false,
+  );
+  assert.equal(detect.hasDeliveredCodeContext("Saisissez le code à 6 chiffres"), false);
+  const field = { type: "text", placeholder: "Saisissez le code", maxLength: 6 };
+  assert.equal(detect.classifyDetailedField(field), "totp");
+  assert.equal(detect.classifyDetailedField({ ...field, deliveredCodeContext: true }), "ignore");
+  assert.equal(
+    detect.classifyDetailedField({ type: "text", autocomplete: "one-time-code", deliveredCodeContext: true }),
+    "ignore",
+  );
+});

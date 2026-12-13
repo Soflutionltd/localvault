@@ -158,7 +158,19 @@
       .filter((t) => t && !t.startsWith("section-") && t !== "shipping" && t !== "billing");
   }
 
+  /**
+   * A code the site just sent by SMS, call or e-mail is not one the vault can generate:
+   * offering stored 2FA codes there only gets in the way.
+   */
   function classifyDetailedField(field) {
+    const kind = classifyDetailedFieldIgnoringDelivery(field);
+    if ((kind === "totp" || kind === "totp-digit") && field.deliveredCodeContext === true) {
+      return "ignore";
+    }
+    return kind;
+  }
+
+  function classifyDetailedFieldIgnoringDelivery(field) {
     if (!field) return "ignore";
     const tag = norm(field.tagName || "input");
     const type = norm(field.type || (tag === "select" ? "select" : "text"));
@@ -337,7 +349,7 @@
         blob,
       ) ||
       (/(^|\b)nom(\b|$)/.test(blob) &&
-        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|voie|lieu.?dit|street|address|adresse|commune|pays|domaine|reseau)/.test(
+        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|voie|lieu.?dit|street|address|adresse|commune|pays|domaine|reseau|app|appli|application|projet|project|produit|product|fichier|file|dossier|folder|groupe|group|equipe|team|evenement|event|marque|brand|boutique|shop|magasin|store|chaine|channel|organisation|organization|association|etablissement|jeu|game|playlist|album|liste|list|modele|template|appareil|device|serveur|server|campagne|campaign|categorie|category|etiquette|label|variable|champ|field)/.test(
           blob,
         ))
     ) {
@@ -1181,6 +1193,25 @@
     const cleaned = norm(text);
     if (!cleaned) return false;
     return /(^|\b)(code a 6 chiffres|6.?digit code|six.?digit code|application d.?authentification|authenticator app|google authenticator|code de verification|verification code|code d.?authentification|authentication code|double authentification|authentification a deux facteurs|two.?factor|2.?factor|2fa|one.?time code|one.?time password|code a usage unique|code de confirmation|confirmation code|entrez le code|enter the code|saisissez le code|code genere|generated code)(\b|$)/.test(
+      cleaned,
+    );
+  }
+
+  /**
+   * Text around a code field saying the code was sent by SMS, call or e-mail, with no mention
+   * of an authenticator app (which the vault can stand in for).
+   */
+  function hasDeliveredCodeContext(text) {
+    const cleaned = norm(text);
+    if (!cleaned) return false;
+    if (
+      /(authenticator|application d.?authentification|appli d.?authentification|authentication app|authenticator app|code de l.?application|code from (your|the) app|totp)/.test(
+        cleaned,
+      )
+    ) {
+      return false;
+    }
+    return /(^|\b)(sms|texto|text message|appel vocal|voice call|m.?appeler|call me|par e-?mail|by e-?mail|via e-?mail|nous venons de vous envoyer|nous vous avons envoye|we (just )?sent|we.?ve sent|has been sent|a ete envoye)(\b|$)/.test(
       cleaned,
     );
   }
@@ -2150,6 +2181,7 @@
     isSignupContext,
     hasCaptcha,
     hasTotpModalContext,
+    hasDeliveredCodeContext,
     isSubmitLabel,
     isThirdPartySignInLabel,
     isTotpConfirmLabel,

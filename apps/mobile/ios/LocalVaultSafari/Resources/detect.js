@@ -294,7 +294,7 @@
         blob,
       ) ||
       (/(^|\b)nom(\b|$)/.test(blob) &&
-        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|voie|lieu.?dit|street|address|adresse|commune|pays|domaine|reseau)/.test(
+        !/(prenom|utilisateur|user|societe|entreprise|company|carte|card|titulaire|complet|full|ville|rue|voie|lieu.?dit|street|address|adresse|commune|pays|domaine|reseau|app|appli|application|projet|project|produit|product|fichier|file|dossier|folder|groupe|group|equipe|team|evenement|event|marque|brand|boutique|shop|magasin|store|chaine|channel|organisation|organization|association|etablissement|jeu|game|playlist|album|liste|list|modele|template|appareil|device|serveur|server|campagne|campaign|categorie|category|etiquette|label|variable|champ|field)/.test(
           blob,
         ))
     ) {

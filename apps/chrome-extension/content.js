@@ -422,6 +422,8 @@ function isForeignFrame(rulesText = "") {
       (inputType === "text" || inputType === "tel" || inputType === "number")
         ? hasStandaloneTotpContext(el)
         : false;
+    const deliveredCodeContext =
+      el instanceof HTMLInputElement && inputType !== "password" ? hasDeliveredCodeNearby(el) : false;
     const siblingPasswordCount =
       el instanceof HTMLInputElement && inputType === "password"
         ? [
@@ -446,8 +448,22 @@ function isForeignFrame(rulesText = "") {
       required: Boolean(el.required),
       value: "value" in el && typeof el.value === "string" ? el.value : "",
       totpModalContext,
+      deliveredCodeContext,
       siblingPasswordCount,
     };
+  }
+
+  /** Reads the few lines around a field, nearest first, for "we sent you a code by SMS". */
+  function hasDeliveredCodeNearby(el) {
+    let cur = el.parentElement;
+    for (let depth = 0; cur && depth < 5; depth += 1) {
+      if (cur === document.body || cur === document.documentElement) break;
+      const text = (cur.innerText || "").trim();
+      if (text.length > 900) break;
+      if (text.length >= 10 && detect.hasDeliveredCodeContext(text)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
   }
 
   function hasStandaloneTotpContext(el) {
