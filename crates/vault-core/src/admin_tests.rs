@@ -513,10 +513,12 @@ fn the_account_two_factor_code_follows_the_person_to_their_paired_devices_only()
     phone.set_time_ms(START_MS + 30_000);
     let next = crate::totp::totp_for_base32_at(&secret, t0 + 30).unwrap();
     assert!(phone.verify_account_totp(&next).unwrap());
-    // The same state again changes nothing, and the phone never sends the Mac's secret back to
-    // the device whose code it scanned.
+    // The same state again changes nothing; the phone passes it on to the Mac too, which
+    // already has it.
     assert!(!phone.apply_account_guard(&guard).unwrap());
-    assert!(phone.account_guard_for(&mac_id.x25519).unwrap().is_none());
+    let back = phone.account_guard_for(&mac_id.x25519).unwrap().unwrap();
+    assert!(!mac.apply_account_guard(&back).unwrap());
+    assert_eq!(phone.account_guards_for_own_devices().unwrap().len(), 1);
 
     // A tampered record is refused.
     let mut forged = mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();

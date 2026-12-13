@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use vault_core::{ApplyReport, SyncBundle, encode_public_key};
+use vault_core::{AccountGuardRecord, ApplyReport, SyncBundle, encode_public_key};
 
 use crate::error::{Error, Result};
 use crate::{Inner, lock_peers, lock_store};
@@ -20,6 +20,9 @@ struct DeltaFile {
     sender_ed25519: String,
     created_unix_ms: u64,
     bundle: SyncBundle,
+    /// The account's two-factor state, sealed for each of the sender's own devices.
+    #[serde(default)]
+    account_guards: Vec<AccountGuardRecord>,
 }
 
 /// Performs one atomic pull + push cycle against the configured local/cloud sync folder.
@@ -91,6 +94,16 @@ fn pull_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<App
             continue;
         }
 
+        {
+            // Records for other devices, or not from one of this person's devices, are left;
+            // a forged one is skipped like any unreadable delta.
+            let mut store = lock_store(inner);
+            for guard in &delta.account_guards {
+                if store.apply_account_guard(guard).unwrap_or(false) {
+                    changed = true;
+                }
+            }
+        }
         let apply_result = lock_store(inner).apply_remote_ops(&delta.bundle);
         match apply_result {
             Ok(rep) => {
@@ -125,7 +138,7 @@ fn push_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<()>
     let marks = lock_peers(inner).folder_marks(folder_key)?;
     let last_meta_hash = lock_peers(inner).folder_meta_hash(folder_key)?;
 
-    let (identity, vault_ids, bundle, current_marks) = {
+    let (identity, vault_ids, bundle, current_marks, account_guards, guard_at) = {
         let store = lock_store(inner);
         let identity = store.identity()?;
         let vault_ids: Vec<Uuid> = store.list_vaults()?.into_iter().map(|v| v.id).collect();
@@ -134,14 +147,17 @@ fn push_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<()>
         }
         let bundle = store.export_ops_since(&vault_ids, &marks)?;
         let current_marks = store.watermarks()?;
-        (identity, vault_ids, bundle, current_marks)
+        let guards = store.account_guards_for_own_devices()?;
+        let guard_at = store.account_guard_updated_at()?;
+        (identity, vault_ids, bundle, current_marks, guards, guard_at)
     };
 
     if vault_ids.is_empty() {
         return Ok(());
     }
 
-    let meta_hash = compute_meta_hash(&bundle);
+    // A two-factor change alone is worth a new file.
+    let meta_hash = format!("{}:g{guard_at}", compute_meta_hash(&bundle));
     let meta_changed = last_meta_hash.as_deref() != Some(meta_hash.as_str());
     if bundle.ops.is_empty() && !meta_changed {
         return Ok(());
@@ -159,6 +175,7 @@ fn push_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<()>
         sender_ed25519: encode_public_key(&identity.ed25519),
         created_unix_ms: now_ms,
         bundle,
+        account_guards,
     };
     let bytes = serde_json::to_vec(&payload).map_err(|_| Error::Protocol)?;
 

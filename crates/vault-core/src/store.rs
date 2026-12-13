@@ -529,10 +529,10 @@ impl Store {
         Ok(())
     }
 
-    /// Marks `device` as one of this person's own devices. `enrolled`: it joined through a
-    /// pairing code this device showed, behind the account's two-factor code; it then receives
-    /// the account's two-factor secret. Otherwise this device scanned its code: the secret it
-    /// sends is accepted, and this device's is never sent to it.
+    /// Marks `device` as one of this person's own devices, paired by QR: `enrolled` when it
+    /// scanned this device's code, otherwise this device scanned its code. Both ways, the
+    /// account's two-factor state goes to it and is taken from it, so a change reaches every
+    /// device of the account.
     pub fn mark_own_device(&mut self, device: &IdentityPublic, enrolled: bool) -> Result<()> {
         ensure_own_devices(&self.conn)?;
         self.conn.execute(
@@ -572,7 +572,7 @@ impl Store {
         let enrolled = self
             .conn
             .query_row(
-                "SELECT 1 FROM own_device WHERE x25519 = ?1 AND enrolled = 1",
+                "SELECT 1 FROM own_device WHERE x25519 = ?1",
                 params![x25519.as_slice()],
                 |_| Ok(()),
             )
@@ -605,6 +605,39 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// The account's two-factor state sealed for each of this person's other devices, for a
+    /// sync folder that every device reads.
+    pub fn account_guards_for_own_devices(&self) -> Result<Vec<AccountGuardRecord>> {
+        let me = self.x25519()?;
+        ensure_own_devices(&self.conn)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT x25519 FROM own_device
+             UNION
+             SELECT m.x25519_pub FROM members m JOIN vaults v ON v.id = m.vault_id
+             WHERE v.kind = ?1 AND m.removed = 0 AND m.signer_ed25519 = ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![VaultKind::Personal.as_str(), self.actor()?.as_slice()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
+        let mut guards = Vec::new();
+        for row in rows {
+            let device = as_array::<32>(row?)?;
+            if device == me {
+                continue;
+            }
+            if let Some(guard) = self.account_guard_for(&device)? {
+                guards.push(guard);
+            }
+        }
+        Ok(guards)
+    }
+
+    /// When the account's two-factor code last changed here, 0 when it never had one.
+    pub fn account_guard_updated_at(&self) -> Result<u64> {
+        totp_guard_updated_at(&self.conn)
     }
 
     /// The account's two-factor state sealed for `peer_x25519`, when it is one of this person's
