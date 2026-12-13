@@ -1316,6 +1316,18 @@ impl Store {
         })
     }
 
+    /// True when this device administers at least one protected vault. A device paired to the
+    /// account joins every vault it owns as administrator, so showing a pairing code then needs
+    /// the same proof as naming an administrator.
+    pub fn administers_protected_vault(&self) -> Result<bool> {
+        for vault_id in self.vault_ids()? {
+            if self.is_protected(vault_id)? && self.role_of(vault_id)? == Role::Admin {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn require_manager(&self, vault_id: uuid::Uuid) -> Result<()> {
         if !self.can_manage(vault_id)? {
             return Err(Error::AccessDenied);

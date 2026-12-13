@@ -125,6 +125,17 @@ fn only_an_administrator_manages_a_protected_vault() {
 }
 
 #[test]
+fn only_an_administrator_of_a_protected_vault_needs_proof_to_pair() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    assert!(!alice.administers_protected_vault().unwrap());
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    assert!(alice.administers_protected_vault().unwrap());
+    share(&mut alice, vault, &mut bob, Role::Editor);
+    assert!(!bob.administers_protected_vault().unwrap());
+}
+
+#[test]
 fn forged_changes_from_a_member_are_ignored_on_every_device() {
     let (_a, mut alice) = fresh("alice.db");
     let (_b, mut bob) = fresh("bob.db");

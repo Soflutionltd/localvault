@@ -1473,6 +1473,10 @@ enum Command {
     PairingQr {
         #[serde(default)]
         account_id: Option<String>,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
     },
     AcceptPairing {
         #[serde(default)]
@@ -3980,12 +3984,37 @@ async fn api(
             node.request_sync();
             Ok(json!({ "ok": true }))
         }
-        Command::PairingQr { account_id } => {
+        Command::PairingQr {
+            account_id,
+            totp_code,
+            current_password,
+        } => {
             let acc_id = account_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(settings::PRIMARY_ACCOUNT_ID);
+            // The paired device joins as administrator of the account's protected vaults:
+            // showing its code takes the same proof as naming an administrator.
+            let guarded = with_account_store(&state, acc_id, |store| {
+                ui(store.administers_protected_vault())
+            })?;
+            if guarded {
+                if totp_code.is_none() && current_password.is_none() {
+                    return Ok(json!({ "needs_proof": true }));
+                }
+                confirm_account_proof(
+                    &state,
+                    acc_id,
+                    MemberChangeProof {
+                        totp_code: totp_code.as_deref(),
+                        current_password: current_password.as_deref(),
+                        require_totp: true,
+                    },
+                    "afficher le code d'appairage d'un nouvel appareil",
+                )
+                .await?;
+            }
             let (acc_name, acc_email, acc_color) = {
                 let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 if acc_id == settings::PRIMARY_ACCOUNT_ID {
@@ -6731,15 +6760,23 @@ async fn confirm_member_change(
     reason: &str,
 ) -> Result<(), String> {
     let account_id = find_account_for_vault(state, vault_id)?;
-    let (manages, has_totp) = with_account_store(state, &account_id, |store| {
-        Ok((
-            ui(store.can_manage(vault_id))?,
-            ui(store.has_account_totp())?.is_some(),
-        ))
-    })?;
+    let manages = with_account_store(state, &account_id, |store| ui(store.can_manage(vault_id)))?;
     if proof.require_totp && !manages {
         return Err("Seul un administrateur principal de ce coffre peut gérer ses membres.".into());
     }
+    confirm_account_proof(state, &account_id, proof, reason).await
+}
+
+/// The account's two-factor code (when required) and the person at the computer.
+async fn confirm_account_proof(
+    state: &AppState,
+    account_id: &str,
+    proof: MemberChangeProof<'_>,
+    reason: &str,
+) -> Result<(), String> {
+    let account_id = account_id.to_string();
+    let has_totp =
+        with_account_store(state, &account_id, |store| Ok(ui(store.has_account_totp())?.is_some()))?;
     if proof.require_totp && !has_totp {
         return Err("Activez d'abord la double authentification du compte (Réglages > Sécurité) : elle protège les membres et les transferts de coffre.".into());
     }

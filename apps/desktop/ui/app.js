@@ -1727,10 +1727,8 @@ async function openPairDeviceModal(accountId = "") {
   pairDeviceError = "";
   await draw();
   try {
-    const res = await api({
-      cmd: "pairing_qr",
-      account_id: pairDeviceAccountId || null,
-    });
+    const res = await loadPairingQr(pairDeviceAccountId, true);
+    if (!res) throw new Error("Appairage annulé.");
     pairDeviceQrData = { svg: res.svg, payload: res.payload };
     pairDeviceLoading = false;
   } catch (error) {
@@ -9710,6 +9708,29 @@ async function drawTransfersCard() {
 }
 
 /**
+ * Fetches the account's pairing QR. A device paired to an account that administers a protected
+ * vault becomes its administrator, so the app then asks for the 2FA code and Touch ID first.
+ * @param {string} accountId empty for the main account
+ * @param {boolean} ask false to get null instead of asking, for screens that load the QR on their own
+ * @returns {Promise<{ svg: string, payload: string } | null>}
+ */
+async function loadPairingQr(accountId, ask) {
+  const request = { cmd: "pairing_qr", account_id: accountId || null };
+  const first = await api(request);
+  if (!first?.needs_proof) return first;
+  if (!ask) return null;
+  const proof = await askMemberChange({
+    title: "Appairer un nouvel appareil",
+    detail:
+      "Ce compte administre un coffre protégé : le nouvel appareil en deviendra administrateur. Confirmez avec le code 2FA du compte.",
+    accountId: accountId || undefined,
+    needsTotp: true,
+  });
+  if (!proof) throw new Error("Appairage annulé.");
+  return api({ ...request, ...proof });
+}
+
+/**
  * Asks, before a member change, for the account's 2FA code and, on a computer without Touch ID
  * or Windows Hello, the master password. The app then asks Touch ID / Windows Hello itself.
  * @param {{ title: string, detail: string, accountId: string | undefined, needsTotp: boolean }} options
@@ -9850,7 +9871,14 @@ function drawWifiView(inner) {
   const syncNow = el("button", "Synchroniser maintenant", "btn btn-primary");
   syncNow.type = "button";
   showQr.addEventListener("click", async () => {
-    const result = await api({ cmd: "pairing_qr" });
+    let result;
+    try {
+      result = await loadPairingQr("", true);
+    } catch (err) {
+      showToast(errorMessage(err));
+      return;
+    }
+    if (!result) return;
     qrBox.innerHTML = result.svg;
     qrBox.hidden = false;
     qrText.value = result.payload;
@@ -12159,11 +12187,24 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     copyCodeBtn.type = "button";
     copyCodeBtn.disabled = true;
 
-    const loadQr = async () => {
+    /** @param {boolean} [ask] */
+    const loadQr = async (ask = false) => {
       qrFrame.replaceChildren(el("span", "Génération du code QR…", "sec-note"));
       copyCodeBtn.disabled = true;
       try {
-        const result = await api({ cmd: "pairing_qr" });
+        const result = await loadPairingQr("", ask);
+        if (!result) {
+          const unlockBtn = el("button", "Afficher le code QR", "btn btn-secondary btn-sm");
+          unlockBtn.type = "button";
+          unlockBtn.addEventListener("click", () => {
+            loadQr(true).catch(() => {});
+          });
+          qrFrame.replaceChildren(
+            el("span", "Code 2FA demandé : ce compte administre un coffre protégé.", "sec-note"),
+            unlockBtn,
+          );
+          return;
+        }
         currentPayload = String(result?.payload || "");
         qrFrame.innerHTML = String(result?.svg || "");
         copyCodeBtn.disabled = !currentPayload;
@@ -12175,7 +12216,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const regenBtn = el("button", "Actualiser le code QR", "btn-link-subtle");
     regenBtn.type = "button";
     regenBtn.addEventListener("click", () => {
-      loadQr().catch(() => {});
+      loadQr(true).catch(() => {});
     });
     qrCol.append(qrFrame, regenBtn);
 
@@ -14036,8 +14077,20 @@ function drawWelcomeOnboardingModal(status) {
           qrBox.innerHTML = res.svg;
         }
       } else {
-        const res = await api({ cmd: "pairing_qr" });
-        if (qrBox.isConnected && res?.svg) {
+        const res = await loadPairingQr("", false);
+        if (qrBox.isConnected && !res) {
+          const unlockBtn = el("button", "Afficher le QR", "btn btn-secondary btn-sm");
+          unlockBtn.type = "button";
+          unlockBtn.addEventListener("click", async () => {
+            try {
+              const unlocked = await loadPairingQr("", true);
+              if (qrBox.isConnected && unlocked?.svg) qrBox.innerHTML = unlocked.svg;
+            } catch (err) {
+              showToast(errorMessage(err));
+            }
+          });
+          qrBox.replaceChildren(unlockBtn);
+        } else if (qrBox.isConnected && res?.svg) {
           qrBox.innerHTML = res.svg;
         }
       }

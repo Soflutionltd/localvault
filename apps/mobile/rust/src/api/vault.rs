@@ -1771,6 +1771,18 @@ pub fn get_pairing_payload() -> Result<String, String> {
     } else {
         PRIMARY_ACCOUNT_ID
     };
+    let administers_protected = active
+        .node
+        .store()
+        .lock()
+        .map_err(|_| "coffre occupé".to_string())?
+        .administers_protected_vault()
+        .map_err(|e| e.to_string())?;
+    if administers_protected {
+        // A new device joins as administrator of the protected vaults: only the desktop app,
+        // with the account's two-factor code, may show the pairing code then.
+        return Err("Ce compte administre un coffre protégé : appairez un nouvel appareil depuis l'app LocalVault sur ordinateur, avec votre code 2FA.".into());
+    }
     let meta = guard.manifest.accounts.iter().find(|a| a.id == active_id);
     active
         .node

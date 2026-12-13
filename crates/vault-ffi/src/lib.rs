@@ -21,6 +21,10 @@ pub enum VaultError {
 
 /// The members of a protected vault change only from the desktop app, behind the account's
 /// two-factor code and the person at the computer; this app asks for neither.
+/// A new device joins as administrator of the account's protected vaults: only the desktop
+/// app, with the account's two-factor code, may show the pairing code then.
+const PAIR_FROM_DESKTOP: &str = "Ce compte administre un coffre protégé : appairez un nouvel appareil depuis l'app LocalVault sur ordinateur, avec votre code 2FA.";
+
 fn refuse_protected(store: &vault_core::Store, vault_id: uuid::Uuid) -> Result<(), VaultError> {
     if store.is_protected(vault_id)? {
         return Err(VaultError::Message {
@@ -241,6 +245,11 @@ impl VaultSession {
     }
 
     pub fn pairing_payload(&self) -> Result<String, VaultError> {
+        if self.store()?.administers_protected_vault()? {
+            return Err(VaultError::Message {
+                message: PAIR_FROM_DESKTOP.into(),
+            });
+        }
         Ok(self.node.pairing_payload()?)
     }
 
