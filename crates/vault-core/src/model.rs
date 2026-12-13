@@ -37,6 +37,10 @@ pub enum Role {
     Editor,
     ReadOnly,
     Autofill,
+    /// Principal administrator: an owner that only another administrator can remove or demote.
+    /// A vault with an active administrator is protected: only administrators sign its keys and
+    /// memberships. Kept last so older builds, which cannot enforce that rule, refuse to sync it.
+    Admin,
 }
 
 impl Role {
@@ -46,6 +50,7 @@ impl Role {
             Self::Editor => "editor",
             Self::ReadOnly => "readonly",
             Self::Autofill => "autofill",
+            Self::Admin => "admin",
         }
     }
 
@@ -55,12 +60,18 @@ impl Role {
             "editor" => Some(Self::Editor),
             "readonly" => Some(Self::ReadOnly),
             "autofill" => Some(Self::Autofill),
+            "admin" => Some(Self::Admin),
             _ => None,
         }
     }
 
     pub fn can_write(self) -> bool {
-        matches!(self, Self::Owner | Self::Editor)
+        matches!(self, Self::Owner | Self::Editor | Self::Admin)
+    }
+
+    /// Owner rights over the vault's items and, in a vault without administrator, its members.
+    pub fn is_owner(self) -> bool {
+        matches!(self, Self::Owner | Self::Admin)
     }
 
     pub fn can_reveal_secret(self) -> bool {
@@ -395,6 +406,123 @@ pub struct SyncBundle {
     pub ops: Vec<SignedOp>,
     #[serde(default)]
     pub labels: Vec<MemberLabel>,
+    /// Last field on purpose: older builds decode the frame and ignore what follows.
+    #[serde(default)]
+    pub transfers: Vec<TransferRecord>,
+}
+
+/// The same frame as sent by builds without vault transfers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacySyncBundle {
+    pub vaults: Vec<VaultRecord>,
+    pub members: Vec<MemberRecord>,
+    pub wrapped_keys: Vec<WrappedKeyRecord>,
+    pub ops: Vec<SignedOp>,
+    #[serde(default)]
+    pub labels: Vec<MemberLabel>,
+}
+
+impl From<LegacySyncBundle> for SyncBundle {
+    fn from(legacy: LegacySyncBundle) -> Self {
+        Self {
+            vaults: legacy.vaults,
+            members: legacy.members,
+            wrapped_keys: legacy.wrapped_keys,
+            ops: legacy.ops,
+            labels: legacy.labels,
+            transfers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferState {
+    /// Signed by the administrator handing the vault over.
+    Offered,
+    /// Signed by the recipient.
+    Accepted,
+    /// Signed by the recipient.
+    Declined,
+    /// Signed by the sender or another administrator before the hand-over.
+    Cancelled,
+    /// Signed by the sender once the vault is handed over.
+    Done,
+}
+
+impl TransferState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Offered => "offered",
+            Self::Accepted => "accepted",
+            Self::Declined => "declined",
+            Self::Cancelled => "cancelled",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "offered" => Some(Self::Offered),
+            "accepted" => Some(Self::Accepted),
+            "declined" => Some(Self::Declined),
+            "cancelled" => Some(Self::Cancelled),
+            "done" => Some(Self::Done),
+            _ => None,
+        }
+    }
+
+    /// States only move forward: an answer replaces the offer, an outcome replaces both.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Offered => 0,
+            Self::Accepted => 1,
+            Self::Declined | Self::Cancelled | Self::Done => 2,
+        }
+    }
+}
+
+/// Hand-over of a vault from one administrator to another member, in steps signed by each side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferRecord {
+    pub transfer_id: Uuid,
+    pub vault_id: Uuid,
+    pub from_ed25519: [u8; 32],
+    pub to_ed25519: [u8; 32],
+    /// Sender's clock, in milliseconds; the hand-over waits a full delay after it.
+    pub offered_at: u64,
+    pub state: TransferState,
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+/// A transfer waits this long after the offer, so the sender can still cancel it.
+pub const TRANSFER_DELAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaultTransfer {
+    pub transfer_id: Uuid,
+    pub vault_id: Uuid,
+    pub vault_name: String,
+    pub from_ed25519: [u8; 32],
+    pub to_ed25519: [u8; 32],
+    pub offered_at: u64,
+    /// Earliest moment the sender's device hands the vault over, once accepted.
+    pub due_at: u64,
+    pub state: TransferState,
+}
+
+pub fn transfer_message(record: &TransferRecord) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-transfer-v1");
+    msg.extend_from_slice(record.transfer_id.as_bytes());
+    msg.extend_from_slice(record.vault_id.as_bytes());
+    msg.extend_from_slice(&record.from_ed25519);
+    msg.extend_from_slice(&record.to_ed25519);
+    msg.extend_from_slice(&record.offered_at.to_be_bytes());
+    msg.extend_from_slice(record.state.as_str().as_bytes());
+    msg
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

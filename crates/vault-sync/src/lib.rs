@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use vault_core::{
-    ApplyReport, IdentityPublic, Role, Store, SyncBundle, Watermark, decode_public_key,
+    ApplyReport, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, Watermark,
+    decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
 };
 
@@ -517,7 +518,7 @@ impl Node {
         )
         .map_err(|_| Error::Core(vault_core::Error::Message("invitation altérée".into())))?;
         if !invite.bundle.members.iter().any(|member| {
-            member.ed25519 == ed25519 && !member.removed && member.role == Role::Owner
+            member.ed25519 == ed25519 && !member.removed && member.role.is_owner()
         }) {
             return Err(Error::Untrusted);
         }
@@ -772,6 +773,16 @@ fn spawn_auto(inner: Arc<Inner>) {
 }
 
 async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<ApplyReport>> {
+    // Vault hand-overs whose waiting delay has passed happen here, right before they are sent.
+    let inner_transfers = Arc::clone(inner);
+    let handed_over = tokio::task::spawn_blocking(move || {
+        lock_store(&inner_transfers).finalize_due_transfers()
+    })
+    .await
+    .map_err(|_| Error::Protocol)??;
+    if handed_over > 0 {
+        inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+    }
     let mut reports = Vec::new();
     if let Ok(folder_report) = folder::sync_folder_once(inner)
         && (folder_report.applied_ops > 0 || !folder_report.conflicts.is_empty())
@@ -912,7 +923,7 @@ async fn exchange(
     let bundle = tokio::task::spawn_blocking(move || export_for(&inner_export, &peer_x, &their_marks_vec))
         .await
         .map_err(|_| Error::Protocol)??;
-    let their_bundle: SyncBundle = roundtrip(&mut send, &mut recv, &bundle, codec).await?;
+    let their_bundle = roundtrip_bundle(&mut send, &mut recv, &bundle, codec).await?;
     let inner_apply = Arc::clone(inner);
     let report = tokio::task::spawn_blocking(move || apply_bundle(&inner_apply, &their_bundle))
         .await
@@ -1263,10 +1274,37 @@ async fn write_frame(send: &mut SendStream, msg: &impl Serialize, codec: WireCod
     Ok(())
 }
 
+/// Sends our bundle and reads theirs, which builds without vault transfers send one field shorter.
+async fn roundtrip_bundle(
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    bundle: &SyncBundle,
+    codec: WireCodec,
+) -> Result<SyncBundle> {
+    let ((), incoming) = tokio::try_join!(write_frame(send, bundle, codec), read_frame_bytes(recv))?;
+    decode_bundle(&incoming, codec)
+}
+
+fn decode_bundle(bytes: &[u8], codec: WireCodec) -> Result<SyncBundle> {
+    decode::<SyncBundle>(bytes, codec)
+        .or_else(|_| decode::<LegacySyncBundle>(bytes, codec).map(SyncBundle::from))
+}
+
+fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8], codec: WireCodec) -> Result<T> {
+    match codec {
+        WireCodec::PostcardV2 => postcard::from_bytes(bytes).map_err(|_| Error::Protocol),
+        WireCodec::JsonV1 => serde_json::from_slice(bytes).map_err(|_| Error::Protocol),
+    }
+}
+
 async fn read_frame<T: for<'de> Deserialize<'de>>(
     recv: &mut RecvStream,
     codec: WireCodec,
 ) -> Result<T> {
+    decode(&read_frame_bytes(recv).await?, codec)
+}
+
+async fn read_frame_bytes(recv: &mut RecvStream) -> Result<Vec<u8>> {
     let mut len_buf = [0u8; 4];
     tokio::time::timeout(FRAME_IO_TIMEOUT, recv.read_exact(&mut len_buf))
         .await
@@ -1286,10 +1324,7 @@ async fn read_frame<T: for<'de> Deserialize<'de>>(
             .map_err(net)?;
         offset = end;
     }
-    match codec {
-        WireCodec::PostcardV2 => postcard::from_bytes(&buf).map_err(|_| Error::Protocol),
-        WireCodec::JsonV1 => serde_json::from_slice(&buf).map_err(|_| Error::Protocol),
-    }
+    Ok(buf)
 }
 
 fn lock_store(inner: &Inner) -> std::sync::MutexGuard<'_, Store> {
@@ -1374,4 +1409,44 @@ fn build_endpoint_addr(endpoint_id: &str, addrs: &[String]) -> Result<EndpointAd
         }
     }
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundles_cross_between_builds_with_and_without_transfers() {
+        let transfer = vault_core::TransferRecord {
+            transfer_id: Uuid::from_u128(1),
+            vault_id: Uuid::from_u128(2),
+            from_ed25519: [3; 32],
+            to_ed25519: [4; 32],
+            offered_at: 5,
+            state: vault_core::TransferState::Offered,
+            signer_ed25519: [3; 32],
+            signature: [6; 64],
+        };
+        let current = SyncBundle {
+            transfers: vec![transfer],
+            ..SyncBundle::default()
+        };
+        let older = LegacySyncBundle::default();
+        for codec in [WireCodec::PostcardV2, WireCodec::JsonV1] {
+            // An older build reads ours and ignores the transfers…
+            let ours = encode(&current, codec);
+            assert_eq!(decode::<LegacySyncBundle>(&ours, codec).unwrap(), older);
+            assert_eq!(decode_bundle(&ours, codec).unwrap(), current);
+            // …and we read theirs.
+            let theirs = encode(&older, codec);
+            assert_eq!(decode_bundle(&theirs, codec).unwrap(), SyncBundle::default());
+        }
+    }
+
+    fn encode<T: Serialize>(value: &T, codec: WireCodec) -> Vec<u8> {
+        match codec {
+            WireCodec::PostcardV2 => postcard::to_stdvec(value).unwrap(),
+            WireCodec::JsonV1 => serde_json::to_vec(value).unwrap(),
+        }
+    }
 }

@@ -1,0 +1,443 @@
+//! Principal administrators and vault hand-overs, checked across several simulated devices.
+
+use crate::model::{TransferRecord, member_message, transfer_message};
+use crate::{
+    Error, IdentityPublic, ItemDraft, ItemKind, KdfParams, Role, Store, SyncBundle,
+    TRANSFER_DELAY_MS, TransferState, VaultKind,
+};
+use zeroize::Zeroizing;
+
+const START_MS: u64 = 1_900_000_000_000;
+
+fn fresh(name: &str) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(
+        &dir.path().join(name),
+        "correct-horse",
+        &KdfParams::testing(),
+    )
+    .unwrap();
+    store.set_time_ms(START_MS);
+    (dir, store)
+}
+
+fn sync(left: &mut Store, right: &mut Store) {
+    let mut ids = left.vault_ids().unwrap();
+    for id in right.vault_ids().unwrap() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let from_left = left
+        .export_ops_since(&ids, &right.watermarks().unwrap())
+        .unwrap();
+    let from_right = right
+        .export_ops_since(&ids, &left.watermarks().unwrap())
+        .unwrap();
+    left.apply_remote_ops(&from_right).unwrap();
+    right.apply_remote_ops(&from_left).unwrap();
+}
+
+/// What a device sends about one vault it still holds, even after leaving it.
+fn push(from: &Store, vault: uuid::Uuid, to: &mut Store) {
+    let bundle = from.export_ops_since(&[vault], &[]).unwrap();
+    to.apply_remote_ops(&bundle).unwrap();
+}
+
+fn share(admin: &mut Store, vault: uuid::Uuid, guest: &mut Store, role: Role) -> IdentityPublic {
+    let id = guest.identity().unwrap();
+    admin.invite(vault, &id, role).unwrap();
+    admin
+        .set_member_label(vault, &id.ed25519, "membre@example.com")
+        .unwrap();
+    let bundle = admin.share_bundle(vault, &id.ed25519).unwrap();
+    guest.accept_share_bundle(&bundle).unwrap();
+    id
+}
+
+fn role_in(store: &Store, vault: uuid::Uuid, who: &[u8; 32]) -> Option<(Role, bool)> {
+    store
+        .list_members(vault)
+        .unwrap()
+        .into_iter()
+        .find(|member| &member.ed25519 == who)
+        .map(|member| (member.role, member.removed))
+}
+
+fn secret_login() -> ItemDraft {
+    ItemDraft {
+        id: None,
+        kind: ItemKind::Login,
+        title: "Console".into(),
+        urls: vec!["https://console.example".into()],
+        username: "admin@example".into(),
+        password: Zeroizing::new("s3cret-value".into()),
+        totp_uri: Some(Zeroizing::new(
+            "otpauth://totp/Console?secret=JBSWY3DPEHPK3PXP".into(),
+        )),
+        notes: Zeroizing::new(String::new()),
+        custom_fields: Vec::new(),
+        tags: Vec::new(),
+        favorite: false,
+        attachments: Vec::new(),
+        passkeys: Vec::new(),
+    }
+}
+
+#[test]
+fn only_an_administrator_manages_a_protected_vault() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, carol) = fresh("carol.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    let alice_id = alice.identity().unwrap();
+    assert!(alice.is_protected(vault).unwrap());
+    assert_eq!(alice.vault_role(vault).unwrap(), Role::Admin);
+    assert!(matches!(
+        alice.invite(vault, &carol.identity().unwrap(), Role::Owner),
+        Err(Error::Message(_))
+    ));
+    share(&mut alice, vault, &mut bob, Role::Editor);
+
+    assert!(!bob.can_manage(vault).unwrap());
+    assert!(matches!(
+        bob.revoke(vault, &alice_id.ed25519),
+        Err(Error::AccessDenied)
+    ));
+    assert!(matches!(
+        bob.invite(vault, &carol.identity().unwrap(), Role::ReadOnly),
+        Err(Error::AccessDenied)
+    ));
+    assert!(matches!(
+        bob.set_member_role(vault, &alice_id.ed25519, Role::ReadOnly),
+        Err(Error::AccessDenied)
+    ));
+    assert!(bob.offer_vault_transfer(vault, &alice_id.ed25519).is_err());
+    assert!(matches!(bob.delete_vault(vault), Err(Error::AccessDenied)));
+
+    // The last administrator keeps its role.
+    assert!(
+        alice
+            .set_member_role(vault, &alice_id.ed25519, Role::Editor)
+            .is_err()
+    );
+    assert!(alice.revoke(vault, &alice_id.ed25519).is_err());
+}
+
+#[test]
+fn forged_changes_from_a_member_are_ignored_on_every_device() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    let alice_id = alice.identity().unwrap();
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Editor);
+    share(&mut alice, vault, &mut carol, Role::Editor);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+
+    // Bob signs, with his own key, the removal of the administrator and his own promotion.
+    let full = bob.export_ops_since(&[vault], &[]).unwrap();
+    let mut evict = full
+        .members
+        .iter()
+        .find(|member| member.ed25519 == alice_id.ed25519)
+        .unwrap()
+        .clone();
+    evict.removed = true;
+    evict.removal_ts = START_MS + 10;
+    evict.signer_ed25519 = bob_id.ed25519;
+    evict.signature = bob.sign_message(&member_message(&evict)).unwrap();
+    let mut promote = full
+        .members
+        .iter()
+        .find(|member| member.ed25519 == bob_id.ed25519)
+        .unwrap()
+        .clone();
+    promote.role = Role::Admin;
+    promote.signer_ed25519 = bob_id.ed25519;
+    promote.signature = bob.sign_message(&member_message(&promote)).unwrap();
+    let forged = SyncBundle {
+        members: vec![evict, promote],
+        ..SyncBundle::default()
+    };
+    for device in [&mut alice, &mut carol] {
+        device.apply_remote_ops(&forged).unwrap();
+        assert_eq!(
+            role_in(device, vault, &alice_id.ed25519),
+            Some((Role::Admin, false))
+        );
+        assert_eq!(
+            role_in(device, vault, &bob_id.ed25519),
+            Some((Role::Editor, false))
+        );
+    }
+    // Bob's ordinary edits still sync.
+    let item = bob.put_item(vault, secret_login()).unwrap();
+    sync(&mut bob, &mut carol);
+    assert_eq!(carol.get_item(item.id).unwrap().title, "Console");
+}
+
+#[test]
+fn transfer_waits_for_acceptance_and_the_delay_then_hands_everything_over() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_p, mut phone) = fresh("phone.db");
+    let (_l, mut client) = fresh("client.db");
+    let (_n, mut newcomer) = fresh("newcomer.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Mission", VaultKind::Shared).unwrap();
+    let phone_id = phone.identity().unwrap();
+    mac.enroll_own_device(&phone_id).unwrap();
+    sync(&mut mac, &mut phone);
+    assert_eq!(phone.vault_role(vault).unwrap(), Role::Admin);
+    let item = mac.put_item(vault, secret_login()).unwrap();
+    let client_id = share(&mut mac, vault, &mut client, Role::Editor);
+    sync(&mut mac, &mut client);
+
+    // Not to oneself, not to a stranger, one at a time.
+    assert!(mac.offer_vault_transfer(vault, &phone_id.ed25519).is_err());
+    assert!(
+        mac.offer_vault_transfer(vault, &newcomer.identity().unwrap().ed25519)
+            .is_err()
+    );
+    let offer = mac.offer_vault_transfer(vault, &client_id.ed25519).unwrap();
+    assert_eq!(offer.due_at, START_MS + TRANSFER_DELAY_MS);
+    assert!(mac.offer_vault_transfer(vault, &client_id.ed25519).is_err());
+    // Only the recipient answers.
+    assert!(matches!(
+        mac.answer_vault_transfer(offer.transfer_id, true),
+        Err(Error::AccessDenied)
+    ));
+
+    sync(&mut mac, &mut client);
+    let seen = client.list_vault_transfers().unwrap();
+    assert_eq!(seen[0].state, TransferState::Offered);
+    client
+        .answer_vault_transfer(offer.transfer_id, true)
+        .unwrap();
+    sync(&mut mac, &mut client);
+
+    // Accepted, but the sender keeps the vault until the delay has passed.
+    mac.set_time_ms(START_MS + TRANSFER_DELAY_MS - 1);
+    assert_eq!(mac.finalize_due_transfers().unwrap(), 0);
+    // Only the device that made the offer hands the vault over.
+    phone.set_time_ms(START_MS + TRANSFER_DELAY_MS);
+    sync(&mut mac, &mut phone);
+    assert_eq!(phone.finalize_due_transfers().unwrap(), 0);
+    mac.set_time_ms(START_MS + TRANSFER_DELAY_MS);
+    assert_eq!(mac.finalize_due_transfers().unwrap(), 1);
+    assert!(!mac.vault_ids().unwrap().contains(&vault));
+
+    push(&mac, vault, &mut client);
+    assert_eq!(client.vault_role(vault).unwrap(), Role::Admin);
+    let mac_id = mac.identity().unwrap();
+    assert_eq!(
+        role_in(&client, vault, &mac_id.ed25519),
+        Some((Role::Admin, true))
+    );
+    assert_eq!(
+        role_in(&client, vault, &phone_id.ed25519),
+        Some((Role::Admin, true))
+    );
+    let kept = client.get_item(item.id).unwrap();
+    assert_eq!(kept.password.as_str(), "s3cret-value");
+    assert!(kept.totp_uri.is_some());
+    assert_eq!(
+        client.list_vault_transfers().unwrap()[0].state,
+        TransferState::Done
+    );
+
+    // The sender's other devices lose the vault too.
+    push(&client, vault, &mut phone);
+    assert!(!phone.vault_ids().unwrap().contains(&vault));
+    assert!(phone.get_item(item.id).is_err());
+
+    // The new administrator runs the vault on its own, for people who never knew the sender.
+    share(&mut client, vault, &mut newcomer, Role::ReadOnly);
+    sync(&mut client, &mut newcomer);
+    assert_eq!(
+        newcomer.get_item(item.id).unwrap().password.as_str(),
+        "s3cret-value"
+    );
+    // What the former administrator still sends changes nothing.
+    let late = mac.export_ops_since(&[vault], &[]).unwrap();
+    newcomer.apply_remote_ops(&late).unwrap();
+    client.apply_remote_ops(&late).unwrap();
+    assert_eq!(client.vault_role(vault).unwrap(), Role::Admin);
+    assert!(client.can_manage(vault).unwrap());
+}
+
+#[test]
+fn transfer_can_be_declined_or_cancelled_and_its_delay_cannot_be_shortened() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Mission", VaultKind::Shared).unwrap();
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Editor);
+    let after_delay = START_MS + TRANSFER_DELAY_MS + 1;
+
+    let declined = alice.offer_vault_transfer(vault, &bob_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    bob.answer_vault_transfer(declined.transfer_id, false)
+        .unwrap();
+    sync(&mut alice, &mut bob);
+    alice.set_time_ms(after_delay);
+    assert_eq!(alice.finalize_due_transfers().unwrap(), 0);
+    assert_eq!(alice.vault_role(vault).unwrap(), Role::Admin);
+
+    alice.set_time_ms(START_MS);
+    let cancelled = alice.offer_vault_transfer(vault, &bob_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    bob.answer_vault_transfer(cancelled.transfer_id, true)
+        .unwrap();
+    sync(&mut alice, &mut bob);
+    alice.cancel_vault_transfer(cancelled.transfer_id).unwrap();
+    alice.set_time_ms(after_delay);
+    assert_eq!(alice.finalize_due_transfers().unwrap(), 0);
+    sync(&mut alice, &mut bob);
+    let states: Vec<TransferState> = bob
+        .list_vault_transfers()
+        .unwrap()
+        .into_iter()
+        .map(|transfer| transfer.state)
+        .collect();
+    assert!(states.iter().all(|state| *state != TransferState::Offered));
+    assert!(
+        bob.answer_vault_transfer(cancelled.transfer_id, true)
+            .is_err()
+    );
+
+    // The recipient backdates its acceptance to skip the wait: the sender keeps its own date.
+    alice.set_time_ms(START_MS);
+    let offer = alice.offer_vault_transfer(vault, &bob_id.ed25519).unwrap();
+    let backdated = TransferRecord {
+        transfer_id: offer.transfer_id,
+        vault_id: vault,
+        from_ed25519: offer.from_ed25519,
+        to_ed25519: bob_id.ed25519,
+        offered_at: START_MS - TRANSFER_DELAY_MS,
+        state: TransferState::Accepted,
+        signer_ed25519: bob_id.ed25519,
+        signature: [0; 64],
+    };
+    let signature = bob.sign_message(&transfer_message(&backdated)).unwrap();
+    let forged = SyncBundle {
+        transfers: vec![TransferRecord {
+            signature,
+            ..backdated
+        }],
+        ..SyncBundle::default()
+    };
+    alice.apply_remote_ops(&forged).unwrap();
+    alice.set_time_ms(START_MS + 1);
+    assert_eq!(alice.finalize_due_transfers().unwrap(), 0);
+    let kept = alice
+        .list_vault_transfers()
+        .unwrap()
+        .into_iter()
+        .find(|transfer| transfer.transfer_id == offer.transfer_id)
+        .unwrap();
+    assert_eq!(kept.state, TransferState::Offered);
+    assert_eq!(kept.offered_at, START_MS);
+}
+
+#[test]
+fn vaults_made_by_older_builds_get_their_creator_as_administrator() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_p, mut phone) = fresh("phone.db");
+    let (_b, mut bob) = fresh("bob.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Ancien", VaultKind::Shared).unwrap();
+    mac.testing_unprotect(vault).unwrap();
+    let phone_id = phone.identity().unwrap();
+    mac.enroll_own_device(&phone_id).unwrap();
+    sync(&mut mac, &mut phone);
+    let bob_id = share(&mut mac, vault, &mut bob, Role::Owner);
+    sync(&mut mac, &mut bob);
+    assert!(!bob.is_protected(vault).unwrap());
+
+    // An owner other than the creator cannot make itself administrator.
+    let mut grab = bob
+        .export_ops_since(&[vault], &[])
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|member| member.ed25519 == bob_id.ed25519)
+        .unwrap();
+    grab.role = Role::Admin;
+    grab.signer_ed25519 = bob_id.ed25519;
+    grab.signature = bob.sign_message(&member_message(&grab)).unwrap();
+    mac.apply_remote_ops(&SyncBundle {
+        members: vec![grab],
+        ..SyncBundle::default()
+    })
+    .unwrap();
+    assert!(!mac.is_protected(vault).unwrap());
+
+    // The creator's device protects it at unlock, for itself and its other devices.
+    assert_eq!(mac.protect_created_vaults().unwrap(), 1);
+    assert_eq!(mac.protect_created_vaults().unwrap(), 0);
+    sync(&mut mac, &mut bob);
+    sync(&mut mac, &mut phone);
+    let mac_id = mac.identity().unwrap();
+    for device in [&bob, &phone] {
+        assert!(device.is_protected(vault).unwrap());
+        assert_eq!(
+            role_in(device, vault, &mac_id.ed25519),
+            Some((Role::Admin, false))
+        );
+        assert_eq!(
+            role_in(device, vault, &phone_id.ed25519),
+            Some((Role::Admin, false))
+        );
+        assert_eq!(
+            role_in(device, vault, &bob_id.ed25519),
+            Some((Role::Owner, false))
+        );
+    }
+    assert!(!bob.can_manage(vault).unwrap());
+    assert!(matches!(
+        bob.revoke(vault, &mac_id.ed25519),
+        Err(Error::AccessDenied)
+    ));
+}
+
+#[test]
+fn a_replayed_older_role_never_comes_back() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Admin);
+    share(&mut alice, vault, &mut carol, Role::Editor);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+    let old_appointment = alice
+        .export_ops_since(&[vault], &[])
+        .unwrap()
+        .members
+        .into_iter()
+        .find(|member| member.ed25519 == bob_id.ed25519)
+        .unwrap();
+    assert_eq!(old_appointment.role, Role::Admin);
+
+    alice.set_time_ms(START_MS + 1_000);
+    alice
+        .set_member_role(vault, &bob_id.ed25519, Role::Editor)
+        .unwrap();
+    sync(&mut alice, &mut carol);
+    sync(&mut alice, &mut bob);
+
+    // Bob keeps the record the administrator once signed and sends it again.
+    let replay = SyncBundle {
+        members: vec![old_appointment],
+        ..SyncBundle::default()
+    };
+    for device in [&mut alice, &mut carol, &mut bob] {
+        device.apply_remote_ops(&replay).unwrap();
+        assert_eq!(
+            role_in(device, vault, &bob_id.ed25519),
+            Some((Role::Editor, false))
+        );
+    }
+    assert!(!bob.can_manage(vault).unwrap());
+}

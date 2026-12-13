@@ -34,7 +34,8 @@ pub use kdf::KdfParams;
 pub use model::{
     AUTOFILL_RULE_KIND, ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item,
     ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SSO_PROVIDER_KIND,
-    STRICT_HOST_MATCH_KIND, SyncBundle, VaultInfo, VaultKind, Watermark, clean_login_url,
+    STRICT_HOST_MATCH_KIND, SyncBundle, TRANSFER_DELAY_MS, LegacySyncBundle, TransferRecord,
+    TransferState, VaultInfo, VaultKind, VaultTransfer, Watermark, clean_login_url,
     guess_mime_from_name, member_email, normalize_host,
 };
 pub use passkey::{
@@ -99,3 +100,5 @@ pub fn decode_public_key(text: &str) -> Result<[u8; 32]> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod admin_tests;

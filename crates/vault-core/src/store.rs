@@ -26,8 +26,9 @@ use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
     ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
-    SyncBundle, VaultInfo, VaultKind, VaultRecord, Watermark, WrappedKeyRecord, hosts_match,
-    hosts_match_strict, label_message, member_message, op_message, vault_message, wrap_message,
+    SyncBundle, TRANSFER_DELAY_MS, TransferRecord, TransferState, VaultInfo, VaultKind,
+    VaultRecord, VaultTransfer, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict,
+    label_message, member_message, op_message, transfer_message, vault_message, wrap_message,
 };
 use crate::passkey::{
     PasskeyAssertRequest, PasskeyAssertionOutput, PasskeyCreateRequest, PasskeyRegistrationOutput,
@@ -176,6 +177,7 @@ impl Store {
         }
         let conn = open_conn(path, true)?;
         conn.execute_batch(SCHEMA)?;
+        ensure_transfers(&conn)?;
         conn.execute(
             "INSERT INTO meta (id, salt, memory_kib, iterations, parallelism, identity_nonce, identity_ct, ed25519_pub, x25519_pub, hlc_ts, hlc_counter)
              VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0)",
@@ -212,6 +214,7 @@ impl Store {
     pub fn open(path: &Path, master_password: &str) -> Result<Self> {
         let conn = open_conn(path, false)?;
         ensure_labels(&conn)?;
+        ensure_transfers(&conn)?;
         ensure_recovery_slot(&conn)?;
         let (salt, kdf, nonce, identity_ct, hlc_ts, hlc_counter): (
             Vec<u8>,
@@ -272,6 +275,7 @@ impl Store {
         exchange_seed.zeroize();
         store.observe_own_history()?;
         store.refresh_deks()?;
+        store.protect_created_vaults()?;
         Ok(store)
     }
 
@@ -731,6 +735,7 @@ impl Store {
         }
         let conn = open_conn(path, false)?;
         ensure_labels(&conn)?;
+        ensure_transfers(&conn)?;
         ensure_recovery_slot(&conn)?;
         let slot: Option<(Vec<u8>, Vec<u8>)> = conn
             .query_row(
@@ -814,6 +819,7 @@ impl Store {
         exchange_seed.zeroize();
         store.observe_own_history()?;
         store.refresh_deks()?;
+        store.protect_created_vaults()?;
         Ok(store)
     }
 
@@ -862,17 +868,23 @@ impl Store {
             signer_ed25519: actor,
             signature: [0; 64],
         })?;
-        let member = self.sign_member(MemberRecord {
+        let mut member = MemberRecord {
             vault_id: id,
             x25519,
             ed25519: actor,
-            role: Role::Owner,
+            role: if kind == VaultKind::Personal {
+                Role::Owner
+            } else {
+                Role::Admin
+            },
             removed: false,
             removal_ts: 0,
             removal_counter: 0,
             signer_ed25519: actor,
             signature: [0; 64],
-        })?;
+        };
+        self.stamp_member(&mut member)?;
+        let member = self.sign_member(member)?;
         let wrapped = self.sign_wrap(id, version, x25519, &dek)?;
         let tx = self.conn.transaction()?;
         insert_vault(&tx, &record)?;
@@ -895,7 +907,7 @@ impl Store {
     }
 
     pub fn delete_vault(&mut self, vault_id: uuid::Uuid) -> Result<()> {
-        self.require_owner(vault_id)?;
+        self.require_manager(vault_id)?;
         let vault = self.vault_record(vault_id)?;
         if vault.kind == VaultKind::Personal {
             return Err(Error::Message(
@@ -1011,11 +1023,22 @@ impl Store {
         member: &IdentityPublic,
         role: Role,
     ) -> Result<()> {
-        self.require_owner(vault_id)?;
+        self.require_manager(vault_id)?;
         let vault = self.vault_record(vault_id)?;
         if vault.kind == VaultKind::Personal {
             return Err(Error::Message(
                 "le coffre Personnel ne peut pas être partagé".into(),
+            ));
+        }
+        let protected = self.is_protected(vault_id)?;
+        if role == Role::Admin && !protected {
+            return Err(Error::Message(
+                "seul un coffre protégé a des administrateurs principaux".into(),
+            ));
+        }
+        if role == Role::Owner && protected {
+            return Err(Error::Message(
+                "dans un coffre protégé, invitez un administrateur ou un rôle limité".into(),
             ));
         }
         self.invite_unchecked(vault_id, member, role)
@@ -1027,7 +1050,7 @@ impl Store {
         member: &IdentityPublic,
         role: Role,
     ) -> Result<()> {
-        self.require_owner(vault_id)?;
+        self.require_manager(vault_id)?;
         if member.ed25519 == self.actor()? {
             return Err(Error::AlreadyMember);
         }
@@ -1037,7 +1060,7 @@ impl Store {
         }
         let version = self.vault_version(vault_id)?;
         let dek = self.copy_dek(vault_id, version)?;
-        let record = self.sign_member(MemberRecord {
+        let mut record = MemberRecord {
             vault_id,
             x25519: member.x25519,
             ed25519: member.ed25519,
@@ -1047,7 +1070,9 @@ impl Store {
             removal_counter: 0,
             signer_ed25519: self.actor()?,
             signature: [0; 64],
-        })?;
+        };
+        self.stamp_member(&mut record)?;
+        let record = self.sign_member(record)?;
         let wrapped = self.sign_wrap(vault_id, version, member.x25519, &dek)?;
         let tx = self.conn.transaction()?;
         insert_member(&tx, &record)?;
@@ -1067,25 +1092,34 @@ impl Store {
         let owned_ids: Vec<uuid::Uuid> = self
             .list_vaults()?
             .into_iter()
-            .filter(|vault| vault.role == Role::Owner)
+            .filter(|vault| vault.role.is_owner())
             .map(|vault| vault.id)
             .collect();
         let mut enrolled = 0usize;
         for vault_id in owned_ids {
+            // In a protected vault only an administrator adds devices, and they join as one.
+            if !self.can_manage(vault_id)? {
+                continue;
+            }
             let already_active = self
                 .member_record(vault_id, &device.ed25519)?
                 .is_some_and(|record| !record.removed);
             if already_active {
                 continue;
             }
-            self.invite_unchecked(vault_id, device, Role::Owner)?;
+            let role = if self.is_protected(vault_id)? {
+                Role::Admin
+            } else {
+                Role::Owner
+            };
+            self.invite_unchecked(vault_id, device, role)?;
             enrolled += 1;
         }
         Ok(enrolled)
     }
 
     pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
-        self.require_owner(vault_id)?;
+        self.require_manager(vault_id)?;
         let member = self
             .member_record(vault_id, member_ed25519)?
             .ok_or(Error::MemberNotFound)?;
@@ -1093,9 +1127,25 @@ impl Store {
             return Err(Error::MemberNotFound);
         }
         let owners = self.owner_count(vault_id)?;
-        if member.role == Role::Owner && owners <= 1 {
+        if member.role.is_owner() && owners <= 1 {
             return Err(Error::LastOwner);
         }
+        if member.role == Role::Admin && self.admin_count(vault_id)? <= 1 {
+            return Err(last_admin());
+        }
+        self.remove_and_rotate(vault_id, &[*member_ed25519], None, None)
+    }
+
+    /// Removes members and rotates the vault key so they cannot read later changes. `promoted`
+    /// and `transfer` are written in the same transaction (a vault hand-over). Items are resealed
+    /// before the removals are stamped, so a member that removes itself still signs valid items.
+    fn remove_and_rotate(
+        &mut self,
+        vault_id: uuid::Uuid,
+        leaving: &[[u8; 32]],
+        promoted: Option<MemberRecord>,
+        transfer: Option<TransferRecord>,
+    ) -> Result<()> {
         let items = self.raw_items(vault_id)?;
         let mut plaintext = Vec::with_capacity(items.len());
         for row in &items {
@@ -1104,15 +1154,29 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         let actor = self.actor()?;
-        let removal = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
-        let mut removed = member;
-        removed.removed = true;
-        removed.removal_ts = removal.ts;
-        removed.removal_counter = removal.counter;
-        removed.signer_ed25519 = actor;
-        let removed = self.sign_member(removed)?;
         let new_version = self.vault_version(vault_id)? + 1;
         let new_dek = random_bytes::<32>()?;
+        let mut ops = Vec::new();
+        for mut item in plaintext {
+            item.key_version = new_version;
+            item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+            let payload = seal_item(&new_dek, &item)?;
+            ops.push(self.sign_op(&item, payload)?);
+        }
+        let mut removals = Vec::new();
+        for key in leaving {
+            let member = self
+                .member_record(vault_id, key)?
+                .filter(|member| !member.removed)
+                .ok_or(Error::MemberNotFound)?;
+            let removal = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+            let mut removed = member;
+            removed.removed = true;
+            removed.removal_ts = removal.ts;
+            removed.removal_counter = removal.counter;
+            removed.signer_ed25519 = actor;
+            removals.push(self.sign_member(removed)?);
+        }
         let mut vault = self.vault_record(vault_id)?;
         vault.key_version = new_version;
         vault.signer_ed25519 = actor;
@@ -1121,19 +1185,17 @@ impl Store {
         let mut wraps = Vec::new();
         for person in active
             .iter()
-            .filter(|person| person.ed25519 != *member_ed25519)
+            .filter(|person| !leaving.contains(&person.ed25519))
         {
             wraps.push(self.sign_wrap(vault_id, new_version, person.x25519, &new_dek)?);
         }
-        let mut ops = Vec::new();
-        for mut item in plaintext {
-            item.key_version = new_version;
-            item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
-            let payload = seal_item(&new_dek, &item)?;
-            ops.push(self.sign_op(&item, payload)?);
-        }
         let tx = self.conn.transaction()?;
-        insert_member(&tx, &removed)?;
+        if let Some(promoted) = &promoted {
+            insert_member(&tx, promoted)?;
+        }
+        for removed in &removals {
+            insert_member(&tx, removed)?;
+        }
         insert_vault(&tx, &vault)?;
         for wrapped in &wraps {
             insert_wrap(&tx, wrapped)?;
@@ -1142,11 +1204,25 @@ impl Store {
             insert_op(&tx, op)?;
             force_item(&tx, op)?;
         }
+        if let Some(transfer) = &transfer {
+            insert_transfer(&tx, transfer)?;
+        }
         write_clock(&tx, ts, counter)?;
         tx.commit()?;
         self.hlc_ts = ts;
         self.hlc_counter = counter;
-        self.cache_dek(vault_id, new_version, new_dek);
+        if leaving.contains(&actor) {
+            let x25519 = self.x25519()?;
+            self.conn.execute(
+                "DELETE FROM wrapped_keys WHERE vault_id = ?1 AND member_x25519 = ?2",
+                params![vault_id.as_bytes().as_slice(), x25519.as_slice()],
+            )?;
+            if let Some(unlocked) = self.unlocked.as_mut() {
+                unlocked.deks.retain(|(vid, _), _| *vid != vault_id);
+            }
+        } else {
+            self.cache_dek(vault_id, new_version, new_dek);
+        }
         Ok(())
     }
 
@@ -1160,7 +1236,7 @@ impl Store {
         let vaults = self.list_vaults()?;
         let mut revoked = 0usize;
         for vault in vaults {
-            if vault.role != Role::Owner {
+            if !vault.role.is_owner() || !self.can_manage(vault.id)? {
                 continue;
             }
             let Some(member) = self.member_record(vault.id, member_ed25519)? else {
@@ -1173,6 +1249,492 @@ impl Store {
             revoked += 1;
         }
         Ok(revoked)
+    }
+
+    /// Changes a member's role. Administrators can only be named in a protected vault, and the
+    /// last administrator or owner keeps its role.
+    pub fn set_member_role(
+        &mut self,
+        vault_id: uuid::Uuid,
+        member_ed25519: &[u8; 32],
+        role: Role,
+    ) -> Result<()> {
+        self.require_manager(vault_id)?;
+        if self.vault_record(vault_id)?.kind == VaultKind::Personal {
+            return Err(Error::Message(
+                "le coffre Personnel ne peut pas être partagé".into(),
+            ));
+        }
+        let member = self
+            .member_record(vault_id, member_ed25519)?
+            .filter(|member| !member.removed)
+            .ok_or(Error::MemberNotFound)?;
+        if member.role == role {
+            return Ok(());
+        }
+        let protected = self.is_protected(vault_id)?;
+        if role == Role::Admin && !protected {
+            return Err(Error::Message(
+                "seul un coffre protégé a des administrateurs principaux".into(),
+            ));
+        }
+        if role == Role::Owner && protected {
+            return Err(Error::Message(
+                "dans un coffre protégé, choisissez administrateur ou un rôle limité".into(),
+            ));
+        }
+        if member.role == Role::Admin && self.admin_count(vault_id)? <= 1 {
+            return Err(last_admin());
+        }
+        if member.role.is_owner() && !role.is_owner() && self.owner_count(vault_id)? <= 1 {
+            return Err(Error::LastOwner);
+        }
+        let mut record = member;
+        record.role = role;
+        record.signer_ed25519 = self.actor()?;
+        self.stamp_member(&mut record)?;
+        let record = self.sign_member(record)?;
+        let tx = self.conn.transaction()?;
+        insert_member(&tx, &record)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// True when the vault has a principal administrator: only administrators then sign its
+    /// keys and memberships, on every device.
+    pub fn is_protected(&self, vault_id: uuid::Uuid) -> Result<bool> {
+        Ok(!db_admins(&self.conn, vault_id)?.is_empty())
+    }
+
+    /// Whether this device may invite, remove, rename or re-role members of the vault.
+    pub fn can_manage(&self, vault_id: uuid::Uuid) -> Result<bool> {
+        let role = self.role_of(vault_id)?;
+        Ok(if self.is_protected(vault_id)? {
+            role == Role::Admin
+        } else {
+            role.is_owner()
+        })
+    }
+
+    fn require_manager(&self, vault_id: uuid::Uuid) -> Result<()> {
+        if !self.can_manage(vault_id)? {
+            return Err(Error::AccessDenied);
+        }
+        Ok(())
+    }
+
+    /// This device and the other devices of the same person: the members of its Personal vault,
+    /// which is never shared.
+    fn own_devices(&self) -> Result<HashSet<[u8; 32]>> {
+        let mut own = HashSet::from([self.actor()?]);
+        if let Some(personal) = self
+            .list_vaults()?
+            .into_iter()
+            .find(|vault| vault.kind == VaultKind::Personal)
+        {
+            own.extend(
+                self.active_members(personal.id)?
+                    .into_iter()
+                    .map(|member| member.ed25519),
+            );
+        }
+        Ok(own)
+    }
+
+    /// Makes this device, and the same person's other devices, principal administrators of the
+    /// shared vaults it created that have none yet. Runs at unlock; returns the vaults protected.
+    pub fn protect_created_vaults(&mut self) -> Result<usize> {
+        let me = self.actor()?;
+        let own = self.own_devices()?;
+        let mut grants = Vec::new();
+        let mut protected = 0usize;
+        for vault in self.list_vaults()? {
+            if vault.kind == VaultKind::Personal || vault.role != Role::Owner {
+                continue;
+            }
+            if self.vault_record(vault.id)?.creator_ed25519 != me || self.is_protected(vault.id)? {
+                continue;
+            }
+            for member in self.active_members(vault.id)? {
+                if own.contains(&member.ed25519) {
+                    let mut record = member;
+                    record.role = Role::Admin;
+                    record.signer_ed25519 = me;
+                    self.stamp_member(&mut record)?;
+                    grants.push(self.sign_member(record)?);
+                }
+            }
+            protected += 1;
+        }
+        if grants.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        for grant in &grants {
+            insert_member(&tx, grant)?;
+        }
+        tx.commit()?;
+        self.reanchor_admin_records()?;
+        Ok(protected)
+    }
+
+    /// Re-signs, as this administrator, the records of its protected vaults that someone who is
+    /// no longer an administrator signed (a former administrator after a hand-over, an owner
+    /// from before the vault was protected), so devices joining later can check all of them.
+    fn reanchor_admin_records(&mut self) -> Result<()> {
+        let me = self.actor()?;
+        let my_x25519 = self.x25519()?;
+        let mut members = Vec::new();
+        let mut vaults = Vec::new();
+        let mut wraps = Vec::new();
+        let mut labels = Vec::new();
+        for vault in self.list_vaults()? {
+            if vault.role != Role::Admin {
+                continue;
+            }
+            let admins = db_admins(&self.conn, vault.id)?;
+            for member in self.all_members(vault.id)? {
+                let appointment = member.role == Role::Admin && !member.removed;
+                if !appointment && !admins.contains(&member.signer_ed25519) {
+                    let mut record = member;
+                    record.signer_ed25519 = me;
+                    members.push(self.sign_member(record)?);
+                }
+            }
+            let record = self.vault_record(vault.id)?;
+            let resign_vault = !admins.contains(&record.signer_ed25519);
+            let version = record.key_version;
+            let stale_wraps: Vec<WrappedKeyRecord> = self
+                .all_wraps(vault.id)?
+                .into_iter()
+                .filter(|wrap| {
+                    wrap.key_version == version
+                        && (!admins.contains(&wrap.signer_ed25519)
+                            || (resign_vault && wrap.member_x25519 == my_x25519))
+                })
+                .collect();
+            if resign_vault {
+                let mut record = record;
+                record.signer_ed25519 = me;
+                vaults.push(self.sign_vault(record)?);
+            }
+            if !stale_wraps.is_empty() {
+                let dek = self.copy_dek(vault.id, version)?;
+                for wrap in stale_wraps {
+                    wraps.push(self.sign_wrap(vault.id, version, wrap.member_x25519, &dek)?);
+                }
+            }
+            for label in self.labels_for(vault.id)? {
+                if !admins.contains(&label.signer_ed25519) {
+                    let mut record = label;
+                    record.signer_ed25519 = me;
+                    record.signature = self.sign_bytes(&label_message(&record))?;
+                    labels.push(record);
+                }
+            }
+        }
+        if members.is_empty() && vaults.is_empty() && wraps.is_empty() && labels.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for member in &members {
+            insert_member(&tx, member)?;
+        }
+        for vault in &vaults {
+            insert_vault(&tx, vault)?;
+        }
+        for wrap in &wraps {
+            insert_wrap(&tx, wrap)?;
+        }
+        for label in &labels {
+            insert_label(&tx, label)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Starts handing a protected vault over to one of its members. The recipient accepts on its
+    /// device; the hand-over happens on this device a full delay after the offer.
+    pub fn offer_vault_transfer(
+        &mut self,
+        vault_id: uuid::Uuid,
+        to_ed25519: &[u8; 32],
+    ) -> Result<VaultTransfer> {
+        if self.role_of(vault_id)? != Role::Admin {
+            return Err(Error::Message(
+                "seul un administrateur principal peut transférer ce coffre".into(),
+            ));
+        }
+        let me = self.actor()?;
+        if self.own_devices()?.contains(to_ed25519) {
+            return Err(Error::Message(
+                "choisissez une autre personne que vous-même".into(),
+            ));
+        }
+        self.member_record(vault_id, to_ed25519)?
+            .filter(|member| !member.removed)
+            .ok_or_else(|| {
+                Error::Message("invitez d'abord cette personne dans le coffre".into())
+            })?;
+        if self
+            .transfers_for(vault_id)?
+            .iter()
+            .any(|transfer| transfer.state.rank() < 2)
+        {
+            return Err(Error::Message(
+                "un transfert de ce coffre est déjà en cours".into(),
+            ));
+        }
+        let record = self.sign_transfer(TransferRecord {
+            transfer_id: random_uuid(),
+            vault_id,
+            from_ed25519: me,
+            to_ed25519: *to_ed25519,
+            offered_at: self.now(),
+            state: TransferState::Offered,
+            signer_ed25519: me,
+            signature: [0; 64],
+        })?;
+        let tx = self.conn.transaction()?;
+        insert_transfer(&tx, &record)?;
+        tx.commit()?;
+        self.transfer_info(record)
+    }
+
+    /// The recipient accepts or declines a transfer offered to it.
+    pub fn answer_vault_transfer(&mut self, transfer_id: uuid::Uuid, accept: bool) -> Result<()> {
+        let me = self.actor()?;
+        let stored = load_transfer(&self.conn, transfer_id)?
+            .ok_or_else(|| Error::Message("transfert introuvable".into()))?;
+        if stored.to_ed25519 != me {
+            return Err(Error::AccessDenied);
+        }
+        if stored.state != TransferState::Offered {
+            return Err(Error::Message("ce transfert n'attend plus de réponse".into()));
+        }
+        let mut record = stored;
+        record.state = if accept {
+            TransferState::Accepted
+        } else {
+            TransferState::Declined
+        };
+        record.signer_ed25519 = me;
+        let record = self.sign_transfer(record)?;
+        let tx = self.conn.transaction()?;
+        insert_transfer(&tx, &record)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cancels a transfer that has not happened yet: its sender or any administrator.
+    pub fn cancel_vault_transfer(&mut self, transfer_id: uuid::Uuid) -> Result<()> {
+        let me = self.actor()?;
+        let stored = load_transfer(&self.conn, transfer_id)?
+            .ok_or_else(|| Error::Message("transfert introuvable".into()))?;
+        if stored.from_ed25519 != me && self.role_of(stored.vault_id)? != Role::Admin {
+            return Err(Error::AccessDenied);
+        }
+        if stored.state.rank() >= 2 {
+            return Err(Error::Message("ce transfert est déjà terminé".into()));
+        }
+        let mut record = stored;
+        record.state = TransferState::Cancelled;
+        record.signer_ed25519 = me;
+        let record = self.sign_transfer(record)?;
+        let tx = self.conn.transaction()?;
+        insert_transfer(&tx, &record)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Transfers of the vaults this device belongs to, and those offered to it.
+    pub fn list_vault_transfers(&self) -> Result<Vec<VaultTransfer>> {
+        let me = self.actor()?;
+        let mut transfers = Vec::new();
+        for record in all_transfers(&self.conn)? {
+            let member = self
+                .member_record(record.vault_id, &me)?
+                .is_some_and(|member| !member.removed);
+            if member || record.from_ed25519 == me || record.to_ed25519 == me {
+                transfers.push(self.transfer_info(record)?);
+            }
+        }
+        transfers.sort_by_key(|transfer| std::cmp::Reverse(transfer.offered_at));
+        Ok(transfers)
+    }
+
+    /// Hands over the accepted transfers this device offered whose delay has passed: the
+    /// recipient becomes administrator, this person's devices leave the vault and its key
+    /// changes. Run regularly; returns how many vaults were handed over.
+    pub fn finalize_due_transfers(&mut self) -> Result<usize> {
+        let me = self.actor()?;
+        let now = self.now();
+        let due: Vec<TransferRecord> = all_transfers(&self.conn)?
+            .into_iter()
+            .filter(|record| {
+                record.from_ed25519 == me
+                    && record.state == TransferState::Accepted
+                    && now >= record.offered_at.saturating_add(TRANSFER_DELAY_MS)
+            })
+            .collect();
+        let own = self.own_devices()?;
+        let mut handed_over = 0usize;
+        for record in due {
+            let vault_id = record.vault_id;
+            let recipient = self
+                .member_record(vault_id, &record.to_ed25519)?
+                .filter(|member| !member.removed);
+            let still_admin = self
+                .member_record(vault_id, &me)?
+                .is_some_and(|member| !member.removed && member.role == Role::Admin);
+            let Some(recipient) = recipient.filter(|_| still_admin) else {
+                // The recipient left, or this device lost its rights: the offer no longer holds.
+                let mut cancelled = record;
+                cancelled.state = TransferState::Cancelled;
+                cancelled.signer_ed25519 = me;
+                let cancelled = self.sign_transfer(cancelled)?;
+                let tx = self.conn.transaction()?;
+                insert_transfer(&tx, &cancelled)?;
+                tx.commit()?;
+                continue;
+            };
+            let leaving: Vec<[u8; 32]> = self
+                .active_members(vault_id)?
+                .into_iter()
+                .map(|member| member.ed25519)
+                .filter(|key| own.contains(key) && *key != recipient.ed25519)
+                .collect();
+            let mut promoted = recipient;
+            promoted.role = Role::Admin;
+            promoted.signer_ed25519 = me;
+            self.stamp_member(&mut promoted)?;
+            let promoted = self.sign_member(promoted)?;
+            let mut done = record;
+            done.state = TransferState::Done;
+            done.signer_ed25519 = me;
+            let done = self.sign_transfer(done)?;
+            self.remove_and_rotate(vault_id, &leaving, Some(promoted), Some(done))?;
+            handed_over += 1;
+        }
+        Ok(handed_over)
+    }
+
+    fn transfers_for(&self, vault_id: uuid::Uuid) -> Result<Vec<TransferRecord>> {
+        Ok(all_transfers(&self.conn)?
+            .into_iter()
+            .filter(|record| record.vault_id == vault_id)
+            .collect())
+    }
+
+    fn transfer_info(&self, record: TransferRecord) -> Result<VaultTransfer> {
+        Ok(VaultTransfer {
+            transfer_id: record.transfer_id,
+            vault_id: record.vault_id,
+            vault_name: load_vault(&self.conn, record.vault_id)?
+                .map(|vault| vault.name)
+                .unwrap_or_default(),
+            from_ed25519: record.from_ed25519,
+            to_ed25519: record.to_ed25519,
+            offered_at: record.offered_at,
+            due_at: record.offered_at.saturating_add(TRANSFER_DELAY_MS),
+            state: record.state,
+        })
+    }
+
+    /// Dates a membership change with this device's clock, so a device that already holds a newer
+    /// change for that member keeps it. Removed records carry their removal time the same way.
+    fn stamp_member(&mut self, record: &mut MemberRecord) -> Result<()> {
+        let actor = self.actor()?;
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        let clock = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+        let tx = self.conn.transaction()?;
+        write_clock(&tx, ts, counter)?;
+        tx.commit()?;
+        self.hlc_ts = ts;
+        self.hlc_counter = counter;
+        record.removal_ts = clock.ts;
+        record.removal_counter = clock.counter;
+        Ok(())
+    }
+
+    fn sign_transfer(&self, mut record: TransferRecord) -> Result<TransferRecord> {
+        record.signature = self.sign_bytes(&transfer_message(&record))?;
+        Ok(record)
+    }
+
+    /// Share file of a protected vault: what a new member needs to check it on its own, the
+    /// administrators' memberships and a key signed by the vault's signer.
+    fn protected_share_bundle(
+        &self,
+        vault: VaultRecord,
+        target: MemberRecord,
+    ) -> Result<SyncBundle> {
+        let version = vault.key_version;
+        let wraps = self.all_wraps(vault.id)?;
+        let target_wrap = wraps
+            .iter()
+            .find(|wrap| wrap.key_version == version && wrap.member_x25519 == target.x25519)
+            .cloned()
+            .ok_or(Error::NoVaultKey)?;
+        let mut wrapped_keys = wraps
+            .into_iter()
+            .filter(|wrap| {
+                wrap.key_version == version && wrap.signer_ed25519 == vault.signer_ed25519
+            })
+            .take(1)
+            .collect::<Vec<_>>();
+        if !wrapped_keys
+            .iter()
+            .any(|wrap| wrap.member_x25519 == target_wrap.member_x25519)
+        {
+            wrapped_keys.push(target_wrap);
+        }
+        let mut members = Vec::new();
+        for admin in self
+            .active_members(vault.id)?
+            .into_iter()
+            .filter(|member| member.role == Role::Admin)
+        {
+            push_member(&mut members, admin);
+        }
+        let target_ed25519 = target.ed25519;
+        push_member(&mut members, target);
+        let vault_id = vault.id;
+        Ok(SyncBundle {
+            vaults: vec![vault],
+            members,
+            wrapped_keys,
+            labels: self
+                .labels_for(vault_id)?
+                .into_iter()
+                .filter(|label| label.ed25519 == target_ed25519)
+                .collect(),
+            ..SyncBundle::default()
+        })
+    }
+
+    /// Turns a vault back into one made by a build without administrators.
+    #[cfg(test)]
+    pub(crate) fn testing_unprotect(&mut self, vault_id: uuid::Uuid) -> Result<()> {
+        let me = self.actor()?;
+        let mut records = Vec::new();
+        for member in self.all_members(vault_id)? {
+            if member.role == Role::Admin {
+                let mut record = member;
+                record.role = Role::Owner;
+                record.signer_ed25519 = me;
+                record.removal_ts = 0;
+                record.removal_counter = 0;
+                records.push(self.sign_member(record)?);
+            }
+        }
+        let tx = self.conn.transaction()?;
+        for record in &records {
+            insert_member(&tx, record)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 64]> {
@@ -1206,7 +1768,7 @@ impl Store {
         member_ed25519: &[u8; 32],
         label: &str,
     ) -> Result<()> {
-        self.require_owner(vault_id)?;
+        self.require_manager(vault_id)?;
         let member = self
             .member_record(vault_id, member_ed25519)?
             .filter(|member| !member.removed)
@@ -1233,7 +1795,7 @@ impl Store {
         vault_id: uuid::Uuid,
         member_ed25519: &[u8; 32],
     ) -> Result<SyncBundle> {
-        self.require_owner(vault_id)?;
+        self.require_manager(vault_id)?;
         let vault = self.vault_record(vault_id)?;
         if vault.kind == VaultKind::Personal {
             return Err(Error::Message(
@@ -1246,6 +1808,9 @@ impl Store {
             .ok_or(Error::MemberNotFound)?;
         if target.ed25519 == self.actor()? {
             return Err(Error::AlreadyMember);
+        }
+        if self.is_protected(vault_id)? {
+            return self.protected_share_bundle(vault, target);
         }
         let creator = self
             .member_record(vault_id, &vault.creator_ed25519)?
@@ -2656,6 +3221,7 @@ impl Store {
             bundle.members.extend(self.all_members(*vault_id)?);
             bundle.wrapped_keys.extend(self.all_wraps(*vault_id)?);
             bundle.labels.extend(self.labels_for(*vault_id)?);
+            bundle.transfers.extend(self.transfers_for(*vault_id)?);
             for op in self.all_ops(*vault_id)? {
                 let after = match marks.get(&(op.vault_id, op.actor)) {
                     Some((ts, counter)) => {
@@ -2678,53 +3244,93 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         let mut revoked_for_me: Vec<uuid::Uuid> = Vec::new();
-        let mut trusted: HashMap<uuid::Uuid, HashSet<[u8; 32]>> = HashMap::new();
+        let mut trusted: HashMap<uuid::Uuid, Trust> = HashMap::new();
+        let mut first_sight: HashSet<uuid::Uuid> = HashSet::new();
         let vault_ids = bundle_vault_ids(bundle);
         for vault_id in &vault_ids {
-            let mut signers = db_owners(&tx, *vault_id)?;
-            if signers.is_empty()
-                && let Some(vault) = bundle.vaults.iter().find(|vault| vault.id == *vault_id)
-            {
-                signers = bootstrap_signers(bundle, vault)?;
+            if load_vault(&tx, *vault_id)?.is_none() {
+                first_sight.insert(*vault_id);
             }
-            trusted.insert(*vault_id, signers);
+            trusted.insert(*vault_id, vault_trust(&tx, bundle, *vault_id)?);
         }
+        let mut deferred_vaults = Vec::new();
         for vault in &bundle.vaults {
             verify(
                 vault.signer_ed25519_ok(),
                 &vault_message(vault),
                 &vault.signature,
             )?;
-            let signers = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
-            if !signers.contains(&vault.signer_ed25519) {
-                return Err(Error::AccessDenied);
+            let trust = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
+            if !trust.admits(&vault.signer_ed25519)? {
+                deferred_vaults.push(vault);
+                continue;
             }
-            if let Some(existing) = load_vault(&tx, vault.id)? {
-                if existing.creator_ed25519 != vault.creator_ed25519 {
-                    return Err(Error::Corrupt);
-                }
-                if vault.key_version < existing.key_version {
-                    continue;
-                }
-            }
-            if !bundle.wrapped_keys.iter().any(|key| {
-                key.vault_id == vault.id
-                    && key.key_version == vault.key_version
-                    && key.signer_ed25519 == vault.signer_ed25519
-            }) {
-                return Err(Error::Corrupt);
-            }
-            insert_vault(&tx, vault)?;
+            apply_vault_record(&tx, bundle, vault)?;
         }
-        for member in &bundle.members {
+        // Administrator appointments first: once a vault has one, the rest of the bundle is
+        // checked against its administrators.
+        let (appointments, changes): (Vec<&MemberRecord>, Vec<&MemberRecord>) = bundle
+            .members
+            .iter()
+            .partition(|member| member.role == Role::Admin && !member.removed);
+        for member in appointments {
             verify(
                 &member.signer_ed25519,
                 &member_message(member),
                 &member.signature,
             )?;
-            let signers = trusted.get(&member.vault_id).ok_or(Error::AccessDenied)?;
-            if !signers.contains(&member.signer_ed25519) {
-                return Err(Error::AccessDenied);
+            let allowed = match trusted.get(&member.vault_id).ok_or(Error::AccessDenied)? {
+                Trust::Protected(admins) => {
+                    (admins.contains(&member.signer_ed25519)
+                        || (first_sight.contains(&member.vault_id)
+                            && admins.contains(&member.ed25519)))
+                        && newer_member(&tx, member, admins)?
+                }
+                // Only the creator may protect a vault that has no administrator yet.
+                Trust::Legacy(owners) => {
+                    let creator = match load_vault(&tx, member.vault_id)? {
+                        Some(vault) => Some(vault.creator_ed25519),
+                        None => bundle
+                            .vaults
+                            .iter()
+                            .find(|vault| vault.id == member.vault_id)
+                            .map(|vault| vault.creator_ed25519),
+                    };
+                    owners.contains(&member.signer_ed25519)
+                        && creator == Some(member.signer_ed25519)
+                }
+            };
+            if !allowed || stale_reactivation(&tx, bundle, member)? {
+                continue;
+            }
+            insert_member(&tx, member)?;
+        }
+        for vault_id in &vault_ids {
+            let admins = db_admins(&tx, *vault_id)?;
+            if !admins.is_empty() {
+                trusted.insert(*vault_id, Trust::Protected(admins));
+            }
+        }
+        for vault in deferred_vaults {
+            let trust = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
+            if trust.admits(&vault.signer_ed25519)? {
+                apply_vault_record(&tx, bundle, vault)?;
+            }
+        }
+        for member in changes {
+            verify(
+                &member.signer_ed25519,
+                &member_message(member),
+                &member.signature,
+            )?;
+            let trust = trusted.get(&member.vault_id).ok_or(Error::AccessDenied)?;
+            if !trust.admits(&member.signer_ed25519)? {
+                continue;
+            }
+            if let Trust::Protected(admins) = trust
+                && !newer_member(&tx, member, admins)?
+            {
+                continue;
             }
             if stale_reactivation(&tx, bundle, member)? {
                 continue;
@@ -2740,9 +3346,9 @@ impl Store {
                 &wrap_message(wrapped),
                 &wrapped.signature,
             )?;
-            let signers = trusted.get(&wrapped.vault_id).ok_or(Error::AccessDenied)?;
-            if !signers.contains(&wrapped.signer_ed25519) {
-                return Err(Error::AccessDenied);
+            let trust = trusted.get(&wrapped.vault_id).ok_or(Error::AccessDenied)?;
+            if !trust.admits(&wrapped.signer_ed25519)? {
+                continue;
             }
             insert_wrap(&tx, wrapped)?;
         }
@@ -2752,15 +3358,36 @@ impl Store {
                 &label_message(label),
                 &label.signature,
             )?;
-            let signers = trusted.get(&label.vault_id).ok_or(Error::AccessDenied)?;
-            if !signers.contains(&label.signer_ed25519) {
-                return Err(Error::AccessDenied);
+            let trust = trusted.get(&label.vault_id).ok_or(Error::AccessDenied)?;
+            if !trust.admits(&label.signer_ed25519)? {
+                continue;
             }
             insert_label(&tx, label)?;
         }
+        for record in &bundle.transfers {
+            verify(
+                &record.signer_ed25519,
+                &transfer_message(record),
+                &record.signature,
+            )?;
+            let admins = db_admins(&tx, record.vault_id)?;
+            if admins.is_empty() {
+                continue;
+            }
+            let stored = load_transfer(&tx, record.transfer_id)?;
+            if transfer_step_allowed(record, stored.as_ref(), &admins) {
+                insert_transfer(&tx, record)?;
+            }
+        }
         for op in &bundle.ops {
             verify(&op.actor, &op_message(op), &op.signature)?;
-            let member = load_member(&tx, op.vault_id, &op.actor)?.ok_or(Error::AccessDenied)?;
+            let Some(member) = load_member(&tx, op.vault_id, &op.actor)? else {
+                // A protected vault may not have checked this author's membership yet.
+                if trusted.get(&op.vault_id).is_some_and(Trust::is_protected) {
+                    continue;
+                }
+                return Err(Error::AccessDenied);
+            };
             if !member.role.can_write() {
                 return Err(Error::AccessDenied);
             }
@@ -2825,6 +3452,7 @@ impl Store {
                 .retain(|(vid, _), _| !revoked_for_me.contains(vid));
         }
         self.refresh_deks()?;
+        self.reanchor_admin_records()?;
         Ok(report)
     }
 
@@ -3344,13 +3972,6 @@ impl Store {
         Ok(self.unlocked()?.x25519)
     }
 
-    fn require_owner(&self, vault_id: uuid::Uuid) -> Result<()> {
-        if self.role_of(vault_id)? != Role::Owner {
-            return Err(Error::AccessDenied);
-        }
-        Ok(())
-    }
-
     pub fn vault_role(&self, vault_id: uuid::Uuid) -> Result<Role> {
         self.role_of(vault_id)
     }
@@ -3394,10 +4015,14 @@ impl Store {
 
     fn owner_count(&self, vault_id: uuid::Uuid) -> Result<i64> {
         self.conn.query_row(
-            "SELECT COUNT(*) FROM members WHERE vault_id = ?1 AND role = 'owner' AND removed = 0",
+            "SELECT COUNT(*) FROM members WHERE vault_id = ?1 AND role IN ('owner', 'admin') AND removed = 0",
             params![vault_id.as_bytes().as_slice()],
             |row| row.get(0),
         ).map_err(Error::from)
+    }
+
+    fn admin_count(&self, vault_id: uuid::Uuid) -> Result<usize> {
+        Ok(db_admins(&self.conn, vault_id)?.len())
     }
 
     fn active_members(&self, vault_id: uuid::Uuid) -> Result<Vec<MemberRecord>> {
@@ -4051,7 +4676,7 @@ fn op_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedOp> {
 
 fn db_owners(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]>> {
     let mut stmt = conn.prepare(
-        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role = 'owner' AND removed = 0",
+        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role IN ('owner', 'admin') AND removed = 0",
     )?;
     let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], |row| {
         row.get::<_, Vec<u8>>(0)
@@ -4061,6 +4686,242 @@ fn db_owners(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]
         owners.insert(as_array::<32>(row?)?);
     }
     Ok(owners)
+}
+
+/// Who may sign a vault's keys and memberships, as seen when a bundle arrives.
+enum Trust {
+    /// No administrator: any owner, and a record from anyone else rejects the whole bundle.
+    Legacy(HashSet<[u8; 32]>),
+    /// Administrators only; what others signed is ignored, so an older or tampered peer cannot
+    /// remove an administrator, rotate the key or stop the sync.
+    Protected(HashSet<[u8; 32]>),
+}
+
+impl Trust {
+    fn admits(&self, signer: &[u8; 32]) -> Result<bool> {
+        match self {
+            Self::Protected(admins) => Ok(admins.contains(signer)),
+            Self::Legacy(owners) if owners.contains(signer) => Ok(true),
+            Self::Legacy(_) => Err(Error::AccessDenied),
+        }
+    }
+
+    fn is_protected(&self) -> bool {
+        matches!(self, Self::Protected(_))
+    }
+}
+
+fn vault_trust(conn: &Connection, bundle: &SyncBundle, vault_id: uuid::Uuid) -> Result<Trust> {
+    let admins = db_admins(conn, vault_id)?;
+    if !admins.is_empty() {
+        return Ok(Trust::Protected(admins));
+    }
+    let owners = db_owners(conn, vault_id)?;
+    if !owners.is_empty() {
+        return Ok(Trust::Legacy(owners));
+    }
+    let Some(vault) = bundle.vaults.iter().find(|vault| vault.id == vault_id) else {
+        return Ok(Trust::Legacy(owners));
+    };
+    if let Some(admins) = bundled_admins(bundle, vault)? {
+        return Ok(Trust::Protected(admins));
+    }
+    Ok(Trust::Legacy(bootstrap_signers(bundle, vault)?))
+}
+
+/// First sight of a protected vault, from a share file or a paired device: its administrators are
+/// those the bundle names, and one of them must have signed the vault.
+fn bundled_admins(bundle: &SyncBundle, vault: &VaultRecord) -> Result<Option<HashSet<[u8; 32]>>> {
+    let named: Vec<&MemberRecord> = bundle
+        .members
+        .iter()
+        .filter(|member| {
+            member.vault_id == vault.id && member.role == Role::Admin && !member.removed
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(None);
+    }
+    let mut admins = HashSet::new();
+    for member in &named {
+        verify(&member.signer_ed25519, &member_message(member), &member.signature)?;
+        admins.insert(member.ed25519);
+    }
+    if !admins.contains(&vault.signer_ed25519) {
+        return Err(Error::BadSignature);
+    }
+    Ok(Some(admins))
+}
+
+/// Stores a vault record whose signer was trusted, unless an equal or newer key is already known.
+fn apply_vault_record(tx: &Transaction<'_>, bundle: &SyncBundle, vault: &VaultRecord) -> Result<()> {
+    if let Some(existing) = load_vault(tx, vault.id)? {
+        if existing.creator_ed25519 != vault.creator_ed25519 {
+            return Err(Error::Corrupt);
+        }
+        if vault.key_version < existing.key_version {
+            return Ok(());
+        }
+    }
+    if !bundle.wrapped_keys.iter().any(|key| {
+        key.vault_id == vault.id
+            && key.key_version == vault.key_version
+            && key.signer_ed25519 == vault.signer_ed25519
+    }) {
+        return Err(Error::Corrupt);
+    }
+    insert_vault(tx, vault)
+}
+
+/// In a protected vault a membership only moves forward in time: a replayed older record, even
+/// one an administrator signed, never undoes a newer one. The same change re-signed by an
+/// administrator replaces the copy someone else signed.
+fn newer_member(
+    tx: &Transaction<'_>,
+    member: &MemberRecord,
+    admins: &HashSet<[u8; 32]>,
+) -> Result<bool> {
+    let Some(stored) = load_member(tx, member.vault_id, &member.ed25519)? else {
+        return Ok(true);
+    };
+    let incoming = (member.removal_ts, member.removal_counter);
+    let current = (stored.removal_ts, stored.removal_counter);
+    if incoming != current {
+        return Ok(incoming > current);
+    }
+    let same_change = stored.x25519 == member.x25519
+        && stored.role == member.role
+        && stored.removed == member.removed;
+    Ok(same_change && !admins.contains(&stored.signer_ed25519))
+}
+
+fn db_admins(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]>> {
+    let mut stmt = conn.prepare(
+        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role = 'admin' AND removed = 0",
+    )?;
+    let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], |row| {
+        row.get::<_, Vec<u8>>(0)
+    })?;
+    let mut admins = HashSet::new();
+    for row in rows {
+        admins.insert(as_array::<32>(row?)?);
+    }
+    Ok(admins)
+}
+
+fn last_admin() -> Error {
+    Error::Message(
+        "le dernier administrateur principal reste : transférez le coffre ou nommez-en un autre"
+            .into(),
+    )
+}
+
+/// A transfer only moves forward, each step signed by the side it belongs to.
+fn transfer_step_allowed(
+    record: &TransferRecord,
+    stored: Option<&TransferRecord>,
+    admins: &HashSet<[u8; 32]>,
+) -> bool {
+    let Some(stored) = stored else {
+        return record.state == TransferState::Offered
+            && record.signer_ed25519 == record.from_ed25519
+            && record.from_ed25519 != record.to_ed25519
+            && admins.contains(&record.from_ed25519);
+    };
+    let same_offer = stored.vault_id == record.vault_id
+        && stored.from_ed25519 == record.from_ed25519
+        && stored.to_ed25519 == record.to_ed25519
+        && stored.offered_at == record.offered_at;
+    if !same_offer || record.state.rank() <= stored.state.rank() {
+        return false;
+    }
+    match record.state {
+        TransferState::Offered => false,
+        TransferState::Accepted | TransferState::Declined => {
+            record.signer_ed25519 == record.to_ed25519 && stored.state == TransferState::Offered
+        }
+        TransferState::Cancelled => {
+            record.signer_ed25519 == record.from_ed25519 || admins.contains(&record.signer_ed25519)
+        }
+        TransferState::Done => {
+            record.signer_ed25519 == record.from_ed25519 && stored.state == TransferState::Accepted
+        }
+    }
+}
+
+fn ensure_transfers(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS vault_transfers (
+            transfer_id BLOB PRIMARY KEY,
+            vault_id BLOB NOT NULL,
+            from_ed25519 BLOB NOT NULL,
+            to_ed25519 BLOB NOT NULL,
+            offered_at INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            signer_ed25519 BLOB NOT NULL,
+            signature BLOB NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+fn insert_transfer(tx: &Transaction<'_>, record: &TransferRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO vault_transfers (transfer_id, vault_id, from_ed25519, to_ed25519, offered_at, state, signer_ed25519, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(transfer_id) DO UPDATE SET
+           state = excluded.state,
+           signer_ed25519 = excluded.signer_ed25519,
+           signature = excluded.signature",
+        params![
+            record.transfer_id.as_bytes().as_slice(),
+            record.vault_id.as_bytes().as_slice(),
+            record.from_ed25519.as_slice(),
+            record.to_ed25519.as_slice(),
+            sql_i64(record.offered_at),
+            record.state.as_str(),
+            record.signer_ed25519.as_slice(),
+            record.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+const TRANSFER_COLUMNS: &str =
+    "transfer_id, vault_id, from_ed25519, to_ed25519, offered_at, state, signer_ed25519, signature";
+
+fn transfer_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferRecord> {
+    Ok(TransferRecord {
+        transfer_id: uuid_of(row.get(0)?).map_err(sql_err)?,
+        vault_id: uuid_of(row.get(1)?).map_err(sql_err)?,
+        from_ed25519: as_array::<32>(row.get(2)?).map_err(sql_err)?,
+        to_ed25519: as_array::<32>(row.get(3)?).map_err(sql_err)?,
+        offered_at: get_u64(row, 4)?,
+        state: TransferState::parse(&row.get::<_, String>(5)?)
+            .ok_or_else(|| sql_err(Error::Corrupt))?,
+        signer_ed25519: as_array::<32>(row.get(6)?).map_err(sql_err)?,
+        signature: as_array::<64>(row.get(7)?).map_err(sql_err)?,
+    })
+}
+
+fn load_transfer(conn: &Connection, transfer_id: uuid::Uuid) -> Result<Option<TransferRecord>> {
+    conn.query_row(
+        &format!("SELECT {TRANSFER_COLUMNS} FROM vault_transfers WHERE transfer_id = ?1"),
+        params![transfer_id.as_bytes().as_slice()],
+        transfer_from_row,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn all_transfers(conn: &Connection) -> Result<Vec<TransferRecord>> {
+    let mut stmt = conn.prepare(&format!("SELECT {TRANSFER_COLUMNS} FROM vault_transfers"))?;
+    let rows = stmt.query_map([], transfer_from_row)?;
+    let mut records = Vec::new();
+    for row in rows {
+        records.push(row?);
+    }
+    Ok(records)
 }
 
 fn ensure_labels(conn: &Connection) -> Result<()> {
