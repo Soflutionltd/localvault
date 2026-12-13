@@ -3989,11 +3989,9 @@ async fn api(
             totp_code,
             current_password,
         } => {
-            let acc_id = account_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(settings::PRIMARY_ACCOUNT_ID);
+            // The account whose node issues the token: the one asked for, else the active one.
+            let acc_id = resolve_account_id(&state, account_id.as_deref().map(str::trim));
+            let acc_id = acc_id.as_str();
             // The paired device joins as administrator of the account's protected vaults:
             // showing its code takes the same proof as naming an administrator.
             let guarded = with_account_store(&state, acc_id, |store| {
@@ -4033,7 +4031,7 @@ async fn api(
                     )
                 }
             };
-            let payload = node_for_account(&state, account_id.as_deref())?
+            let payload = node_for_account(&state, Some(acc_id))?
                 .pairing_payload_with_account(
                     Some(&acc_name),
                     Some(&acc_email),

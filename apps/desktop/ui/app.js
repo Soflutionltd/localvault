@@ -9723,7 +9723,7 @@ async function loadPairingQr(accountId, ask) {
     title: "Appairer un nouvel appareil",
     detail:
       "Ce compte administre un coffre protégé : le nouvel appareil en deviendra administrateur. Confirmez avec le code 2FA du compte.",
-    accountId: accountId || undefined,
+    accountId: accountId || currentSettings?.active_account_id || undefined,
     needsTotp: true,
   });
   if (!proof) throw new Error("Appairage annulé.");
@@ -12209,7 +12209,12 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         qrFrame.innerHTML = String(result?.svg || "");
         copyCodeBtn.disabled = !currentPayload;
       } catch (err) {
-        qrFrame.replaceChildren(el("span", errorMessage(err), "gate-error"));
+        const retryBtn = el("button", "Afficher le code QR", "btn btn-secondary btn-sm");
+        retryBtn.type = "button";
+        retryBtn.addEventListener("click", () => {
+          loadQr(true).catch(() => {});
+        });
+        qrFrame.replaceChildren(el("span", errorMessage(err), "gate-error"), retryBtn);
       }
     };
 
