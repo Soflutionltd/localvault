@@ -6059,7 +6059,7 @@ function isForeignFrame(rulesText = "") {
       } else {
         const vaultsRes = await sendRuntimeMessageAsync({ cmd: "vaults" });
         const writableVaults = Array.isArray(vaultsRes?.vaults)
-          ? vaultsRes.vaults.filter((v) => v.role === "owner" || v.role === "editor" || !v.role)
+          ? vaultsRes.vaults.filter((v) => v.role === "admin" || v.role === "owner" || v.role === "editor" || !v.role)
           : [];
         let selectedVaultId = writableVaults[0]?.id || undefined;
         let selectedAccountId = writableVaults[0]?.account_id || undefined;

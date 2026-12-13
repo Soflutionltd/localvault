@@ -195,6 +195,13 @@ fn run() -> vault_core::Result<()> {
             let mut store = Store::open(&path, &master(password)?)?;
             let vault_id = find_vault(&store, &vault)?;
             let role = Role::parse(&role).ok_or(vault_core::Error::BadRole)?;
+            // A protected vault's members change only from the desktop app, behind the account's
+            // two-factor code and the person at the computer.
+            if store.is_protected(vault_id)? {
+                return Err(vault_core::Error::Message(
+                    "ce coffre est protégé : invitez depuis l'app LocalVault sur ordinateur".into(),
+                ));
+            }
             store.invite(
                 vault_id,
                 &IdentityPublic {

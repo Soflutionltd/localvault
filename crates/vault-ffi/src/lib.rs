@@ -19,6 +19,17 @@ pub enum VaultError {
     Message { message: String },
 }
 
+/// The members of a protected vault change only from the desktop app, behind the account's
+/// two-factor code and the person at the computer; this app asks for neither.
+fn refuse_protected(store: &vault_core::Store, vault_id: uuid::Uuid) -> Result<(), VaultError> {
+    if store.is_protected(vault_id)? {
+        return Err(VaultError::Message {
+            message: "Ce coffre est protégé : gérez ses membres depuis l'app LocalVault sur ordinateur.".into(),
+        });
+    }
+    Ok(())
+}
+
 impl From<vault_core::Error> for VaultError {
     fn from(value: vault_core::Error) -> Self {
         Self::Message {
@@ -196,9 +207,9 @@ impl VaultSession {
         let role = Role::parse(&role).ok_or_else(|| VaultError::Message {
             message: "rôle inconnu".into(),
         })?;
-        Ok(self
-            .node
-            .share_invite(parse_uuid(&vault_id)?, &card, &label, role)?)
+        let vault_id = parse_uuid(&vault_id)?;
+        refuse_protected(&*self.store()?, vault_id)?;
+        Ok(self.node.share_invite(vault_id, &card, &label, role)?)
     }
 
     pub fn accept_share(&self, payload: String) -> Result<(), VaultError> {
@@ -221,9 +232,11 @@ impl VaultSession {
     }
 
     pub fn revoke_member(&self, vault_id: String, ed25519: String) -> Result<(), VaultError> {
+        let vault_id = parse_uuid(&vault_id)?;
         let mut store = self.store()?;
+        refuse_protected(&store, vault_id)?;
         let key = vault_core::decode_public_key(&ed25519)?;
-        store.revoke(parse_uuid(&vault_id)?, &key)?;
+        store.revoke(vault_id, &key)?;
         Ok(())
     }
 
