@@ -2367,7 +2367,7 @@ class _AccountTotpSetupPageState extends State<_AccountTotpSetupPage> {
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
         children: [
           Text(
-            'Ajoutez LocalVault à votre application d\'authentification. Ce code protégera l\'ajout d\'appareils et la gestion des coffres protégés, sur tous vos appareils.',
+            'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même. Il protégera l\'ajout d\'appareils et la gestion des coffres protégés, sur tous vos appareils.',
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 20),

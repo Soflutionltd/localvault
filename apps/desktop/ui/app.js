@@ -11557,7 +11557,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
           const instr = el("div", "", "totp-setup-steps");
           instr.append(
-            el("p", "1. Scannez ce QR code dans Google Authenticator (ou une autre app 2FA).", "sec-note"),
+            el("p", "1. Scannez ce QR code dans Google Authenticator ou une autre app 2FA, jamais dans LocalVault : ce code protège LocalVault lui-même.", "sec-note"),
             el("p", "2. Conservez votre Kit d'urgence PDF : en cas de perte du téléphone, il permet de reprendre accès.", "sec-note"),
           );
           const secretRow = el("div", "", "totp-secret-row");
