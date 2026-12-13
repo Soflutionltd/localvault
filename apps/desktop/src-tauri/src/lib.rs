@@ -1110,11 +1110,13 @@ enum Command {
         secret: String,
         code: String,
     },
-    DisableAccountTotp {
+    ReplaceAccountTotp {
         #[serde(default)]
         account_id: Option<String>,
         current_password: String,
         totp_code: String,
+        secret: String,
+        code: String,
     },
     EnableTouchId {
         #[serde(default)]
@@ -1164,12 +1166,16 @@ enum Command {
         password: String,
         create: bool,
         remember_touch_id: bool,
+        #[serde(default)]
+        totp_code: Option<String>,
     },
     UnlockTouchId {
         #[serde(default)]
         account_id: Option<String>,
         #[serde(default)]
         path: Option<String>,
+        #[serde(default)]
+        totp_code: Option<String>,
     },
     BrowserUnlockApprove {
         request_id: String,
@@ -1734,7 +1740,19 @@ async fn api(
                 db_path: db_path.display().to_string(),
                 sync_folder_path: String::new(),
             };
-            open_account_vault(&state, &account_id, &db_path, &password, true, true, true).await?;
+            open_account_vault(
+                &state,
+                &account_id,
+                &db_path,
+                &password,
+                VaultOpening {
+                    create: true,
+                    via_master_password: true,
+                    ensure_personal: true,
+                    totp_code: None,
+                },
+            )
+            .await?;
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.accounts.push(record);
@@ -1775,7 +1793,19 @@ async fn api(
             let account_id = format!("acc-{}", &Uuid::new_v4().simple().to_string()[..12]);
             let dir = account_dir(&account_id);
             let db_path = dir.join("vault.db");
-            open_account_vault(&state, &account_id, &db_path, &password, true, true, false).await?;
+            open_account_vault(
+                &state,
+                &account_id,
+                &db_path,
+                &password,
+                VaultOpening {
+                    create: true,
+                    via_master_password: true,
+                    ensure_personal: false,
+                    totp_code: None,
+                },
+            )
+            .await?;
             let node = node_for_account(&state, Some(&account_id))?;
             let report = match node.connect_with_pairing(&trimmed_payload).await {
                 Ok(report) => report,
@@ -1848,9 +1878,12 @@ async fn api(
                 PRIMARY_ACCOUNT_ID,
                 &db_path,
                 &password,
-                true,
-                true,
-                false,
+                VaultOpening {
+                    create: true,
+                    via_master_password: true,
+                    ensure_personal: false,
+                    totp_code: None,
+                },
             )
             .await?;
             let node = node_for_account(&state, Some(PRIMARY_ACCOUNT_ID))?;
@@ -2010,20 +2043,23 @@ async fn api(
                 "created_at": created_at,
             }))
         }
-        Command::DisableAccountTotp {
+        Command::ReplaceAccountTotp {
             account_id,
             current_password,
             totp_code,
+            secret,
+            code,
         } => {
             let acc_id = resolve_account_id(&state, account_id.as_deref());
             check_totp_guard_rate_limit(&state, &acc_id)?;
             let current_password = Zeroizing::new(current_password);
+            let secret = Zeroizing::new(secret);
             let res = with_account_store_mut(&state, &acc_id, |store| {
-                ui(store.disable_account_totp(&current_password, &totp_code))?;
+                ui(store.replace_account_totp(&current_password, &totp_code, &secret, &code))?;
                 let _ = store.record_activity(
-                    "totp_disabled",
-                    "2FA du compte désactivée",
-                    "La protection TOTP des actions critiques a été retirée",
+                    "totp_replaced",
+                    "Application 2FA du compte changée",
+                    "La double authentification utilise désormais une autre application",
                     None,
                     None,
                 );
@@ -2138,7 +2174,7 @@ async fn api(
                 &new_password,
             ))?;
             let value =
-                bind_account_store(&state, &acc_id, store, &resolved_path, true, true).await?;
+                bind_account_store(&state, &acc_id, store, &resolved_path, true, true, None).await?;
             if remember_touch_id {
                 let _ = touch::store_password_for(&acc_id, &new_password);
             } else {
@@ -2181,6 +2217,7 @@ async fn api(
             password,
             create,
             remember_touch_id,
+            totp_code,
         } => {
             let acc_id = account_id
                 .as_deref()
@@ -2194,9 +2231,12 @@ async fn api(
                 &acc_id,
                 &resolved_path,
                 &password,
-                create,
-                true,
-                true,
+                VaultOpening {
+                    create,
+                    via_master_password: true,
+                    ensure_personal: true,
+                    totp_code: totp_code.as_deref(),
+                },
             )
             .await?;
             if remember_touch_id {
@@ -2210,7 +2250,11 @@ async fn api(
             touch_embedded::cancel(&app_handle);
             Ok(value)
         }
-        Command::UnlockTouchId { account_id, path } => {
+        Command::UnlockTouchId {
+            account_id,
+            path,
+            totp_code,
+        } => {
             touch_embedded::cancel(&app_handle);
             let acc_id = account_id
                 .as_deref()
@@ -2235,9 +2279,12 @@ async fn api(
                 &acc_id,
                 &resolved_path,
                 &password,
-                false,
-                false,
-                true,
+                VaultOpening {
+                    create: false,
+                    via_master_password: false,
+                    ensure_personal: true,
+                    totp_code: totp_code.as_deref(),
+                },
             )
             .await
         }
@@ -2283,7 +2330,7 @@ async fn api(
                     policy.allow_biometrics,
                     policy.allow_mac_password,
                 )
-                .await?;
+            .await?;
             }
             approve_browser_unlock(&state, &request_id)?;
             Ok(json!({ "approved": true }))
@@ -3959,7 +4006,7 @@ async fn api(
                     },
                     "accepter la responsabilité d'un coffre",
                 )
-                .await?;
+            .await?;
             }
             let node = node_for_vault(&state, vid)?;
             {
@@ -4011,7 +4058,7 @@ async fn api(
                     },
                     "afficher le code d'appairage d'un nouvel appareil",
                 )
-                .await?;
+            .await?;
             }
             let (acc_name, acc_email, acc_color) = {
                 let s = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -4745,7 +4792,18 @@ async fn handle_ipc_async(
             if already {
                 return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
             }
-            match open_account_vault(&state, &primary_id, &resolved_path, &password, false, false, false).await {
+            match open_account_vault(
+                &state,
+                &primary_id,
+                &resolved_path,
+                &password,
+                VaultOpening {
+                    create: false,
+                    via_master_password: false,
+                    ensure_personal: false,
+                    totp_code: None,
+                },
+            ).await {
                 Ok(_) => {
                     state
                         .ipc_unlock_failures
@@ -4855,7 +4913,18 @@ async fn handle_ipc_async(
                     "error": "Aucun coffre configuré. Ouvrez LocalVault pour créer votre coffre."
                 }));
             }
-            match open_account_vault(&state, &primary_id, &resolved_path, &password, false, true, true).await {
+            match open_account_vault(
+                &state,
+                &primary_id,
+                &resolved_path,
+                &password,
+                VaultOpening {
+                    create: false,
+                    via_master_password: true,
+                    ensure_personal: true,
+                    totp_code: None,
+                },
+            ).await {
                 Ok(_) => {
                     state
                         .ipc_unlock_failures
@@ -4868,11 +4937,14 @@ async fn handle_ipc_async(
                     return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
                 }
                 Err(err) => {
-                    state
-                        .ipc_unlock_failures
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .push(Instant::now());
+                    // A device that must first be confirmed with the 2FA code had the right password.
+                    if err != NEW_DEVICE_NEEDS_TOTP {
+                        state
+                            .ipc_unlock_failures
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .push(Instant::now());
+                    }
                     return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": err }));
                 }
             }
@@ -5963,15 +6035,28 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
     }
 }
 
+/// How a vault is being opened: created or not, with which unlock method, and the account's
+/// two-factor code when this computer has never been shown it.
+struct VaultOpening<'a> {
+    create: bool,
+    via_master_password: bool,
+    ensure_personal: bool,
+    totp_code: Option<&'a str>,
+}
+
 async fn open_account_vault(
     state: &AppState,
     account_id: &str,
     path: &Path,
     password: &str,
-    create: bool,
-    via_master_password: bool,
-    ensure_personal: bool,
+    opening: VaultOpening<'_>,
 ) -> Result<Value, String> {
+    let VaultOpening {
+        create,
+        via_master_password,
+        ensure_personal,
+        totp_code,
+    } = opening;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
@@ -6008,6 +6093,7 @@ async fn open_account_vault(
         path,
         via_master_password,
         ensure_personal,
+        totp_code,
     )
     .await
 }
@@ -6019,7 +6105,30 @@ async fn bind_account_store(
     path: &Path,
     via_master_password: bool,
     ensure_personal: bool,
+    totp_code: Option<&str>,
 ) -> Result<Value, String> {
+    store
+        .set_device_id(&this_device_id()?)
+        .map_err(|err| err.to_string())?;
+    if ui(store.needs_totp_on_this_device())? {
+        let code = totp_code
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .ok_or_else(|| NEW_DEVICE_NEEDS_TOTP.to_string())?;
+        check_totp_guard_rate_limit(state, account_id)?;
+        if !ui(store.confirm_device_with_totp(code))? {
+            record_totp_guard_failure(state, account_id);
+            return Err("Code 2FA incorrect ou déjà utilisé.".into());
+        }
+        clear_totp_guard_failures(state, account_id);
+        let _ = store.record_activity(
+            "device_confirmed",
+            "Nouvel appareil confirmé",
+            &format!("{} confirmé avec le code 2FA du compte", device_name()),
+            None,
+            None,
+        );
+    }
     if ensure_personal {
         store
             .ensure_personal_vault()
@@ -8091,7 +8200,7 @@ async fn restore_vault_bytes_and_open(
     }
 
     let store = ui(Store::open(&dest, &unlock_password))?;
-    bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, true, true).await
+    bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, true, true, None).await
 }
 
 fn civil_date_from_unix(secs: u64) -> (i64, u32, u32) {
@@ -8224,6 +8333,50 @@ fn detect_cloud_sync_folders_in(home: &Path) -> Vec<Value> {
     push_group(&mut providers, "onedrive", "OneDrive", onedrive_roots);
 
     providers
+}
+
+/// Refusal of a vault opened on a computer that has never been shown the account's two-factor
+/// code; the app's unlock screens recognise it and ask for the code.
+const NEW_DEVICE_NEEDS_TOTP: &str =
+    "Nouvel appareil : saisissez le code 2FA du compte pour l'ouvrir ici.";
+
+/// This computer's own hardware identifier, which a copied vault file does not carry along.
+fn this_device_id() -> Result<String, String> {
+    match machine_uid::get() {
+        Ok(id) if !id.trim().is_empty() => Ok(id),
+        Ok(_) => keychain_device_id("identifiant matériel vide".into()),
+        Err(err) => keychain_device_id(err.to_string()),
+    }
+}
+
+/// When the hardware identifier cannot be read (the Mac App Store sandbox may refuse it), a
+/// random identifier kept in this Mac's keychain stands in: a vault copied to another Mac
+/// still does not find it there.
+#[cfg(target_os = "macos")]
+fn keychain_device_id(cause: String) -> Result<String, String> {
+    use security_framework::passwords::{generic_password, set_generic_password, PasswordOptions};
+    const SERVICE: &str = "com.localvault.desktop.device-id";
+    const ACCOUNT: &str = "this-device";
+    if let Ok(bytes) = generic_password(PasswordOptions::new_generic_password(SERVICE, ACCOUNT))
+        && let Ok(id) = String::from_utf8(bytes)
+        && id.len() >= 32
+    {
+        return Ok(id);
+    }
+    let fresh = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    set_generic_password(SERVICE, ACCOUNT, fresh.as_bytes()).map_err(|err| {
+        format!("identifiant de cet ordinateur illisible ({cause}) et trousseau indisponible : {err}")
+    })?;
+    Ok(fresh)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keychain_device_id(cause: String) -> Result<String, String> {
+    Err(format!("identifiant de cet ordinateur illisible : {cause}"))
 }
 
 fn device_name() -> String {

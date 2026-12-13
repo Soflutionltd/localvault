@@ -393,6 +393,10 @@ textarea.input {
   gap: 18px;
 }
 
+.gate-card-wide {
+  max-width: 600px;
+}
+
 .gate-head {
   display: flex;
   flex-direction: column;

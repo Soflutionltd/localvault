@@ -778,6 +778,101 @@ async function api(command) {
   return invokeTauri("api", { command });
 }
 
+/** Refusal sent when a vault is opened on a computer that has never been shown the 2FA code. */
+const NEW_DEVICE_NEEDS_TOTP = "Nouvel appareil : saisissez le code 2FA du compte pour l'ouvrir ici.";
+
+/**
+ * Asks for the account's 2FA code the first time a vault opens on this computer.
+ * @param {string} problem the previous attempt's error, if any
+ * @returns {Promise<string | null>}
+ */
+function askNewDeviceCode(problem) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", "", "modal-backdrop");
+    /** @param {string | null} value */
+    const close = (value) => {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(value);
+    };
+    /** @param {KeyboardEvent} event */
+    const onKey = (event) => {
+      if (event.key === "Escape") close(null);
+    };
+    document.addEventListener("keydown", onKey);
+    const modal = el("form", "", "compact-modal");
+    modal.addEventListener("click", (event) => event.stopPropagation());
+    modal.append(
+      el("h2", "Nouvel appareil"),
+      el(
+        "p",
+        "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.",
+        "sec-note",
+      ),
+    );
+    const codeInput = document.createElement("input");
+    codeInput.className = "input input-mono totp-code-input";
+    codeInput.type = "text";
+    codeInput.inputMode = "numeric";
+    codeInput.autocomplete = "one-time-code";
+    codeInput.maxLength = 7;
+    codeInput.placeholder = "Code 2FA à 6 chiffres";
+    codeInput.setAttribute("aria-label", "Code 2FA à 6 chiffres");
+    const errBox = el("p", problem, "gate-error");
+    errBox.hidden = !problem;
+    const acts = el("div", "", "actions-row");
+    const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => close(null));
+    const confirmBtn = el("button", "Ouvrir", "btn btn-primary btn-sm");
+    confirmBtn.type = "submit";
+    acts.append(cancelBtn, confirmBtn);
+    modal.append(codeInput, errBox, acts);
+    modal.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const digits = codeInput.value.replace(/\D/g, "");
+      if (digits.length !== 6) {
+        errBox.textContent = "Saisissez le code 2FA à 6 chiffres.";
+        errBox.hidden = false;
+        codeInput.focus();
+        return;
+      }
+      close(digits);
+    });
+    backdrop.append(modal);
+    app?.append(backdrop);
+    codeInput.focus();
+  });
+}
+
+/**
+ * Runs an unlock command and, when this computer has never been shown the account's 2FA code,
+ * asks for it and runs the command again with it.
+ * @param {Record<string, unknown>} command
+ * @param {{ knownNewDevice?: boolean }} [options] skip the first attempt when the refusal is known
+ */
+async function unlockApi(command, options = {}) {
+  if (!options.knownNewDevice) {
+    try {
+      return await api(command);
+    } catch (err) {
+      if (errorMessage(err) !== NEW_DEVICE_NEEDS_TOTP) throw err;
+    }
+  }
+  let problem = "";
+  for (;;) {
+    const code = await askNewDeviceCode(problem);
+    if (!code) throw new Error("Ouverture annulée : le code 2FA est demandé une fois sur chaque nouvel appareil.");
+    try {
+      return await api({ ...command, totp_code: code });
+    } catch (err) {
+      const msg = errorMessage(err);
+      if (!msg.startsWith("Code 2FA incorrect")) throw err;
+      problem = msg;
+    }
+  }
+}
+
 const CATEGORIES = [
   { id: "login", label: "Connexion", plural: "Connexions", icon: ICONS.lock, tone: "cat-teal", primary: true },
   { id: "securenote", label: "Note sécurisée", plural: "Notes sécurisées", icon: ICONS.note, tone: "cat-amber", primary: true },
@@ -1978,10 +2073,240 @@ async function draw() {
     syncUpdateIndicators();
     return;
   }
+  const activeAccount = Array.isArray(status.accounts)
+    ? status.accounts.find(
+        (/** @type {any} */ account) =>
+          account.unlocked && account.id === (status.settings?.active_account_id || "primary"),
+      )
+    : null;
+  if (activeAccount && !activeAccount.has_totp_guard) {
+    app.replaceChildren();
+    drawTotpRequiredGate(activeAccount);
+    syncUpdateIndicators();
+    return;
+  }
   await drawShell(status, gen);
   applyPendingPostUpdateScroll();
   syncUpdateIndicators();
   syncImportDownloadsWatcher(true);
+}
+
+/**
+ * Every account needs its two-factor code before its vaults open: shown right after unlocking an
+ * account that has none yet.
+ * @param {any} account
+ */
+function drawTotpRequiredGate(account) {
+  const screen = el("section", "", "gate-screen");
+  const card = el("div", "", "gate-card gate-card-wide");
+  const head = el("div", "", "gate-head");
+  const emblem = el("div", "", "gate-emblem");
+  emblem.append(icon(ICONS.lock, 26));
+  head.append(
+    emblem,
+    el("h1", "Activez la double authentification", "gate-title"),
+    el(
+      "p",
+      `Chaque compte LocalVault est protégé par un code à 6 chiffres venu d'une autre application. Il est demandé pour ajouter un appareil, gérer les coffres partagés et ouvrir « ${account.name || "ce compte"} » sur un nouvel appareil.`,
+      "gate-subtitle",
+    ),
+  );
+  const already = el(
+    "p",
+    "Déjà activée sur un autre de vos appareils ? Synchronisez : elle arrive ici toute seule.",
+    "sec-note",
+  );
+  const acts = el("div", "", "actions-row");
+  const syncBtn = el("button", "Synchroniser", "btn btn-secondary btn-sm");
+  syncBtn.type = "button";
+  syncBtn.addEventListener("click", async () => {
+    syncBtn.disabled = true;
+    try {
+      await api({ cmd: "sync_now", account_id: account.id });
+      await draw();
+    } catch (err) {
+      showToast(errorMessage(err));
+      syncBtn.disabled = false;
+    }
+  });
+  const lockBtn = el("button", "Verrouiller", "btn btn-ghost btn-sm");
+  lockBtn.type = "button";
+  lockBtn.addEventListener("click", async () => {
+    await api({ cmd: "lock", account_id: account.id });
+    await draw();
+  });
+  acts.append(syncBtn, lockBtn);
+  const host = el("div", "", "totp-setup-panel");
+  card.append(head, already, acts, host);
+  screen.append(card);
+  app?.append(screen);
+  buildAccountTotpForm({
+    account,
+    replacing: false,
+    onDone: async () => {
+      showToast(`Double authentification activée pour « ${account.name || "ce compte"} ».`);
+      await draw();
+    },
+  })
+    .then((form) => host.append(form))
+    .catch((err) => host.append(el("p", errorMessage(err), "gate-error")));
+}
+
+/**
+ * The form that links the account to an authenticator app: on first use, or to move to another app.
+ * @param {{ account: any, replacing: boolean, onDone: () => Promise<void>, onCancel?: () => void }} options
+ * @returns {Promise<HTMLFormElement>}
+ */
+async function buildAccountTotpForm(options) {
+  const { account, replacing } = options;
+  const setup = await api({ cmd: "setup_account_totp", account_id: account.id });
+  const setupForm = /** @type {HTMLFormElement} */ (el("form", "", "totp-setup-form"));
+  const qrRow = el("div", "", "totp-setup-qr-row");
+  const qrBox = el("div", "", "qr-box totp-qr-box");
+  qrBox.innerHTML = String(setup.qr_svg || "");
+
+  const instr = el("div", "", "totp-setup-steps");
+  instr.append(
+    el(
+      "p",
+      `1. Scannez ce QR code dans ${replacing ? "votre nouvelle application d'authentification" : "Google Authenticator ou une autre application d'authentification"}, jamais dans LocalVault : ce code protège LocalVault lui-même.`,
+      "sec-note",
+    ),
+    el("p", "2. Conservez votre Kit d'urgence PDF : en cas de perte du téléphone, il permet de reprendre accès.", "sec-note"),
+  );
+  const secretRow = el("div", "", "totp-secret-row");
+  const secretText = el("code", String(setup.secret || ""), "totp-secret-code");
+  const copySecretBtn = el("button", "Copier la clé", "btn btn-ghost btn-sm");
+  copySecretBtn.type = "button";
+  copySecretBtn.addEventListener("click", async () => {
+    await api({ cmd: "copy", text: String(setup.secret || "") });
+    copiedToast("Clé 2FA");
+  });
+  secretRow.append(secretText, copySecretBtn);
+  instr.append(secretRow);
+  qrRow.append(qrBox, instr);
+
+  /** @returns {HTMLInputElement} */
+  const codeField = () => {
+    const input = document.createElement("input");
+    input.className = "input input-mono totp-code-input";
+    input.type = "text";
+    input.inputMode = "numeric";
+    input.autocomplete = "one-time-code";
+    input.maxLength = 7;
+    input.placeholder = "Code à 6 chiffres (ex. 123456)";
+    return input;
+  };
+  const passCtrl = createPasswordInputWithEye({
+    placeholder: "Mot de passe maître actuel",
+    autocomplete: "current-password",
+    ariaLabel: "Mot de passe maître actuel",
+  });
+  const currentCodeInput = replacing ? codeField() : null;
+  const newCodeInput = codeField();
+
+  const fieldsGrid = el("div", "", "account-two-col");
+  const pwWrap = el("div", "", "field-group");
+  pwWrap.append(el("span", "Mot de passe maître actuel", "field-label"), passCtrl.box);
+  fieldsGrid.append(pwWrap);
+  if (currentCodeInput) {
+    const currentWrap = el("div", "", "field-group");
+    currentWrap.append(el("span", "Code de l'ancienne application", "field-label"), currentCodeInput);
+    fieldsGrid.append(currentWrap);
+  }
+  const codeWrap = el("div", "", "field-group");
+  codeWrap.append(
+    el("span", replacing ? "Code de la nouvelle application" : "Code de vérification (6 chiffres)", "field-label"),
+    newCodeInput,
+  );
+  fieldsGrid.append(codeWrap);
+
+  const setupErr = el("p", "", "gate-error");
+  setupErr.hidden = true;
+  const setupActs = el("div", "", "actions-row");
+  const confirmBtn = el(
+    "button",
+    replacing ? "Changer d'application 2FA" : "Confirmer et activer la 2FA",
+    "btn btn-primary btn-sm",
+  );
+  confirmBtn.type = "submit";
+  setupActs.append(confirmBtn);
+  if (options.onCancel) {
+    const onCancel = options.onCancel;
+    const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => onCancel());
+    setupActs.append(cancelBtn);
+  }
+
+  setupForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    setupErr.hidden = true;
+    const digits = newCodeInput.value.replace(/\D/g, "");
+    const currentDigits = currentCodeInput ? currentCodeInput.value.replace(/\D/g, "") : "";
+    if (!passCtrl.input.value) {
+      setupErr.textContent = "Saisissez votre mot de passe maître actuel.";
+      setupErr.hidden = false;
+      passCtrl.input.focus();
+      return;
+    }
+    if (currentCodeInput && currentDigits.length !== 6) {
+      setupErr.textContent = "Saisissez le code à 6 chiffres de l'ancienne application.";
+      setupErr.hidden = false;
+      currentCodeInput.focus();
+      return;
+    }
+    if (digits.length !== 6) {
+      setupErr.textContent = "Saisissez le code à 6 chiffres affiché dans votre application d'authentification.";
+      setupErr.hidden = false;
+      newCodeInput.focus();
+      return;
+    }
+    confirmBtn.disabled = true;
+    try {
+      if (!replacing) {
+        // Another device may already hold the account's code: fetch it first, never replace it.
+        try {
+          await api({ cmd: "sync_now", account_id: account.id });
+        } catch {
+          // Offline: enabling goes on; a code this device already holds is still never replaced.
+        }
+      }
+      await api(
+        replacing
+          ? {
+              cmd: "replace_account_totp",
+              account_id: account.id,
+              current_password: passCtrl.input.value,
+              totp_code: currentDigits,
+              secret: String(setup.secret || ""),
+              code: digits,
+            }
+          : {
+              cmd: "enable_account_totp",
+              account_id: account.id,
+              current_password: passCtrl.input.value,
+              secret: String(setup.secret || ""),
+              code: digits,
+            },
+      );
+      await options.onDone();
+    } catch (err) {
+      // The code arrived from another device while syncing: the account is protected already.
+      if (!replacing && errorMessage(err).includes("changez d'application 2FA")) {
+        showToast("La double authentification est déjà active sur un autre de vos appareils : elle est maintenant active ici aussi.");
+        await options.onDone();
+        return;
+      }
+      setupErr.textContent = errorMessage(err);
+      setupErr.hidden = false;
+      confirmBtn.disabled = false;
+    }
+  });
+
+  setupForm.append(qrRow, fieldsGrid, setupErr, setupActs);
+  window.setTimeout(() => passCtrl.input.focus(), 0);
+  return setupForm;
 }
 
 /** @param {any} status */
@@ -2287,7 +2612,7 @@ function drawGate(status) {
       touchUnlockBtn.classList.add("is-busy");
     }
     try {
-      await api({ cmd: "unlock_touch_id", path: pathInput.value });
+      await unlockApi({ cmd: "unlock_touch_id", path: pathInput.value });
       autoTouchAttempted = false;
       await draw();
     } catch (err) {
@@ -2423,7 +2748,7 @@ function drawGate(status) {
         );
       } else {
         const enteredPassword = password.value;
-        await api({
+        await unlockApi({
           cmd: "unlock",
           path: pathInput.value,
           password: enteredPassword,
@@ -2640,6 +2965,20 @@ function drawGate(status) {
       showToast,
       errorMessage,
       draw,
+      openRestored: async (password, err) => {
+        if (errorMessage(err) !== NEW_DEVICE_NEEDS_TOTP) return false;
+        await unlockApi(
+          {
+            cmd: "unlock",
+            path: pathInput.value || undefined,
+            password,
+            create: false,
+            remember_touch_id: false,
+          },
+          { knownNewDevice: true },
+        );
+        return true;
+      },
     });
   });
   card.append(restoreLink);
@@ -2673,6 +3012,18 @@ function drawGate(status) {
         onError: (payload) => {
           const canceled = Boolean(payload?.canceled);
           const msg = String(payload?.error || "");
+          if (msg === NEW_DEVICE_NEEDS_TOTP) {
+            unlockApi({ cmd: "unlock_touch_id", path: pathInput.value }, { knownNewDevice: true })
+              .then(async () => {
+                autoTouchAttempted = false;
+                await draw();
+              })
+              .catch((err) => {
+                errorBox.textContent = errorMessage(err);
+                errorBox.hidden = false;
+              });
+            return;
+          }
           slotEl.classList.add("is-retry");
           captionEl.textContent = "Cliquez sur l'icône pour réessayer Touch ID";
           if (!canceled && msg) {
@@ -5153,7 +5504,7 @@ async function requestUnlockAccount(acc) {
     if (unlockAccountTouchBusy) return;
     unlockAccountTouchBusy = true;
     try {
-      await api({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
+      await unlockApi({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
       unlockAccountId = "";
       await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
       showToast(`Compte « ${acc.name} » déverrouillé.`);
@@ -5236,7 +5587,7 @@ function drawUnlockAccountModal(acc) {
       errNode.hidden = true;
       if (fallbackTouchBtn) fallbackTouchBtn.disabled = true;
       try {
-        await api({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
+        await unlockApi({ cmd: "unlock_touch_id", account_id: acc.id, path: acc.path });
         unlockAccountId = "";
         await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
         showToast(`Compte « ${acc.name} » déverrouillé.`);
@@ -5302,7 +5653,7 @@ function drawUnlockAccountModal(acc) {
     submitBtn.disabled = true;
     teardownEmbeddedTouchId(true);
     try {
-      await api({
+      await unlockApi({
         cmd: "unlock",
         account_id: acc.id,
         path: acc.path,
@@ -5346,6 +5697,23 @@ function drawUnlockAccountModal(acc) {
         onError: (payload) => {
           const canceled = Boolean(payload?.canceled);
           const msg = String(payload?.error || "");
+          if (msg === NEW_DEVICE_NEEDS_TOTP) {
+            unlockApi(
+              { cmd: "unlock_touch_id", account_id: acc.id, path: acc.path },
+              { knownNewDevice: true },
+            )
+              .then(async () => {
+                unlockAccountId = "";
+                await updateSettings({ active_account_id: acc.id, active_collection_id: "" });
+                showToast(`Compte « ${acc.name} » déverrouillé.`);
+                await draw();
+              })
+              .catch((err) => {
+                errNode.textContent = errorMessage(err);
+                errNode.hidden = false;
+              });
+            return;
+          }
           slotEl.classList.add("is-retry");
           captionEl.textContent = "Cliquez sur l'icône pour réessayer Touch ID";
           if (!canceled && msg) {
@@ -11526,213 +11894,52 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       totpHeadRow,
       el(
         "p",
-        "Exige un code à 6 chiffres (Google Authenticator, Apple Mots de passe, Authy…) en plus du mot de passe maître avant toute modification du mot de passe maître, génération/révocation du Kit d'urgence ou désactivation de la 2FA.",
+        "Obligatoire. Un code à 6 chiffres (Google Authenticator, Apple Mots de passe, Authy…) en plus du mot de passe maître, à la première ouverture du compte sur un nouvel appareil, pour ajouter un appareil, gérer les coffres partagés, changer le mot de passe maître ou le Kit d'urgence. La double authentification peut changer d'application, elle ne se désactive pas.",
         "sec-note",
       ),
     );
 
     const totpBody = el("div", "", "totp-guard-body");
-    if (!hasTotpGuard) {
-      const startTotpBtn = el(
-        "button",
-        "Activer la 2FA (Google Authenticator)",
-        "btn btn-primary btn-sm",
-      );
-      startTotpBtn.type = "button";
-      const setupHost = el("div", "", "totp-setup-panel");
-      setupHost.hidden = true;
-
-      startTotpBtn.addEventListener("click", async () => {
-        startTotpBtn.disabled = true;
-        try {
-          const setup = await api({ cmd: "setup_account_totp", account_id: selectedAcc.id });
-          setupHost.replaceChildren();
-          setupHost.hidden = false;
-          startTotpBtn.hidden = true;
-
-          const setupForm = el("form", "", "totp-setup-form");
-          const qrRow = el("div", "", "totp-setup-qr-row");
-          const qrBox = el("div", "", "qr-box totp-qr-box");
-          qrBox.innerHTML = String(setup.qr_svg || "");
-
-          const instr = el("div", "", "totp-setup-steps");
-          instr.append(
-            el("p", "1. Scannez ce QR code dans Google Authenticator ou une autre app 2FA, jamais dans LocalVault : ce code protège LocalVault lui-même.", "sec-note"),
-            el("p", "2. Conservez votre Kit d'urgence PDF : en cas de perte du téléphone, il permet de reprendre accès.", "sec-note"),
-          );
-          const secretRow = el("div", "", "totp-secret-row");
-          const secretText = el("code", String(setup.secret || ""), "totp-secret-code");
-          const copySecretBtn = el("button", "Copier la clé", "btn btn-ghost btn-sm");
-          copySecretBtn.type = "button";
-          copySecretBtn.addEventListener("click", async () => {
-            await api({ cmd: "copy", text: String(setup.secret || "") });
-            copiedToast("Clé 2FA");
-          });
-          secretRow.append(secretText, copySecretBtn);
-          instr.append(secretRow);
-          qrRow.append(qrBox, instr);
-
-          const confirmPassTotp = createPasswordInputWithEye({
-            placeholder: "Mot de passe maître actuel",
-            autocomplete: "current-password",
-            ariaLabel: "Mot de passe maître actuel",
-          });
-          const codeInput = document.createElement("input");
-          codeInput.className = "input input-mono totp-code-input";
-          codeInput.type = "text";
-          codeInput.inputMode = "numeric";
-          codeInput.autocomplete = "one-time-code";
-          codeInput.maxLength = 7;
-          codeInput.placeholder = "Code à 6 chiffres (ex. 123456)";
-
-          const setupErr = el("p", "", "gate-error");
-          setupErr.hidden = true;
-
-          const fieldsGrid = el("div", "", "account-two-col");
-          const pwWrap = el("div", "", "field-group");
-          pwWrap.append(el("span", "Mot de passe maître actuel", "field-label"), confirmPassTotp.box);
-          const codeWrap = el("div", "", "field-group");
-          codeWrap.append(el("span", "Code de vérification (6 chiffres)", "field-label"), codeInput);
-          fieldsGrid.append(pwWrap, codeWrap);
-
-          const setupActs = el("div", "", "actions-row");
-          const confirmBtn = el("button", "Confirmer et activer la 2FA", "btn btn-primary btn-sm");
-          confirmBtn.type = "submit";
-          const cancelSetupBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
-          cancelSetupBtn.type = "button";
-          cancelSetupBtn.addEventListener("click", () => {
+    const startTotpBtn = el(
+      "button",
+      hasTotpGuard ? "Changer d'application 2FA" : "Activer la 2FA (Google Authenticator)",
+      hasTotpGuard ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+    );
+    startTotpBtn.type = "button";
+    const setupHost = el("div", "", "totp-setup-panel");
+    setupHost.hidden = true;
+    startTotpBtn.addEventListener("click", async () => {
+      startTotpBtn.disabled = true;
+      try {
+        const form = await buildAccountTotpForm({
+          account: selectedAcc,
+          replacing: hasTotpGuard,
+          onCancel: () => {
             setupHost.hidden = true;
             setupHost.replaceChildren();
             startTotpBtn.hidden = false;
             startTotpBtn.disabled = false;
-          });
-          setupActs.append(confirmBtn, cancelSetupBtn);
-
-          setupForm.addEventListener("submit", async (event) => {
-            event.preventDefault();
-            setupErr.hidden = true;
-            const digits = codeInput.value.replace(/\D/g, "");
-            if (!confirmPassTotp.input.value) {
-              setupErr.textContent = "Saisissez votre mot de passe maître actuel.";
-              setupErr.hidden = false;
-              confirmPassTotp.input.focus();
-              return;
-            }
-            if (digits.length !== 6) {
-              setupErr.textContent = "Saisissez le code à 6 chiffres affiché dans votre application 2FA.";
-              setupErr.hidden = false;
-              codeInput.focus();
-              return;
-            }
-            confirmBtn.disabled = true;
-            try {
-              await api({
-                cmd: "enable_account_totp",
-                account_id: selectedAcc.id,
-                current_password: confirmPassTotp.input.value,
-                secret: String(setup.secret || ""),
-                code: digits,
-              });
-              showToast(`Double authentification activée pour « ${selectedAcc.name} ».`);
-              await draw();
-            } catch (err) {
-              setupErr.textContent = errorMessage(err);
-              setupErr.hidden = false;
-              confirmBtn.disabled = false;
-            }
-          });
-
-          setupForm.append(qrRow, fieldsGrid, setupErr, setupActs);
-          setupHost.append(setupForm);
-          confirmPassTotp.input.focus();
-        } catch (err) {
-          showToast(errorMessage(err));
-          startTotpBtn.disabled = false;
-        }
-      });
-
-      totpBody.append(el("div", "", "actions-row"));
-      totpBody.firstChild?.appendChild(startTotpBtn);
-      totpBody.append(setupHost);
-    } else {
-      const disableBtn = el("button", "Désactiver la 2FA", "btn btn-danger btn-sm");
-      disableBtn.type = "button";
-      const disableBox = el("form", "", "totp-setup-panel");
-      disableBox.hidden = true;
-
-      const disPass = createPasswordInputWithEye({
-        placeholder: "Mot de passe maître actuel",
-        autocomplete: "current-password",
-        ariaLabel: "Mot de passe maître actuel",
-      });
-      const disCode = document.createElement("input");
-      disCode.className = "input input-mono totp-code-input";
-      disCode.type = "text";
-      disCode.inputMode = "numeric";
-      disCode.autocomplete = "one-time-code";
-      disCode.maxLength = 7;
-      disCode.placeholder = "Code 2FA à 6 chiffres";
-      const disErr = el("p", "", "gate-error");
-      disErr.hidden = true;
-
-      const disGrid = el("div", "", "account-two-col");
-      const disPwWrap = el("div", "", "field-group");
-      disPwWrap.append(el("span", "Mot de passe maître actuel", "field-label"), disPass.box);
-      const disCodeWrap = el("div", "", "field-group");
-      disCodeWrap.append(el("span", "Code 2FA actuel", "field-label"), disCode);
-      disGrid.append(disPwWrap, disCodeWrap);
-
-      const disActs = el("div", "", "actions-row");
-      const confirmDisBtn = el("button", "Confirmer la désactivation", "btn btn-danger btn-sm");
-      confirmDisBtn.type = "submit";
-      const cancelDisBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
-      cancelDisBtn.type = "button";
-      cancelDisBtn.addEventListener("click", () => {
-        disableBox.hidden = true;
-        disableBtn.hidden = false;
-        disPass.input.value = "";
-        disCode.value = "";
-        disErr.hidden = true;
-      });
-      disActs.append(confirmDisBtn, cancelDisBtn);
-      disableBox.append(disGrid, disErr, disActs);
-
-      disableBtn.addEventListener("click", () => {
-        disableBtn.hidden = true;
-        disableBox.hidden = false;
-        disPass.input.focus();
-      });
-
-      disableBox.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        disErr.hidden = true;
-        const digits = disCode.value.replace(/\D/g, "");
-        if (!disPass.input.value || digits.length !== 6) {
-          disErr.textContent = "Mot de passe maître actuel et code 2FA à 6 chiffres requis.";
-          disErr.hidden = false;
-          return;
-        }
-        confirmDisBtn.disabled = true;
-        try {
-          await api({
-            cmd: "disable_account_totp",
-            account_id: selectedAcc.id,
-            current_password: disPass.input.value,
-            totp_code: digits,
-          });
-          showToast(`Double authentification désactivée pour « ${selectedAcc.name} ».`);
-          await draw();
-        } catch (err) {
-          disErr.textContent = errorMessage(err);
-          disErr.hidden = false;
-          confirmDisBtn.disabled = false;
-        }
-      });
-
-      const disRow = el("div", "", "actions-row");
-      disRow.append(disableBtn);
-      totpBody.append(disRow, disableBox);
-    }
+          },
+          onDone: async () => {
+            showToast(
+              hasTotpGuard
+                ? `La 2FA de « ${selectedAcc.name} » utilise maintenant la nouvelle application.`
+                : `Double authentification activée pour « ${selectedAcc.name} ».`,
+            );
+            await draw();
+          },
+        });
+        setupHost.replaceChildren(form);
+        setupHost.hidden = false;
+        startTotpBtn.hidden = true;
+      } catch (err) {
+        showToast(errorMessage(err));
+        startTotpBtn.disabled = false;
+      }
+    });
+    const totpActs = el("div", "", "actions-row");
+    totpActs.append(startTotpBtn);
+    totpBody.append(totpActs, setupHost);
     totpCard.append(totpBody);
 
     // 3. Changer le mot de passe maître du compte sélectionné

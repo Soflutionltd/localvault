@@ -12,6 +12,7 @@ import { createModalShell } from "../molecules/modal-shell.js";
  *   showToast: (msg: string) => void,
  *   errorMessage: (err: unknown) => string,
  *   draw: () => Promise<void>,
+ *   openRestored: (password: string, err: unknown) => Promise<boolean>,
  * }} ctx
  */
 export function openRestoreBackupModal({
@@ -20,6 +21,7 @@ export function openRestoreBackupModal({
   showToast,
   errorMessage,
   draw,
+  openRestored,
 }) {
   const { backdrop, modal, buildHeader, close } = createModalShell({
     id: "lv-restore-modal",
@@ -158,20 +160,26 @@ export function openRestoreBackupModal({
                 recovery_code: recCodeInput ? recCodeInput.value.trim() : "",
                 new_master_password: newPwInput ? newPwInput.value : "",
               };
-        if (sourceMode === "file") {
-          await api({
-            cmd: "restore_backup_file",
-            path: pickedPath,
-            target_path: defaultTargetPath || undefined,
-            ...authArgs,
-          });
-        } else {
-          await api({
-            cmd: "restore_from_guardian_qr",
-            restore_qr: qrText,
-            target_path: defaultTargetPath || undefined,
-            ...authArgs,
-          });
+        try {
+          if (sourceMode === "file") {
+            await api({
+              cmd: "restore_backup_file",
+              path: pickedPath,
+              target_path: defaultTargetPath || undefined,
+              ...authArgs,
+            });
+          } else {
+            await api({
+              cmd: "restore_from_guardian_qr",
+              restore_qr: qrText,
+              target_path: defaultTargetPath || undefined,
+              ...authArgs,
+            });
+          }
+        } catch (err) {
+          // The restored vault keeps its 2FA code: asked once on this device, then it opens.
+          const password = unlockMode === "password" ? authArgs.passphrase : authArgs.new_master_password;
+          if (!(await openRestored(String(password || ""), err))) throw err;
         }
         close();
         showToast("Coffre restauré et ouvert.");

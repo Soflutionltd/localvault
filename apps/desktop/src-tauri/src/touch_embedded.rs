@@ -25,7 +25,7 @@ mod imp {
     use tauri::{AppHandle, Emitter, Manager};
 
     use super::EmbeddedTouchRect;
-    use crate::{AppState, approve_browser_unlock, open_account_vault, touch};
+    use crate::{AppState, VaultOpening, approve_browser_unlock, open_account_vault, touch};
 
     fn to_view_rect(rect: EmbeddedTouchRect) -> ViewRect {
         ViewRect {
@@ -186,9 +186,12 @@ mod imp {
                                                 &acc_id_async,
                                                 &path_async,
                                                 &password,
-                                                false,
-                                                false,
-                                                true,
+                                                VaultOpening {
+                                                    create: false,
+                                                    via_master_password: false,
+                                                    ensure_personal: true,
+                                                    totp_code: None,
+                                                },
                                             )
                                             .await;
                                             let h = handle_async.clone();
