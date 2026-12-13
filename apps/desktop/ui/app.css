@@ -397,6 +397,45 @@ textarea.input {
   max-width: 600px;
 }
 
+/* The lock screen fills the whole window, however it is sized; its content stays centred. */
+.gate-screen {
+  padding: 0;
+  align-items: stretch;
+}
+
+.gate-screen > .gate-card {
+  max-width: none;
+  min-height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  justify-content: center;
+  align-items: center;
+  padding: 40px 24px;
+}
+
+.gate-screen > .gate-card > * {
+  width: 100%;
+  max-width: 400px;
+}
+
+.gate-screen > .gate-card-wide > * {
+  max-width: 600px;
+}
+
+.gate-screen > .gate-card-onboarding > * {
+  max-width: 480px;
+}
+
+.gate-card[hidden] {
+  display: none;
+}
+
+.gate-code-actions {
+  justify-content: center;
+}
+
 .gate-head {
   display: flex;
   flex-direction: column;

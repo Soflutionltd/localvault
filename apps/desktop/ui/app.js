@@ -788,11 +788,22 @@ const NEW_DEVICE_NEEDS_TOTP = "Nouvel appareil : saisissez le code 2FA du compte
  */
 function askNewDeviceCode(problem) {
   return new Promise((resolve) => {
+    // On the lock screen the step takes the place of the unlock form, in the same window;
+    // elsewhere (an account opened from inside the app) it opens over the page.
+    const gateScreen = document.querySelector(".gate-screen");
+    const gateCard = gateScreen?.querySelector(":scope > .gate-card") || null;
+    const inline = Boolean(gateScreen && gateCard && !document.querySelector(".modal-backdrop"));
+    if (inline) teardownEmbeddedTouchId(true);
     const backdrop = el("div", "", "modal-backdrop");
     /** @param {string | null} value */
     const close = (value) => {
       document.removeEventListener("keydown", onKey);
-      backdrop.remove();
+      if (inline) {
+        modal.remove();
+        if (gateCard instanceof HTMLElement) gateCard.hidden = false;
+      } else {
+        backdrop.remove();
+      }
       resolve(value);
     };
     /** @param {KeyboardEvent} event */
@@ -800,16 +811,19 @@ function askNewDeviceCode(problem) {
       if (event.key === "Escape") close(null);
     };
     document.addEventListener("keydown", onKey);
-    const modal = el("form", "", "compact-modal");
+    const modal = el("form", "", inline ? "gate-card" : "compact-modal");
     modal.addEventListener("click", (event) => event.stopPropagation());
-    modal.append(
-      el("h2", "Nouvel appareil"),
-      el(
-        "p",
-        "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.",
-        "sec-note",
-      ),
-    );
+    const intro =
+      "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
+    if (inline) {
+      const head = el("div", "", "gate-head");
+      const emblem = el("div", "", "gate-emblem");
+      emblem.append(icon(ICONS.lock, 26));
+      head.append(emblem, el("h1", "Nouvel appareil", "gate-title"), el("p", intro, "gate-subtitle"));
+      modal.append(head);
+    } else {
+      modal.append(el("h2", "Nouvel appareil"), el("p", intro, "sec-note"));
+    }
     const codeInput = document.createElement("input");
     codeInput.className = "input input-mono totp-code-input";
     codeInput.type = "text";
@@ -820,11 +834,11 @@ function askNewDeviceCode(problem) {
     codeInput.setAttribute("aria-label", "Code 2FA à 6 chiffres");
     const errBox = el("p", problem, "gate-error");
     errBox.hidden = !problem;
-    const acts = el("div", "", "actions-row");
+    const acts = el("div", "", inline ? "actions-row gate-code-actions" : "actions-row");
     const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
     cancelBtn.type = "button";
     cancelBtn.addEventListener("click", () => close(null));
-    const confirmBtn = el("button", "Ouvrir", "btn btn-primary btn-sm");
+    const confirmBtn = el("button", "Ouvrir", inline ? "btn btn-primary" : "btn btn-primary btn-sm");
     confirmBtn.type = "submit";
     acts.append(cancelBtn, confirmBtn);
     modal.append(codeInput, errBox, acts);
@@ -839,8 +853,13 @@ function askNewDeviceCode(problem) {
       }
       close(digits);
     });
-    backdrop.append(modal);
-    app?.append(backdrop);
+    if (inline && gateScreen && gateCard instanceof HTMLElement) {
+      gateCard.hidden = true;
+      gateScreen.append(modal);
+    } else {
+      backdrop.append(modal);
+      app?.append(backdrop);
+    }
     codeInput.focus();
   });
 }
