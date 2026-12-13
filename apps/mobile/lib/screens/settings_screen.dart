@@ -1327,6 +1327,7 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
   late LockPolicy _lockPolicy;
   late bool _hasRecovery;
   late bool _autoClearClipboard;
+  bool? _accountTotp;
 
   @override
   void initState() {
@@ -1335,6 +1336,38 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
     _lockPolicy = widget.lockPolicy;
     _hasRecovery = widget.hasRecovery;
     _autoClearClipboard = widget.autoClearClipboard;
+    _loadAccountTotp();
+  }
+
+  Future<void> _loadAccountTotp() async {
+    try {
+      final enabled = await accountTotpEnabled();
+      if (mounted) setState(() => _accountTotp = enabled);
+    } catch (_) {
+      if (mounted) setState(() => _accountTotp = null);
+    }
+  }
+
+  Future<void> _openAccountTotp() async {
+    if (_accountTotp == true) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Double authentification active'),
+          content: const Text(
+            'Le même code sert sur tous vos appareils LocalVault. Pour la désactiver ou changer d\'application d\'authentification, passez par l\'app LocalVault sur ordinateur.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+          ],
+        ),
+      );
+      return;
+    }
+    final enabled = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(fullscreenDialog: true, builder: (_) => const _AccountTotpSetupPage()),
+    );
+    if (enabled == true) await _loadAccountTotp();
   }
 
   Future<void> _openLockPolicy() async {
@@ -1399,6 +1432,18 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
                     if (mounted) setState(() => _biometricEnabled = now);
                   },
                 ),
+              ListTile(
+                title: const Text('Double authentification du compte'),
+                subtitle: Text(
+                  _accountTotp == null
+                      ? '…'
+                      : _accountTotp!
+                          ? 'Active sur tous vos appareils'
+                          : 'Désactivée',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _accountTotp == null ? null : _openAccountTotp,
+              ),
               ListTile(
                 title: const Text('Configurer le code de récupération'),
                 subtitle: Text(_hasRecovery ? 'Actif' : 'Non généré'),
@@ -2118,6 +2163,198 @@ class _BackupAndDevicesPageState extends State<_BackupAndDevicesPage> {
   }
 }
 
+/// Asks the account's 6-digit two-factor code. Null when cancelled.
+Future<String?> _askTwoFactorCode(BuildContext context) =>
+    showDialog<String>(context: context, builder: (_) => const _TwoFactorCodeDialog());
+
+class _TwoFactorCodeDialog extends StatefulWidget {
+  const _TwoFactorCodeDialog();
+
+  @override
+  State<_TwoFactorCodeDialog> createState() => _TwoFactorCodeDialogState();
+}
+
+class _TwoFactorCodeDialogState extends State<_TwoFactorCodeDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final digits = _controller.text.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 6) Navigator.pop(context, digits);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Ajouter un appareil'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Le nouvel appareil deviendra administrateur de vos coffres protégés. Saisissez le code 2FA du compte.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            autofillHints: const [AutofillHints.oneTimeCode],
+            maxLength: 6,
+            decoration: const InputDecoration(hintText: 'Code à 6 chiffres', counterText: ''),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+        FilledButton(onPressed: _submit, child: const Text('Continuer')),
+      ],
+    );
+  }
+}
+
+/// Turns on the account's two-factor code from the phone, for someone without a computer.
+class _AccountTotpSetupPage extends StatefulWidget {
+  const _AccountTotpSetupPage();
+
+  @override
+  State<_AccountTotpSetupPage> createState() => _AccountTotpSetupPageState();
+}
+
+class _AccountTotpSetupPageState extends State<_AccountTotpSetupPage> {
+  final _password = TextEditingController();
+  final _code = TextEditingController();
+  MobileTotpSetup? _setup;
+  String _error = '';
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _begin();
+  }
+
+  @override
+  void dispose() {
+    _password.dispose();
+    _code.dispose();
+    super.dispose();
+  }
+
+  Future<void> _begin() async {
+    try {
+      final setup = await beginAccountTotp();
+      if (mounted) setState(() => _setup = setup);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _enable() async {
+    final setup = _setup;
+    if (setup == null || _busy) return;
+    final digits = _code.text.replaceAll(RegExp(r'\D'), '');
+    if (_password.text.isEmpty) {
+      setState(() => _error = 'Saisissez votre mot de passe maître.');
+      return;
+    }
+    if (digits.length != 6) {
+      setState(() => _error = 'Saisissez le code à 6 chiffres de votre application.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      await enableAccountTotp(currentPassword: _password.text, secret: setup.secret, code: digits);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = err.toString();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final setup = _setup;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Double authentification')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+        children: [
+          Text(
+            'Ajoutez LocalVault à votre application d\'authentification. Ce code protégera l\'ajout d\'appareils et la gestion des coffres protégés, sur tous vos appareils.',
+            style: TextStyle(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 20),
+          if (setup == null && _error.isEmpty)
+            const Center(child: CircularProgressIndicator())
+          else if (setup != null) ...[
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
+                child: QrImageView(data: setup.otpauthUri, version: QrVersions.auto, size: 190),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton.icon(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: setup.otpauthUri));
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Lien copié : collez-le dans votre application d\'authentification.')),
+                  );
+                },
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('Copier le lien'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              autofillHints: const [AutofillHints.password],
+              decoration: const InputDecoration(labelText: 'Mot de passe maître'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _code,
+              keyboardType: TextInputType.number,
+              autofillHints: const [AutofillHints.oneTimeCode],
+              maxLength: 6,
+              decoration: const InputDecoration(labelText: 'Code à 6 chiffres', counterText: ''),
+              onSubmitted: (_) => _enable(),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _busy ? null : _enable,
+              child: Text(_busy ? 'Activation…' : 'Activer'),
+            ),
+          ],
+          if (_error.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(_error, style: TextStyle(color: scheme.error)),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _DevicesPage extends StatefulWidget {
   final VoidCallback onDone;
 
@@ -2189,9 +2426,27 @@ class _DevicesPageState extends State<_DevicesPage> {
 
   Future<void> _showQr() async {
     try {
-      final pairing = await getPairingPayload();
+      String? code;
+      if (await pairingNeedsTwoFactor()) {
+        if (!await accountTotpEnabled()) {
+          _snack('Activez d\'abord la double authentification du compte (Réglages > Sécurité).');
+          return;
+        }
+        if (!mounted) return;
+        code = await _askTwoFactorCode(context);
+        if (code == null) return;
+        final refused = await BiometricStore.confirmPresence(
+          'Confirmez l\'ajout d\'un nouvel appareil',
+        );
+        if (refused != null) {
+          _snack(refused);
+          return;
+        }
+      }
+      final pairing = await getPairingPayload(totpCode: code);
       if (mounted) setState(() => _pairingPayload = pairing);
     } catch (err) {
+      if (mounted) setState(() => _pairingPayload = '');
       _snack(err.toString());
     }
   }

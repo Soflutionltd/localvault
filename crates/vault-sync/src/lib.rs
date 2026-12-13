@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use vault_core::{
-    ApplyReport, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, Watermark,
+    ApplyReport, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
+    Watermark,
     decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
 };
@@ -541,6 +542,9 @@ impl Node {
         let payload = parse_pairing_payload(qr)?;
         let x25519 = decode_public_key(&payload.x25519).map_err(|_| Error::BadToken)?;
         let ed25519 = decode_public_key(&payload.ed25519).map_err(|_| Error::BadToken)?;
+        // The person scanned this device's pairing code: it is theirs. Its two-factor secret is
+        // accepted; this device's is never sent to it.
+        lock_store(&self.inner).mark_own_device(&IdentityPublic { x25519, ed25519 }, false)?;
         lock_peers(&self.inner).upsert(PeerUpsert {
             endpoint_id: &payload.endpoint_id,
             device_name: &payload.device_name,
@@ -1066,7 +1070,9 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
     if enrolled_by_token {
         // Pairing token proves the remote device belongs to the same owner:
         // enroll it as Owner on every vault we own so initial sync transfers all items.
-        lock_store(inner).enroll_own_device(&identity)?;
+        let mut store = lock_store(inner);
+        store.mark_own_device(&identity, true)?;
+        store.enroll_own_device(&identity)?;
     }
     Ok(identity)
 }
@@ -1211,7 +1217,9 @@ fn local_marks(inner: &Inner, peer_x: &[u8; 32]) -> Result<Vec<Watermark>> {
 fn export_for(inner: &Inner, peer_x: &[u8; 32], marks: &[Watermark]) -> Result<SyncBundle> {
     let store = lock_store(inner);
     let ids = store.vaults_for_member(peer_x)?;
-    Ok(store.export_ops_since(&ids, marks)?)
+    let mut bundle = store.export_ops_since(&ids, marks)?;
+    bundle.account_guard = store.account_guard_for(peer_x)?;
+    Ok(bundle)
 }
 
 fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
@@ -1219,6 +1227,9 @@ fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
         let mut store = lock_store(inner);
         let before_vaults = store.list_vaults().map(|v| v.len()).unwrap_or(0);
         let report = store.apply_remote_ops(bundle)?;
+        if let Some(guard) = &bundle.account_guard {
+            store.apply_account_guard(guard)?;
+        }
         let after_vaults = store.list_vaults().map(|v| v.len()).unwrap_or(before_vaults);
         (report, after_vaults > before_vaults)
     };
@@ -1287,6 +1298,7 @@ async fn roundtrip_bundle(
 
 fn decode_bundle(bytes: &[u8], codec: WireCodec) -> Result<SyncBundle> {
     decode::<SyncBundle>(bytes, codec)
+        .or_else(|_| decode::<TransfersSyncBundle>(bytes, codec).map(SyncBundle::from))
         .or_else(|_| decode::<LegacySyncBundle>(bytes, codec).map(SyncBundle::from))
 }
 
@@ -1440,6 +1452,50 @@ mod tests {
             // …and we read theirs.
             let theirs = encode(&older, codec);
             assert_eq!(decode_bundle(&theirs, codec).unwrap(), SyncBundle::default());
+        }
+    }
+
+    #[test]
+    fn bundles_cross_between_builds_with_and_without_the_shared_two_factor_secret() {
+        let transfer = vault_core::TransferRecord {
+            transfer_id: Uuid::from_u128(1),
+            vault_id: Uuid::from_u128(2),
+            from_ed25519: [3; 32],
+            to_ed25519: [4; 32],
+            offered_at: 5,
+            state: vault_core::TransferState::Offered,
+            signer_ed25519: [3; 32],
+            signature: [6; 64],
+        };
+        let current = SyncBundle {
+            transfers: vec![transfer.clone()],
+            account_guard: Some(vault_core::AccountGuardRecord {
+                recipient_x25519: [7; 32],
+                updated_at: 8,
+                enabled: true,
+                ephemeral_pub: [9; 32],
+                nonce: [10; 24],
+                ciphertext: vec![11; 40],
+                signer_ed25519: [12; 32],
+                signature: [13; 64],
+            }),
+            ..SyncBundle::default()
+        };
+        let older = TransfersSyncBundle {
+            transfers: vec![transfer],
+            ..TransfersSyncBundle::default()
+        };
+        for codec in [WireCodec::PostcardV2, WireCodec::JsonV1] {
+            // A build with transfers reads ours and keeps them…
+            let ours = encode(&current, codec);
+            assert_eq!(decode::<TransfersSyncBundle>(&ours, codec).unwrap(), older);
+            assert_eq!(decode_bundle(&ours, codec).unwrap(), current);
+            // …and we read its frames without losing their transfers.
+            let theirs = encode(&older, codec);
+            assert_eq!(
+                decode_bundle(&theirs, codec).unwrap(),
+                SyncBundle::from(older.clone())
+            );
         }
     }
 

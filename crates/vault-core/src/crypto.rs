@@ -122,6 +122,47 @@ pub fn unwrap_dek(
     Ok(dek)
 }
 
+/// A short secret sealed for one device's exchange key.
+pub struct Sealed {
+    pub ephemeral_pub: [u8; 32],
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+}
+
+/// Seals `plain` so only the holder of `recipient`'s exchange key opens it. `context` names
+/// what is sealed and binds it: a sealed value never opens under another context.
+pub fn seal_for(recipient: &[u8; 32], context: &[u8], plain: &[u8]) -> Result<Sealed> {
+    let ephemeral = EphemeralSecret::random_from_rng(OsRng);
+    let ephemeral_pub = PublicKey::from(&ephemeral);
+    let shared = ephemeral.diffie_hellman(&PublicKey::from(*recipient));
+    let mut key = derive_seal_key(shared.as_bytes(), recipient, context)?;
+    let nonce = random_bytes::<24>()?;
+    let ciphertext = aead_encrypt(&key, &nonce, context, plain);
+    zeroize_key(&mut key);
+    Ok(Sealed {
+        ephemeral_pub: ephemeral_pub.to_bytes(),
+        nonce,
+        ciphertext: ciphertext?,
+    })
+}
+
+pub fn open_sealed(secret: &StaticSecret, context: &[u8], sealed: &Sealed) -> Result<Vec<u8>> {
+    let recipient = PublicKey::from(secret).to_bytes();
+    let shared = secret.diffie_hellman(&PublicKey::from(sealed.ephemeral_pub));
+    let mut key = derive_seal_key(shared.as_bytes(), &recipient, context)?;
+    let plain = aead_decrypt(&key, &sealed.nonce, context, &sealed.ciphertext);
+    zeroize_key(&mut key);
+    plain
+}
+
+fn derive_seal_key(shared: &[u8], recipient: &[u8; 32], context: &[u8]) -> Result<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(recipient), shared);
+    let mut okm = [0u8; 32];
+    hk.expand(context, &mut okm)
+        .map_err(|_| Error::Crypto("hkdf".into()))?;
+    Ok(okm)
+}
+
 fn wrap_aad(vault_id: &[u8; 16], key_version: u32) -> Vec<u8> {
     let mut aad = Vec::with_capacity(4 + 16 + 4);
     aad.extend_from_slice(b"wrap");

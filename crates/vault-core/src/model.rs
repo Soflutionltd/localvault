@@ -406,9 +406,67 @@ pub struct SyncBundle {
     pub ops: Vec<SignedOp>,
     #[serde(default)]
     pub labels: Vec<MemberLabel>,
-    /// Last field on purpose: older builds decode the frame and ignore what follows.
     #[serde(default)]
     pub transfers: Vec<TransferRecord>,
+    /// Last field on purpose: older builds decode the frame and ignore what follows.
+    #[serde(default)]
+    pub account_guard: Option<AccountGuardRecord>,
+}
+
+/// The account's two-factor secret, sealed for one of the same person's devices, so one code
+/// works on all of them. `enabled` false carries a removal; the most recent change wins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountGuardRecord {
+    pub recipient_x25519: [u8; 32],
+    pub updated_at: u64,
+    pub enabled: bool,
+    pub ephemeral_pub: [u8; 32],
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+pub fn account_guard_message(record: &AccountGuardRecord) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-account-guard-v1");
+    msg.extend_from_slice(&record.recipient_x25519);
+    msg.extend_from_slice(&record.updated_at.to_be_bytes());
+    msg.push(u8::from(record.enabled));
+    msg.extend_from_slice(&record.ephemeral_pub);
+    msg.extend_from_slice(&record.nonce);
+    msg.extend_from_slice(&(record.ciphertext.len() as u64).to_be_bytes());
+    msg.extend_from_slice(&record.ciphertext);
+    msg.extend_from_slice(&record.signer_ed25519);
+    msg
+}
+
+/// The frame as sent by builds with vault transfers but without the shared two-factor secret.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransfersSyncBundle {
+    pub vaults: Vec<VaultRecord>,
+    pub members: Vec<MemberRecord>,
+    pub wrapped_keys: Vec<WrappedKeyRecord>,
+    pub ops: Vec<SignedOp>,
+    #[serde(default)]
+    pub labels: Vec<MemberLabel>,
+    #[serde(default)]
+    pub transfers: Vec<TransferRecord>,
+}
+
+impl From<TransfersSyncBundle> for SyncBundle {
+    fn from(older: TransfersSyncBundle) -> Self {
+        Self {
+            vaults: older.vaults,
+            members: older.members,
+            wrapped_keys: older.wrapped_keys,
+            ops: older.ops,
+            labels: older.labels,
+            transfers: older.transfers,
+            account_guard: None,
+        }
+    }
 }
 
 /// The same frame as sent by builds without vault transfers.
@@ -431,6 +489,7 @@ impl From<LegacySyncBundle> for SyncBundle {
             ops: legacy.ops,
             labels: legacy.labels,
             transfers: Vec::new(),
+            account_guard: None,
         }
     }
 }

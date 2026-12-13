@@ -1763,7 +1763,103 @@ pub fn move_totp_to_item(
     })
 }
 
-pub fn get_pairing_payload() -> Result<String, String> {
+/// Wrong two-factor codes or master passwords allowed in the window below, as on the desktop.
+const TWO_FACTOR_MAX_FAILURES: usize = 5;
+const TWO_FACTOR_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+fn two_factor_failures() -> &'static Mutex<Vec<std::time::Instant>> {
+    static FAILURES: OnceLock<Mutex<Vec<std::time::Instant>>> = OnceLock::new();
+    FAILURES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn check_two_factor_rate_limit() -> Result<(), String> {
+    let mut failures = two_factor_failures()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    failures.retain(|at| at.elapsed() < TWO_FACTOR_WINDOW);
+    if failures.len() >= TWO_FACTOR_MAX_FAILURES {
+        return Err("Trop d'essais. Réessayez dans 15 minutes.".into());
+    }
+    Ok(())
+}
+
+fn record_two_factor_failure() {
+    two_factor_failures()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .push(std::time::Instant::now());
+}
+
+pub struct MobileTotpSetup {
+    pub secret: String,
+    pub otpauth_uri: String,
+}
+
+/// Whether the account has a two-factor code, set here or on another of the person's devices.
+pub fn account_totp_enabled() -> Result<bool, String> {
+    with_store(|store, _| {
+        store
+            .has_account_totp()
+            .map(|created| created.is_some())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// A new secret for the account's two-factor code, to add to an authenticator app.
+pub fn begin_account_totp() -> Result<MobileTotpSetup, String> {
+    let label = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let active_id = if guard.active_account_id.is_empty() {
+            PRIMARY_ACCOUNT_ID
+        } else {
+            guard.active_account_id.as_str()
+        };
+        guard
+            .manifest
+            .accounts
+            .iter()
+            .find(|a| a.id == active_id)
+            .map(|m| if m.email.trim().is_empty() { m.name.clone() } else { m.email.clone() })
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| "Compte".to_string())
+    };
+    let secret = vault_core::generate_totp_secret().map_err(|e| e.to_string())?;
+    let otpauth_uri = vault_core::build_totp_otpauth_uri("LocalVault", &label, &secret);
+    Ok(MobileTotpSetup {
+        secret: secret.to_string(),
+        otpauth_uri,
+    })
+}
+
+pub fn enable_account_totp(current_password: String, secret: String, code: String) -> Result<(), String> {
+    check_two_factor_rate_limit()?;
+    let current_password = Zeroizing::new(current_password);
+    let secret = Zeroizing::new(secret);
+    let outcome = with_store_mut(|store| {
+        store
+            .enable_account_totp(&current_password, &secret, code.trim())
+            .map(|_| ())
+            .map_err(|e| match e {
+                vault_core::Error::BadPassword => "Mot de passe maître incorrect.".to_string(),
+                vault_core::Error::Totp(_) => "Code 2FA incorrect.".to_string(),
+                other => other.to_string(),
+            })
+    });
+    if outcome.is_err() {
+        record_two_factor_failure();
+    }
+    outcome
+}
+
+/// True when showing the pairing code needs the account's two-factor code: the new device would
+/// join as administrator of the account's protected vaults.
+pub fn pairing_needs_two_factor() -> Result<bool, String> {
+    with_store(|store, _| store.administers_protected_vault().map_err(|e| e.to_string()))
+}
+
+/// The pairing code. `totp_code` is the account's two-factor code, required when
+/// [`pairing_needs_two_factor`]; the app asks Face ID or the passcode before calling.
+pub fn get_pairing_payload(totp_code: Option<String>) -> Result<String, String> {
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("coffre verrouillé")?;
     let active_id = if !guard.active_account_id.is_empty() {
@@ -1771,17 +1867,30 @@ pub fn get_pairing_payload() -> Result<String, String> {
     } else {
         PRIMARY_ACCOUNT_ID
     };
-    let administers_protected = active
-        .node
-        .store()
-        .lock()
-        .map_err(|_| "coffre occupé".to_string())?
-        .administers_protected_vault()
-        .map_err(|e| e.to_string())?;
-    if administers_protected {
-        // A new device joins as administrator of the protected vaults: only the desktop app,
-        // with the account's two-factor code, may show the pairing code then.
-        return Err("Ce compte administre un coffre protégé : appairez un nouvel appareil depuis l'app LocalVault sur ordinateur, avec votre code 2FA.".into());
+    {
+        let mut store = active
+            .node
+            .store()
+            .lock()
+            .map_err(|_| "coffre occupé".to_string())?;
+        if store.administers_protected_vault().map_err(|e| e.to_string())? {
+            if store.has_account_totp().map_err(|e| e.to_string())?.is_none() {
+                return Err("Activez d'abord la double authentification du compte (Réglages > Sécurité) : elle protège l'ajout d'un appareil.".into());
+            }
+            let code: String = totp_code
+                .unwrap_or_default()
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect();
+            if code.len() != 6 {
+                return Err("Code 2FA à 6 chiffres requis.".into());
+            }
+            check_two_factor_rate_limit()?;
+            if !store.verify_account_totp(&code).map_err(|e| e.to_string())? {
+                record_two_factor_failure();
+                return Err("Code 2FA incorrect ou déjà utilisé.".into());
+            }
+        }
     }
     let meta = guard.manifest.accounts.iter().find(|a| a.id == active_id);
     active

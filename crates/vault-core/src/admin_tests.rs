@@ -486,3 +486,58 @@ fn a_change_wins_over_an_earlier_one_from_a_computer_whose_clock_runs_ahead() {
         );
     }
 }
+
+#[test]
+fn the_account_two_factor_code_follows_the_person_to_their_paired_devices_only() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_p, mut phone) = fresh("phone.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let mac_id = mac.identity().unwrap();
+    let phone_id = phone.identity().unwrap();
+    let bob_id = bob.identity().unwrap();
+    // The phone scanned the Mac's pairing code.
+    mac.mark_own_device(&phone_id, true).unwrap();
+    phone.mark_own_device(&mac_id, false).unwrap();
+
+    let t0 = START_MS / 1000;
+    let secret = crate::generate_totp_secret().unwrap();
+    let first = crate::totp::totp_for_base32_at(&secret, t0).unwrap();
+    mac.enable_account_totp("correct-horse", &secret, &first).unwrap();
+
+    // Only the phone gets it, sealed for itself.
+    assert!(mac.account_guard_for(&bob_id.x25519).unwrap().is_none());
+    let guard = mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
+    assert!(!bob.apply_account_guard(&guard).unwrap());
+    assert!(bob.has_account_totp().unwrap().is_none());
+    assert!(phone.apply_account_guard(&guard).unwrap());
+    phone.set_time_ms(START_MS + 30_000);
+    let next = crate::totp::totp_for_base32_at(&secret, t0 + 30).unwrap();
+    assert!(phone.verify_account_totp(&next).unwrap());
+    // The same state again changes nothing, and the phone never sends the Mac's secret back to
+    // the device whose code it scanned.
+    assert!(!phone.apply_account_guard(&guard).unwrap());
+    assert!(phone.account_guard_for(&mac_id.x25519).unwrap().is_none());
+
+    // A tampered record is refused.
+    let mut forged = mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
+    forged.updated_at += 1;
+    assert!(phone.apply_account_guard(&forged).is_err());
+    // Bob cannot push his own secret onto the phone.
+    let (_x, mut bob_mac) = fresh("bob-mac.db");
+    bob_mac.mark_own_device(&phone_id, true).unwrap();
+    let bob_secret = crate::generate_totp_secret().unwrap();
+    bob_mac.set_time_ms(START_MS + 60_000);
+    let bob_code = crate::totp::totp_for_base32_at(&bob_secret, t0 + 60).unwrap();
+    bob_mac.enable_account_totp("correct-horse", &bob_secret, &bob_code).unwrap();
+    let pushed = bob_mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
+    assert!(!phone.apply_account_guard(&pushed).unwrap());
+
+    // Turning it off on the Mac turns it off on the phone.
+    mac.set_time_ms(START_MS + 90_000);
+    let off_code = crate::totp::totp_for_base32_at(&secret, t0 + 90).unwrap();
+    mac.disable_account_totp("correct-horse", &off_code).unwrap();
+    let off = mac.account_guard_for(&phone_id.x25519).unwrap().unwrap();
+    assert!(!off.enabled);
+    assert!(phone.apply_account_guard(&off).unwrap());
+    assert!(phone.has_account_totp().unwrap().is_none());
+}

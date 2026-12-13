@@ -244,6 +244,30 @@ class BiometricStore {
     }
   }
 
+  /// Face ID, Touch ID or the device passcode, to confirm the person holding the phone.
+  /// Null when confirmed, otherwise why not.
+  static Future<String?> confirmPresence(String reason) async {
+    try {
+      final confirmed = await _auth.authenticate(
+        localizedReason: reason,
+        biometricOnly: false,
+        persistAcrossBackgrounding: false,
+      );
+      return confirmed ? null : 'Action annulée.';
+    } on LocalAuthException catch (err) {
+      switch (err.code) {
+        case LocalAuthExceptionCode.userCanceled:
+        case LocalAuthExceptionCode.userRequestedFallback:
+        case LocalAuthExceptionCode.systemCanceled:
+          return 'Action annulée.';
+        case LocalAuthExceptionCode.noCredentialsSet:
+          return 'Définissez un code sur cet appareil pour confirmer cette action.';
+        default:
+          return 'Confirmation impossible : ${err.description ?? err.code.name}';
+      }
+    }
+  }
+
   static Future<BiometricAuthResult> authenticateAndReadSecret() async {
     try {
       final authenticated = await _auth.authenticate(

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `normalize_domain`, `now_secs`, `parse_uuid`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `normalize_domain`, `now_secs`, `parse_uuid`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -283,8 +283,33 @@ Future<bool> moveTotpToItem({
   overwriteTarget: overwriteTarget,
 );
 
-Future<String> getPairingPayload() =>
-    RustLib.instance.api.crateApiVaultGetPairingPayload();
+/// Whether the account has a two-factor code, set here or on another of the person's devices.
+Future<bool> accountTotpEnabled() =>
+    RustLib.instance.api.crateApiVaultAccountTotpEnabled();
+
+/// A new secret for the account's two-factor code, to add to an authenticator app.
+Future<MobileTotpSetup> beginAccountTotp() =>
+    RustLib.instance.api.crateApiVaultBeginAccountTotp();
+
+Future<void> enableAccountTotp({
+  required String currentPassword,
+  required String secret,
+  required String code,
+}) => RustLib.instance.api.crateApiVaultEnableAccountTotp(
+  currentPassword: currentPassword,
+  secret: secret,
+  code: code,
+);
+
+/// True when showing the pairing code needs the account's two-factor code: the new device would
+/// join as administrator of the account's protected vaults.
+Future<bool> pairingNeedsTwoFactor() =>
+    RustLib.instance.api.crateApiVaultPairingNeedsTwoFactor();
+
+/// The pairing code. `totp_code` is the account's two-factor code, required when
+/// [`pairing_needs_two_factor`]; the app asks Face ID or the passcode before calling.
+Future<String> getPairingPayload({String? totpCode}) =>
+    RustLib.instance.api.crateApiVaultGetPairingPayload(totpCode: totpCode);
 
 Future<void> acceptPairing({required String payload}) =>
     RustLib.instance.api.crateApiVaultAcceptPairing(payload: payload);
@@ -1704,6 +1729,24 @@ class MobileTotp {
           code == other.code &&
           secondsRemaining == other.secondsRemaining &&
           period == other.period;
+}
+
+class MobileTotpSetup {
+  final String secret;
+  final String otpauthUri;
+
+  const MobileTotpSetup({required this.secret, required this.otpauthUri});
+
+  @override
+  int get hashCode => secret.hashCode ^ otpauthUri.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileTotpSetup &&
+          runtimeType == other.runtimeType &&
+          secret == other.secret &&
+          otpauthUri == other.otpauthUri;
 }
 
 class MobileVault {

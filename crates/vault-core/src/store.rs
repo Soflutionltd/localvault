@@ -9,8 +9,8 @@ use crate::codec::random_uuid;
 use crate::crypto::{
     WrappedDek, aead_decrypt, aead_encrypt, decode_recovery_code, derive_activity_log_key,
     derive_backup_v2_key, derive_recovery_key, derive_totp_guard_key, ed25519_public,
-    encode_recovery_code, generate_identity, item_aad, random_bytes, sign, unwrap_dek, verify,
-    wrap_dek, x25519_public,
+    Sealed, encode_recovery_code, generate_identity, item_aad, open_sealed, random_bytes, seal_for,
+    sign, unwrap_dek, verify, wrap_dek, x25519_public,
 };
 use crate::error::{Error, Result};
 use crate::hlc::Hlc;
@@ -24,11 +24,11 @@ use crate::import_cxf::{
 };
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
-    ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
+    AccountGuardRecord, ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
     SyncBundle, TRANSFER_DELAY_MS, TransferRecord, TransferState, VaultInfo, VaultKind,
     VaultRecord, VaultTransfer, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict,
-    label_message, member_message, op_message, transfer_message, vault_message, wrap_message,
+    account_guard_message, label_message, member_message, op_message, transfer_message, vault_message, wrap_message,
 };
 use crate::passkey::{
     PasskeyAssertRequest, PasskeyAssertionOutput, PasskeyCreateRequest, PasskeyRegistrationOutput,
@@ -419,13 +419,6 @@ impl Store {
         let matched_step =
             crate::totp::verify_totp_code(secret_base32, verification_code, now_secs, None)?
                 .ok_or_else(|| Error::Totp("code 2FA à 6 chiffres invalide".into()))?;
-        let unlocked = self.unlocked()?;
-        let mut identity = [0u8; 64];
-        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
-        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
-        let mut guard_key = derive_totp_guard_key(&identity)?;
-        identity.zeroize();
-        let nonce = random_bytes::<24>()?;
         let clean_secret = Zeroizing::new(
             secret_base32
                 .chars()
@@ -433,11 +426,30 @@ impl Store {
                 .map(|ch| ch.to_ascii_uppercase())
                 .collect::<String>(),
         );
+        self.store_totp_guard(&clean_secret, now, matched_step)?;
+        set_totp_guard_updated_at(&self.conn, now)?;
+        Ok(now)
+    }
+
+    fn totp_guard_key(&self) -> Result<[u8; 32]> {
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
+        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
+        let guard_key = derive_totp_guard_key(&identity);
+        identity.zeroize();
+        guard_key
+    }
+
+    /// Keeps the account's two-factor secret, sealed with this device's own key.
+    fn store_totp_guard(&mut self, secret: &str, created_at: u64, last_used_step: u64) -> Result<()> {
+        let mut guard_key = self.totp_guard_key()?;
+        let nonce = random_bytes::<24>()?;
         let secret_ct = aead_encrypt(
             &guard_key,
             &nonce,
             b"localvault-totp-guard-v1",
-            clean_secret.as_bytes(),
+            secret.as_bytes(),
         );
         zeroize_key(&mut guard_key);
         let secret_ct = secret_ct?;
@@ -448,14 +460,15 @@ impl Store {
             params![
                 nonce.as_slice(),
                 secret_ct,
-                now as i64,
-                matched_step as i64,
+                created_at as i64,
+                last_used_step as i64,
             ],
         )?;
-        Ok(now)
+        Ok(())
     }
 
-    pub fn verify_account_totp(&mut self, code: &str) -> Result<bool> {
+    /// The account's two-factor secret and the last time step used on this device.
+    fn totp_guard_secret(&self) -> Result<Option<(Zeroizing<String>, u64)>> {
         ensure_totp_guard(&self.conn)?;
         let row: Option<(Vec<u8>, Vec<u8>, i64)> = self
             .conn
@@ -466,27 +479,24 @@ impl Store {
             )
             .optional()?;
         let Some((nonce_vec, secret_ct, last_step_i64)) = row else {
-            return Ok(true);
+            return Ok(None);
         };
-        let unlocked = self.unlocked()?;
-        let mut identity = [0u8; 64];
-        identity[..32].copy_from_slice(&unlocked.signing_seed[..]);
-        identity[32..].copy_from_slice(&unlocked.exchange_seed[..]);
-        let mut guard_key = derive_totp_guard_key(&identity)?;
-        identity.zeroize();
+        let mut guard_key = self.totp_guard_key()?;
         let nonce = as_array::<24>(nonce_vec)?;
         let plain = aead_decrypt(&guard_key, &nonce, b"localvault-totp-guard-v1", &secret_ct);
         zeroize_key(&mut guard_key);
-        let mut plain = plain?;
-        let secret_str = Zeroizing::new(
-            String::from_utf8(plain.clone()).map_err(|_| Error::Corrupt)?,
+        let plain = Zeroizing::new(plain?);
+        let secret = Zeroizing::new(
+            String::from_utf8(plain.to_vec()).map_err(|_| Error::Corrupt)?,
         );
-        plain.zeroize();
-        let last_used = if last_step_i64 > 0 {
-            Some(last_step_i64 as u64)
-        } else {
-            None
+        Ok(Some((secret, last_step_i64.max(0) as u64)))
+    }
+
+    pub fn verify_account_totp(&mut self, code: &str) -> Result<bool> {
+        let Some((secret_str, last_step)) = self.totp_guard_secret()? else {
+            return Ok(true);
         };
+        let last_used = (last_step > 0).then_some(last_step);
         let now_secs = self.now() / 1000;
         if let Some(matched_step) =
             crate::totp::verify_totp_code(&secret_str, code, now_secs, last_used)?
@@ -514,7 +524,155 @@ impl Store {
         }
         ensure_totp_guard(&self.conn)?;
         self.conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
+        set_totp_guard_updated_at(&self.conn, self.now())?;
         Ok(())
+    }
+
+    /// Marks `device` as one of this person's own devices. `enrolled`: it joined through a
+    /// pairing code this device showed, behind the account's two-factor code; it then receives
+    /// the account's two-factor secret. Otherwise this device scanned its code: the secret it
+    /// sends is accepted, and this device's is never sent to it.
+    pub fn mark_own_device(&mut self, device: &IdentityPublic, enrolled: bool) -> Result<()> {
+        ensure_own_devices(&self.conn)?;
+        self.conn.execute(
+            "INSERT INTO own_device (x25519, ed25519, enrolled) VALUES (?1, ?2, ?3)
+             ON CONFLICT(x25519) DO UPDATE SET ed25519 = excluded.ed25519,
+               enrolled = MAX(own_device.enrolled, excluded.enrolled)",
+            params![
+                device.x25519.as_slice(),
+                device.ed25519.as_slice(),
+                i64::from(enrolled)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Members of the Personal vault this device created: only its own devices can be added.
+    fn in_my_personal_vault(&self, column: &str, key: &[u8; 32]) -> Result<bool> {
+        let me = self.actor()?;
+        let sql = format!(
+            "SELECT 1 FROM members m JOIN vaults v ON v.id = m.vault_id
+             WHERE v.kind = ?1 AND v.creator_ed25519 = ?2 AND m.removed = 0 AND m.{column} = ?3"
+        );
+        Ok(self
+            .conn
+            .query_row(
+                &sql,
+                params![VaultKind::Personal.as_str(), me.as_slice(), key.as_slice()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    fn sends_account_guard_to(&self, x25519: &[u8; 32]) -> Result<bool> {
+        ensure_own_devices(&self.conn)?;
+        let enrolled = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM own_device WHERE x25519 = ?1 AND enrolled = 1",
+                params![x25519.as_slice()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        Ok(enrolled || self.in_my_personal_vault("x25519_pub", x25519)?)
+    }
+
+    fn accepts_account_guard_from(&self, ed25519: &[u8; 32]) -> Result<bool> {
+        ensure_own_devices(&self.conn)?;
+        let known = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM own_device WHERE ed25519 = ?1",
+                params![ed25519.as_slice()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        Ok(known || self.in_my_personal_vault("ed25519_pub", ed25519)?)
+    }
+
+    /// The account's two-factor state sealed for `peer_x25519`, when it is one of this person's
+    /// devices and the account has ever had a two-factor code.
+    pub fn account_guard_for(&self, peer_x25519: &[u8; 32]) -> Result<Option<AccountGuardRecord>> {
+        if !self.sends_account_guard_to(peer_x25519)? {
+            return Ok(None);
+        }
+        let updated_at = totp_guard_updated_at(&self.conn)?;
+        if updated_at == 0 {
+            return Ok(None);
+        }
+        let secret = self.totp_guard_secret()?.map(|(secret, _)| secret);
+        let plain = secret.as_ref().map(|s| s.as_bytes()).unwrap_or_default();
+        let sealed = seal_for(peer_x25519, ACCOUNT_GUARD_CONTEXT, plain)?;
+        let mut record = AccountGuardRecord {
+            recipient_x25519: *peer_x25519,
+            updated_at,
+            enabled: secret.is_some(),
+            ephemeral_pub: sealed.ephemeral_pub,
+            nonce: sealed.nonce,
+            ciphertext: sealed.ciphertext,
+            signer_ed25519: self.actor()?,
+            signature: [0; 64],
+        };
+        record.signature = self.sign_bytes(&account_guard_message(&record))?;
+        Ok(Some(record))
+    }
+
+    /// Takes the account's two-factor state from another of this person's devices when it is
+    /// newer than this device's. Returns whether it changed anything.
+    pub fn apply_account_guard(&mut self, record: &AccountGuardRecord) -> Result<bool> {
+        if record.recipient_x25519 != self.x25519()?
+            || record.signer_ed25519 == self.actor()?
+            || !self.accepts_account_guard_from(&record.signer_ed25519)?
+        {
+            return Ok(false);
+        }
+        verify(
+            &record.signer_ed25519,
+            &account_guard_message(record),
+            &record.signature,
+        )?;
+        // A clock far ahead would pin this state on every device: such a record waits.
+        if record.updated_at <= totp_guard_updated_at(&self.conn)?
+            || record.updated_at > self.now().saturating_add(ACCOUNT_GUARD_CLOCK_SKEW_MS)
+        {
+            return Ok(false);
+        }
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&self.unlocked()?.exchange_seed[..]);
+        let exchange = x25519_dalek::StaticSecret::from(seed);
+        seed.zeroize();
+        let plain = Zeroizing::new(open_sealed(
+            &exchange,
+            ACCOUNT_GUARD_CONTEXT,
+            &Sealed {
+                ephemeral_pub: record.ephemeral_pub,
+                nonce: record.nonce,
+                ciphertext: record.ciphertext.clone(),
+            },
+        )?);
+        if record.enabled {
+            let secret = Zeroizing::new(
+                String::from_utf8(plain.to_vec()).map_err(|_| Error::Corrupt)?,
+            );
+            if secret.is_empty()
+                || !secret.chars().all(|ch| ch.is_ascii_uppercase() || ('2'..='7').contains(&ch))
+            {
+                return Err(Error::Corrupt);
+            }
+            let last_step = self
+                .totp_guard_secret()?
+                .map(|(_, step)| step)
+                .unwrap_or_default();
+            self.store_totp_guard(&secret, record.updated_at, last_step)?;
+        } else {
+            ensure_totp_guard(&self.conn)?;
+            self.conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
+        }
+        set_totp_guard_updated_at(&self.conn, record.updated_at)?;
+        Ok(true)
     }
 
     pub fn record_activity(
@@ -792,6 +950,11 @@ impl Store {
         // Reset account-level TOTP guard on Emergency Kit recovery (matches 1Password recovery behavior)
         ensure_totp_guard(&conn)?;
         conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
+        let reset_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Corrupt)?
+            .as_millis() as u64;
+        set_totp_guard_updated_at(&conn, reset_at)?;
 
         let mut signing_seed = [0u8; 32];
         let mut exchange_seed = [0u8; 32];
@@ -4970,6 +5133,53 @@ fn ensure_recovery_slot(conn: &Connection) -> Result<()> {
             identity_ct BLOB NOT NULL,
             created_at INTEGER NOT NULL
         );",
+    )?;
+    Ok(())
+}
+
+const ACCOUNT_GUARD_CONTEXT: &[u8] = b"localvault-account-guard-secret-v1";
+/// How far ahead of this device's clock a two-factor change may be dated.
+const ACCOUNT_GUARD_CLOCK_SKEW_MS: u64 = 10 * 60 * 1000;
+
+fn ensure_own_devices(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS own_device (
+            x25519 BLOB PRIMARY KEY,
+            ed25519 BLOB NOT NULL,
+            enrolled INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS totp_guard_sync (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// When the account's two-factor code last changed: set, replaced or removed. Before devices
+/// shared it, only its creation was known.
+fn totp_guard_updated_at(conn: &Connection) -> Result<u64> {
+    ensure_own_devices(conn)?;
+    ensure_totp_guard(conn)?;
+    let synced: Option<i64> = conn
+        .query_row("SELECT updated_at FROM totp_guard_sync WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(at) = synced {
+        return Ok(at.max(0) as u64);
+    }
+    let created: Option<i64> = conn
+        .query_row("SELECT created_at FROM totp_guard WHERE id = 1", [], |row| row.get(0))
+        .optional()?;
+    Ok(created.map_or(0, |at| at.max(0) as u64))
+}
+
+fn set_totp_guard_updated_at(conn: &Connection, at: u64) -> Result<()> {
+    ensure_own_devices(conn)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO totp_guard_sync (id, updated_at) VALUES (1, ?1)",
+        params![at as i64],
     )?;
     Ok(())
 }
