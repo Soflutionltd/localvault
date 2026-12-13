@@ -11879,11 +11879,11 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
 
     profileCard.append(profileHead, gridFields, emailStatusHint, swatches, profileActions);
 
-    // 2. Double authentification (2FA TOTP) pour actions critiques
+    // 2. Account two-factor code (TOTP): mandatory, can move to another app, never turned off
     const totpCard = el("div", "", "setting-group account-section-card");
     const totpHeadRow = el("div", "", "account-card-head-between");
     totpHeadRow.append(
-      el("h3", "Double authentification (2FA) pour actions critiques"),
+      el("h3", "Double authentification du compte (2FA)"),
       el(
         "span",
         hasTotpGuard ? "Active ✓" : "Non activée",
