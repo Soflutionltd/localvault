@@ -2359,15 +2359,9 @@ function drawGate(status) {
   const errorBox = el("p", "", "gate-error");
   errorBox.hidden = true;
 
-  const details = document.createElement("details");
-  details.className = "gate-details";
-  const summary = el("summary", "Emplacement du coffre");
-  const pathField = el("div", "", "field");
+  // The vault's path, kept off screen: it is chosen in Settings.
   const pathInput = document.createElement("input");
-  pathInput.className = "input input-mono";
   pathInput.value = status.path || "";
-  pathField.append(pathInput);
-  details.append(summary, pathField);
 
   if (gateRecoveryMode && status.exists && status.has_recovery_code) {
     const codeField = el("div", "", "field");
@@ -2459,7 +2453,7 @@ function drawGate(status) {
       }
     });
 
-    card.append(head, codeField, newPassField, confirmField, touchSwitch.row, submit, errorBox, backLink, details);
+    card.append(head, codeField, newPassField, confirmField, touchSwitch.row, submit, errorBox, backLink);
     screen.append(card);
     app?.append(screen);
     codeInput.focus();
@@ -3000,8 +2994,9 @@ function drawGate(status) {
       },
     });
   });
-  card.append(restoreLink);
-  card.append(details);
+  // Restoring is for a computer with no vault yet: the only place it can start from.
+  // The vault's location stays in Settings, not on the lock screen.
+  if (!status.exists) card.append(restoreLink);
   screen.append(card);
   app?.append(screen);
   if (status.exists) {

@@ -642,26 +642,6 @@ textarea.input {
   font-weight: 500;
 }
 
-.gate-details {
-  border-top: 1px solid var(--border);
-  padding-top: 14px;
-}
-
-.gate-details summary {
-  list-style: none;
-  font-size: 12.5px;
-  color: var(--ink-secondary);
-  cursor: pointer;
-}
-
-.gate-details summary::-webkit-details-marker {
-  display: none;
-}
-
-.gate-details .field {
-  margin-top: 10px;
-}
-
 /* Unlocked 1Password-style shell */
 
 .app-shell {
