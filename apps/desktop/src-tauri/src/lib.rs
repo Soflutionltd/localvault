@@ -1420,6 +1420,10 @@ enum Command {
         card: String,
         label: String,
         role: String,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
     },
     AcceptShare {
         #[serde(default)]
@@ -1432,6 +1436,39 @@ enum Command {
     RevokeMember {
         vault_id: String,
         ed25519: String,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
+    },
+    SetMemberRole {
+        vault_id: String,
+        ed25519: String,
+        role: String,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
+    },
+    ListVaultTransfers,
+    OfferVaultTransfer {
+        vault_id: String,
+        ed25519: String,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
+    },
+    AnswerVaultTransfer {
+        vault_id: String,
+        transfer_id: String,
+        accept: bool,
+        #[serde(default)]
+        current_password: Option<String>,
+    },
+    CancelVaultTransfer {
+        vault_id: String,
+        transfer_id: String,
     },
     PairingQr {
         #[serde(default)]
@@ -3714,9 +3751,22 @@ async fn api(
             card,
             label,
             role,
+            totp_code,
+            current_password,
         } => {
             let vid = parse_uuid(&vault_id)?;
             let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            confirm_member_change(
+                &state,
+                vid,
+                MemberChangeProof {
+                    totp_code: totp_code.as_deref(),
+                    current_password: current_password.as_deref(),
+                    require_totp: true,
+                },
+                "inviter une personne dans un coffre",
+            )
+            .await?;
             let node = node_for_vault(&state, vid)?;
             let payload = node
                 .share_invite(vid, &card, &label, role)
@@ -3735,27 +3785,195 @@ async fn api(
         Command::ListMembers { vault_id } => {
             let vid = parse_uuid(&vault_id)?;
             with_vault_store(&state, vid, |_, store| {
+                let me = ui(store.identity())?.ed25519;
                 let members = ui(store.list_members(vid))?;
-                Ok(json!(
-                    members
+                Ok(json!({
+                    "protected": ui(store.is_protected(vid))?,
+                    "can_manage": ui(store.can_manage(vid))?,
+                    "members": members
                         .into_iter()
                         .map(|member| json!({
                             "ed25519": encode_public_key(&member.ed25519),
                             "role": member.role.as_str(),
                             "label": member.label,
                             "removed": member.removed,
+                            "me": member.ed25519 == me,
                         }))
-                        .collect::<Vec<_>>()
-                ))
+                        .collect::<Vec<_>>(),
+                }))
             })
         }
-        Command::RevokeMember { vault_id, ed25519 } => {
+        Command::RevokeMember {
+            vault_id,
+            ed25519,
+            totp_code,
+            current_password,
+        } => {
             let vid = parse_uuid(&vault_id)?;
             let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
+            confirm_member_change(
+                &state,
+                vid,
+                MemberChangeProof {
+                    totp_code: totp_code.as_deref(),
+                    current_password: current_password.as_deref(),
+                    require_totp: true,
+                },
+                "retirer une personne d'un coffre",
+            )
+            .await?;
             let node = node_for_vault(&state, vid)?;
             {
                 let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
                 ui(store.revoke(vid, &key))?;
+            }
+            node.request_sync();
+            Ok(json!({ "ok": true }))
+        }
+        Command::SetMemberRole {
+            vault_id,
+            ed25519,
+            role,
+            totp_code,
+            current_password,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
+            let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            confirm_member_change(
+                &state,
+                vid,
+                MemberChangeProof {
+                    totp_code: totp_code.as_deref(),
+                    current_password: current_password.as_deref(),
+                    require_totp: true,
+                },
+                "changer le rôle d'une personne dans un coffre",
+            )
+            .await?;
+            let node = node_for_vault(&state, vid)?;
+            {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                ui(store.set_member_role(vid, &key, role))?;
+            }
+            node.request_sync();
+            Ok(json!({ "ok": true }))
+        }
+        Command::ListVaultTransfers => {
+            let mut transfers = Vec::new();
+            for acc_id in ordered_unlocked_account_ids(&state) {
+                let listed = with_account_store(&state, &acc_id, |store| {
+                    let me = ui(store.identity())?.ed25519;
+                    let mut rows = Vec::new();
+                    for transfer in ui(store.list_vault_transfers())? {
+                        // A vault handed over is no longer readable here: its names stay unknown.
+                        let labels = if ui(store.vault_ids())?.contains(&transfer.vault_id) {
+                            ui(store.list_members(transfer.vault_id))?
+                        } else {
+                            Vec::new()
+                        };
+                        let label_of = |key: &[u8; 32]| {
+                            labels
+                                .iter()
+                                .find(|member| &member.ed25519 == key)
+                                .map(|member| member.label.clone())
+                                .unwrap_or_default()
+                        };
+                        let direction = if transfer.from_ed25519 == me {
+                            "outgoing"
+                        } else if transfer.to_ed25519 == me {
+                            "incoming"
+                        } else {
+                            "other"
+                        };
+                        rows.push(json!({
+                            "account_id": acc_id,
+                            "transfer_id": transfer.transfer_id.to_string(),
+                            "vault_id": transfer.vault_id.to_string(),
+                            "vault_name": transfer.vault_name,
+                            "from_label": label_of(&transfer.from_ed25519),
+                            "to_label": label_of(&transfer.to_ed25519),
+                            "offered_at": transfer.offered_at,
+                            "due_at": transfer.due_at,
+                            "state": transfer.state.as_str(),
+                            "direction": direction,
+                        }));
+                    }
+                    Ok(rows)
+                })?;
+                transfers.extend(listed);
+            }
+            Ok(json!(transfers))
+        }
+        Command::OfferVaultTransfer {
+            vault_id,
+            ed25519,
+            totp_code,
+            current_password,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
+            confirm_member_change(
+                &state,
+                vid,
+                MemberChangeProof {
+                    totp_code: totp_code.as_deref(),
+                    current_password: current_password.as_deref(),
+                    require_totp: true,
+                },
+                "transférer un coffre à une autre personne",
+            )
+            .await?;
+            let node = node_for_vault(&state, vid)?;
+            let transfer = {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                ui(store.offer_vault_transfer(vid, &key))?
+            };
+            node.request_sync();
+            Ok(json!({
+                "transfer_id": transfer.transfer_id.to_string(),
+                "due_at": transfer.due_at,
+            }))
+        }
+        Command::AnswerVaultTransfer {
+            vault_id,
+            transfer_id,
+            accept,
+            current_password,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            let tid = parse_uuid(&transfer_id)?;
+            if accept {
+                confirm_member_change(
+                    &state,
+                    vid,
+                    MemberChangeProof {
+                        totp_code: None,
+                        current_password: current_password.as_deref(),
+                        require_totp: false,
+                    },
+                    "accepter la responsabilité d'un coffre",
+                )
+                .await?;
+            }
+            let node = node_for_vault(&state, vid)?;
+            {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                ui(store.answer_vault_transfer(tid, accept))?;
+            }
+            node.request_sync();
+            Ok(json!({ "ok": true }))
+        }
+        Command::CancelVaultTransfer {
+            vault_id,
+            transfer_id,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            let tid = parse_uuid(&transfer_id)?;
+            let node = node_for_vault(&state, vid)?;
+            {
+                let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+                ui(store.cancel_vault_transfer(tid))?;
             }
             node.request_sync();
             Ok(json!({ "ok": true }))
@@ -6476,6 +6694,74 @@ fn verify_sensitive_action(
         Ok(())
     } else {
         record_totp_guard_failure(state, account_id);
+        Err("Code 2FA incorrect ou déjà utilisé.".into())
+    }
+}
+
+struct MemberChangeProof<'a> {
+    totp_code: Option<&'a str>,
+    /// Stands in for Touch ID / Windows Hello where the computer has neither.
+    current_password: Option<&'a str>,
+    require_totp: bool,
+}
+
+/// Who may join, leave or run a vault is decided by three locks: being its principal
+/// administrator (checked first, by the vault itself), the account's two-factor code, and the
+/// person at the computer (Touch ID, Windows Hello, or else the master password).
+async fn confirm_member_change(
+    state: &AppState,
+    vault_id: Uuid,
+    proof: MemberChangeProof<'_>,
+    reason: &str,
+) -> Result<(), String> {
+    let account_id = find_account_for_vault(state, vault_id)?;
+    let (manages, has_totp) = with_account_store(state, &account_id, |store| {
+        Ok((
+            ui(store.can_manage(vault_id))?,
+            ui(store.has_account_totp())?.is_some(),
+        ))
+    })?;
+    if proof.require_totp && !manages {
+        return Err("Seul un administrateur principal de ce coffre peut gérer ses membres.".into());
+    }
+    if proof.require_totp && !has_totp {
+        return Err("Activez d'abord la double authentification du compte (Réglages > Sécurité) : elle protège les membres et les transferts de coffre.".into());
+    }
+    let code = proof.totp_code.map(str::trim).unwrap_or("");
+    if proof.require_totp {
+        check_totp_guard_rate_limit(state, &account_id)?;
+        if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+            return Err("Code 2FA à 6 chiffres requis.".into());
+        }
+    }
+    if touch::is_supported() {
+        let _guard = state.touch_unlock_lock.lock().await;
+        touch::confirm_presence(&format!("LocalVault veut {reason}."))
+            .await
+            .map_err(|err| format!("Action non confirmée sur l'ordinateur : {err}"))?;
+    } else {
+        let password = proof.current_password.unwrap_or("");
+        if password.is_empty() {
+            return Err("Mot de passe maître requis pour confirmer.".into());
+        }
+        let ok = with_account_store(state, &account_id, |store| {
+            ui(store.verify_master_password(password))
+        })?;
+        if !ok {
+            return Err("Mot de passe maître incorrect.".into());
+        }
+    }
+    if !proof.require_totp {
+        return Ok(());
+    }
+    let ok = with_account_store_mut(state, &account_id, |store| {
+        ui(store.verify_account_totp(code))
+    })?;
+    if ok {
+        clear_totp_guard_failures(state, &account_id);
+        Ok(())
+    } else {
+        record_totp_guard_failure(state, &account_id);
         Err("Code 2FA incorrect ou déjà utilisé.".into())
     }
 }

@@ -5412,7 +5412,7 @@ function otpauthLinkCandidates(vaults, issuer, query) {
   const activeAccId = currentSettings?.active_account_id || "";
   const editableVaultIds = new Set(
     vaults
-      .filter((v) => (v.role === "owner" || v.role === "editor") && (!activeAccId || v.account_id === activeAccId))
+      .filter((v) => (v.role === "admin" || v.role === "owner" || v.role === "editor") && (!activeAccId || v.account_id === activeAccId))
       .map((v) => v.id),
   );
   const issuerKey = otpauthMatchKey(issuer);
@@ -6821,7 +6821,7 @@ async function drawItemView(inner, vaults, vaultMap) {
       });
       actions.append(shareBtn);
 
-      if (activeVault.role === "owner") {
+      if (activeVault.role === "admin" || activeVault.role === "owner") {
         const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
         delVault.type = "button";
         delVault.addEventListener("click", async () => {
@@ -9211,6 +9211,11 @@ async function drawShareView(inner, vaults) {
   if (targetVault) {
     shareVaultId = targetVault.id;
   }
+  /** @type {{ protected: boolean, can_manage: boolean, members: any[] }} */
+  let access = { protected: false, can_manage: false, members: [] };
+  if (targetVault) {
+    access = await api({ cmd: "list_members", vault_id: targetVault.id });
+  }
 
   const head = toolHeader(
     "Partage de coffre",
@@ -9330,8 +9335,7 @@ async function drawShareView(inner, vaults) {
     }
     vaultSelect.addEventListener("change", async () => {
       shareVaultId = vaultSelect.value;
-      targetVault = shareableVaults.find((v) => v.id === shareVaultId) || null;
-      await renderMembers();
+      await draw();
     });
 
     const incoming = document.createElement("textarea");
@@ -9351,13 +9355,13 @@ async function drawShareView(inner, vaults) {
     roBtn.type = "button";
     const afBtn = el("button", "Remplissage seul");
     afBtn.type = "button";
-    const owBtn = el("button", "Propriétaire");
+    const owBtn = el("button", access.protected ? "Administrateur" : "Propriétaire");
     owBtn.type = "button";
     const roleBtns = [
       { btn: edBtn, role: "editor" },
       { btn: roBtn, role: "readonly" },
       { btn: afBtn, role: "autofill" },
-      { btn: owBtn, role: "owner" },
+      { btn: owBtn, role: access.protected ? "admin" : "owner" },
     ];
     for (const entry of roleBtns) {
       entry.btn.addEventListener("click", () => {
@@ -9384,6 +9388,13 @@ async function drawShareView(inner, vaults) {
     prepBtn.addEventListener("click", async () => {
       if (!targetVault) return;
       inviteErr.hidden = true;
+      const proof = await askMemberChange({
+        title: "Confirmer l'invitation",
+        detail: `Inviter ${email.value.trim() || "cette personne"} dans « ${targetVault.name} ».`,
+        accountId: targetVault.account_id,
+        needsTotp: true,
+      });
+      if (!proof) return;
       try {
         const result = await api({
           cmd: "share_invite",
@@ -9391,6 +9402,7 @@ async function drawShareView(inner, vaults) {
           card: incoming.value.trim(),
           label: email.value.trim(),
           role: chosenRole,
+          ...proof,
         });
         inviteOut.value = result.payload;
         inviteOut.hidden = false;
@@ -9408,7 +9420,18 @@ async function drawShareView(inner, vaults) {
       showToast("Invitation copiée.");
     });
     inviteActions.append(prepBtn, copyInviteBtn);
-    inviteCard.append(vaultSelect, incoming, email, roleSeg, inviteActions, inviteErr, inviteOut);
+    if (access.can_manage) {
+      inviteCard.append(vaultSelect, incoming, email, roleSeg, inviteActions, inviteErr, inviteOut);
+    } else {
+      inviteCard.append(
+        vaultSelect,
+        el(
+          "p",
+          "Seul un administrateur principal de ce coffre peut inviter, retirer ou changer le rôle d'une personne.",
+          "sec-note",
+        ),
+      );
+    }
   }
 
   const acceptCard = el("div", "", "section-card");
@@ -9448,9 +9471,54 @@ async function drawShareView(inner, vaults) {
   acceptCard.append(received, acceptErr, acceptRow);
 
   const membersCard = el("div", "", "section-card");
-  membersCard.append(el("h3", "Membres et révocation d'accès"));
+  membersCard.append(el("h3", "Membres, rôles et transfert"));
+  if (access.protected) {
+    membersCard.append(
+      el(
+        "p",
+        "Coffre protégé : seuls ses administrateurs principaux gèrent les membres. Chaque changement demande le code 2FA du compte puis la confirmation sur l'ordinateur.",
+        "section-desc",
+      ),
+    );
+  }
   const membersList = el("div");
   membersCard.append(membersList);
+
+  /** @param {string} role */
+  function roleLabel(role) {
+    return role === "admin"
+      ? "Administrateur principal"
+      : role === "owner"
+        ? "Propriétaire"
+        : role === "editor"
+          ? "Édition"
+          : role === "autofill"
+            ? "Remplissage seul"
+            : "Lecture seule";
+  }
+
+  /**
+   * Runs a member change once the person confirmed it, then shows the members again.
+   * @param {string} title @param {string} detail @param {(proof: object) => Promise<unknown>} run
+   * @param {string} done
+   */
+  async function changeMembers(title, detail, run, done) {
+    if (!targetVault) return;
+    const proof = await askMemberChange({
+      title,
+      detail,
+      accountId: targetVault.account_id,
+      needsTotp: true,
+    });
+    if (!proof) return;
+    try {
+      await run(proof);
+      showToast(done);
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+    await draw();
+  }
 
   async function renderMembers() {
     membersList.replaceChildren();
@@ -9458,46 +9526,300 @@ async function drawShareView(inner, vaults) {
       membersList.append(el("p", "Aucun coffre partagé sélectionné.", "section-desc"));
       return;
     }
-    const rows = await api({ cmd: "list_members", vault_id: targetVault.id });
-    const visible = rows.filter((/** @type {any} */ member) => !member.removed);
+    const vault = targetVault;
+    const visible = access.members.filter((/** @type {any} */ member) => !member.removed);
     if (!visible.length) {
       membersList.append(el("p", "Aucun membre invité.", "section-desc"));
       return;
     }
+    const roleChoices = access.protected
+      ? ["admin", "editor", "readonly", "autofill"]
+      : ["owner", "editor", "readonly", "autofill"];
     for (const member of visible) {
       const row = el("div", "", "member-row");
       const info = el("div", "", "member-info");
-      const roleName =
-        member.role === "owner"
-          ? "Propriétaire"
-          : member.role === "editor"
-            ? "Édition"
-            : member.role === "autofill"
-              ? "Remplissage seul"
-              : "Lecture seule";
-      info.append(
-        el("span", member.label || "Cet appareil", "member-email"),
-        el("span", roleName, "member-role"),
-      );
+      const who = member.me ? "Vous (cet appareil)" : member.label || "Autre appareil";
+      info.append(el("span", who, "member-email"), el("span", roleLabel(member.role), "member-role"));
       row.append(info);
-      if (member.role !== "owner") {
+      if (access.can_manage && !member.me) {
+        const roleSelect = document.createElement("select");
+        roleSelect.className = "input";
+        roleSelect.setAttribute("aria-label", `Rôle de ${who}`);
+        for (const role of roleChoices) {
+          const opt = document.createElement("option");
+          opt.value = role;
+          opt.textContent = roleLabel(role);
+          opt.selected = role === member.role;
+          roleSelect.append(opt);
+        }
+        roleSelect.addEventListener("change", async () => {
+          const role = roleSelect.value;
+          await changeMembers(
+            "Changer le rôle",
+            `${who} passe à « ${roleLabel(role)} » dans « ${vault.name} ».`,
+            (proof) =>
+              api({ cmd: "set_member_role", vault_id: vault.id, ed25519: member.ed25519, role, ...proof }),
+            "Rôle modifié.",
+          );
+        });
         const removeBtn = el("button", "Retirer l'accès", "btn btn-danger btn-sm");
         removeBtn.type = "button";
         removeBtn.addEventListener("click", async () => {
-          await api({ cmd: "revoke_member", vault_id: targetVault.id, ed25519: member.ed25519 });
-          showToast(
+          await changeMembers(
+            "Retirer l'accès",
+            `${who} ne recevra plus rien de « ${vault.name} » et la clé du coffre sera renouvelée.`,
+            (proof) => api({ cmd: "revoke_member", vault_id: vault.id, ed25519: member.ed25519, ...proof }),
             "Accès retiré et clé du coffre renouvelée. Synchronisation de la révocation en cours.",
           );
-          await renderMembers();
         });
-        row.append(removeBtn);
+        row.append(roleSelect, removeBtn);
+        if (access.protected && vault.role === "admin" && member.label) {
+          const transferBtn = el("button", "Transférer le coffre", "btn btn-secondary btn-sm");
+          transferBtn.type = "button";
+          transferBtn.addEventListener("click", async () => {
+            await changeMembers(
+              "Transférer le coffre",
+              `${who} deviendra administrateur principal de « ${vault.name} » après son accord, puis vos appareils sortiront du coffre 24 heures après cette demande. Vous pourrez annuler d'ici là.`,
+              (proof) =>
+                api({ cmd: "offer_vault_transfer", vault_id: vault.id, ed25519: member.ed25519, ...proof }),
+              "Transfert proposé. Il attend l'accord de la personne.",
+            );
+          });
+          row.append(transferBtn);
+        }
       }
       membersList.append(row);
     }
   }
 
+  const transfersCard = await drawTransfersCard();
+
   await renderMembers();
-  inner.append(head, myCard, inviteCard, acceptCard, membersCard);
+  inner.append(head);
+  if (transfersCard) inner.append(transfersCard);
+  inner.append(myCard, inviteCard, acceptCard, membersCard);
+}
+
+/** @param {number} ms */
+function formatTransferDate(ms) {
+  return new Date(ms).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+}
+
+/**
+ * Vault hand-overs still under way: offers to answer, and those this device made.
+ * @returns {Promise<HTMLElement | null>}
+ */
+async function drawTransfersCard() {
+  const transfers = (await api({ cmd: "list_vault_transfers" })).filter(
+    (/** @type {any} */ transfer) => transfer.state === "offered" || transfer.state === "accepted",
+  );
+  if (!transfers.length) return null;
+  const card = el("div", "", "section-card");
+  card.append(el("h3", "Transferts de coffre en cours"));
+  for (const transfer of transfers) {
+    const row = el("div", "", "member-row");
+    const from = transfer.from_label || "Un administrateur";
+    const to = transfer.to_label || "la personne choisie";
+    const due = formatTransferDate(transfer.due_at);
+    /** @type {string} */
+    let text;
+    if (transfer.direction === "incoming") {
+      text =
+        transfer.state === "offered"
+          ? `${from} veut vous confier « ${transfer.vault_name} » : vous en deviendrez l'administrateur principal et ${from} en sortira.`
+          : `Vous avez accepté. « ${transfer.vault_name} » vous sera confié au plus tôt le ${due}.`;
+    } else if (transfer.direction === "outgoing") {
+      text =
+        transfer.state === "offered"
+          ? `Transfert de « ${transfer.vault_name} » à ${to} : en attente de son accord.`
+          : `${to} a accepté. Le transfert de « ${transfer.vault_name} » aura lieu le ${due}. Vous pouvez encore l'annuler.`;
+    } else {
+      text = `Transfert de « ${transfer.vault_name} » à ${to} en cours.`;
+    }
+    row.append(el("p", text, "member-info"));
+    const actions = el("div", "", "actions-row");
+    if (transfer.direction === "incoming" && transfer.state === "offered") {
+      const acceptBtn = el("button", "Accepter", "btn btn-primary btn-sm");
+      acceptBtn.type = "button";
+      acceptBtn.addEventListener("click", async () => {
+        const proof = await askMemberChange({
+          title: "Accepter le coffre",
+          detail: `Vous deviendrez responsable de « ${transfer.vault_name} » et de ses membres.`,
+          accountId: transfer.account_id,
+          needsTotp: false,
+        });
+        if (!proof) return;
+        try {
+          await api({
+            cmd: "answer_vault_transfer",
+            vault_id: transfer.vault_id,
+            transfer_id: transfer.transfer_id,
+            accept: true,
+            current_password: proof.current_password,
+          });
+          showToast("Transfert accepté.");
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+        await draw();
+      });
+      const declineBtn = el("button", "Refuser", "btn btn-ghost btn-sm");
+      declineBtn.type = "button";
+      declineBtn.addEventListener("click", async () => {
+        try {
+          await api({
+            cmd: "answer_vault_transfer",
+            vault_id: transfer.vault_id,
+            transfer_id: transfer.transfer_id,
+            accept: false,
+          });
+          showToast("Transfert refusé.");
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+        await draw();
+      });
+      actions.append(acceptBtn, declineBtn);
+    }
+    if (transfer.direction === "outgoing") {
+      const cancelBtn = el("button", "Annuler le transfert", "btn btn-danger btn-sm");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", async () => {
+        try {
+          await api({
+            cmd: "cancel_vault_transfer",
+            vault_id: transfer.vault_id,
+            transfer_id: transfer.transfer_id,
+          });
+          showToast("Transfert annulé.");
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+        await draw();
+      });
+      actions.append(cancelBtn);
+    }
+    if (actions.childElementCount) row.append(actions);
+    card.append(row);
+  }
+  return card;
+}
+
+/**
+ * Asks, before a member change, for the account's 2FA code and, on a computer without Touch ID
+ * or Windows Hello, the master password. The app then asks Touch ID / Windows Hello itself.
+ * @param {{ title: string, detail: string, accountId: string | undefined, needsTotp: boolean }} options
+ * @returns {Promise<{ totp_code: string | null, current_password: string | null } | null>}
+ */
+function askMemberChange(options) {
+  const accounts = Array.isArray(currentStatus?.accounts) ? currentStatus.accounts : [];
+  const account = accounts.find(
+    (/** @type {any} */ candidate) => candidate.id === (options.accountId || "primary"),
+  );
+  const hasTotp = Boolean(account?.has_totp_guard);
+  const biometric = Boolean(currentStatus?.biometric_supported);
+  const shortLabel = String(currentStatus?.biometric_short_label || "Touch ID");
+  return new Promise((resolve) => {
+    const backdrop = el("div", "", "modal-backdrop");
+    /** @param {{ totp_code: string | null, current_password: string | null } | null} value */
+    const close = (value) => {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(value);
+    };
+    /** @param {KeyboardEvent} event */
+    const onKey = (event) => {
+      if (event.key === "Escape") close(null);
+    };
+    document.addEventListener("keydown", onKey);
+    wireBackdropDismiss(backdrop, () => close(null));
+    const modal = el("form", "", "compact-modal");
+    modal.addEventListener("click", (event) => event.stopPropagation());
+    modal.append(el("h2", options.title), el("p", options.detail, "sec-note"));
+    const acts = el("div", "", "actions-row");
+    const cancelBtn = el("button", "Annuler", "btn btn-ghost btn-sm");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => close(null));
+
+    if (options.needsTotp && !hasTotp) {
+      modal.append(
+        el(
+          "p",
+          "Cette action demande la double authentification du compte. Activez-la d'abord dans Réglages > Sécurité.",
+          "gate-error",
+        ),
+      );
+      acts.append(cancelBtn);
+      modal.append(acts);
+      backdrop.append(modal);
+      app?.append(backdrop);
+      cancelBtn.focus();
+      return;
+    }
+
+    const form = el("div", "", "modal-form-stack");
+    /** @type {HTMLInputElement | null} */
+    let totpInput = null;
+    if (options.needsTotp) {
+      totpInput = document.createElement("input");
+      totpInput.className = "input input-mono totp-code-input";
+      totpInput.type = "text";
+      totpInput.inputMode = "numeric";
+      totpInput.autocomplete = "one-time-code";
+      totpInput.maxLength = 7;
+      totpInput.placeholder = "Code 2FA à 6 chiffres";
+      const codeField = el("div", "", "field-group");
+      codeField.append(el("span", "Code 2FA du compte", "field-label"), totpInput);
+      form.append(codeField);
+    }
+    /** @type {ReturnType<typeof createPasswordInputWithEye> | null} */
+    let passCtrl = null;
+    if (!biometric) {
+      passCtrl = createPasswordInputWithEye({
+        placeholder: "Mot de passe maître",
+        autocomplete: "current-password",
+        ariaLabel: "Mot de passe maître",
+      });
+      const passField = el("div", "", "field-group");
+      passField.append(el("span", "Mot de passe maître", "field-label"), passCtrl.box);
+      form.append(passField);
+    } else {
+      form.append(el("p", `${shortLabel} vous sera ensuite demandé.`, "sec-note"));
+    }
+    const errBox = el("p", "", "gate-error");
+    errBox.hidden = true;
+    form.append(errBox);
+    modal.append(form);
+
+    const confirmBtn = el("button", "Confirmer", "btn btn-primary btn-sm");
+    confirmBtn.type = "submit";
+    acts.append(cancelBtn, confirmBtn);
+    modal.append(acts);
+    modal.addEventListener("submit", (event) => {
+      event.preventDefault();
+      errBox.hidden = true;
+      const digits = totpInput ? totpInput.value.replace(/\D/g, "") : "";
+      if (totpInput && digits.length !== 6) {
+        errBox.textContent = "Saisissez le code 2FA à 6 chiffres.";
+        errBox.hidden = false;
+        totpInput.focus();
+        return;
+      }
+      if (passCtrl && !passCtrl.input.value) {
+        errBox.textContent = "Saisissez votre mot de passe maître.";
+        errBox.hidden = false;
+        passCtrl.input.focus();
+        return;
+      }
+      close({
+        totp_code: totpInput ? digits : null,
+        current_password: passCtrl ? passCtrl.input.value : null,
+      });
+    });
+    backdrop.append(modal);
+    app?.append(backdrop);
+    (totpInput || passCtrl?.input || confirmBtn).focus();
+  });
 }
 
 /** @param {HTMLElement} inner */
