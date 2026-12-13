@@ -164,7 +164,9 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
             Text(
               widget.replacing
                   ? 'Scannez ce QR code avec votre nouvelle application d\'authentification, jamais avec LocalVault. Le changement vaut pour tous vos appareils.'
-                  : 'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même. Il protégera l\'ajout d\'appareils et la gestion des coffres partagés, sur tous vos appareils.',
+                  : widget.mandatory
+                      ? 'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même.'
+                      : 'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même. Il protégera l\'ajout d\'appareils et la gestion des coffres partagés, sur tous vos appareils.',
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 20),
