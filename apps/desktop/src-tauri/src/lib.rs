@@ -5091,6 +5091,12 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .unwrap_or(true);
                 Ok((acc_id.to_string(), found, force_autofill_only || role_af))
             })?;
+            if is_mcp && cmd == "totp" && is_af_only {
+                return Err(
+                    "coffre en remplissage seul : ses codes à deux facteurs restent illisibles pour un agent"
+                        .into(),
+                );
+            }
             if is_mcp {
                 let _ = with_item_store(state, id, |_, store| {
                     let action = if cmd == "totp" {
