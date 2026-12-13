@@ -164,7 +164,7 @@ fn run() -> vault_core::Result<()> {
             println!("coffre créé");
         }
         Command::Pubkey { path, password } => {
-            let store = Store::open(&path, &master(password)?)?;
+            let store = open_store(&path, password)?;
             let identity = store.identity()?;
             println!("ed25519 {}", encode_public_key(&identity.ed25519));
             println!("x25519 {}", encode_public_key(&identity.x25519));
@@ -175,7 +175,7 @@ fn run() -> vault_core::Result<()> {
             name,
             kind,
         } => {
-            let mut store = Store::open(&path, &master(password)?)?;
+            let mut store = open_store(&path, password)?;
             let kind = if kind == "shared" {
                 VaultKind::Shared
             } else {
@@ -192,7 +192,7 @@ fn run() -> vault_core::Result<()> {
             x25519,
             role,
         } => {
-            let mut store = Store::open(&path, &master(password)?)?;
+            let mut store = open_store(&path, password)?;
             let vault_id = find_vault(&store, &vault)?;
             let role = Role::parse(&role).ok_or(vault_core::Error::BadRole)?;
             // A protected vault's members change only from the desktop app, behind the account's
@@ -222,7 +222,7 @@ fn run() -> vault_core::Result<()> {
             secret,
             totp,
         } => {
-            let mut store = Store::open(&path, &master(password)?)?;
+            let mut store = open_store(&path, password)?;
             let vault_id = find_vault(&store, &vault)?;
             let item = store.put_item(
                 vault_id,
@@ -249,7 +249,7 @@ fn run() -> vault_core::Result<()> {
             password,
             vault,
         } => {
-            let store = Store::open(&path, &master(password)?)?;
+            let store = open_store(&path, password)?;
             let vault_id = find_vault(&store, &vault)?;
             for item in store.list_items(vault_id)? {
                 println!("{}\t{}\t{}", item.title, item.username, item.urls.join(","));
@@ -272,7 +272,7 @@ fn run() -> vault_core::Result<()> {
             vault,
             csv,
         } => {
-            let mut store = Store::open(&path, &master(password)?)?;
+            let mut store = open_store(&path, password)?;
             let vault_id = find_vault(&store, &vault)?;
             let text = std::fs::read_to_string(&csv).map_err(|err| vault_core::Error::Csv(err.to_string()))?;
             let count = store.import_1password_csv(vault_id, &text)?;
@@ -284,7 +284,7 @@ fn run() -> vault_core::Result<()> {
             vault,
             file,
         } => {
-            let mut store = Store::open(&path, &master(password)?)?;
+            let mut store = open_store(&path, password)?;
             let mode = match vault {
                 Some(name) => OnePuxImportMode::SingleVault(find_vault(&store, &name)?),
                 None => OnePuxImportMode::PreserveVaults,
@@ -303,7 +303,7 @@ fn run() -> vault_core::Result<()> {
             passphrase,
             output,
         } => {
-            let store = Store::open(&path, &master(password)?)?;
+            let store = open_store(&path, password)?;
             let bytes = store.export_backup(&passphrase)?;
             std::fs::write(&output, bytes).map_err(|err| vault_core::Error::Db(err.to_string()))?;
             println!("sauvegarde écrite");
@@ -314,7 +314,7 @@ fn run() -> vault_core::Result<()> {
             vault,
             output,
         } => {
-            let store = Store::open(&path, &master(password)?)?;
+            let store = open_store(&path, password)?;
             let target_vault = match vault {
                 Some(raw) => Some(
                     uuid::Uuid::parse_str(&raw)
@@ -341,6 +341,22 @@ fn run() -> vault_core::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Opens a vault on this computer. Like the app, it refuses a vault whose account has a
+/// two-factor code this computer has never been shown: the app asks for it once.
+fn open_store(path: &std::path::Path, password: Option<String>) -> vault_core::Result<Store> {
+    let mut store = Store::open(path, &master(password)?)?;
+    let device_id = machine_uid::get().map_err(|err| {
+        vault_core::Error::Message(format!("identifiant de cet ordinateur illisible : {err}"))
+    })?;
+    store.set_device_id(&device_id)?;
+    if store.needs_totp_on_this_device()? {
+        return Err(vault_core::Error::Message(
+            "nouvel appareil : ouvrez d'abord ce compte dans l'app LocalVault de cet ordinateur, le code 2FA y est demandé une fois".into(),
+        ));
+    }
+    Ok(store)
 }
 
 fn master(password: Option<String>) -> vault_core::Result<String> {

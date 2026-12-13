@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+machine-uid = "0.6.0"
 uuid = { version = "1", features = ["v4"] }
 vault-core = { path = "../vault-core" }
 zeroize = "1"
