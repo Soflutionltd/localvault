@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -177,6 +178,21 @@ class BiometricStore {
   static Future<String> defaultVaultPath() async {
     final dir = await getApplicationDocumentsDirectory();
     return '${dir.path}/localvault/vault.db';
+  }
+
+  static const _deviceIdKey = 'localvault_device_id_v1';
+
+  /// A random identifier for this phone, kept in its keychain for this device only: a vault
+  /// copied to another phone does not find it, and the account's 2FA code is asked there.
+  static Future<String> deviceIdentifier() async {
+    final existing = await _storage.read(key: _deviceIdKey);
+    if (existing != null && existing.length >= 32) return existing;
+    final random = Random.secure();
+    final fresh = List<int>.generate(32, (_) => random.nextInt(256))
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    await _writeSafely(_deviceIdKey, fresh);
+    return fresh;
   }
 
   static String deviceDisplayName() {

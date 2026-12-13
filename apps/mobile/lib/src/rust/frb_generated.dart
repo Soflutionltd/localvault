@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1234380133;
+  int get rustContentHash => 656040839;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -302,6 +302,13 @@ abstract class RustLibApi extends BaseApi {
     required String color,
   });
 
+  Future<void> crateApiVaultReplaceAccountTotp({
+    required String currentPassword,
+    required String currentCode,
+    required String secret,
+    required String code,
+  });
+
   Future<BigInt> crateApiVaultRestoreAllSecurityAlerts();
 
   Future<void> crateApiVaultRestoreItem({required String itemId});
@@ -345,6 +352,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateApiVaultSetAutoBackupEnabled({required bool enabled});
 
+  Future<void> crateApiVaultSetDeviceId({required String deviceId});
+
   Future<int> crateApiVaultSetSyncFolder({required String path});
 
   Future<int> crateApiVaultSyncNow();
@@ -361,12 +370,14 @@ abstract class RustLibApi extends BaseApi {
     required String password,
     required String deviceName,
     required bool create,
+    String? totpCode,
   });
 
   Future<MobileAccount> crateApiVaultUnlockSecondaryAccount({
     required String accountId,
     required String password,
     required String deviceName,
+    String? totpCode,
   });
 
   Future<String> crateApiVaultValidateTotpQr({required String raw});
@@ -2428,6 +2439,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<void> crateApiVaultReplaceAccountTotp({
+    required String currentPassword,
+    required String currentCode,
+    required String secret,
+    required String code,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(currentPassword, serializer);
+          sse_encode_String(currentCode, serializer);
+          sse_encode_String(secret, serializer);
+          sse_encode_String(code, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 67,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiVaultReplaceAccountTotpConstMeta,
+        argValues: [currentPassword, currentCode, secret, code],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVaultReplaceAccountTotpConstMeta =>
+      const TaskConstMeta(
+        debugName: "replace_account_totp",
+        argNames: ["currentPassword", "currentCode", "secret", "code"],
+      );
+
+  @override
   Future<BigInt> crateApiVaultRestoreAllSecurityAlerts() {
     return handler.executeNormal(
       NormalTask(
@@ -2436,7 +2486,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 67,
+            funcId: 68,
             port: port_,
           );
         },
@@ -2467,7 +2517,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 69,
             port: port_,
           );
         },
@@ -2507,7 +2557,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 69,
+            funcId: 70,
             port: port_,
           );
         },
@@ -2564,7 +2614,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 71,
             port: port_,
           );
         },
@@ -2609,7 +2659,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 71,
+            funcId: 72,
             port: port_,
           );
         },
@@ -2640,7 +2690,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 73,
             port: port_,
           );
         },
@@ -2672,7 +2722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 74,
             port: port_,
           );
         },
@@ -2704,7 +2754,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 75,
             port: port_,
           );
         },
@@ -2731,7 +2781,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 75,
+            funcId: 76,
             port: port_,
           );
         },
@@ -2761,7 +2811,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 76,
+            funcId: 77,
             port: port_,
           );
         },
@@ -2792,7 +2842,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 77,
+            funcId: 78,
             port: port_,
           );
         },
@@ -2814,6 +2864,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiVaultSetDeviceId({required String deviceId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(deviceId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 79,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiVaultSetDeviceIdConstMeta,
+        argValues: [deviceId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVaultSetDeviceIdConstMeta =>
+      const TaskConstMeta(debugName: "set_device_id", argNames: ["deviceId"]);
+
+  @override
   Future<int> crateApiVaultSetSyncFolder({required String path}) {
     return handler.executeNormal(
       NormalTask(
@@ -2823,7 +2901,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 78,
+            funcId: 80,
             port: port_,
           );
         },
@@ -2850,7 +2928,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 79,
+            funcId: 81,
             port: port_,
           );
         },
@@ -2877,7 +2955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 80,
+            funcId: 82,
             port: port_,
           );
         },
@@ -2909,7 +2987,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 81,
+            funcId: 83,
             port: port_,
           );
         },
@@ -2936,6 +3014,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String password,
     required String deviceName,
     required bool create,
+    String? totpCode,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2945,10 +3024,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(password, serializer);
           sse_encode_String(deviceName, serializer);
           sse_encode_bool(create, serializer);
+          sse_encode_opt_String(totpCode, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 82,
+            funcId: 84,
             port: port_,
           );
         },
@@ -2957,7 +3037,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiVaultUnlockOrCreateConstMeta,
-        argValues: [path, password, deviceName, create],
+        argValues: [path, password, deviceName, create, totpCode],
         apiImpl: this,
       ),
     );
@@ -2966,7 +3046,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiVaultUnlockOrCreateConstMeta =>
       const TaskConstMeta(
         debugName: "unlock_or_create",
-        argNames: ["path", "password", "deviceName", "create"],
+        argNames: ["path", "password", "deviceName", "create", "totpCode"],
       );
 
   @override
@@ -2974,6 +3054,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String accountId,
     required String password,
     required String deviceName,
+    String? totpCode,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2982,10 +3063,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(accountId, serializer);
           sse_encode_String(password, serializer);
           sse_encode_String(deviceName, serializer);
+          sse_encode_opt_String(totpCode, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 85,
             port: port_,
           );
         },
@@ -2994,7 +3076,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiVaultUnlockSecondaryAccountConstMeta,
-        argValues: [accountId, password, deviceName],
+        argValues: [accountId, password, deviceName, totpCode],
         apiImpl: this,
       ),
     );
@@ -3003,7 +3085,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiVaultUnlockSecondaryAccountConstMeta =>
       const TaskConstMeta(
         debugName: "unlock_secondary_account",
-        argNames: ["accountId", "password", "deviceName"],
+        argNames: ["accountId", "password", "deviceName", "totpCode"],
       );
 
   @override
@@ -3016,7 +3098,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 86,
             port: port_,
           );
         },
@@ -3044,7 +3126,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 85,
+            funcId: 87,
             port: port_,
           );
         },

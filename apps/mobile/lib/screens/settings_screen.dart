@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/google_auth_import_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
@@ -1349,25 +1350,20 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
   }
 
   Future<void> _openAccountTotp() async {
-    if (_accountTotp == true) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Double authentification active'),
-          content: const Text(
-            'Le même code sert sur tous vos appareils LocalVault. Pour la désactiver ou changer d\'application d\'authentification, passez par l\'app LocalVault sur ordinateur.',
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
-          ],
-        ),
-      );
-      return;
-    }
-    final enabled = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(fullscreenDialog: true, builder: (_) => const _AccountTotpSetupPage()),
+    final replacing = _accountTotp == true;
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => AccountTotpPage(replacing: replacing),
+      ),
     );
-    if (enabled == true) await _loadAccountTotp();
+    if (changed != true) return;
+    await _loadAccountTotp();
+    if (replacing && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('La 2FA utilise maintenant la nouvelle application, sur tous vos appareils.')),
+      );
+    }
   }
 
   Future<void> _openLockPolicy() async {
@@ -1438,8 +1434,8 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
                   _accountTotp == null
                       ? '…'
                       : _accountTotp!
-                          ? 'Active sur tous vos appareils'
-                          : 'Désactivée',
+                          ? 'Active sur tous vos appareils · Changer d\'application'
+                          : 'À activer',
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _accountTotp == null ? null : _openAccountTotp,
@@ -2277,152 +2273,6 @@ class _MasterPasswordDialogState extends State<_MasterPasswordDialog> {
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
         FilledButton(onPressed: _submit, child: const Text('Confirmer')),
       ],
-    );
-  }
-}
-
-/// Turns on the account's two-factor code from the phone, for someone without a computer.
-class _AccountTotpSetupPage extends StatefulWidget {
-  const _AccountTotpSetupPage();
-
-  @override
-  State<_AccountTotpSetupPage> createState() => _AccountTotpSetupPageState();
-}
-
-class _AccountTotpSetupPageState extends State<_AccountTotpSetupPage> {
-  final _password = TextEditingController();
-  final _code = TextEditingController();
-  MobileTotpSetup? _setup;
-  String _error = '';
-  bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _begin();
-  }
-
-  @override
-  void dispose() {
-    _password.dispose();
-    _code.dispose();
-    super.dispose();
-  }
-
-  Future<void> _begin() async {
-    try {
-      final setup = await beginAccountTotp();
-      if (mounted) setState(() => _setup = setup);
-    } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
-    }
-  }
-
-  Future<void> _enable() async {
-    final setup = _setup;
-    if (setup == null || _busy) return;
-    final digits = _code.text.replaceAll(RegExp(r'\D'), '');
-    if (_password.text.isEmpty) {
-      setState(() => _error = 'Saisissez votre mot de passe maître.');
-      return;
-    }
-    if (digits.length != 6) {
-      setState(() => _error = 'Saisissez le code à 6 chiffres de votre application.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = '';
-    });
-    try {
-      // Another device may already hold the account's code: fetch it first, never replace it.
-      try {
-        await syncNow();
-      } catch (_) {
-        // Offline: enabling goes on; a code this phone already holds is still never replaced.
-      }
-      if (await accountTotpEnabled()) {
-        if (mounted) Navigator.of(context).pop(true);
-        return;
-      }
-      await enableAccountTotp(currentPassword: _password.text, secret: setup.secret, code: digits);
-      if (mounted) Navigator.of(context).pop(true);
-    } catch (err) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error = err.toString();
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final setup = _setup;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Double authentification')),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-        children: [
-          Text(
-            'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même. Il protégera l\'ajout d\'appareils et la gestion des coffres protégés, sur tous vos appareils.',
-            style: TextStyle(color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 20),
-          if (setup == null && _error.isEmpty)
-            const Center(child: CircularProgressIndicator())
-          else if (setup != null) ...[
-            Center(
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
-                child: QrImageView(data: setup.otpauthUri, version: QrVersions.auto, size: 190),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Center(
-              child: TextButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: setup.otpauthUri));
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Lien copié : collez-le dans votre application d\'authentification.')),
-                  );
-                },
-                icon: const Icon(Icons.copy_rounded, size: 16),
-                label: const Text('Copier le lien'),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _password,
-              obscureText: true,
-              autofillHints: const [AutofillHints.password],
-              decoration: const InputDecoration(labelText: 'Mot de passe maître'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _code,
-              keyboardType: TextInputType.number,
-              autofillHints: const [AutofillHints.oneTimeCode],
-              maxLength: 6,
-              decoration: const InputDecoration(labelText: 'Code à 6 chiffres', counterText: ''),
-              onSubmitted: (_) => _enable(),
-            ),
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed: _busy ? null : _enable,
-              child: Text(_busy ? 'Activation…' : 'Activer'),
-            ),
-          ],
-          if (_error.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(_error, style: TextStyle(color: scheme.error)),
-          ],
-        ],
-      ),
     );
   }
 }

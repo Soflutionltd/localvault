@@ -3,11 +3,17 @@ import 'package:mobile/screens/gate_screen.dart';
 import 'package:mobile/screens/home_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/frb_generated.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
+  try {
+    await identifyThisDevice();
+  } catch (_) {
+    // Keychain locked for now (launch in the background): asked again before opening a vault.
+  }
   final vaultPath = await BiometricStore.defaultVaultPath();
   runApp(LocalVaultApp(vaultPath: vaultPath));
 }

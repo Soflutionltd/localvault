@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 
 const List<({String id, String label, Color color})> kAccountColors = [
   (id: 'blue', label: 'Bleu', color: Color(0xFF0071E3)),
@@ -148,6 +149,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     try {
       final deviceName = BiometricStore.deviceDisplayName();
       final password = _passCtrl.text;
+      await identifyThisDevice();
       final account = await joinSecondaryAccount(
         name: _nameCtrl.text.trim(),
         email: _emailCtrl.text.trim(),

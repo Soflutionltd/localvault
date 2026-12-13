@@ -161,6 +161,58 @@ impl MultiSessionState {
 }
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+/// This phone, as the app names it from an identifier kept in its keychain for this device only.
+static DEVICE_ID: Mutex<Option<String>> = Mutex::new(None);
+
+/// Refusal of a vault opened on a phone that has never been shown the account's two-factor code;
+/// the app recognises it and asks for the code.
+const NEW_DEVICE_NEEDS_TOTP: &str = "NEW_DEVICE_NEEDS_TOTP";
+
+/// Names this phone, before any vault opens: the account's two-factor code is asked once on each
+/// device.
+pub fn set_device_id(device_id: String) -> Result<(), String> {
+    let trimmed = device_id.trim();
+    if trimmed.len() < 16 {
+        return Err("identifiant d'appareil trop court".into());
+    }
+    *DEVICE_ID.lock().unwrap_or_else(|err| err.into_inner()) = Some(trimmed.to_string());
+    Ok(())
+}
+
+fn name_device(store: &mut Store) -> Result<(), String> {
+    let device_id = DEVICE_ID
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+        .ok_or_else(|| "appareil non identifié : relancez l'app".to_string())?;
+    store.set_device_id(&device_id).map_err(|e| e.to_string())
+}
+
+/// Lets a vault open on this phone: the account's two-factor code is asked the first time.
+fn admit_device(store: &mut Store, totp_code: Option<&str>) -> Result<(), String> {
+    name_device(store)?;
+    if !store.needs_totp_on_this_device().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let code = totp_code
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .ok_or_else(|| NEW_DEVICE_NEEDS_TOTP.to_string())?;
+    check_two_factor_rate_limit()?;
+    if !store.confirm_device_with_totp(code).map_err(|e| e.to_string())? {
+        record_two_factor_failure();
+        return Err("Code 2FA incorrect ou déjà utilisé.".into());
+    }
+    let _ = store.record_activity(
+        "device_confirmed",
+        "Nouvel appareil confirmé",
+        "Cet appareil a été confirmé avec le code 2FA du compte",
+        None,
+        None,
+    );
+    Ok(())
+}
 static STATE: OnceLock<Mutex<MultiSessionState>> = OnceLock::new();
 
 fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
@@ -574,6 +626,7 @@ pub fn create_secondary_account(
 
     let mut store = Store::create(&db_path, &password, &KdfParams::default())
         .map_err(|err| err.to_string())?;
+    name_device(&mut store)?;
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
@@ -685,13 +738,18 @@ pub fn join_secondary_account(
     let db_path = acc_dir.join("vault.db");
     let peers_path = acc_dir.join("peers.db");
 
-    let store = match Store::create(&db_path, &password, &KdfParams::default()) {
+    let mut store = match Store::create(&db_path, &password, &KdfParams::default()) {
         Ok(s) => s,
         Err(err) => {
             let _ = std::fs::remove_dir_all(&acc_dir);
             return Err(err.to_string());
         }
     };
+    if let Err(err) = name_device(&mut store) {
+        drop(store);
+        let _ = std::fs::remove_dir_all(&acc_dir);
+        return Err(err);
+    }
 
     let rt = shared_runtime()?;
     let mut options = NodeOptions::new(device_name, peers_path);
@@ -748,6 +806,7 @@ pub fn unlock_secondary_account(
     account_id: String,
     password: String,
     device_name: String,
+    totp_code: Option<String>,
 ) -> Result<MobileAccount, String> {
     let target_id = account_id.trim().to_string();
     let (meta, db_path) = {
@@ -774,6 +833,7 @@ pub fn unlock_secondary_account(
     };
 
     let mut store = Store::open(&db_path, &password).map_err(|err| err.to_string())?;
+    admit_device(&mut store, totp_code.as_deref())?;
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
@@ -887,6 +947,7 @@ pub fn unlock_or_create(
     password: String,
     device_name: String,
     create: bool,
+    totp_code: Option<String>,
 ) -> Result<MobileStatus, String> {
     let db_path = PathBuf::from(&path);
     if let Some(parent) = db_path.parent() {
@@ -916,7 +977,7 @@ pub fn unlock_or_create(
         }
     }
     .map_err(|err| err.to_string())?;
-    activate_session(store, db_path, device_name)
+    activate_session(store, db_path, device_name, totp_code.as_deref())
 }
 
 pub fn recover_with_code(
@@ -935,7 +996,7 @@ pub fn recover_with_code(
         None,
         None,
     );
-    activate_session(store, db_path, device_name)
+    activate_session(store, db_path, device_name, None)
 }
 
 pub fn link_device_from_qr(
@@ -974,8 +1035,13 @@ pub fn link_device_from_qr(
         }
     };
 
-    let store = Store::create(&db_path, &password, &KdfParams::default())
+    let mut store = Store::create(&db_path, &password, &KdfParams::default())
         .map_err(|err| err.to_string())?;
+    if let Err(err) = name_device(&mut store) {
+        drop(store);
+        cleanup(&db_path, &peers_path, &endpoint_key_path);
+        return Err(err);
+    }
     let runtime = match shared_runtime() {
         Ok(rt) => rt,
         Err(err) => {
@@ -1081,7 +1147,9 @@ fn activate_session(
     mut store: Store,
     db_path: PathBuf,
     device_name: String,
+    totp_code: Option<&str>,
 ) -> Result<MobileStatus, String> {
+    admit_device(&mut store, totp_code)?;
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
@@ -1851,6 +1919,33 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
     outcome
 }
 
+/// Moves the account's two-factor code to another authenticator app, on every device of the
+/// account: the master password, the current code and a code from the new app.
+pub fn replace_account_totp(
+    current_password: String,
+    current_code: String,
+    secret: String,
+    code: String,
+) -> Result<(), String> {
+    check_two_factor_rate_limit()?;
+    let current_password = Zeroizing::new(current_password);
+    let secret = Zeroizing::new(secret);
+    let outcome = with_store_mut(|store| {
+        store
+            .replace_account_totp(&current_password, current_code.trim(), &secret, code.trim())
+            .map(|_| ())
+            .map_err(|e| match e {
+                vault_core::Error::BadPassword => "Mot de passe maître incorrect.".to_string(),
+                vault_core::Error::Totp(detail) => format!("Code 2FA : {detail}."),
+                other => other.to_string(),
+            })
+    });
+    if outcome.is_err() {
+        record_two_factor_failure();
+    }
+    outcome
+}
+
 /// True when showing the pairing code needs the account's two-factor code: the new device would
 /// join as administrator of the account's protected vaults.
 pub fn pairing_needs_two_factor() -> Result<bool, String> {
@@ -2216,7 +2311,7 @@ fn restore_mobile_backup_bytes(
         e.to_string()
     })?;
     let store = Store::open(&db_path, &unlock_pw).map_err(|e| e.to_string())?;
-    activate_session(store, db_path, device_name)
+    activate_session(store, db_path, device_name, None)
 }
 
 pub fn enroll_guardian(card_json: String, label: String) -> Result<MobileGuardianSummary, String> {
@@ -3016,12 +3111,14 @@ mod tests {
         let db = dir.path().join("mobile.db");
         let path_str = db.display().to_string();
         assert!(!vault_exists(path_str.clone()));
+        set_device_id("test-iphone-identifier".into()).unwrap();
 
         let status = unlock_or_create(
             path_str.clone(),
             "mot-de-passe-mobile-fort".into(),
             "Test iPhone".into(),
             true,
+            None,
         )
         .unwrap();
         assert!(status.unlocked);

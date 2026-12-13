@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
@@ -12,6 +13,7 @@ import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/settings_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/utils/item_search.dart';
 import 'package:mobile/widgets/brand_badge.dart';
 import 'package:mobile/widgets/new_item_sheet.dart';
@@ -82,6 +84,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     _refreshAll();
     _startSyncWatch();
+    unawaited(_enforceAccountTotp());
     unawaited(_autoUnlockSavedSecondaryAccounts());
     unawaited(_drainCredentialExchange());
   }
@@ -100,6 +103,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (acc.active) return acc;
     }
     return _accounts.isNotEmpty ? _accounts.first : null;
+  }
+
+  bool _accountTotpPageOpen = false;
+
+  /// Every account needs its two-factor code: an account without one shows the page that sets it
+  /// up, and it cannot be closed before.
+  Future<void> _enforceAccountTotp() async {
+    if (_accountTotpPageOpen || !mounted) return;
+    final bool enabled;
+    try {
+      enabled = await accountTotpEnabled();
+    } catch (_) {
+      // The vault locked meanwhile: the check runs again at the next unlock.
+      return;
+    }
+    if (enabled || !mounted) return;
+    _accountTotpPageOpen = true;
+    try {
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => const AccountTotpPage(mandatory: true),
+        ),
+      );
+    } finally {
+      _accountTotpPageOpen = false;
+    }
+    if (mounted) await _refreshAll(silent: true);
   }
 
   Future<void> _autoUnlockSavedSecondaryAccounts() async {
@@ -925,6 +956,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       setState(_resetFiltersAndSearch);
       await _refreshAll();
       _snack('Compte « ${account.name} » actif.');
+      await _enforceAccountTotp();
     } catch (err) {
       if (mounted) _snack('Impossible d\'ouvrir ce compte : $err');
     }
@@ -985,10 +1017,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         errMsg = null;
                       });
                       try {
-                        await unlockSecondaryAccount(
-                          accountId: account.id,
-                          password: pw,
-                          deviceName: BiometricStore.deviceDisplayName(),
+                        await withNewDeviceCode(
+                          ctx,
+                          (totpCode) => unlockSecondaryAccount(
+                            accountId: account.id,
+                            password: pw,
+                            deviceName: BiometricStore.deviceDisplayName(),
+                            totpCode: totpCode,
+                          ),
                         );
                         if (remember) {
                           try {

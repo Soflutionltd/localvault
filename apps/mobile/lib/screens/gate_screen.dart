@@ -8,6 +8,7 @@ import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/theme.dart';
 
 enum _GateFlow { welcome, link, create, unlock, recovery, postBiometric, postLockPolicy, postAutofill }
@@ -425,23 +426,39 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                               final pass = authMode == 'password' ? passCtrl.text : '';
                               final rec = authMode == 'recovery' ? recCodeCtrl.text.trim() : '';
                               final newPw = authMode == 'recovery' ? newPwCtrl.text : '';
-                              if (sourceMode == 'file') {
-                                await restoreVaultFromBackupBytes(
-                                  path: widget.vaultPath,
-                                  bytes: pickedBytes!,
-                                  passphrase: pass,
-                                  recoveryCode: rec,
-                                  newMasterPassword: newPw,
-                                  deviceName: device,
-                                );
-                              } else {
-                                await restoreVaultFromGuardianQr(
-                                  path: widget.vaultPath,
-                                  restoreQr: guardianQrCtrl.text.trim(),
-                                  passphrase: pass,
-                                  recoveryCode: rec,
-                                  newMasterPassword: newPw,
-                                  deviceName: device,
+                              try {
+                                await identifyThisDevice();
+                                if (sourceMode == 'file') {
+                                  await restoreVaultFromBackupBytes(
+                                    path: widget.vaultPath,
+                                    bytes: pickedBytes!,
+                                    passphrase: pass,
+                                    recoveryCode: rec,
+                                    newMasterPassword: newPw,
+                                    deviceName: device,
+                                  );
+                                } else {
+                                  await restoreVaultFromGuardianQr(
+                                    path: widget.vaultPath,
+                                    restoreQr: guardianQrCtrl.text.trim(),
+                                    passphrase: pass,
+                                    recoveryCode: rec,
+                                    newMasterPassword: newPw,
+                                    deviceName: device,
+                                  );
+                                }
+                              } catch (err) {
+                                // The restored vault keeps its 2FA code: asked once on this phone.
+                                if (!err.toString().contains(newDeviceNeedsTotp) || !ctx.mounted) rethrow;
+                                await withNewDeviceCode(
+                                  ctx,
+                                  (totpCode) => unlockOrCreate(
+                                    path: widget.vaultPath,
+                                    password: authMode == 'password' ? pass : newPw,
+                                    deviceName: device,
+                                    create: false,
+                                    totpCode: totpCode,
+                                  ),
                                 );
                               }
                               if (ctx.mounted) {
@@ -494,6 +511,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _error = null;
     });
     try {
+      await identifyThisDevice();
       await linkDeviceFromQr(
         path: widget.vaultPath,
         password: password,
@@ -530,6 +548,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _error = null;
     });
     try {
+      await identifyThisDevice();
       await unlockOrCreate(
         path: widget.vaultPath,
         password: password,
@@ -558,11 +577,15 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _error = null;
     });
     try {
-      await unlockOrCreate(
-        path: widget.vaultPath,
-        password: password,
-        deviceName: BiometricStore.deviceDisplayName(),
-        create: false,
+      await withNewDeviceCode(
+        context,
+        (totpCode) => unlockOrCreate(
+          path: widget.vaultPath,
+          password: password,
+          deviceName: BiometricStore.deviceDisplayName(),
+          create: false,
+          totpCode: totpCode,
+        ),
       );
       final bioPref = await BiometricStore.readBiometricPreference();
       if (_biometricAvailable && bioPref != false) {
@@ -596,11 +619,15 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       switch (result.outcome) {
         case BiometricAuthOutcome.success:
           final secret = result.secret!;
-          await unlockOrCreate(
-            path: widget.vaultPath,
-            password: secret,
-            deviceName: BiometricStore.deviceDisplayName(),
-            create: false,
+          await withNewDeviceCode(
+            context,
+            (totpCode) => unlockOrCreate(
+              path: widget.vaultPath,
+              password: secret,
+              deviceName: BiometricStore.deviceDisplayName(),
+              create: false,
+              totpCode: totpCode,
+            ),
           );
           await AutofillBridge.syncFromVault();
           if (mounted) widget.onUnlocked();
@@ -657,6 +684,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _error = null;
     });
     try {
+      await identifyThisDevice();
       await recoverWithCode(
         path: widget.vaultPath,
         recoveryCode: code,

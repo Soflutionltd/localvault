@@ -7,10 +7,15 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `normalize_domain`, `now_secs`, `parse_uuid`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `admit_device`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `name_device`, `normalize_domain`, `now_secs`, `parse_uuid`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
+
+/// Names this phone, before any vault opens: the account's two-factor code is asked once on each
+/// device.
+Future<void> setDeviceId({required String deviceId}) =>
+    RustLib.instance.api.crateApiVaultSetDeviceId(deviceId: deviceId);
 
 Future<bool> vaultExists({required String path}) =>
     RustLib.instance.api.crateApiVaultVaultExists(path: path);
@@ -63,10 +68,12 @@ Future<MobileAccount> unlockSecondaryAccount({
   required String accountId,
   required String password,
   required String deviceName,
+  String? totpCode,
 }) => RustLib.instance.api.crateApiVaultUnlockSecondaryAccount(
   accountId: accountId,
   password: password,
   deviceName: deviceName,
+  totpCode: totpCode,
 );
 
 Future<void> lockSecondaryAccount({required String accountId}) => RustLib
@@ -96,11 +103,13 @@ Future<MobileStatus> unlockOrCreate({
   required String password,
   required String deviceName,
   required bool create,
+  String? totpCode,
 }) => RustLib.instance.api.crateApiVaultUnlockOrCreate(
   path: path,
   password: password,
   deviceName: deviceName,
   create: create,
+  totpCode: totpCode,
 );
 
 Future<MobileStatus> recoverWithCode({
@@ -297,6 +306,20 @@ Future<void> enableAccountTotp({
   required String code,
 }) => RustLib.instance.api.crateApiVaultEnableAccountTotp(
   currentPassword: currentPassword,
+  secret: secret,
+  code: code,
+);
+
+/// Moves the account's two-factor code to another authenticator app, on every device of the
+/// account: the master password, the current code and a code from the new app.
+Future<void> replaceAccountTotp({
+  required String currentPassword,
+  required String currentCode,
+  required String secret,
+  required String code,
+}) => RustLib.instance.api.crateApiVaultReplaceAccountTotp(
+  currentPassword: currentPassword,
+  currentCode: currentCode,
   secret: secret,
   code: code,
 );
