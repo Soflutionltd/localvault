@@ -6604,6 +6604,9 @@ async function checkInvitationRequests() {
   await draw();
 }
 
+/** The LocalVault extension on the Chrome Web Store, for Chrome, Brave and Edge. */
+const CHROME_WEB_STORE_URL = "https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb";
+
 /**
  * The invitation email, in French on a French system and in English elsewhere.
  * @param {string} vaultName @param {string} inviter @param {string} fileName
@@ -14372,7 +14375,24 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       el("h3", "Extension Chrome"),
       el(
         "p",
-        "Connecte l'extension Chrome LocalVault à cette application via la messagerie native chiffrée, sans aucun serveur HTTP.",
+        "Installez l'extension depuis le Chrome Web Store (Chrome, Brave, Edge) : elle se connecte toute seule à cette application, par la messagerie native chiffrée, sans aucun serveur.",
+        "section-desc",
+      ),
+    );
+    const storeBtn = el("button", "Installer depuis le Chrome Web Store", "btn btn-primary");
+    storeBtn.type = "button";
+    storeBtn.addEventListener("click", () => {
+      api({ cmd: "open_external_url", url: CHROME_WEB_STORE_URL }).catch((err) => showToast(errorMessage(err)));
+    });
+    const storeRow = el("div", "", "actions-row");
+    storeRow.append(storeBtn);
+    grp.append(storeRow);
+    const devDetails = document.createElement("details");
+    devDetails.append(
+      el("summary", "Extension chargée à la main (développement)"),
+      el(
+        "p",
+        "Seulement pour une copie de l'extension que vous avez construite vous-même : collez son identifiant pour l'autoriser.",
         "section-desc",
       ),
     );
@@ -14383,7 +14403,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const ext = document.createElement("input");
     ext.className = "input input-mono";
     ext.placeholder = "Identifiant de l'extension Chrome (32 lettres a-p)";
-    const installBtn = el("button", "Installer le manifeste navigateur", "btn btn-primary");
+    const installBtn = el("button", "Autoriser cette extension", "btn btn-secondary");
     installBtn.type = "button";
     installBtn.addEventListener("click", async () => {
       try {
@@ -14395,7 +14415,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     });
     const actions = el("div", "", "actions-row");
     actions.append(installBtn);
-    grp.append(host, ext, actions);
+    devDetails.append(host, ext, actions);
+    grp.append(devDetails);
 
     let macAfGrp = null;
     if (status.macos_autofill_available) {
@@ -15448,24 +15469,18 @@ function drawWelcomeOnboardingModal(status) {
     const browsers = [
       {
         name: "Google Chrome",
-        badge: "Chromium",
-        actionLabel: "Configurer",
+        badge: "Chrome Web Store",
+        actionLabel: "Installer",
         onClick: () => {
-          welcomeModalState = null;
-          settingsTab = "browser";
-          settingsOpen = true;
-          draw().catch(() => {});
+          api({ cmd: "open_external_url", url: CHROME_WEB_STORE_URL }).catch((err) => showToast(errorMessage(err)));
         },
       },
       {
         name: "Brave",
-        badge: "Chromium",
-        actionLabel: "Configurer",
+        badge: "Chrome Web Store",
+        actionLabel: "Installer",
         onClick: () => {
-          welcomeModalState = null;
-          settingsTab = "browser";
-          settingsOpen = true;
-          draw().catch(() => {});
+          api({ cmd: "open_external_url", url: CHROME_WEB_STORE_URL }).catch((err) => showToast(errorMessage(err)));
         },
       },
       {
@@ -15489,13 +15504,10 @@ function drawWelcomeOnboardingModal(status) {
       },
       {
         name: "Microsoft Edge",
-        badge: "Chromium",
-        actionLabel: "Configurer",
+        badge: "Chrome Web Store",
+        actionLabel: "Installer",
         onClick: () => {
-          welcomeModalState = null;
-          settingsTab = "browser";
-          settingsOpen = true;
-          draw().catch(() => {});
+          api({ cmd: "open_external_url", url: CHROME_WEB_STORE_URL }).catch((err) => showToast(errorMessage(err)));
         },
       },
     ];

@@ -290,6 +290,14 @@ pub fn run() {
             updater::start_background_checks(app.handle().clone());
             otpauth_link::listen(app.handle());
             invitation_file::receive_args(app.handle(), &std::env::args().collect::<Vec<_>>());
+            // The extension installed from the Chrome Web Store connects without any setup: the
+            // installed app keeps the browsers' manifest pointing at its own host.
+            if !cfg!(debug_assertions) && !cfg!(feature = "app-store") {
+                let host = suggested_binary_path("vault-native-host");
+                if Path::new(&host).is_file() {
+                    let _ = install_host(Path::new(&host), vault_native_host::CHROME_STORE_EXTENSION_ID);
+                }
+            }
             let _ = build_and_set_app_menu(app.handle(), &menu_state);
             // Started with the session: only the menu bar icon, the window stays closed.
             setup_tray(

@@ -298,16 +298,31 @@ pub fn save_trusted_hosts(path: &Path, keys: &HashSet<[u8; 32]>) -> Result<()> {
     Ok(())
 }
 
+/// The extension published on the Chrome Web Store (also installed by Brave and Edge from it).
+pub const CHROME_STORE_EXTENSION_ID: &str = "dklehdpjfphipppijcanlfhklnammneb";
+
+/// The extension loaded from the repository (its manifest key gives it this id everywhere).
+pub const CHROME_DEV_EXTENSION_ID: &str = "lckokhgmkoidgjfglmnjcemmoblbinak";
+
+/// The native messaging manifest Chromium browsers read. The published and the development
+/// extensions are always allowed; `extension_id` adds another one (a self-built copy).
 pub fn native_manifest(host_path: &Path, extension_id: &str) -> Result<String> {
     if extension_id.len() != 32 || !extension_id.chars().all(|ch| matches!(ch, 'a'..='p')) {
         return Err(Error::Protocol);
+    }
+    let mut origins: Vec<String> = Vec::new();
+    for id in [CHROME_STORE_EXTENSION_ID, CHROME_DEV_EXTENSION_ID, extension_id] {
+        let origin = format!("chrome-extension://{id}/");
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
     }
     let manifest = serde_json::json!({
         "name": "com.localvault.host",
         "description": "LocalVault",
         "path": host_path,
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{extension_id}/")]
+        "allowed_origins": origins
     });
     serde_json::to_string_pretty(&manifest).map_err(|_| Error::Protocol)
 }

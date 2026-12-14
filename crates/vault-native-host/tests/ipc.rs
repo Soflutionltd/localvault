@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use vault_native_host::{
-    FIREFOX_EXTENSION_ID, IpcClient, IpcServer, load_or_create_host_key, native_manifest,
+    CHROME_STORE_EXTENSION_ID, FIREFOX_EXTENSION_ID, IpcClient, IpcServer, load_or_create_host_key, native_manifest,
     native_manifest_firefox,
 };
 use x25519_dalek::PublicKey;
@@ -76,6 +76,15 @@ fn manifest_rejects_a_bad_extension_id() {
     .unwrap();
     assert!(manifest.contains("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"));
     assert!(manifest.contains("com.localvault.host"));
+    // The published extension always connects, without pasting any id.
+    assert!(manifest.contains(&format!("chrome-extension://{CHROME_STORE_EXTENSION_ID}/")));
+    let store_only = native_manifest(
+        std::path::Path::new("/tmp/vault-native-host"),
+        CHROME_STORE_EXTENSION_ID,
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&store_only).unwrap();
+    assert_eq!(value["allowed_origins"].as_array().unwrap().len(), 2);
 }
 
 #[test]
