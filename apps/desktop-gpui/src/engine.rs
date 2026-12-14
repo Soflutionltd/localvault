@@ -11,8 +11,13 @@ use std::sync::Arc;
 use serde_json::Value;
 use vault_desktop_engine::host::{FileDialog, Host, HostFuture, MainThreadTask, PathChosen};
 use vault_desktop_engine::settings::Settings;
-use vault_desktop_engine::{AppState, Command, dispatch, lock_account};
-use vault_native_host::{load_trusted_hosts, trusted_hosts_path};
+use vault_desktop_engine::{AppState, Command, dispatch, handle_ipc_async, lock_account};
+use vault_native_host::{
+    host_key_path, load_or_create_host_key, load_trusted_hosts, public_key_of, save_trusted_hosts,
+    socket_path, trusted_hosts_path,
+};
+
+use crate::accounts::{self, Serving};
 
 use crate::vault::{Vault, runtime};
 
@@ -124,13 +129,61 @@ impl Engine {
     /// Starts the backend with no account open, on the settings of this computer.
     pub fn start(app_version: &'static str) -> Result<Self, String> {
         runtime()?;
-        let trusted = load_trusted_hosts(&trusted_hosts_path())
+        let mut trusted = load_trusted_hosts(&trusted_hosts_path())
             .map_err(|err| format!("Liste des navigateurs autorisés illisible : {err}"))?;
+        // The native host of this computer is trusted, as the shipped app trusts it at each start.
+        if let Ok(key) = load_or_create_host_key(&host_key_path())
+            && trusted.insert(public_key_of(&key))
+        {
+            let _ = save_trusted_hosts(&trusted_hosts_path(), &trusted);
+        }
         let state = Arc::new(AppState::new(trusted, Settings::load().normalized(), app_version));
         let (sender, requests) = async_channel::unbounded();
         let host: Arc<dyn Host> = Arc::new(WindowHost { requests: sender });
         *state.host.lock().unwrap_or_else(|err| err.into_inner()) = Some(host.clone());
         Ok(Self { state, host, requests, closing: Arc::default() })
+    }
+
+    /// Starts answering the browser extension and the agents, unless another LocalVault
+    /// already does: starting would take its socket away. Returns whether this window answers.
+    pub fn serve_extension(&self) -> bool {
+        if accounts::shipped_app_running() {
+            return false;
+        }
+        let Ok(runtime) = runtime() else {
+            return false;
+        };
+        accounts::set_serving(Some(Serving::Starting));
+        let (state, host) = (self.state.clone(), self.host.clone());
+        let server = state.server.clone();
+        runtime.spawn(async move {
+            let _ = server
+                .serve_async(&socket_path(), move |request| {
+                    let (state, host) = (state.clone(), host.clone());
+                    async move { handle_ipc_async(state, Some(host), request).await }
+                })
+                .await;
+            // The socket could not be made, or stopped: this window no longer answers.
+            accounts::set_serving(None);
+        });
+        runtime.spawn(async {
+            // The socket exists a moment after the task starts: note which one is this window's.
+            for _ in 0..50 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                if accounts::socket_answers() {
+                    if let Some(mark) = accounts::socket_mark() {
+                        accounts::set_serving(Some(Serving::Bound(mark)));
+                    }
+                    return;
+                }
+            }
+        });
+        true
+    }
+
+    /// The vault of an account the backend opened by itself, at the browser's request.
+    pub fn opened_vault(&self, account_id: &str) -> Option<Vault> {
+        self.state.session_node(account_id).map(Vault::shared)
     }
 
     /// What the backend asks of the window, in order. Serve it on the window's thread.

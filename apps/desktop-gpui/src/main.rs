@@ -178,7 +178,7 @@ impl UnlockScreen {
             this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
         })
         .detach();
-        Self {
+        let mut screen = Self {
             password,
             code,
             awaiting_code: None,
@@ -199,7 +199,13 @@ impl UnlockScreen {
             _subscriptions: [subscription, code_subscription],
             _activation: activation,
             _main: None,
+        };
+        // The backend starts with the window for an account, so the browser extension finds
+        // LocalVault even while it is locked. A start that fails is tried again at the opening.
+        if matches!(screen.target, Target::Account(_)) && !accounts::shipped_app_running() {
+            let _ = screen.start_engine(window, cx);
         }
+        screen
     }
 
     fn toggle_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -314,14 +320,19 @@ impl UnlockScreen {
         if self.engine.is_none() {
             let engine = Engine::start(env!("CARGO_PKG_VERSION"))?;
             let requests = engine.requests();
-            cx.spawn_in(window, async move |_, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 while let Ok(request) = requests.recv().await {
-                    if cx.update(|_, cx| serve(request, cx)).is_err() {
+                    if this.update_in(cx, |this, window, cx| this.serve(request, window, cx)).is_err() {
                         break;
                     }
                 }
             })
             .detach();
+            // The browser extension and the agents talk to the accounts of this computer: the
+            // demo vault is none of theirs.
+            if matches!(self.target, Target::Account(_)) {
+                engine.serve_extension();
+            }
             self.engine = Some(engine);
         }
         Ok(())
@@ -917,6 +928,74 @@ impl UnlockScreen {
 }
 
 /// Serves one thing the backend asks of the window, on the window's thread.
+impl UnlockScreen {
+    /// Serves what the backend asks of the window, and follows what it did at the request of
+    /// the browser extension: an account it opened shows, one it closed locks here too.
+    fn serve(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        match request {
+            Request::Event(event, payload) => match event.as_str() {
+                "vault-unlocked" => self.show_opened_by_engine(window, cx),
+                "vault-locked" if matches!(self.phase, Phase::Open(_)) && matches!(self.target, Target::Account(_)) => {
+                    self.lock(window, cx);
+                }
+                "focus-unlock-account" => {
+                    if let Some(account_id) = payload.as_str() {
+                        self.turn_to(account_id, window, cx);
+                    }
+                }
+                // The entries reload from the vault's own changes.
+                _ => {}
+            },
+            request => serve(request, cx),
+        }
+    }
+
+    /// Shows the account of this window once the backend opened it by itself.
+    fn show_opened_by_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Open(_)) {
+            return;
+        }
+        let Target::Account(account) = self.target.clone() else {
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let Some(vault) = engine.opened_vault(&account.id) else {
+            return;
+        };
+        self.stop_touch();
+        let shown = accounts::hold_opened(&account).map(|hold| {
+            self.hold = Some(hold);
+            self.last_activity.set(Instant::now());
+            self.awaiting_code = None;
+            vault
+        });
+        self.show_vault(shown, window, cx);
+        // A vault that could not be shown is closed for the backend as well.
+        if !matches!(self.phase, Phase::Open(_)) {
+            self.hold = None;
+            engine.lock(&account.id);
+        }
+    }
+
+    /// Turns the locked window to the account the browser asks to open.
+    fn turn_to(&mut self, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let on_it = matches!(&self.target, Target::Account(account) if account.id == account_id);
+        if on_it || !matches!(self.phase, Phase::Locked { .. }) || self.awaiting_code.is_some() {
+            return;
+        }
+        if let Some(account) = accounts::accounts().into_iter().find(|account| account.id == account_id) {
+            self.stop_touch();
+            self.target = Target::Account(account);
+            self.password_given = false;
+            self.phase = Phase::Locked { error: None };
+            self.password.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+        }
+    }
+}
+
 fn serve(request: Request, cx: &mut App) {
     // A panel answers later: its choice goes back to the backend off the window's thread.
     fn answer(chosen: PathChosen, picked: impl Future<Output = Option<PathBuf>> + 'static, cx: &mut App) {
@@ -927,8 +1006,7 @@ fn serve(request: Request, cx: &mut App) {
         async move { picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next()) }
     };
     match request {
-        // No screen of this window listens to the backend's events yet: the list reloads from
-        // the vault's own changes.
+        // Events are followed by the screen that holds the account.
         Request::Event(..) => {}
         Request::Task(task) => task(),
         Request::ShowWindow => cx.activate(true),

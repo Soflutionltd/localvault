@@ -56,6 +56,36 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     // The window and the backend read the same open vault.
     assert_eq!(vault.store().list_all_items().unwrap().len(), entries);
 
+    // An account the backend holds open can be shown by the window: same vault, same entries.
+    let shown = engine.opened_vault(&account.id).expect("the open account has a vault to show");
+    assert_eq!(shown.store().list_all_items().unwrap().len(), entries);
+    std::mem::forget(shown);
+    assert!(engine.opened_vault("inconnu").is_none());
+
+    // The window answers the browser extension: its own socket is not "another LocalVault".
+    #[cfg(unix)]
+    {
+        use localvault_gpui::accounts::{shipped_app_running, socket_answers};
+        assert!(!shipped_app_running());
+        assert!(engine.serve_extension());
+        let mut answering = false;
+        for _ in 0..100 {
+            if socket_answers() {
+                answering = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(answering, "the extension's socket answers");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!shipped_app_running(), "the socket this window made is its own");
+        // Another LocalVault starts: it removes the socket and makes its own. The window sees it.
+        let socket = home.join(".localvault").join("ipc.sock");
+        std::fs::rename(&socket, home.join(".localvault").join("ipc.old")).unwrap();
+        let _other = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(shipped_app_running(), "a socket made by another program is seen");
+    }
+
     engine.lock(&account.id);
     let mut locked = false;
     for _ in 0..100 {

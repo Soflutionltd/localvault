@@ -135,6 +135,15 @@ impl AppState {
         touch(self);
     }
 
+    /// The sync node of an account that is open, for a shell that shows its vault by itself.
+    pub fn session_node(&self, account_id: &str) -> Option<Node> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(account_id)
+            .map(|session| session.node.clone())
+    }
+
     /// Reads the settings again from disk, after the shell changed them by itself.
     pub fn reload_settings(&self) {
         *self.settings.lock().unwrap_or_else(|err| err.into_inner()) = Settings::load().normalized();

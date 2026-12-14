@@ -14,7 +14,7 @@ rust-version = "1.91"
 gpui-kit = "1.0.0"
 vault-core = { path = "../../crates/vault-core" }
 vault-sync = { path = "../../crates/vault-sync" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 vault-desktop-engine = { path = "../../crates/vault-desktop-engine" }
 zeroize = "1"
 getrandom = "0.3"

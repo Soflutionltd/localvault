@@ -45,14 +45,64 @@ pub fn accounts() -> Vec<Account> {
 /// True while the shipped app answers on this computer. Two windows writing one vault file would
 /// each keep their own picture of it: the Rust window leaves the vault to the app that holds it.
 pub fn shipped_app_running() -> bool {
+    match &*SERVING.lock().unwrap_or_else(|err| err.into_inner()) {
+        // This window answers the browser extension itself: another LocalVault took over when
+        // the socket is no longer the one this window made.
+        Some(Serving::Bound(mine)) => socket_mark().is_some_and(|now| now != *mine),
+        Some(Serving::Starting) => false,
+        None => socket_answers(),
+    }
+}
+
+/// How this window stands as the one that answers the browser extension.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Serving {
+    /// The socket is being made: whatever answers meanwhile is this window.
+    Starting,
+    /// The socket this window made, as [`socket_mark`] tells it apart.
+    Bound(String),
+}
+
+static SERVING: Mutex<Option<Serving>> = Mutex::new(None);
+
+/// Says how this window answers the browser extension, or that it stopped.
+pub fn set_serving(serving: Option<Serving>) {
+    *SERVING.lock().unwrap_or_else(|err| err.into_inner()) = serving;
+}
+
+/// True when a LocalVault answers on the extension's socket.
+pub fn socket_answers() -> bool {
     #[cfg(unix)]
     {
         std::os::unix::net::UnixStream::connect(vault_native_host::socket_path()).is_ok()
     }
     #[cfg(not(unix))]
     {
-        false
+        std::fs::read_to_string(vault_native_host::socket_path())
+            .ok()
+            .and_then(|address| address.trim().parse::<std::net::SocketAddr>().ok())
+            .is_some_and(|address| std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok())
     }
+}
+
+/// What tells one socket from the next one made at the same path: a program that starts
+/// answering the extension removes the socket it finds and makes its own.
+pub fn socket_mark() -> Option<String> {
+    let path = vault_native_host::socket_path();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).ok().map(|meta| meta.ino().to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::read_to_string(path).ok()
+    }
+}
+
+/// Takes for this window an account the backend opened by itself, at the browser's request.
+pub fn hold_opened(account: &Account) -> Result<Hold, String> {
+    hold(account)
 }
 
 /// Why an account did not open.

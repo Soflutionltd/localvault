@@ -66,6 +66,11 @@ impl Vault {
         Ok(Self { inner: Inner::Synced(node) })
     }
 
+    /// A vault the backend opened by itself: the screens read it through the same node.
+    pub fn shared(node: Node) -> Self {
+        Self { inner: Inner::Synced(node) }
+    }
+
     /// The node that syncs this vault, for the backend that runs commands on it; none for a
     /// vault that stays on this computer.
     pub fn node(&self) -> Option<Node> {
