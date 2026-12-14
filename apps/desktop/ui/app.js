@@ -8063,8 +8063,8 @@ async function drawItemsColumn(
       const subText =
         navSection === "trash"
           ? `Expire dans ${daysRemainingInTrash(item.deleted_at)} j`
-          : // The setting hides what a line gives away: a user name, and how a note begins.
-            currentSettings?.privacy_mask_subtitles && (item.username || (item.kind === "securenote" && item.subtitle))
+          : // The setting hides what a line gives away: a user name, a card's digits, a name, how a note begins.
+            currentSettings?.privacy_mask_subtitles && (item.username || item.subtitle)
             ? "••••••••"
             : rawSub;
       meta.append(
