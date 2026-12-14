@@ -11195,21 +11195,23 @@ async function loadPairingQr(accountId, ask) {
   const first = await api(request);
   if (!first?.needs_proof) return first;
   if (!ask) return null;
+  const provingAccount = String(first.account_id || accountId || "") || undefined;
   const proof = await askMemberChange({
     title: "Appairer un nouvel appareil",
     detail:
       "Ce compte administre un coffre protégé : le nouvel appareil en deviendra administrateur. Confirmez avec le code 2FA du compte.",
-    accountId: accountId || currentSettings?.active_account_id || undefined,
+    accountId: provingAccount,
     needsTotp: true,
+    hasTotp: Boolean(first.has_totp),
   });
   if (!proof) throw new Error("Appairage annulé.");
-  return api({ ...request, ...proof });
+  return api({ ...request, account_id: provingAccount || null, ...proof });
 }
 
 /**
  * Asks, before a member change, for the account's 2FA code and, on a computer without Touch ID
  * or Windows Hello, the master password. The app then asks Touch ID / Windows Hello itself.
- * @param {{ title: string, detail: string, accountId: string | undefined, needsTotp: boolean, keepOnRedraw?: boolean }} options
+ * @param {{ title: string, detail: string, accountId: string | undefined, needsTotp: boolean, hasTotp?: boolean, keepOnRedraw?: boolean }} options
  * @returns {Promise<{ totp_code: string | null, current_password: string | null } | null>}
  */
 function askMemberChange(options) {
@@ -11217,7 +11219,8 @@ function askMemberChange(options) {
   const account = accounts.find(
     (/** @type {any} */ candidate) => candidate.id === (options.accountId || "primary"),
   );
-  const hasTotp = Boolean(account?.has_totp_guard);
+  // The server's answer wins: the account list only knows the 2FA of unlocked accounts.
+  const hasTotp = options.hasTotp ?? Boolean(account?.has_totp_guard);
   const biometric = Boolean(currentStatus?.biometric_supported);
   const shortLabel = String(currentStatus?.biometric_short_label || "Touch ID");
   return new Promise((resolve) => {
@@ -11248,15 +11251,23 @@ function askMemberChange(options) {
       modal.append(
         el(
           "p",
-          "Cette action demande la double authentification du compte. Activez-la d'abord dans Réglages > Sécurité.",
-          "gate-error",
+          "Cette action demande la double authentification du compte, qui n'est pas encore activée. Activez-la, puis recommencez.",
+          "sec-note",
         ),
       );
-      acts.append(cancelBtn);
+      const enableBtn = el("button", "Activer la double authentification", "btn btn-primary btn-sm");
+      enableBtn.type = "button";
+      enableBtn.addEventListener("click", () => {
+        close(null);
+        settingsTab = "security";
+        settingsOpen = true;
+        draw().catch(() => {});
+      });
+      acts.append(cancelBtn, enableBtn);
       modal.append(acts);
       backdrop.append(modal);
       app?.append(backdrop);
-      cancelBtn.focus();
+      enableBtn.focus();
       return;
     }
 

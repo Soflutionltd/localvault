@@ -4367,7 +4367,16 @@ async fn api(
             })?;
             if guarded {
                 if totp_code.is_none() && current_password.is_none() {
-                    return Ok(json!({ "needs_proof": true }));
+                    // The account that will be asked for its code, so the screen never guesses it.
+                    let has_totp = with_account_store(&state, acc_id, |store| {
+                        ui(store.has_account_totp())
+                    })?
+                    .is_some();
+                    return Ok(json!({
+                        "needs_proof": true,
+                        "account_id": acc_id,
+                        "has_totp": has_totp,
+                    }));
                 }
                 confirm_account_proof(
                     &state,
