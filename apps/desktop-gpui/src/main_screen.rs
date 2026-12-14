@@ -2,7 +2,7 @@
 //! selected one. Every size and colour is copied from the web build's `drawApp()` and `app.css`.
 //! It reads and writes the demo vault only.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +12,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use include_dir::{Dir, include_dir};
 use uuid::Uuid;
-use vault_core::{Item, ItemKind, Store, VaultKind, totp_now};
+use vault_core::security::SecurityAuditReport;
+use vault_core::{Item, ItemKind, Store, VaultKind, audit_items, totp_now};
 use zeroize::Zeroizing;
 
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
@@ -43,10 +44,109 @@ pub enum MainEvent {
 enum Nav {
     All,
     Favorites,
+    /// The security page, then the entries one of its cards points at.
+    Watchtower,
+    Issue(Issue),
     Vault(Uuid),
     Tag(SharedString),
     Archived,
     Trash,
+}
+
+/// `Aide`: where the other pieces of LocalVault are found. Same addresses as the web build.
+const HELP_LINKS: [(&str, &str); 2] = [
+    ("Installer l'extension du navigateur", "https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb"),
+    ("Télécharger LocalVault pour un autre appareil", "https://lobby.antoinep-templates.workers.dev/apps/localvault"),
+];
+
+/// The keys this window answers to, as the help menu lists them.
+const SHORTCUTS: [(&str, &str); 2] = [("Verrouiller", "⇧⌘L"), ("Fermer un menu", "Échap")];
+
+/// What a card of the security page counts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Issue {
+    Reused,
+    Weak,
+    TwoFactor,
+    Http,
+}
+
+const ISSUES: [Issue; 4] = [Issue::Reused, Issue::Weak, Issue::TwoFactor, Issue::Http];
+
+impl Issue {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Reused => "Mots de passe réutilisés",
+            Self::Weak => "Mots de passe faibles",
+            Self::TwoFactor => "2FA disponible",
+            Self::Http => "Sites non sécurisés",
+        }
+    }
+
+    fn advice(self) -> &'static str {
+        match self {
+            Self::Reused => "N'utilisez pas le même mot de passe sur plusieurs sites. Générez un mot de passe unique pour chacun.",
+            Self::Weak => "Un mot de passe faible se devine vite. Remplacez-le par un mot de passe généré.",
+            Self::TwoFactor => "Ces sites proposent la validation en deux étapes, mais elle n'est pas encore enregistrée ici.",
+            Self::Http => "Ces adresses commencent par http : ce qui y est saisi circule en clair. Passez à https quand le site le permet.",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Reused => paths::USERS,
+            Self::Weak => paths::LOCK,
+            Self::TwoFactor => paths::SHIELD,
+            Self::Http => paths::WIFI,
+        }
+    }
+
+    fn tint(self) -> u32 {
+        match self {
+            Self::Reused | Self::Weak => 0xff3b30,
+            Self::TwoFactor => 0x8e5cf6,
+            Self::Http => AMBER,
+        }
+    }
+}
+
+/// What the security page shows: the report of the core and how strong the passwords are.
+#[derive(Default)]
+struct Audit {
+    report: SecurityAuditReport,
+    /// Passwords from the strongest to the weakest: strong, good, medium, weak.
+    strengths: [usize; 4],
+}
+
+impl Audit {
+    fn ids(&self, issue: Issue) -> &[String] {
+        match issue {
+            Issue::Reused => &self.report.reused_ids,
+            Issue::Weak => &self.report.weak_ids,
+            Issue::TwoFactor => &self.report.two_fa_available_ids,
+            Issue::Http => &self.report.insecure_http_ids,
+        }
+    }
+}
+
+/// The security report of the entries in use. The check against known leaks needs the network
+/// and is not run here: the page shows what the vault alone tells.
+fn read_audit(store: &Store) -> Result<Audit, String> {
+    let items = store.list_all_items().map_err(|err| format!("Coffre illisible : {err}"))?;
+    let mut strengths = [0usize; 4];
+    for item in &items {
+        if let Some(strength) = password_strength(&item.password) {
+            let rank = match strength.label {
+                "Fort" => 0,
+                "Bon" => 1,
+                "Moyen" => 2,
+                _ => 3,
+            };
+            strengths[rank] += 1;
+        }
+    }
+    let report = audit_items(&items, &HashMap::new(), None, &HashSet::new());
+    Ok(Audit { report, strengths })
 }
 
 /// `SORT_MODES`: the order of the list. The two by date put a month above each group.
@@ -103,6 +203,7 @@ enum Popover {
     Categories,
     Sort,
     Account,
+    Help,
 }
 
 struct VaultRow {
@@ -146,6 +247,7 @@ pub struct Snapshot {
     vault: Vault,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
+    audit: Audit,
     account_name: SharedString,
 }
 
@@ -162,11 +264,11 @@ impl Snapshot {
     }
 
     pub fn of(vault: Vault) -> Result<Self, String> {
-        let (vaults, items) = {
+        let (vaults, items, audit) = {
             let store = vault.store();
-            (read_vaults(&store)?, read_items(&store)?)
+            (read_vaults(&store)?, read_items(&store)?, read_audit(&store)?)
         };
-        Ok(Self { vaults, items, vault, account_name: DEMO_ACCOUNT_NAME.into() })
+        Ok(Self { vaults, items, audit, vault, account_name: DEMO_ACCOUNT_NAME.into() })
     }
 }
 
@@ -208,6 +310,7 @@ fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
 
 pub struct MainScreen {
     vault: Vault,
+    audit: Audit,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
     account_name: SharedString,
@@ -277,6 +380,7 @@ impl MainScreen {
             vault: snapshot.vault,
             vaults: snapshot.vaults,
             items: snapshot.items,
+            audit: snapshot.audit,
             account_name: snapshot.account_name,
             nav: Nav::All,
             selected: None,
@@ -308,7 +412,7 @@ impl MainScreen {
     fn select_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
-        if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash) {
+        if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
             self.selected = None;
             self.detail = None;
             self.revealed.clear();
@@ -440,12 +544,13 @@ impl MainScreen {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let read = {
             let store = self.vault.store();
-            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?)))
+            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store)?)))
         };
         match read {
-            Ok((vaults, items)) => {
+            Ok((vaults, items, audit)) => {
                 self.vaults = vaults;
                 self.items = items;
+                self.audit = audit;
             }
             Err(message) => self.show_toast(message.into(), cx),
         }
@@ -679,6 +784,8 @@ impl MainScreen {
                 match scope {
                     Nav::All => live,
                     Nav::Favorites => item.favorite && live,
+                    Nav::Watchtower => false,
+                    Nav::Issue(issue) => live && self.audit.ids(*issue).contains(&item.id.to_string()),
                     Nav::Vault(vault) => item.vault_id == *vault && live,
                     Nav::Tag(tag) => live && item.tags.iter().any(|own| own.as_str() == tag.as_ref()),
                     Nav::Archived => item.archived && !item.deleted,
@@ -819,7 +926,15 @@ impl MainScreen {
                     cx,
                 )
                 .child(Self::nav_count(favorites)),
-            );
+            )
+            .child(self.nav_item(
+                "nav-watchtower",
+                icon(paths::SHIELD, 15., 0x248a3d).into_any_element(),
+                "Watchtower".into(),
+                matches!(self.nav, Nav::Watchtower | Nav::Issue(_)) && !searching,
+                Nav::Watchtower,
+                cx,
+            ));
 
         let mut vaults = div().flex().flex_col().gap(px(2.)).child(
             div()
@@ -1048,17 +1163,66 @@ impl MainScreen {
                     }))
                     .child(
                         div()
-                            .id("bell")
-                            .size(px(34.))
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(black(BORDER_ALPHA))
-                            .bg(rgb(BG_SURFACE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|style| style.bg(rgb(0xf3f3f3)))
-                            .child(icon(paths::BELL, 16., INK_SECONDARY)),
+                            .relative()
+                            .child(
+                                div()
+                                    .id("help")
+                                    .h(px(34.))
+                                    .px(px(10.))
+                                    .rounded(px(9.))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(ACCENT))
+                                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                                    .child("Aide")
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Help, cx))),
+                            )
+                            .when(self.popover == Some(Popover::Help), |wrap| {
+                                let mut menu = Self::column_popover("help-menu").right_0().w(px(350.));
+                                for (index, (label, url)) in HELP_LINKS.into_iter().enumerate() {
+                                    menu = menu.child(
+                                        Self::column_popover_item(("help-link", index))
+                                            .child(div().flex_1().min_w_0().truncate().child(label))
+                                            .child(icon(paths::ARROW_RIGHT, 13., INK_SECONDARY))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.close_popover(cx);
+                                                cx.open_url(url);
+                                            })),
+                                    );
+                                }
+                                // What the keyboard does in this window, then which build this is.
+                                menu = menu
+                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)))
+                                    .child(div().flex_none().px(px(10.)).pt(px(4.)).child(section_heading("RACCOURCIS CLAVIER")));
+                                for (label, keys) in SHORTCUTS {
+                                    menu = menu.child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .py(px(6.))
+                                            .px(px(10.))
+                                            .text_size(px(13.5))
+                                            .child(label)
+                                            .child(div().text_color(rgb(INK_SECONDARY)).child(keys)),
+                                    );
+                                }
+                                menu = menu
+                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .py(px(6.))
+                                            .px(px(10.))
+                                            .text_size(px(12.))
+                                            .text_color(rgb(INK_SECONDARY))
+                                            .child(concat!("LocalVault ", env!("CARGO_PKG_VERSION"), ", fenêtre Rust")),
+                                    );
+                                wrap.child(deferred(menu).with_priority(1))
+                            }),
                     )
                     .child(
                         div()
@@ -1080,6 +1244,166 @@ impl MainScreen {
                             .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
                     ),
             )
+    }
+
+    // ---- Watchtower ------------------------------------------------------------------------
+
+    /// The security page: the score, how strong the passwords are, then one card per kind of
+    /// problem, each leading to the entries it counts.
+    fn watchtower_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let report = &self.audit.report;
+        let (verdict, verdict_color) = match report.score {
+            90.. => ("EXCELLENT", 0x248a3d),
+            70..=89 => ("BON", 0x68b92e),
+            50..=69 => ("À AMÉLIORER", AMBER),
+            _ => ("FRAGILE", 0xff3b30),
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(24.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(icon(paths::SHIELD, 26., 0x248a3d))
+                            .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Watchtower")),
+                    )
+                    .child(
+                        div().max_w(px(520.)).text_size(px(13.5)).text_color(rgb(INK_SECONDARY)).child(
+                            "Votre score donne une idée générale de la sécurité de vos mots de passe. Corrigez les éléments signalés pour l'améliorer. Tout est calculé sur cet ordinateur.",
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(132.))
+                    .rounded_full()
+                    .border_8()
+                    .border_color(rgb(verdict_color))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(div().text_size(px(38.)).line_height(relative(1.05)).font_weight(FontWeight::BOLD).child(report.score.to_string()))
+                    .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(rgb(INK_SECONDARY)).child(tracked(verdict, 0.5))),
+            );
+
+        let total: usize = self.audit.strengths.iter().sum();
+        let mut bar = div().h(px(14.)).rounded_full().overflow_hidden().flex().bg(black(BORDER_ALPHA));
+        for (count, color) in self.audit.strengths.iter().zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30]) {
+            if *count > 0 {
+                bar = bar.child(div().h_full().w(relative(*count as f32 / total.max(1) as f32)).bg(rgb(color)));
+            }
+        }
+        let mut legend = div().flex().flex_wrap().gap(px(16.)).text_size(px(12.)).text_color(rgb(INK_SECONDARY));
+        for ((count, label), color) in
+            self.audit.strengths.iter().zip(["forts", "bons", "moyens", "faibles"]).zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30])
+        {
+            legend = legend.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(color)))
+                    .child(format!("{count} {label}")),
+            );
+        }
+        let strength = card_shell()
+            .p(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child("Robustesse globale des mots de passe"))
+            .child(if total == 0 {
+                div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun mot de passe enregistré pour le moment.")
+            } else {
+                div().flex().flex_col().gap(px(10.)).child(bar).child(legend)
+            });
+
+        let mut cards = div().flex().flex_wrap().gap(px(14.));
+        for (index, issue) in ISSUES.into_iter().enumerate() {
+            let count = self.audit.ids(issue).len();
+            cards = cards.child(
+                card_shell()
+                    .flex_1()
+                    .min_w(px(300.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .p(px(18.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(div().text_size(px(34.)).line_height(relative(1.1)).font_weight(FontWeight::BOLD).child(count.to_string()))
+                                    .child(
+                                        div()
+                                            .size(px(40.))
+                                            .rounded(px(12.))
+                                            .bg(rgba_hex(issue.tint(), 0.12))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(icon(issue.icon(), 20., issue.tint())),
+                                    ),
+                            )
+                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child(issue.title()))
+                            .child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(issue.advice())),
+                    )
+                    .child(if count == 0 {
+                        div()
+                            .px(px(18.))
+                            .py(px(12.))
+                            .border_t_1()
+                            .border_color(black(BORDER_ALPHA))
+                            .text_size(px(13.))
+                            .text_color(rgb(INK_SECONDARY))
+                            .child("Rien à signaler")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(("issue", index))
+                            .px(px(18.))
+                            .py(px(12.))
+                            .border_t_1()
+                            .border_color(black(BORDER_ALPHA))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(13.5))
+                            .text_color(rgb(ACCENT))
+                            .hover(|style| style.bg(black(HOVER_ALPHA)))
+                            .child("Afficher les éléments")
+                            .child(icon(paths::ARROW_RIGHT, 14., ACCENT))
+                            .on_click(cx.listener(move |this, _, window, cx| this.select_nav(Nav::Issue(issue), window, cx)))
+                            .into_any_element()
+                    }),
+            );
+        }
+
+        div()
+            .id("watchtower")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .bg(rgb(BG_SURFACE))
+            .child(div().max_w(px(900.)).p(px(28.)).flex().flex_col().gap(px(20.)).child(header).child(strength).child(cards))
     }
 
     // ---- List ------------------------------------------------------------------------------
@@ -1285,7 +1609,8 @@ impl MainScreen {
                             Nav::Archived => "Aucun élément archivé.".into(),
                             Nav::Trash => "Aucun élément récemment supprimé.".into(),
                             Nav::Tag(tag) => format!("Aucun élément avec le tag « {tag} ».").into(),
-                            Nav::All | Nav::Vault(_) => "Aucun élément ici.".into(),
+                            Nav::Issue(_) => "Plus rien à signaler ici.".into(),
+                            Nav::All | Nav::Vault(_) | Nav::Watchtower => "Aucun élément ici.".into(),
                         }
                     }),
             );
@@ -2017,14 +2342,20 @@ impl Render for MainScreen {
                     .flex()
                     .flex_col()
                     .child(self.topbar(window, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .child(self.items_column(searching, cx))
-                            .child(self.detail_column(window, cx)),
-                    ),
+                    .map(|column| {
+                        if self.nav == Nav::Watchtower && !searching {
+                            column.child(self.watchtower_page(cx))
+                        } else {
+                            column.child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .child(self.items_column(searching, cx))
+                                    .child(self.detail_column(window, cx)),
+                            )
+                        }
+                    }),
             )
             .when(self.popover == Some(Popover::Account), |root| root.child(self.account_menu(cx)))
             .when_some(self.modal.as_ref(), |root, modal| match modal {
@@ -2959,6 +3290,46 @@ mod tests {
         assert_eq!(palette("https://banque.exemple.fr"), 0xe3ede1);
         assert_eq!(palette("https://mail.exemple.fr"), 0xe5e2f5);
         assert_eq!(palette("https://legumes.exemple.fr"), 0xe3ede1);
+    }
+
+    #[test]
+    fn the_security_page_counts_weak_and_reused_passwords() {
+        let dir = std::env::temp_dir().join(format!("localvault-gpui-audit-{}", std::process::id()));
+        let mut store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
+        let clean = super::read_audit(&store).unwrap();
+        assert!(clean.ids(super::Issue::Weak).is_empty());
+        assert_eq!(clean.report.score, 100);
+
+        let personal = store.list_vaults().unwrap()[0].id;
+        for (title, url) in [("Forum", "http://forum.exemple.fr"), ("Journal", "https://journal.exemple.fr")] {
+            store
+                .put_item(
+                    personal,
+                    vault_core::ItemDraft {
+                        id: None,
+                        kind: vault_core::ItemKind::Login,
+                        title: title.into(),
+                        urls: vec![url.into()],
+                        username: "camille".into(),
+                        password: "abc".to_string().into(),
+                        totp_uri: None,
+                        notes: String::new().into(),
+                        custom_fields: Vec::new(),
+                        tags: Vec::new(),
+                        favorite: false,
+                        attachments: Vec::new(),
+                        passkeys: Vec::new(),
+                    },
+                )
+                .unwrap();
+        }
+        let audit = super::read_audit(&store).unwrap();
+        assert_eq!(audit.ids(super::Issue::Weak).len(), 2);
+        assert_eq!(audit.ids(super::Issue::Reused).len(), 2);
+        assert_eq!(audit.ids(super::Issue::Http).len(), 1);
+        assert_eq!(audit.strengths[3], clean.strengths[3] + 2);
+        assert!(audit.report.score < 100);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

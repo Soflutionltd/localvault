@@ -108,7 +108,16 @@ fn main() {
 
     // The tags of the sidebar and the menu of the account.
     click(&mut cx, 479., 75.);
-    click(&mut cx, 40., 354.);
+    click(&mut cx, 40., 390.);
     click(&mut cx, 116., 69.);
     shoot(&mut cx, "menu-account.png");
+
+    // The security page, the entries of its first card, then the help menu.
+    click(&mut cx, 700., 400.);
+    click(&mut cx, 116., 193.);
+    shoot(&mut cx, "watchtower.png");
+    click(&mut cx, 380., 478.);
+    shoot(&mut cx, "watchtower-issue.png");
+    click(&mut cx, 957., 25.);
+    shoot(&mut cx, "menu-help.png");
 }
