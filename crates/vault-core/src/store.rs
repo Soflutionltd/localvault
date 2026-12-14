@@ -1538,18 +1538,6 @@ impl Store {
     }
 
     pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
-        let own_device = self.own_devices()?.contains(member_ed25519);
-        self.revoke_member(vault_id, member_ed25519, own_device)
-    }
-
-    /// `own_device`: the member is one of this person's devices, checked before any removal
-    /// (removing it from the Personal vault first would hide that).
-    fn revoke_member(
-        &mut self,
-        vault_id: uuid::Uuid,
-        member_ed25519: &[u8; 32],
-        own_device: bool,
-    ) -> Result<()> {
         self.require_manager(vault_id)?;
         let member = self
             .member_record(vault_id, member_ed25519)?
@@ -1565,14 +1553,25 @@ impl Store {
             return Err(last_admin());
         }
         // The owner's devices are the owner: only the owner removes one of them (a lost device).
-        if member.role == Role::Admin && !own_device {
+        if member.role == Role::Admin && self.role_of(vault_id)? != Role::Admin {
             return Err(owner_untouchable());
         }
-        if self.is_protected(vault_id)?
-            && self.role_of(vault_id)? == Role::Manager
-            && !member.role.is_limited()
-        {
-            return Err(below_only());
+        if self.is_protected(vault_id)? && self.role_of(vault_id)? == Role::Manager {
+            let leaving = *member_ed25519 == self.actor()?;
+            if !member.role.is_limited() && !leaving {
+                return Err(below_only());
+            }
+            // An administrator never changes the key: the owner's devices renew it as soon as
+            // they see the removal.
+            let mut record = member;
+            record.removed = true;
+            record.signer_ed25519 = self.actor()?;
+            self.stamp_member(&mut record)?;
+            let record = self.sign_member(record)?;
+            let tx = self.conn.transaction()?;
+            insert_member(&tx, &record)?;
+            tx.commit()?;
+            return Ok(());
         }
         self.remove_and_rotate(vault_id, &[*member_ed25519], None, None)
     }
@@ -1674,7 +1673,6 @@ impl Store {
         if *member_ed25519 == actor {
             return Err(Error::LastOwner);
         }
-        let own_device = self.own_devices()?.contains(member_ed25519);
         let vaults = self.member_vaults()?;
         let mut revoked = 0usize;
         for vault in vaults {
@@ -1687,7 +1685,7 @@ impl Store {
             if member.removed {
                 continue;
             }
-            self.revoke_member(vault.id, member_ed25519, own_device)?;
+            self.revoke(vault.id, member_ed25519)?;
             revoked += 1;
         }
         Ok(revoked)
@@ -1859,25 +1857,6 @@ impl Store {
             }
             protected += 1;
         }
-        // One owner per vault: on the creator's device, the other people who were principal
-        // administrators before that rule become administrators.
-        for vault in self.member_vaults()? {
-            if vault.kind == VaultKind::Personal || vault.role != Role::Admin {
-                continue;
-            }
-            if self.vault_record(vault.id)?.creator_ed25519 != me {
-                continue;
-            }
-            for member in self.active_members(vault.id)? {
-                if member.role == Role::Admin && !own.contains(&member.ed25519) {
-                    let mut record = member;
-                    record.role = Role::Manager;
-                    record.signer_ed25519 = me;
-                    self.stamp_member(&mut record)?;
-                    grants.push(self.sign_member(record)?);
-                }
-            }
-        }
         if grants.is_empty() {
             return Ok(0);
         }
@@ -1888,6 +1867,28 @@ impl Store {
         tx.commit()?;
         self.reanchor_admin_records()?;
         Ok(protected)
+    }
+
+    /// On the owner's devices: renews the key of a vault from which an administrator removed
+    /// someone who still holds the current key.
+    fn renew_keys_after_removals(&mut self) -> Result<()> {
+        for vault in self.member_vaults()? {
+            if vault.role != Role::Admin {
+                continue;
+            }
+            let version = self.vault_version(vault.id)?;
+            let stale: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM wrapped_keys w JOIN members m
+                   ON m.vault_id = w.vault_id AND m.x25519_pub = w.member_x25519
+                 WHERE w.vault_id = ?1 AND w.key_version = ?2 AND m.removed = 1",
+                params![vault.id.as_bytes().as_slice(), version],
+                |row| row.get(0),
+            )?;
+            if stale > 0 {
+                self.remove_and_rotate(vault.id, &[], None, None)?;
+            }
+        }
+        Ok(())
     }
 
     /// Re-signs, as this administrator, the records of its protected vaults that someone who is
@@ -2427,6 +2428,12 @@ impl Store {
             .member_record(vault_id, member_ed25519)?
             .filter(|member| !member.removed)
             .ok_or(Error::MemberNotFound)?;
+        if self.is_protected(vault_id)?
+            && self.role_of(vault_id)? == Role::Manager
+            && !member.role.is_limited()
+        {
+            return Err(below_only());
+        }
         let Some(label) = crate::model::member_email(label) else {
             return Err(Error::Message("adresse email invalide".into()));
         };
@@ -3969,13 +3976,10 @@ impl Store {
             }
         }
         let mut managers = vault_managers(&tx, &vault_ids)?;
-        let mut still_deferred = Vec::new();
         for vault in deferred_vaults {
             let trust = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
-            if admitted(trust, &managers, vault.id, &vault.signer_ed25519)? {
+            if trust.admits(&vault.signer_ed25519)? {
                 apply_vault_record(&tx, bundle, vault)?;
-            } else {
-                still_deferred.push(vault);
             }
         }
         // What the owner signed goes first: it may name the administrators who signed the rest.
@@ -4002,9 +4006,13 @@ impl Store {
                 if by_manager {
                     // An administrator only handles the limited roles, never the owner nor
                     // another administrator.
-                    let stored_limited = load_member(&tx, member.vault_id, &member.ed25519)?
-                        .is_none_or(|stored| stored.role.is_limited());
-                    if !member.role.is_limited() || !stored_limited {
+                    let stored = load_member(&tx, member.vault_id, &member.ed25519)?;
+                    let stored_limited = stored.as_ref().is_none_or(|stored| stored.role.is_limited());
+                    // Or leaving the vault itself.
+                    let leaves = member.ed25519 == member.signer_ed25519
+                        && member.removed
+                        && stored.as_ref().is_some_and(|stored| stored.role == member.role);
+                    if !leaves && (!member.role.is_limited() || !stored_limited) {
                         continue;
                     }
                 } else if !trust.admits(&member.signer_ed25519)? {
@@ -4025,12 +4033,6 @@ impl Store {
                 }
             }
         }
-        for vault in still_deferred {
-            let trust = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
-            if admitted(trust, &managers, vault.id, &vault.signer_ed25519)? {
-                apply_vault_record(&tx, bundle, vault)?;
-            }
-        }
         for wrapped in &bundle.wrapped_keys {
             verify(
                 &wrapped.signer_ed25519,
@@ -4038,7 +4040,10 @@ impl Store {
                 &wrapped.signature,
             )?;
             let trust = trusted.get(&wrapped.vault_id).ok_or(Error::AccessDenied)?;
-            if !admitted(trust, &managers, wrapped.vault_id, &wrapped.signer_ed25519)? {
+            if !trust.admits(&wrapped.signer_ed25519)?
+                && !(admitted(trust, &managers, wrapped.vault_id, &wrapped.signer_ed25519)?
+                    && manager_may_wrap(&tx, wrapped)?)
+            {
                 continue;
             }
             insert_wrap(&tx, wrapped)?;
@@ -4050,7 +4055,11 @@ impl Store {
                 &label.signature,
             )?;
             let trust = trusted.get(&label.vault_id).ok_or(Error::AccessDenied)?;
-            if !admitted(trust, &managers, label.vault_id, &label.signer_ed25519)? {
+            if !trust.admits(&label.signer_ed25519)?
+                && !(admitted(trust, &managers, label.vault_id, &label.signer_ed25519)?
+                    && load_member(&tx, label.vault_id, &label.ed25519)?
+                        .is_some_and(|member| member.role.is_limited()))
+            {
                 continue;
             }
             insert_label(&tx, label)?;
@@ -4173,6 +4182,7 @@ impl Store {
         }
         self.refresh_deks()?;
         self.reanchor_admin_records()?;
+        self.renew_keys_after_removals()?;
         Ok(report)
     }
 
@@ -5687,8 +5697,46 @@ fn vault_managers(
     Ok(managers)
 }
 
-/// Whether a key, a label, a vault record or the vault's details may come from this signer: the
-/// owner, or in a protected vault one of its administrators.
+/// An administrator only hands the current key to a newcomer with a limited role: it never
+/// replaces a key someone already holds, nor sends one to the owner or another administrator,
+/// so it can neither lock the owner out nor change the key (only the owner rotates it).
+fn manager_may_wrap(tx: &Transaction<'_>, wrapped: &WrappedKeyRecord) -> Result<bool> {
+    let Some(vault) = load_vault(tx, wrapped.vault_id)? else {
+        return Ok(false);
+    };
+    if vault.key_version != wrapped.key_version {
+        return Ok(false);
+    }
+    let held: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM wrapped_keys WHERE vault_id = ?1 AND key_version = ?2 AND member_x25519 = ?3",
+        params![
+            wrapped.vault_id.as_bytes().as_slice(),
+            wrapped.key_version,
+            wrapped.member_x25519.as_slice()
+        ],
+        |row| row.get(0),
+    )?;
+    if held > 0 {
+        return Ok(false);
+    }
+    let role: Option<String> = tx
+        .query_row(
+            "SELECT role FROM members WHERE vault_id = ?1 AND x25519_pub = ?2 AND removed = 0",
+            params![
+                wrapped.vault_id.as_bytes().as_slice(),
+                wrapped.member_x25519.as_slice()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(role
+        .as_deref()
+        .and_then(Role::parse)
+        .is_some_and(Role::is_limited))
+}
+
+/// Whether a label or the vault's details may come from this signer: the owner, or in a
+/// protected vault one of its administrators.
 fn admitted(
     trust: &Trust,
     managers: &HashMap<uuid::Uuid, HashSet<[u8; 32]>>,

@@ -743,43 +743,72 @@ fn an_administrator_forging_a_change_above_its_role_is_ignored_on_every_device()
 }
 
 #[test]
-fn other_people_named_principal_administrators_before_become_administrators() {
-    let (_m, mut mac) = fresh("mac.db");
-    let (_p, mut phone) = fresh("phone.db");
+fn an_administrator_can_neither_lock_the_owner_out_nor_change_the_key() {
+    use crate::model::WrappedKeyRecord;
+    let (_a, mut alice) = fresh("alice.db");
     let (_b, mut bob) = fresh("bob.db");
-    mac.ensure_personal_vault().unwrap();
-    let vault = mac.create_vault("Mission", VaultKind::Shared).unwrap();
-    let phone_id = phone.identity().unwrap();
-    mac.enroll_own_device(&phone_id).unwrap();
-    sync(&mut mac, &mut phone);
-    // An older build let the owner name another person principal administrator.
-    let bob_id = share(&mut mac, vault, &mut bob, Role::Manager);
-    let full = mac.export_ops_since(&[vault], &[]).unwrap();
-    let mut legacy = full
-        .members
+    let (_c, mut carol) = fresh("carol.db");
+    let (_d, mut dave) = fresh("dave.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    alice.put_item(vault, secret_login()).unwrap();
+    let alice_id = alice.identity().unwrap();
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Manager);
+    let carol_id = share(&mut alice, vault, &mut carol, Role::Editor);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+
+    // Bob signs a key of his own for Alice at the current version, and a new key version.
+    let full = bob.export_ops_since(&[vault], &[]).unwrap();
+    let mut forged_wrap: WrappedKeyRecord = full
+        .wrapped_keys
         .iter()
-        .find(|member| member.ed25519 == bob_id.ed25519)
+        .find(|wrap| wrap.member_x25519 == alice_id.x25519)
         .unwrap()
         .clone();
-    legacy.role = Role::Admin;
-    legacy.removal_ts = START_MS + 5_000;
-    legacy.signature = mac.sign_message(&member_message(&legacy)).unwrap();
-    let legacy = SyncBundle {
-        members: vec![legacy],
+    forged_wrap.ciphertext = vec![7; forged_wrap.ciphertext.len()];
+    forged_wrap.signer_ed25519 = bob_id.ed25519;
+    forged_wrap.signature = bob
+        .sign_message(&crate::model::wrap_message(&forged_wrap))
+        .unwrap();
+    let mut forged_vault = full.vaults.iter().find(|v| v.id == vault).unwrap().clone();
+    forged_vault.key_version += 1;
+    forged_vault.signer_ed25519 = bob_id.ed25519;
+    forged_vault.signature = bob
+        .sign_message(&crate::model::vault_message(&forged_vault))
+        .unwrap();
+    let forged = SyncBundle {
+        vaults: vec![forged_vault],
+        wrapped_keys: vec![forged_wrap],
         ..SyncBundle::default()
     };
-    mac.apply_remote_ops(&legacy).unwrap();
-    bob.apply_remote_ops(&legacy).unwrap();
-    assert_eq!(role_in(&mac, vault, &bob_id.ed25519), Some((Role::Admin, false)));
-
-    mac.set_time_ms(START_MS + 10_000);
-    mac.protect_created_vaults().unwrap();
-    sync(&mut mac, &mut bob);
-    sync(&mut mac, &mut phone);
-    for device in [&mac, &phone, &bob] {
-        assert_eq!(role_in(device, vault, &bob_id.ed25519), Some((Role::Manager, false)));
-        assert_eq!(role_in(device, vault, &phone_id.ed25519), Some((Role::Admin, false)));
+    for device in [&mut alice, &mut carol] {
+        device.apply_remote_ops(&forged).unwrap();
+        assert_eq!(device.list_all_items().unwrap().len(), 1);
     }
-    // The owner's own lost phone can still be removed by the owner.
-    mac.revoke(vault, &phone_id.ed25519).unwrap();
+
+    // An administrator's removal: the owner renews the key at its next sync, and everyone
+    // still in the vault keeps reading it, including someone the administrator invites then.
+    bob.revoke(vault, &carol_id.ed25519).unwrap();
+    let dave_id = share(&mut bob, vault, &mut dave, Role::ReadOnly);
+    sync(&mut bob, &mut dave);
+    assert_eq!(dave.list_all_items().unwrap().len(), 1);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut dave);
+    sync(&mut alice, &mut bob);
+    assert_eq!(role_in(&alice, vault, &carol_id.ed25519), Some((Role::Editor, true)));
+    let renewed = alice.export_ops_since(&[vault], &[]).unwrap();
+    let version = renewed.vaults.iter().find(|v| v.id == vault).unwrap().key_version;
+    assert!(version > full.vaults.iter().find(|v| v.id == vault).unwrap().key_version);
+    assert!(!renewed.wrapped_keys.iter().any(|wrap| wrap.key_version == version
+        && wrap.member_x25519 == carol_id.x25519));
+    for device in [&alice, &bob, &dave] {
+        assert_eq!(device.list_all_items().unwrap().len(), 1);
+    }
+    assert_eq!(role_in(&alice, vault, &dave_id.ed25519), Some((Role::ReadOnly, false)));
+
+    // An administrator may leave; the owner stays untouchable.
+    assert!(bob.revoke(vault, &alice_id.ed25519).is_err());
+    bob.revoke(vault, &bob_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    assert_eq!(role_in(&alice, vault, &bob_id.ed25519), Some((Role::Manager, true)));
 }
