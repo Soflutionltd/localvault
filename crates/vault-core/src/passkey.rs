@@ -3,7 +3,6 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{DerSignature, SigningKey};
 use p256::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _};
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -146,7 +145,7 @@ pub fn generate_passkey(req: &PasskeyCreateRequest) -> Result<(Passkey, PasskeyR
         .map_err(|err| Error::Message(format!("entropie système indisponible : {err}")))?;
     let credential_id_b64 = encode_b64url(&credential_id);
 
-    let signing_key = SigningKey::random(&mut OsRng);
+    let signing_key = random_p256_key()?;
     let pkcs8_der = signing_key
         .to_pkcs8_der()
         .map_err(|err| Error::Message(format!("export PKCS#8 impossible : {err}")))?;
@@ -156,7 +155,7 @@ pub fn generate_passkey(req: &PasskeyCreateRequest) -> Result<(Passkey, PasskeyR
     let spki_der = verifying_key
         .to_public_key_der()
         .map_err(|err| Error::Message(format!("export clé publique SPKI impossible : {err}")))?;
-    let point = verifying_key.to_encoded_point(false);
+    let point = verifying_key.to_sec1_point(false);
     let x = point
         .x()
         .ok_or_else(|| Error::Message("coordonnée X de clé publique invalide".into()))?;
@@ -427,4 +426,17 @@ fn cbor_write_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 fn cbor_write_text(out: &mut Vec<u8>, text: &str) {
     cbor_write_head(out, 3, text.len() as u64);
     out.extend_from_slice(text.as_bytes());
+}
+
+/// A fresh P-256 private key from the system's entropy (a 32-byte draw outside the curve order is
+/// drawn again, which happens with odds of about 2^-32).
+fn random_p256_key() -> Result<SigningKey> {
+    loop {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(seed.as_mut_slice())
+            .map_err(|err| Error::Message(format!("entropie système indisponible : {err}")))?;
+        if let Ok(key) = SigningKey::from_slice(seed.as_slice()) {
+            return Ok(key);
+        }
+    }
 }

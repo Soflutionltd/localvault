@@ -3,7 +3,6 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
 use sha2::Sha256;
-use rand_core::OsRng;
 use x25519_dalek::{EphemeralSecret, PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
@@ -82,7 +81,7 @@ pub fn wrap_dek(
     vault_id: &[u8; 16],
     key_version: u32,
 ) -> Result<WrappedDek> {
-    let ephemeral = EphemeralSecret::random_from_rng(OsRng);
+    let ephemeral = EphemeralSecret::random();
     let ephemeral_pub = PublicKey::from(&ephemeral);
     let recipient_key = PublicKey::from(*recipient);
     let shared = ephemeral.diffie_hellman(&recipient_key);
@@ -132,7 +131,7 @@ pub struct Sealed {
 /// Seals `plain` so only the holder of `recipient`'s exchange key opens it. `context` names
 /// what is sealed and binds it: a sealed value never opens under another context.
 pub fn seal_for(recipient: &[u8; 32], context: &[u8], plain: &[u8]) -> Result<Sealed> {
-    let ephemeral = EphemeralSecret::random_from_rng(OsRng);
+    let ephemeral = EphemeralSecret::random();
     let ephemeral_pub = PublicKey::from(&ephemeral);
     let shared = ephemeral.diffie_hellman(&PublicKey::from(*recipient));
     let mut key = derive_seal_key(shared.as_bytes(), recipient, context)?;

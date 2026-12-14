@@ -1,7 +1,6 @@
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
@@ -38,7 +37,7 @@ pub struct Session {
 }
 
 pub fn host_hello(static_secret: &StaticSecret) -> Result<(Handshake, EphemeralSecret, PublicKey)> {
-    let ephemeral = EphemeralSecret::random_from_rng(OsRng);
+    let ephemeral = EphemeralSecret::random();
     let ephemeral_pub = PublicKey::from(&ephemeral);
     let hello = Handshake::Hello {
         static_pub: hex::encode(PublicKey::from(static_secret).as_bytes()),
@@ -48,7 +47,7 @@ pub fn host_hello(static_secret: &StaticSecret) -> Result<(Handshake, EphemeralS
 }
 
 pub fn desktop_welcome() -> Result<(Handshake, EphemeralSecret, PublicKey)> {
-    let ephemeral = EphemeralSecret::random_from_rng(OsRng);
+    let ephemeral = EphemeralSecret::random();
     let ephemeral_pub = PublicKey::from(&ephemeral);
     let welcome = Handshake::Welcome {
         ephemeral_pub: hex::encode(ephemeral_pub.as_bytes()),
