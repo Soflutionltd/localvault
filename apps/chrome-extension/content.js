@@ -640,7 +640,12 @@ function isForeignFrame(rulesText = "") {
         continue;
       }
       // Floating-label / border overlays inside the same tight input widget box are part of the input, not an occlusion.
-      if (topEl instanceof HTMLElement && !(topEl instanceof HTMLButtonElement)) {
+      // Anything the person can click there (an eye drawn without a real button) is a control, never covered.
+      const clickable =
+        topEl instanceof HTMLElement &&
+        (topEl.closest("button, a[href], [role='button'], [onclick]") !== null ||
+          getComputedStyle(topEl).cursor === "pointer");
+      if (topEl instanceof HTMLElement && !(topEl instanceof HTMLButtonElement) && !clickable) {
         const inputRect = inputEl.getBoundingClientRect();
         const topRect = topEl.getBoundingClientRect();
         const sameWidgetBox =
@@ -686,8 +691,11 @@ function isForeignFrame(rulesText = "") {
     const pillHeight = Math.min(24, Math.max(16, Math.round(rect.height - 2)));
     const compact = rect.width < 136 || rect.height < 22;
     const pillWidth = compact ? pillHeight : 42;
-    const baseRightOffset =
-      inputEl.type === "password" ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
+    // A site's "show password" eye turns the field into a text field: it stays a password field
+    // here, so the badge keeps leaving room for the eye instead of covering it.
+    if (inputEl.type === "password") inputEl.dataset.lvWasPassword = "1";
+    const isPasswordField = inputEl.type === "password" || inputEl.dataset.lvWasPassword === "1";
+    const baseRightOffset = isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
     const candidateOffsets = [baseRightOffset];
     if (rect.width >= 160) {
       for (const extra of [32, 44, 68]) {
