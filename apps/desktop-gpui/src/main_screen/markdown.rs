@@ -37,7 +37,7 @@ pub(super) enum Block {
 }
 
 /// The text up to the next `stop`, when there is at least one character before it.
-fn until<'a>(text: &'a str, stop: char) -> Option<&'a str> {
+fn until(text: &str, stop: char) -> Option<&str> {
     let end = text.find(stop)?;
     (end > 0).then(|| &text[..end])
 }

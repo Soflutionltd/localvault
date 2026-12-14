@@ -1100,8 +1100,8 @@ impl MainScreen {
     /// Opens the settings over the screen; they close by their own back button.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        // An entry being written keeps the screen: its window would stay under the settings.
-        if self.modal.is_some() {
+        // Leave the current draft and its keyboard focus in front.
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.settings.is_none() {
@@ -1127,7 +1127,7 @@ impl MainScreen {
     /// its guardians.
     fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.devices.is_none() {
@@ -1157,7 +1157,7 @@ impl MainScreen {
     /// on a new one.
     fn open_accounts(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         self.accounts = None;
@@ -3587,6 +3587,15 @@ mod tests {
         cx.dispatch_action(LockVault);
         cx.run_until_parked();
         assert!(locked.get(), "the lock shortcut reaches the screen");
+        // Opening settings must not bury an unfinished collection.
+        screen.update_in(cx, |screen, window, cx| screen.open_collections(window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(super::OpenSettings);
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.collections.is_open() && screen.settings.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| !screen.collections.is_open()));
         // The settings shortcut opens them over the screen; their back button closes them.
         cx.dispatch_action(super::OpenSettings);
         cx.run_until_parked();

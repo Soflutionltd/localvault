@@ -175,7 +175,7 @@ impl Collections {
     pub(super) fn shows(&self, vault_id: Uuid) -> bool {
         self.active().is_none_or(|collection| {
             let id = vault_id.to_string();
-            collection.vault_ids.iter().any(|known| *known == id)
+            collection.vault_ids.contains(&id)
         })
     }
 
