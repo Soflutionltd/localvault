@@ -2035,14 +2035,19 @@ pub fn list_peers() -> Result<Vec<MobilePeer>, String> {
 }
 
 pub fn sync_now() -> Result<u32, String> {
-    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
-    if guard.sessions.is_empty() {
-        return Err("coffre verrouillé".into());
-    }
+    // The app's lock is released before reaching the other devices: a device that does not
+    // answer must not hold every other call of the app for the length of its timeouts.
+    let nodes: Vec<Node> = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        if guard.sessions.is_empty() {
+            return Err("coffre verrouillé".into());
+        }
+        guard.sessions.values().map(|sess| sess.node.clone()).collect()
+    };
     let rt = shared_runtime()?;
     let mut total_reports = 0u32;
-    for sess in guard.sessions.values() {
-        if let Ok(reports) = rt.block_on(sess.node.sync_now()) {
+    for node in &nodes {
+        if let Ok(reports) = rt.block_on(node.sync_now()) {
             total_reports = total_reports.saturating_add(reports.len() as u32);
         }
     }
