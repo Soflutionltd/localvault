@@ -66,7 +66,9 @@ DMG_STAGING="$(mktemp -d)"
 ditto "$APP_BUNDLE" "$DMG_STAGING/LocalVault.app"
 ln -s /Applications "$DMG_STAGING/Applications"
 mkdir -p "$(dirname "$DMG_FILE")"
-hdiutil create -volname "LocalVault" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_FILE" >/dev/null
+# hdiutil sizes the image from the folder and can fall short ("no space left"): give it room.
+DMG_SIZE_MB=$(( $(du -sm "$DMG_STAGING" | cut -f1) * 12 / 10 + 64 ))
+hdiutil create -volname "LocalVault" -srcfolder "$DMG_STAGING" -ov -format UDZO -fs HFS+ -size "${DMG_SIZE_MB}m" "$DMG_FILE" >/dev/null
 rm -rf "$DMG_STAGING"
 codesign --force --timestamp --sign "$SIGNING_ID" "$DMG_FILE"
 
