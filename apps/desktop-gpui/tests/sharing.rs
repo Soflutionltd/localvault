@@ -1,0 +1,118 @@
+//! The vault, sharing and import screens ask the backend of the shipped app, and read its
+//! answers with `share_data`. One test, in its own process: it moves the home folder to a
+//! temporary one first, so nothing of this computer's accounts or settings is read or written.
+
+use localvault_gpui::accounts::Account;
+use localvault_gpui::demo::open_demo_vault;
+use localvault_gpui::engine::Engine;
+use localvault_gpui::import_page::{Format, import_toast, preview_meta, report_summary, source_note};
+use localvault_gpui::share_data::{
+    backend_of, invitations_of, joined_of, members_of, pending_of, status_of, transfers_of, vaults_of, visible_members,
+};
+use localvault_gpui::vault::Vault;
+use vault_desktop_engine::Command;
+
+const CSV: &str = "name,url,username,password\nBoulangerie,https://boulangerie.exemple.fr,camille,Pain-au-levain-42\nMairie,https://mairie.exemple.fr,camille.martin,Etat-civil-2031\n";
+
+#[test]
+fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backend() {
+    let home = std::env::temp_dir().join(format!("localvault-gpui-sharing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    // Nothing else runs in this process yet: the variable is set before any thread reads it.
+    unsafe { std::env::set_var("HOME", &home) };
+
+    // No relay and no announce on the local network: the test stays on this computer.
+    std::fs::create_dir_all(home.join(".localvault")).unwrap();
+    // The account of the test is a known one, as the accounts the window opens are.
+    let account = Account { id: "essai".into(), name: "Camille Martin".into(), db_path: home.join("essai").join("vault.db") };
+    let settings = serde_json::json!({
+        "remote_relay_sync": false,
+        "labs_lan_auto_sync": false,
+        "active_account_id": "essai",
+        "accounts": [{ "id": "essai", "name": "Camille Martin", "email": "camille@exemple.fr", "color": "blue", "db_path": account.db_path, "sync_folder_path": "" }],
+    });
+    std::fs::write(home.join(".localvault").join("settings.json"), settings.to_string()).unwrap();
+
+    let engine = Engine::start("0.0.0-test").unwrap();
+    let store = open_demo_vault(&account.db_path, "correct horse").unwrap();
+    let vault = Vault::synced(&account, store).unwrap();
+    engine.adopt(&account.id, &vault, &account.db_path, true).unwrap();
+    let backend = backend_of(engine.clone());
+    let vault_named = |name: &str| vaults_of(&backend(Command::ListVaults).unwrap()).into_iter().find(|vault| vault.name == name);
+
+    // The "+" of the sidebar: a vault to share, owned by who created it, shared with nobody yet.
+    let created = backend(Command::CreateVault { account_id: None, name: "Association".into(), kind: "shared".into() }).unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    let association = vault_named("Association").unwrap();
+    assert_eq!(association.id, id);
+    assert!(!association.personal && association.can_manage && association.is_owner() && !association.shared);
+    assert!(vault_named("Personnel").unwrap().personal);
+    // The window and the backend read the same open vault.
+    assert!(vault.store().list_vaults().unwrap().iter().any(|vault| vault.id.to_string() == id));
+
+    // "Modifier le coffre" then "Accès à l'application".
+    backend(Command::SetVaultDetails {
+        vault_id: id.clone(),
+        name: "Maison".into(),
+        icon: "fluent:house".into(),
+        description: "Les comptes de la maison".into(),
+    })
+    .unwrap();
+    backend(Command::SetVaultAccess { vault_id: id.clone(), desktop: true, mobile: false, browser: true, cli: false, agents: "read".into() }).unwrap();
+    let house = vault_named("Maison").unwrap();
+    assert_eq!((house.icon.as_str(), house.description.as_str()), ("fluent:house", "Les comptes de la maison"));
+    assert_eq!((house.access.desktop, house.access.mobile, house.access.browser, house.access.cli), (true, false, true, false));
+    assert_eq!(house.access.agents, "read");
+
+    // The members: this device alone, and nothing waiting.
+    let members = members_of(&backend(Command::ListMembers { vault_id: id.clone() }).unwrap());
+    assert!(members.can_manage);
+    assert!(visible_members(&members).iter().any(|member| member.me));
+    assert!(invitations_of(&backend(Command::ListEmailInvitations).unwrap()).is_empty());
+    assert!(transfers_of(&backend(Command::ListVaultTransfers).unwrap()).is_empty());
+    assert!(joined_of(&backend(Command::JoinedInvitations).unwrap()).is_empty());
+    assert_eq!(pending_of(&backend(Command::PendingInvitationFile).unwrap()), Ok(None));
+    let status = status_of(&backend(Command::Status).unwrap());
+    assert_eq!(status.email_of(&house.account_id), "camille@exemple.fr");
+    assert!(!status.account(&house.account_id).unwrap().has_totp);
+
+    // One's identity card: a text to send and its QR code.
+    let card = backend(Command::IdentityCard { account_id: None }).unwrap();
+    assert!(!card["payload"].as_str().unwrap().is_empty());
+    assert!(card["svg"].as_str().unwrap().contains("<svg"));
+
+    // A pasted CSV: previewed, imported, and imported again without doubles.
+    let before = vault.store().list_all_items().unwrap().len();
+    let found = backend(Command::PreviewCsv { path: None, csv: Some(CSV.into()) }).unwrap();
+    assert!(preview_meta(Format::Csv, &found).contains("2 élément(s)"), "{found}");
+    let report = backend(Command::ImportCsv { vault_id: id.clone(), csv: CSV.into() }).unwrap();
+    assert_eq!(import_toast(Format::Csv, false, &report), "2 importé(s).");
+    assert_eq!(vault.store().list_all_items().unwrap().len(), before + 2);
+    assert_eq!(source_note(Format::Csv, &report, false), None);
+
+    // The same export as a file: nothing new, and the plain file is deleted when asked.
+    let export = home.join("Chrome Passwords.csv");
+    std::fs::write(&export, CSV).unwrap();
+    let path = export.display().to_string();
+    let found = backend(Command::PreviewCsv { path: Some(path.clone()), csv: None }).unwrap();
+    assert_eq!(found["total_items"], 2);
+    let report = backend(Command::ImportCsvFile { vault_id: id.clone(), path, delete_source: true }).unwrap();
+    assert_eq!(report_summary(Format::Csv, &report), "2 doublon(s) ignoré(s)", "{report}");
+    assert_eq!(source_note(Format::Csv, &report, true), Some(("Le fichier d'export en clair a été supprimé du disque.".to_string(), true)));
+    assert!(!export.exists());
+    assert_eq!(vault.store().list_all_items().unwrap().len(), before + 2);
+
+    // "Supprimer le coffre…": the vault and its entries are gone, here and in the window.
+    backend(Command::DeleteVault { vault_id: id.clone() }).unwrap();
+    assert!(vault_named("Maison").is_none());
+    assert!(!vault.store().list_vaults().unwrap().iter().any(|vault| vault.id.to_string() == id));
+    // The Personal vault is never deleted.
+    let personal = vault_named("Personnel").unwrap();
+    assert!(backend(Command::DeleteVault { vault_id: personal.id }).is_err());
+
+    engine.lock(&account.id);
+    drop(vault);
+    // The node closes in the background and may still hold a file: the next run clears the folder.
+    let _ = std::fs::remove_dir_all(home);
+}
