@@ -2769,3 +2769,34 @@ fn someone_elses_edit_to_a_linked_copy_waits_until_it_is_chosen() {
     alice.put_item(personal, later).unwrap();
     assert_eq!(alice.get_item(copy.id).unwrap().password.as_str(), "bob");
 }
+
+#[test]
+fn an_agent_vault_stays_readable_with_its_own_keys_once_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agents.db");
+    let mut store = Store::create(&path, "correct-horse", &KdfParams::testing()).unwrap();
+    store.ensure_personal_vault().unwrap();
+    let agents = store.create_vault("Agents", VaultKind::Shared).unwrap();
+    let personal = store.ensure_personal_vault().unwrap();
+    let login_item = store
+        .put_item(agents, login("Admin", "https://admin.example", "agent-secret"))
+        .unwrap();
+    store
+        .put_item(personal, login("Bank", "https://bank.example", "private"))
+        .unwrap();
+    let saved = store.agent_vault_keys(agents).unwrap().to_secret_string();
+    store.lock();
+    drop(store);
+
+    let keys = crate::AgentVaultKeys::from_secret_string(agents, &saved).unwrap();
+    let reader = crate::AgentVaultReader::open(&path, keys).unwrap();
+    let items = reader.list_items().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].password.as_str(), "agent-secret");
+    assert_eq!(reader.get_item(login_item.id).unwrap().title, "Admin");
+
+    let wrong = crate::AgentVaultKeys::from_secret_string(personal, &saved).unwrap();
+    let other = crate::AgentVaultReader::open(&path, wrong).unwrap();
+    assert!(other.list_items().unwrap().is_empty());
+    assert!(crate::AgentVaultKeys::from_secret_string(agents, "1:zz").is_err());
+}

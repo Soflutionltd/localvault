@@ -6534,3 +6534,152 @@ fn find_matching_1pux_item_index(
     None
 }
 
+
+/// The keys of one vault, kept by the desktop app in the system keychain so AI agents can read
+/// that vault while the app is locked (see [`AgentVaultReader`]). Every key version is kept, so
+/// entries written before the vault's key was renewed stay readable.
+pub struct AgentVaultKeys {
+    pub vault_id: uuid::Uuid,
+    keys: Vec<(u32, Zeroizing<[u8; 32]>)>,
+}
+
+impl AgentVaultKeys {
+    /// The text form stored in the keychain: `version:hex` pairs separated by commas.
+    pub fn to_secret_string(&self) -> Zeroizing<String> {
+        let mut out = Zeroizing::new(String::new());
+        for (index, (version, key)) in self.keys.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&version.to_string());
+            out.push(':');
+            for byte in key.iter() {
+                out.push_str(&format!("{byte:02x}"));
+            }
+        }
+        out
+    }
+
+    pub fn from_secret_string(vault_id: uuid::Uuid, text: &str) -> Result<Self> {
+        let mut keys = Vec::new();
+        for pair in text.split(',').filter(|pair| !pair.is_empty()) {
+            let (version, hex) = pair.split_once(':').ok_or(Error::Corrupt)?;
+            let version: u32 = version.parse().map_err(|_| Error::Corrupt)?;
+            if hex.len() != 64 {
+                return Err(Error::Corrupt);
+            }
+            let mut key = Zeroizing::new([0u8; 32]);
+            for (index, slot) in key.iter_mut().enumerate() {
+                *slot = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)
+                    .map_err(|_| Error::Corrupt)?;
+            }
+            keys.push((version, key));
+        }
+        if keys.is_empty() {
+            return Err(Error::Corrupt);
+        }
+        Ok(Self { vault_id, keys })
+    }
+}
+
+impl Store {
+    /// The keys AI agents need to read `vault_id` while the app is locked. Refused unless this
+    /// device may reveal the vault's secrets and the vault is open to agents.
+    pub fn agent_vault_keys(&self, vault_id: uuid::Uuid) -> Result<AgentVaultKeys> {
+        if !self.role_of(vault_id)?.can_reveal_secret() {
+            return Err(Error::AccessDenied);
+        }
+        if self.agent_access(vault_id)? == AgentAccess::None {
+            return Err(Error::Message(
+                "ce coffre est fermé aux agents IA par la personne qui le gère".into(),
+            ));
+        }
+        let mut keys: Vec<(u32, Zeroizing<[u8; 32]>)> = self
+            .unlocked()?
+            .deks
+            .iter()
+            .filter(|((id, _), _)| *id == vault_id)
+            .map(|((_, version), key)| (*version, key.clone()))
+            .collect();
+        if keys.is_empty() {
+            return Err(Error::NoVaultKey);
+        }
+        keys.sort_by_key(|(version, _)| *version);
+        Ok(AgentVaultKeys { vault_id, keys })
+    }
+}
+
+/// Reads one vault of a locked vault file with keys kept apart from the master password. It
+/// only reads: nothing is written, signed or synced through it.
+pub struct AgentVaultReader {
+    conn: Connection,
+    keys: AgentVaultKeys,
+}
+
+impl AgentVaultReader {
+    pub fn open(path: &Path, keys: AgentVaultKeys) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        Ok(Self { conn, keys })
+    }
+
+    pub fn vault_id(&self) -> uuid::Uuid {
+        self.keys.vault_id
+    }
+
+    fn decrypt(&self, row: &StoredItem) -> Option<Item> {
+        let (_, key) = self
+            .keys
+            .keys
+            .iter()
+            .find(|(version, _)| *version == row.key_version)?;
+        let (nonce, cipher) = split_payload(&row.payload).ok()?;
+        let aad = item_aad(row.vault_id.as_bytes(), row.item_id.as_bytes(), row.key_version);
+        let mut plain = aead_decrypt(key, &nonce, &aad, cipher).ok()?;
+        let parsed: serde_json::Result<Item> = serde_json::from_slice(&plain);
+        plain.zeroize();
+        let item = parsed.ok()?;
+        if item.id != row.item_id || item.vault_id != row.vault_id {
+            return None;
+        }
+        Some(Item {
+            updated: row.hlc,
+            key_version: row.key_version,
+            deleted: row.deleted,
+            ..item
+        })
+    }
+
+    /// The vault's live entries, archived and deleted ones left out, sorted by title. An entry
+    /// written with a key this reader does not hold yet is skipped until the next unlock.
+    pub fn list_items(&self) -> Result<Vec<Item>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, vault_id, key_version, payload, hlc_ts, hlc_counter, actor_ed25519, deleted
+             FROM items WHERE vault_id = ?1 AND deleted = 0",
+        )?;
+        let rows = stmt
+            .query_map(params![self.keys.vault_id.as_bytes().as_slice()], row_to_stored)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut items: Vec<Item> = rows
+            .iter()
+            .filter_map(|row| self.decrypt(row))
+            .filter(|item| !item.archived && !item.purged)
+            .collect();
+        items.sort_by(|left, right| {
+            left.title
+                .to_lowercase()
+                .cmp(&right.title.to_lowercase())
+                .then(left.id.cmp(&right.id))
+        });
+        Ok(items)
+    }
+
+    pub fn get_item(&self, item_id: uuid::Uuid) -> Result<Item> {
+        self.list_items()?
+            .into_iter()
+            .find(|item| item.id == item_id)
+            .ok_or(Error::ItemNotFound)
+    }
+}
