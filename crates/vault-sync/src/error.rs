@@ -8,6 +8,8 @@ pub enum Error {
     Untrusted,
     #[error("jeton d'appairage invalide")]
     BadToken,
+    #[error("invitation en attente de l'accord de la personne qui invite")]
+    AwaitingApproval,
     #[error("message de synchro illisible")]
     Protocol,
     #[error("trame trop grande")]

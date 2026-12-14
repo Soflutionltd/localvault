@@ -2,6 +2,7 @@ mod backup;
 mod error;
 mod folder;
 mod guardian;
+mod invitation;
 mod peers;
 
 use std::collections::{HashMap, HashSet};
@@ -30,6 +31,10 @@ use crate::peers::{PeerDb, PeerUpsert};
 
 pub use crate::backup::{DEFAULT_KEEP_SNAPSHOTS, FolderBackupEntry, list_folder_backups};
 pub use crate::error::Error as SyncError;
+pub use crate::invitation::{
+    INVITATION_KIND, INVITATION_TTL_SECS, InvitationFile, InvitationRequest, JoinedInvitation,
+    SentInvitation, parse_invitation,
+};
 pub use crate::guardian::{
     GuardedVaultSummary, GuardianPushResult, GuardianRestorePayload, GuardianSummary,
     MAX_GUARDIAN_BLOB_BYTES, fetch_backup_from_guardian, parse_guardian_restore_qr,
@@ -148,6 +153,8 @@ struct Hello {
     device_name: String,
     x25519: String,
     ed25519: String,
+    /// A pairing token, or the token of an invitation file this device opened (it starts with
+    /// `inv-`; older builds refuse it as an unknown pairing token, which is harmless).
     pairing_token: Option<String>,
     #[serde(default)]
     addrs: Vec<String>,
@@ -1026,13 +1033,36 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
     let hello_addrs = (!hello.addrs.is_empty()).then_some(hello.addrs.as_slice());
     let now = unix_now()?;
     let mut enrolled_by_token = false;
+    // Someone who opened one of our invitation files: the inviter is asked to accept them. Until
+    // then an unknown device gets nothing.
+    let is_invitation = |token: &&String| token.starts_with(invitation::INVITATION_TOKEN_PREFIX);
+    let invitation_token = hello.pairing_token.as_ref().filter(is_invitation);
+    let pairing_token = hello.pairing_token.as_ref().filter(|token| !is_invitation(token));
+    let invitation_recorded = match invitation_token {
+        Some(token) => lock_peers(inner).record_invitation_request(
+            token,
+            now,
+            &crate::peers::InvitationRequestUpsert {
+                endpoint_id: &hello.endpoint_id,
+                device_name: &hello.device_name,
+                x25519: &x25519,
+                ed25519: &ed25519,
+                addrs: &hello.addrs,
+                endpoint_signature: verified_sig.as_deref(),
+            },
+        )?,
+        None => false,
+    };
+    if invitation_recorded {
+        inner.change_tx.send_modify(|rev| *rev = rev.saturating_add(1));
+    }
     {
         let peers = lock_peers(inner);
         if let Some(known) = peers.get(&hello.endpoint_id)? {
             if known.x25519 != x25519 || known.ed25519 != ed25519 {
                 return Err(Error::Untrusted);
             }
-            if let Some(token) = &hello.pairing_token
+            if let Some(token) = pairing_token
                 && peers.take_live_token(token, now)?
             {
                 enrolled_by_token = true;
@@ -1049,8 +1079,12 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
                 });
             }
         } else {
-            let Some(token) = &hello.pairing_token else {
-                return Err(Error::Untrusted);
+            let Some(token) = pairing_token else {
+                return Err(if invitation_recorded {
+                    Error::AwaitingApproval
+                } else {
+                    Error::Untrusted
+                });
             };
             if !peers.take_live_token(token, now)? {
                 return Err(Error::BadToken);

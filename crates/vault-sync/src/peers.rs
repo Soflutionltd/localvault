@@ -116,6 +116,29 @@ impl PeerDb {
                 token TEXT PRIMARY KEY,
                 owner_ed25519_hex TEXT NOT NULL,
                 expires_unix INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sent_invitations (
+                token TEXT PRIMARY KEY,
+                vault_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                email TEXT NOT NULL,
+                expires_unix INTEGER NOT NULL,
+                state TEXT NOT NULL DEFAULT 'sent',
+                req_endpoint_id TEXT,
+                req_device_name TEXT,
+                req_x25519 BLOB,
+                req_ed25519 BLOB,
+                req_addrs_json TEXT,
+                req_signature TEXT,
+                req_unix INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS joined_invitations (
+                token TEXT PRIMARY KEY,
+                inviter_endpoint_id TEXT NOT NULL,
+                vault_id TEXT NOT NULL,
+                vault_name TEXT NOT NULL,
+                inviter_label TEXT NOT NULL,
+                joined_unix INTEGER NOT NULL
             );",
         )
         .map_err(|err| Error::Db(err.to_string()))?;
@@ -739,4 +762,183 @@ fn fixed(bytes: Vec<u8>) -> Result<[u8; 32]> {
 fn decode_addrs(raw: Option<String>) -> Vec<String> {
     raw.and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
         .unwrap_or_default()
+}
+
+impl PeerDb {
+    pub(crate) fn add_sent_invitation(
+        &self,
+        token: &str,
+        vault_id: &str,
+        role: &str,
+        email: &str,
+        expires_unix: u64,
+    ) -> Result<()> {
+        let expires = i64::try_from(expires_unix).map_err(|_| Error::Clock)?;
+        self.conn
+            .execute(
+                "INSERT INTO sent_invitations (token, vault_id, role, email, expires_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![token, vault_id, role, email, expires],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    /// Records who answered a live invitation. A later answer from another device is refused:
+    /// the first one to open the file is the one the inviter is asked about.
+    pub(crate) fn record_invitation_request(
+        &self,
+        token: &str,
+        now: u64,
+        request: &InvitationRequestUpsert<'_>,
+    ) -> Result<bool> {
+        let now = i64::try_from(now).map_err(|_| Error::Clock)?;
+        let addrs_json = serde_json::to_string(request.addrs).map_err(|_| Error::Protocol)?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE sent_invitations SET state = 'requested', req_endpoint_id = ?2,
+                   req_device_name = ?3, req_x25519 = ?4, req_ed25519 = ?5,
+                   req_addrs_json = ?6, req_signature = ?7, req_unix = ?8
+                 WHERE token = ?1 AND expires_unix >= ?8
+                   AND (state = 'sent' OR (state = 'requested' AND req_endpoint_id = ?2))",
+                params![
+                    token,
+                    request.endpoint_id,
+                    request.device_name,
+                    request.x25519.as_slice(),
+                    request.ed25519.as_slice(),
+                    addrs_json,
+                    request.endpoint_signature,
+                    now
+                ],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(changed > 0)
+    }
+
+    pub(crate) fn sent_invitations(&self) -> Result<Vec<SentInvitationRow>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT token, vault_id, role, email, expires_unix, state, req_endpoint_id,
+                        req_device_name, req_x25519, req_ed25519, req_addrs_json, req_signature,
+                        req_unix
+                 FROM sent_invitations ORDER BY expires_unix DESC",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(SentInvitationRow {
+                    token: row.get(0)?,
+                    vault_id: row.get(1)?,
+                    role: row.get(2)?,
+                    email: row.get(3)?,
+                    expires_unix: u64::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
+                    state: row.get(5)?,
+                    req_endpoint_id: row.get(6)?,
+                    req_device_name: row.get(7)?,
+                    req_x25519: row.get(8)?,
+                    req_ed25519: row.get(9)?,
+                    req_addrs_json: row.get(10)?,
+                    req_signature: row.get(11)?,
+                    req_unix: row.get::<_, Option<i64>>(12)?.and_then(|v| u64::try_from(v).ok()),
+                })
+            })
+            .map_err(|err| Error::Db(err.to_string()))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(|err| Error::Db(err.to_string()))
+    }
+
+    pub(crate) fn delete_sent_invitation(&self, token: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM sent_invitations WHERE token = ?1", params![token])
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn add_joined_invitation(&self, row: &JoinedInvitationRow) -> Result<()> {
+        let joined = i64::try_from(row.joined_unix).map_err(|_| Error::Clock)?;
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO joined_invitations
+                   (token, inviter_endpoint_id, vault_id, vault_name, inviter_label, joined_unix)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    row.token,
+                    row.inviter_endpoint_id,
+                    row.vault_id,
+                    row.vault_name,
+                    row.inviter_label,
+                    joined
+                ],
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+
+    pub(crate) fn joined_invitations(&self) -> Result<Vec<JoinedInvitationRow>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT token, inviter_endpoint_id, vault_id, vault_name, inviter_label, joined_unix
+                 FROM joined_invitations ORDER BY joined_unix DESC",
+            )
+            .map_err(|err| Error::Db(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(JoinedInvitationRow {
+                    token: row.get(0)?,
+                    inviter_endpoint_id: row.get(1)?,
+                    vault_id: row.get(2)?,
+                    vault_name: row.get(3)?,
+                    inviter_label: row.get(4)?,
+                    joined_unix: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+                })
+            })
+            .map_err(|err| Error::Db(err.to_string()))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(|err| Error::Db(err.to_string()))
+    }
+
+    pub(crate) fn delete_joined_invitation(&self, token: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM joined_invitations WHERE token = ?1", params![token])
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
+    }
+}
+
+pub(crate) struct InvitationRequestUpsert<'a> {
+    pub endpoint_id: &'a str,
+    pub device_name: &'a str,
+    pub x25519: &'a [u8; 32],
+    pub ed25519: &'a [u8; 32],
+    pub addrs: &'a [String],
+    pub endpoint_signature: Option<&'a str>,
+}
+
+pub(crate) struct SentInvitationRow {
+    pub token: String,
+    pub vault_id: String,
+    pub role: String,
+    pub email: String,
+    pub expires_unix: u64,
+    pub state: String,
+    pub req_endpoint_id: Option<String>,
+    pub req_device_name: Option<String>,
+    pub req_x25519: Option<Vec<u8>>,
+    pub req_ed25519: Option<Vec<u8>>,
+    pub req_addrs_json: Option<String>,
+    pub req_signature: Option<String>,
+    pub req_unix: Option<u64>,
+}
+
+pub(crate) struct JoinedInvitationRow {
+    pub token: String,
+    pub inviter_endpoint_id: String,
+    pub vault_id: String,
+    pub vault_name: String,
+    pub inviter_label: String,
+    pub joined_unix: u64,
 }

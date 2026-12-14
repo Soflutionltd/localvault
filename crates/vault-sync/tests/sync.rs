@@ -758,3 +758,69 @@ fn start_auto_sync_works_from_non_tokio_thread() {
 
     rt.block_on(node.shutdown());
 }
+
+#[tokio::test]
+async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
+    let alice_dir = tempfile::tempdir().unwrap();
+    let bob_dir = tempfile::tempdir().unwrap();
+    let carol_dir = tempfile::tempdir().unwrap();
+    let alice = bind_node(alice_dir.path(), "alice.db", "Alice").await;
+    let bob = bind_node(bob_dir.path(), "bob.db", "Bob").await;
+    let carol = bind_node(carol_dir.path(), "carol.db", "Carol").await;
+    let vault_id = {
+        let mut guard = alice.store().lock().unwrap();
+        let vault_id = guard.create_vault("La Villa", VaultKind::Shared).unwrap();
+        guard
+            .put_item(vault_id, login("Portail", "https://portail.example", "secret"))
+            .unwrap();
+        vault_id
+    };
+    let file = alice
+        .create_invitation(vault_id, "bob@example.com", Role::Editor, "alice@example.com")
+        .unwrap();
+    // The owner role is never handed out by a file, and a changed file is refused.
+    assert!(
+        alice
+            .create_invitation(vault_id, "bob@example.com", Role::Admin, "alice@example.com")
+            .is_err()
+    );
+    let mut tampered: serde_json::Value = serde_json::from_str(&file).unwrap();
+    tampered["role"] = serde_json::json!("manager");
+    assert!(bob.join_invitation(&tampered.to_string()).is_err());
+
+    let opened = bob.join_invitation(&file).unwrap();
+    assert_eq!(opened.vault_name, "La Villa");
+    // Until the inviter accepts, the invited device gets nothing.
+    assert!(bob.sync_with(alice.endpoint_addr()).await.is_err());
+    assert!(!knows_vault(&bob, vault_id));
+    assert_eq!(bob.joined_invitations().unwrap().len(), 1);
+    let sent = alice.sent_invitations().unwrap();
+    let request = sent[0].requested.clone().expect("Bob's request");
+    assert_eq!(request.email, "bob@example.com");
+    assert_eq!(request.device_name, "Bob");
+
+    alice.accept_invitation(&request.token).unwrap();
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
+    assert_eq!(titles(&bob, vault_id), vec!["Portail".to_string()]);
+    assert!(bob.joined_invitations().unwrap().is_empty());
+    assert!(alice.sent_invitations().unwrap().is_empty());
+
+    // The same file opened elsewhere later lets nobody else in.
+    carol.join_invitation(&file).unwrap();
+    assert!(carol.sync_with(alice.endpoint_addr()).await.is_err());
+    assert!(alice.sent_invitations().unwrap().is_empty());
+    assert!(!knows_vault(&carol, vault_id));
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+fn knows_vault(node: &Node, vault_id: uuid::Uuid) -> bool {
+    node.store()
+        .lock()
+        .unwrap()
+        .member_vaults()
+        .unwrap()
+        .iter()
+        .any(|vault| vault.id == vault_id)
+}
