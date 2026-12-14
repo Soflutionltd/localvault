@@ -576,6 +576,7 @@ function pumpNativeQueue() {
     return;
   }
   nativeInFlight = next;
+  armNativeAnswerTimer(next);
   try {
     portOrErr.postMessage(next.command);
   } catch (err) {
@@ -593,6 +594,36 @@ function pumpNativeQueue() {
   }
 }
 
+/** How long a request may wait for its turn behind others before giving up. */
+const NATIVE_QUEUE_WAIT_MS = 30_000;
+
+function nativeTimeoutAnswer() {
+  return {
+    ok: false,
+    offline: true,
+    error: "LocalVault ne répond pas à temps.",
+  };
+}
+
+/** The answer timer starts when the request is sent, never while it waits in the queue. */
+function armNativeAnswerTimer(entry) {
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    if (nativeInFlight !== entry) return;
+    nativeInFlight = null;
+    if (nativePort) {
+      try {
+        nativePort.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      nativePort = null;
+    }
+    entry.resolve(nativeTimeoutAnswer());
+    pumpNativeQueue();
+  }, entry.timeoutMs);
+}
+
 function sendNative(command) {
   const id = nextNativeReqId++;
   const payload = { ...command, id };
@@ -606,28 +637,14 @@ function sendNative(command) {
       timer: null,
     };
     entry.timer = setTimeout(() => {
-      if (nativeInFlight === entry) {
-        nativeInFlight = null;
-        if (nativePort) {
-          try {
-            nativePort.disconnect();
-          } catch {
-            // Ignore disconnect error
-          }
-          nativePort = null;
-        }
-      } else {
-        const idx = nativeQueue.indexOf(entry);
-        if (idx >= 0) nativeQueue.splice(idx, 1);
-      }
-      resolve({
-        ok: false,
-        offline: true,
-        error: "LocalVault ne répond pas à temps.",
-      });
-      pumpNativeQueue();
-    }, timeoutMs);
-    nativeQueue.push(entry);
+      const idx = nativeQueue.indexOf(entry);
+      if (idx < 0) return;
+      nativeQueue.splice(idx, 1);
+      resolve(nativeTimeoutAnswer());
+    }, NATIVE_QUEUE_WAIT_MS);
+    // The popup's status goes first: many pages asking at once never make it look offline.
+    if (command?.cmd === "status") nativeQueue.unshift(entry);
+    else nativeQueue.push(entry);
     pumpNativeQueue();
   });
 }

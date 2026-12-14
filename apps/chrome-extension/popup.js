@@ -503,6 +503,19 @@ function sendOnce(message, timeoutMs) {
   });
 }
 
+/**
+ * The app's status, asked again twice when the link to it was just restarting (extension
+ * reloaded, worker waking up): "open LocalVault" only shows once it really does not answer.
+ */
+async function askStatusPatiently() {
+  let status = await send({ cmd: "status" });
+  for (let attempt = 0; attempt < 2 && status && status.offline && !status.hostMissing; attempt += 1) {
+    await new Promise((r) => setTimeout(r, 800));
+    status = await send({ cmd: "status" });
+  }
+  return status;
+}
+
 async function send(message) {
   const timeoutMs = message?.cmd === "unlock_touch_id" ? 35_000 : 8_000;
   const first = await sendOnce(message, timeoutMs);
@@ -856,7 +869,7 @@ async function loadState(preloadedSession = null) {
   let overrideRes = null;
   try {
     [status, prefsRes, overrideRes] = await Promise.all([
-      send({ cmd: "status" }),
+      askStatusPatiently(),
       send({ cmd: "get-prefs" }),
       send({ cmd: "get-browser-override-status" }),
     ]);
