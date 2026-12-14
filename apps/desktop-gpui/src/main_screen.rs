@@ -698,9 +698,7 @@ impl MainScreen {
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
         if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
-            self.selected = None;
-            self.detail = None;
-            self.revealed.clear();
+            self.close_entry(cx);
         }
         if nav == Nav::Watchtower && self.leaks == Leaks::Ready {
             self.check_leaks(cx);
@@ -776,7 +774,7 @@ impl MainScreen {
     fn choose_account(&mut self, all: bool, cx: &mut Context<Self>) {
         self.all_accounts = all;
         self.popover = None;
-        self.close_entry();
+        self.close_entry(cx);
         if matches!(self.nav, Nav::Vault(_) | Nav::Tag(_)) {
             self.nav = Nav::All;
         }
@@ -834,10 +832,24 @@ impl MainScreen {
     }
 
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().empty_trash();
+        let outcome = if self.collections.active().is_some() {
+            // Only purge entries shown in this collection and still in its trash under the store lock.
+            let shown: HashSet<_> = self.items.iter().filter(|row| row.deleted).map(|row| row.id).collect();
+            let mut store = self.vault.store();
+            store.list_deleted_items().and_then(|deleted| {
+                for item in deleted {
+                    if shown.contains(&item.id) && self.collections.shows(item.vault_id) && store.vault_role(item.vault_id)?.can_write() {
+                        store.purge_item(item.id)?;
+                    }
+                }
+                Ok(())
+            })
+        } else {
+            self.vault.store().empty_trash().map(|_| ())
+        };
         match outcome {
             Ok(_) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Corbeille vidée définitivement.".into(), cx);
                 self.saved(cx);
             }
@@ -861,6 +873,10 @@ impl MainScreen {
         self.passkey_to_remove = None;
         let outcome = self.vault.store().get_item_any(id);
         match outcome {
+            Ok(item) if !self.collections.shows(item.vault_id) => {
+                self.close_entry(cx);
+                cx.notify();
+            }
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
@@ -868,8 +884,7 @@ impl MainScreen {
                 cx.notify();
             }
             Err(err) => {
-                self.selected = None;
-                self.detail = None;
+                self.close_entry(cx);
                 self.show_toast(format!("Élément illisible : {err}").into(), cx);
             }
         }
@@ -912,14 +927,22 @@ impl MainScreen {
             self.nav = Nav::All;
         }
         self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
+        self.enforce_collection(cx);
         self.refresh_wifi_qr(cx);
-        if self.detail.is_none() {
-            self.selected = None;
-        }
         cx.notify();
     }
 
-    fn close_entry(&mut self) {
+    fn enforce_collection(&mut self, cx: &mut Context<Self>) {
+        if self.detail.as_ref().is_none_or(|item| !self.collections.shows(item.vault_id)) {
+            self.close_entry(cx);
+        }
+    }
+
+    fn close_entry(&mut self, cx: &mut Context<Self>) {
+        self.attachment_preview = None;
+        self.close_large_type(cx);
+        self.passkey_to_remove = None;
+        self.wifi_qr = entry_views::WifiQr::Hidden;
         self.selected = None;
         self.detail = None;
         self.revealed.clear();
@@ -942,7 +965,7 @@ impl MainScreen {
         match outcome {
             Ok(_) => {
                 if archived {
-                    self.close_entry();
+                    self.close_entry(cx);
                     self.show_toast("Élément archivé.".into(), cx);
                 } else {
                     self.nav = Nav::All;
@@ -958,7 +981,7 @@ impl MainScreen {
         let outcome = self.vault.store().delete_item(id);
         match outcome {
             Ok(()) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
                 self.saved(cx);
             }
@@ -982,7 +1005,7 @@ impl MainScreen {
         let outcome = self.vault.store().purge_item(id);
         match outcome {
             Ok(()) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Élément détruit définitivement.".into(), cx);
                 self.saved(cx);
             }
@@ -4030,6 +4053,35 @@ mod tests {
         screen.read_with(cx, |screen, _| {
             assert!(screen.nav == Nav::All);
             assert!(!screen.tags().iter().any(|(known, _)| *known == tag));
+        });
+
+        // A collection cannot expose or permanently remove entries of another vault.
+        screen.update(cx, |screen, cx| {
+            let outside = screen.items.iter().find(|row| row.id == tagged_entry).unwrap().vault_id;
+            let inside = screen.items.iter().find(|row| !row.deleted && row.vault_id != outside).unwrap();
+            let (inside_id, inside_vault) = (inside.id, inside.vault_id);
+            screen.move_to_trash(inside_id, cx);
+            screen.select_item(tagged_entry, cx);
+            assert!(screen.detail.is_some());
+            let settings = crate::settings::Settings {
+                active_collection_id: "one".into(),
+                collections: vec![crate::settings::VaultCollection {
+                    id: "one".into(), name: "Travail".into(), vault_ids: vec![inside_vault.to_string()], include_new_vaults: false,
+                }],
+                ..Default::default()
+            };
+            screen.open_large_type("Code 2FA".into(), zeroize::Zeroizing::new("123456".to_owned()), cx);
+            assert!(screen.large_type.is_some());
+            screen.collections.follow(&settings);
+            screen.enforce_collection(cx);
+            assert!(screen.large_type.is_none());
+            assert!(screen.detail.is_none() && screen.selected.is_none());
+            screen.select_item(tagged_entry, cx);
+            assert!(screen.detail.is_none());
+            screen.empty_trash(cx);
+            let store = screen.vault.store();
+            assert!(store.get_item_any(inside_id).is_err());
+            assert!(store.get_item_any(tagged_entry).unwrap().deleted);
         });
 
         // The bin is emptied at once.

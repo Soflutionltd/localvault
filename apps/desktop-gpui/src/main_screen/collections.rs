@@ -240,7 +240,7 @@ impl MainScreen {
         let before = self.collections.active_id.clone();
         self.collections.follow(settings);
         if self.collections.active_id != before {
-            self.close_entry();
+            self.close_entry(cx);
         }
         let hint = format!("Rechercher dans {}", self.scope_name());
         self.search.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
