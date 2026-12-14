@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, TimeZone};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -69,9 +69,10 @@ enum Issue {
     Weak,
     TwoFactor,
     Http,
+    Old,
 }
 
-const ISSUES: [Issue; 4] = [Issue::Reused, Issue::Weak, Issue::TwoFactor, Issue::Http];
+const ISSUES: [Issue; 5] = [Issue::Reused, Issue::Weak, Issue::Old, Issue::TwoFactor, Issue::Http];
 
 impl Issue {
     fn title(self) -> &'static str {
@@ -79,16 +80,8 @@ impl Issue {
             Self::Reused => "Mots de passe réutilisés",
             Self::Weak => "Mots de passe faibles",
             Self::TwoFactor => "2FA disponible",
-            Self::Http => "Sites non sécurisés",
-        }
-    }
-
-    fn advice(self) -> &'static str {
-        match self {
-            Self::Reused => "N'utilisez pas le même mot de passe sur plusieurs sites. Générez un mot de passe unique pour chacun.",
-            Self::Weak => "Un mot de passe faible se devine vite. Remplacez-le par un mot de passe généré.",
-            Self::TwoFactor => "Ces sites proposent la validation en deux étapes, mais elle n'est pas encore enregistrée ici.",
-            Self::Http => "Ces adresses commencent par http : ce qui y est saisi circule en clair. Passez à https quand le site le permet.",
+            Self::Http => "Sites en http",
+            Self::Old => "Inchangés depuis 1 an",
         }
     }
 
@@ -98,6 +91,7 @@ impl Issue {
             Self::Weak => paths::LOCK,
             Self::TwoFactor => paths::SHIELD,
             Self::Http => paths::WIFI,
+            Self::Old => paths::ARCHIVE,
         }
     }
 
@@ -105,17 +99,41 @@ impl Issue {
         match self {
             Self::Reused | Self::Weak => 0xff3b30,
             Self::TwoFactor => 0x8e5cf6,
-            Self::Http => AMBER,
+            Self::Http | Self::Old => AMBER,
         }
     }
 }
 
-/// What the security page shows: the report of the core and how strong the passwords are.
+/// One thing worth doing first, with what it gives back to the score.
+struct Action {
+    issue: Issue,
+    /// The entry to open; none when several entries are concerned.
+    item: Option<Uuid>,
+    title: SharedString,
+    detail: SharedString,
+    /// Points of the score won once it is done.
+    gain: f32,
+}
+
+/// What the security page shows: the report of the core, then what this window works out
+/// from the entries in use.
 #[derive(Default)]
 struct Audit {
     report: SecurityAuditReport,
     /// Passwords from the strongest to the weakest: strong, good, medium, weak.
     strengths: [usize; 4],
+    /// Out of a hundred passwords, how many are used once. None without a password.
+    unique_percent: Option<u32>,
+    /// Out of a hundred logins, how many hold their two-factor code. None without a login.
+    two_factor_percent: Option<u32>,
+    /// How long ago the entries were last changed, on average.
+    average_age_days: Option<u64>,
+    /// Entries with a password that have not changed for a year.
+    old_ids: Vec<String>,
+    /// The score of each vault that holds a login.
+    vault_scores: Vec<(Uuid, u32)>,
+    /// The three things that give the most back to the score.
+    actions: Vec<Action>,
 }
 
 impl Audit {
@@ -125,16 +143,40 @@ impl Audit {
             Issue::Weak => &self.report.weak_ids,
             Issue::TwoFactor => &self.report.two_fa_available_ids,
             Issue::Http => &self.report.insecure_http_ids,
+            Issue::Old => &self.old_ids,
         }
     }
+}
+
+const YEAR_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+
+/// What the score loses, before it is rounded: the same weights as `compute_security_score`,
+/// so the gain of one action can be told even when it is under a point.
+fn score_loss(total: u32, breached: usize, weak: usize, reused: usize, two_factor: usize) -> f32 {
+    if total == 0 {
+        return 0.;
+    }
+    let total = total as f32;
+    (breached as f32 * 60.).min(60.) + (weak as f32 * 35. + reused as f32 * 35. + two_factor as f32 * 20.) / total
 }
 
 /// The security report of the entries in use. The check against known leaks needs the network
 /// and is not run here: the page shows what the vault alone tells.
 fn read_audit(store: &Store) -> Result<Audit, String> {
     let items = store.list_all_items().map_err(|err| format!("Coffre illisible : {err}"))?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    Ok(audit_of(&items, now))
+}
+
+fn audit_of(items: &[Item], now: u64) -> Audit {
+    let report = audit_items(items, &HashMap::new(), None, &HashSet::new());
+    let secrets: Vec<&Item> = items.iter().filter(|item| !item.archived && !item.deleted && !item.password.is_empty()).collect();
+
     let mut strengths = [0usize; 4];
-    for item in &items {
+    let mut groups: HashMap<&str, Vec<&Item>> = HashMap::new();
+    let mut old_ids = Vec::new();
+    let mut ages = 0u64;
+    for item in &secrets {
         if let Some(strength) = password_strength(&item.password) {
             let rank = match strength.label {
                 "Fort" => 0,
@@ -144,9 +186,102 @@ fn read_audit(store: &Store) -> Result<Audit, String> {
             };
             strengths[rank] += 1;
         }
+        groups.entry(item.password.as_str()).or_default().push(item);
+        let age = now.saturating_sub(item.updated.ts);
+        ages += age / 86_400_000;
+        if age >= YEAR_MS {
+            old_ids.push(item.id.to_string());
+        }
     }
-    let report = audit_items(&items, &HashMap::new(), None, &HashSet::new());
-    Ok(Audit { report, strengths })
+    let percent = |part: usize, whole: usize| (whole > 0).then(|| (part * 100 / whole) as u32);
+    let logins: Vec<&Item> = items.iter().filter(|item| !item.archived && !item.deleted && item.kind == ItemKind::Login).collect();
+
+    let weak = &report.weak_ids;
+    let now_loss = score_loss(
+        report.total_logins,
+        report.breached_ids.len(),
+        weak.len(),
+        report.reused_ids.len(),
+        report.two_fa_available_ids.len(),
+    );
+    let loss_after = |weak_fixed: usize, reused_fixed: usize, two_factor_fixed: usize| {
+        score_loss(
+            report.total_logins,
+            report.breached_ids.len(),
+            weak.len() - weak_fixed,
+            report.reused_ids.len() - reused_fixed,
+            report.two_fa_available_ids.len() - two_factor_fixed,
+        )
+    };
+    let title = |item: &Item| if item.title.trim().is_empty() { "Élément sans titre".to_string() } else { item.title.trim().to_string() };
+    let mut actions = Vec::new();
+    let mut shared: HashSet<Uuid> = HashSet::new();
+    for group in groups.values().filter(|group| group.len() > 1) {
+        shared.extend(group.iter().map(|item| item.id));
+        let counted = group.iter().filter(|item| report.reused_ids.contains(&item.id.to_string())).count();
+        let weak_too = group.iter().filter(|item| weak.contains(&item.id.to_string())).count();
+        let mut names: Vec<String> = group.iter().map(|item| title(item)).collect();
+        names.sort();
+        let more = names.len().saturating_sub(3);
+        names.truncate(3);
+        let mut label = names.join(", ");
+        if more > 0 {
+            label.push_str(&format!(" et {more} de plus"));
+        }
+        actions.push(Action {
+            issue: Issue::Reused,
+            item: None,
+            title: label.into(),
+            detail: format!("Le même mot de passe sur {} éléments", group.len()).into(),
+            gain: now_loss - loss_after(weak_too, counted, 0),
+        });
+    }
+    for item in &secrets {
+        let id = item.id.to_string();
+        if weak.contains(&id) && !shared.contains(&item.id) {
+            actions.push(Action {
+                issue: Issue::Weak,
+                item: Some(item.id),
+                title: title(item).into(),
+                detail: "Mot de passe faible".into(),
+                gain: now_loss - loss_after(1, 0, 0),
+            });
+        }
+        if report.two_fa_available_ids.contains(&id) {
+            actions.push(Action {
+                issue: Issue::TwoFactor,
+                item: Some(item.id),
+                title: title(item).into(),
+                detail: "2FA proposée par le site, pas enregistrée ici".into(),
+                gain: now_loss - loss_after(0, 0, 1),
+            });
+        }
+    }
+    actions.sort_by(|a, b| b.gain.total_cmp(&a.gain).then_with(|| a.title.cmp(&b.title)));
+    actions.truncate(3);
+
+    let mut vault_ids: Vec<Uuid> = items.iter().map(|item| item.vault_id).collect();
+    vault_ids.sort();
+    vault_ids.dedup();
+    let vault_scores = vault_ids
+        .into_iter()
+        .filter_map(|vault| {
+            let own: Vec<Item> = items.iter().filter(|item| item.vault_id == vault).cloned().collect();
+            let report = audit_items(&own, &HashMap::new(), None, &HashSet::new());
+            (report.total_logins > 0).then_some((vault, report.score))
+        })
+        .collect();
+
+    Audit {
+        strengths,
+        unique_percent: percent(groups.values().filter(|group| group.len() == 1).count(), secrets.len()),
+        two_factor_percent: percent(logins.iter().filter(|item| item.totp_uri.is_some()).count(), logins.len()),
+        average_age_days: (!secrets.is_empty()).then(|| ages / secrets.len() as u64),
+        old_ids,
+        vault_scores,
+        actions,
+        report,
+    }
 }
 
 /// `SORT_MODES`: the order of the list. The two by date put a month above each group.
@@ -1248,162 +1383,237 @@ impl MainScreen {
 
     // ---- Watchtower ------------------------------------------------------------------------
 
-    /// The security page: the score, how strong the passwords are, then one card per kind of
-    /// problem, each leading to the entries it counts.
+    /// The security page: the score, four figures, what to do first, how strong the passwords
+    /// are and how each vault stands, then one count per kind of problem.
     fn watchtower_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let report = &self.audit.report;
-        let (verdict, verdict_color) = match report.score {
-            90.. => ("EXCELLENT", 0x248a3d),
-            70..=89 => ("BON", 0x68b92e),
-            50..=69 => ("À AMÉLIORER", AMBER),
-            _ => ("FRAGILE", 0xff3b30),
+        let audit = &self.audit;
+        let report = &audit.report;
+        let score_color = |score: u32| match score {
+            90.. => 0x248a3d,
+            70..=89 => 0x68b92e,
+            50..=69 => AMBER,
+            _ => 0xff3b30,
         };
-        let header = div()
-            .flex()
+        let verdict = match report.score {
+            90.. => "Excellent",
+            70..=89 => "Bon",
+            50..=69 => "À améliorer",
+            _ => "Fragile",
+        };
+        let header = card_shell()
+            .p(px(22.))
+            .flex_row()
             .items_center()
-            .justify_between()
-            .gap(px(24.))
+            .gap(px(22.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(118.))
+                    .rounded_full()
+                    .border_8()
+                    .border_color(rgb(score_color(report.score)))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(div().text_size(px(36.)).line_height(relative(1.05)).font_weight(FontWeight::BOLD).child(report.score.to_string()))
+                    .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(verdict)),
+            )
             .child(
                 div()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(icon(paths::SHIELD, 26., 0x248a3d))
-                            .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Watchtower")),
-                    )
-                    .child(
-                        div().max_w(px(520.)).text_size(px(13.5)).text_color(rgb(INK_SECONDARY)).child(
-                            "Votre score donne une idée générale de la sécurité de vos mots de passe. Corrigez les éléments signalés pour l'améliorer. Tout est calculé sur cet ordinateur.",
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(132.))
-                    .rounded_full()
-                    .border_8()
-                    .border_color(rgb(verdict_color))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(div().text_size(px(38.)).line_height(relative(1.05)).font_weight(FontWeight::BOLD).child(report.score.to_string()))
-                    .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(rgb(INK_SECONDARY)).child(tracked(verdict, 0.5))),
+                    .gap(px(6.))
+                    .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Sécurité de vos comptes"))
+                    .child(div().text_size(px(13.5)).text_color(rgb(INK_SECONDARY)).child(match report.alerts.len() {
+                        0 => "Rien à corriger. Analysé à l'instant, sur cet ordinateur.".to_string(),
+                        1 => "1 alerte à traiter. Analysé à l'instant, sur cet ordinateur.".to_string(),
+                        count => format!("{count} alertes à traiter. Analysé à l'instant, sur cet ordinateur."),
+                    })),
             );
 
-        let total: usize = self.audit.strengths.iter().sum();
-        let mut bar = div().h(px(14.)).rounded_full().overflow_hidden().flex().bg(black(BORDER_ALPHA));
-        for (count, color) in self.audit.strengths.iter().zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30]) {
+        let figure = |label: &'static str, value: String| {
+            div()
+                .flex_1()
+                .min_w(px(150.))
+                .rounded(px(12.))
+                .bg(black(HOVER_ALPHA))
+                .py(px(12.))
+                .px(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(label))
+                .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child(value))
+        };
+        let share = |value: Option<u32>| value.map_or("Aucun".to_string(), |value| format!("{value} %"));
+        let figures = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(12.))
+            .child(figure("Mots de passe", audit.strengths.iter().sum::<usize>().to_string()))
+            .child(figure("Uniques", share(audit.unique_percent)))
+            .child(figure("Avec 2FA", share(audit.two_factor_percent)))
+            .child(figure(
+                "Dernier changement moyen",
+                match audit.average_age_days {
+                    None => "Aucun".to_string(),
+                    Some(0) => "Aujourd'hui".to_string(),
+                    Some(days @ 1..=59) => format!("{days} j"),
+                    Some(days) => format!("{} mois", days / 30),
+                },
+            ));
+
+        let heading = |text: &'static str| div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child(text);
+        let mut first = card_shell().py(px(16.)).px(px(18.)).gap(px(4.)).child(heading("À corriger en premier"));
+        if audit.actions.is_empty() {
+            first = first.child(div().pt(px(6.)).text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Rien à corriger pour le moment."));
+        }
+        for (index, action) in audit.actions.iter().enumerate() {
+            let (issue, item) = (action.issue, action.item);
+            first = first.child(
+                div()
+                    .id(("action", index))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(black(BORDER_ALPHA))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_none()
+                            .rounded(px(9.))
+                            .bg(rgba_hex(issue.tint(), 0.12))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(issue.icon(), 16., issue.tint())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(action.title.clone()))
+                            .child(div().truncate().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(action.detail.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .py(px(3.))
+                            .px(px(9.))
+                            .rounded_full()
+                            .bg(rgba_hex(0x248a3d, 0.12))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0x248a3d))
+                            .child(if action.gain >= 1. { format!("+{:.0} pts", action.gain) } else { "moins de 1 pt".to_string() }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .py(px(5.))
+                            .px(px(12.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(black(BORDER_ALPHA))
+                            .text_size(px(13.))
+                            .child("Voir"),
+                    )
+                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_nav(Nav::Issue(issue), window, cx);
+                        if let Some(item) = item {
+                            this.select_item(item, cx);
+                        }
+                    })),
+            );
+        }
+
+        let total: usize = audit.strengths.iter().sum();
+        let mut bar = div().h(px(12.)).rounded_full().overflow_hidden().flex().bg(black(BORDER_ALPHA));
+        for (count, color) in audit.strengths.iter().zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30]) {
             if *count > 0 {
                 bar = bar.child(div().h_full().w(relative(*count as f32 / total.max(1) as f32)).bg(rgb(color)));
             }
         }
-        let mut legend = div().flex().flex_wrap().gap(px(16.)).text_size(px(12.)).text_color(rgb(INK_SECONDARY));
-        for ((count, label), color) in
-            self.audit.strengths.iter().zip(["forts", "bons", "moyens", "faibles"]).zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30])
-        {
-            legend = legend.child(
+        let [strong, good, medium, weak] = audit.strengths;
+        let strength = card_shell().flex_1().min_w(px(300.)).py(px(16.)).px(px(18.)).gap(px(12.)).child(heading("Robustesse")).child(if total == 0 {
+            div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun mot de passe enregistré pour le moment.")
+        } else {
+            div().flex().flex_col().gap(px(10.)).child(bar).child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(rgb(INK_SECONDARY))
+                    .child(format!("{strong} forts · {good} bons · {medium} moyens · {weak} faibles")),
+            )
+        });
+
+        let mut by_vault = card_shell().flex_1().min_w(px(300.)).py(px(16.)).px(px(18.)).gap(px(10.)).child(heading("Par coffre"));
+        if audit.vault_scores.is_empty() {
+            by_vault = by_vault.child(div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun identifiant enregistré pour le moment."));
+        }
+        for (vault, score) in &audit.vault_scores {
+            let Some(name) = self.vaults.iter().find(|row| row.id == *vault).map(|row| row.name.clone()) else {
+                continue;
+            };
+            by_vault = by_vault.child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(color)))
-                    .child(format!("{count} {label}")),
+                    .gap(px(10.))
+                    .text_size(px(12.5))
+                    .child(div().w(px(110.)).flex_none().truncate().child(name))
+                    .child(
+                        div().flex_1().h(px(8.)).rounded_full().overflow_hidden().bg(black(BORDER_ALPHA)).child(
+                            div().h_full().w(relative(*score as f32 / 100.)).rounded_full().bg(rgb(score_color(*score))),
+                        ),
+                    )
+                    .child(div().w(px(28.)).flex_none().text_right().child(score.to_string())),
             );
         }
-        let strength = card_shell()
-            .p(px(20.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child("Robustesse globale des mots de passe"))
-            .child(if total == 0 {
-                div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun mot de passe enregistré pour le moment.")
-            } else {
-                div().flex().flex_col().gap(px(10.)).child(bar).child(legend)
-            });
 
-        let mut cards = div().flex().flex_wrap().gap(px(14.));
+        let mut counters = div().flex().flex_wrap().gap(px(12.));
         for (index, issue) in ISSUES.into_iter().enumerate() {
-            let count = self.audit.ids(issue).len();
-            cards = cards.child(
+            let count = audit.ids(issue).len();
+            counters = counters.child(
                 card_shell()
+                    .id(("issue", index))
                     .flex_1()
-                    .min_w(px(300.))
-                    .flex()
-                    .flex_col()
+                    .min_w(px(150.))
+                    .py(px(14.))
+                    .px(px(16.))
+                    .gap(px(2.))
                     .child(
                         div()
-                            .p(px(18.))
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(div().text_size(px(34.)).line_height(relative(1.1)).font_weight(FontWeight::BOLD).child(count.to_string()))
-                                    .child(
-                                        div()
-                                            .size(px(40.))
-                                            .rounded(px(12.))
-                                            .bg(rgba_hex(issue.tint(), 0.12))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon(issue.icon(), 20., issue.tint())),
-                                    ),
-                            )
-                            .child(div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child(issue.title()))
-                            .child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(issue.advice())),
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if count == 0 { INK_SECONDARY } else { issue.tint() }))
+                            .child(count.to_string()),
                     )
-                    .child(if count == 0 {
-                        div()
-                            .px(px(18.))
-                            .py(px(12.))
-                            .border_t_1()
-                            .border_color(black(BORDER_ALPHA))
-                            .text_size(px(13.))
-                            .text_color(rgb(INK_SECONDARY))
-                            .child("Rien à signaler")
-                            .into_any_element()
-                    } else {
-                        div()
-                            .id(("issue", index))
-                            .px(px(18.))
-                            .py(px(12.))
-                            .border_t_1()
-                            .border_color(black(BORDER_ALPHA))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(13.5))
-                            .text_color(rgb(ACCENT))
-                            .hover(|style| style.bg(black(HOVER_ALPHA)))
-                            .child("Afficher les éléments")
-                            .child(icon(paths::ARROW_RIGHT, 14., ACCENT))
+                    .child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(issue.title()))
+                    .when(count > 0, |card| {
+                        card.hover(|style| style.bg(rgb(0xf7f7f7)))
                             .on_click(cx.listener(move |this, _, window, cx| this.select_nav(Nav::Issue(issue), window, cx)))
-                            .into_any_element()
                     }),
             );
         }
 
-        div()
-            .id("watchtower")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .bg(rgb(BG_SURFACE))
-            .child(div().max_w(px(900.)).p(px(28.)).flex().flex_col().gap(px(20.)).child(header).child(strength).child(cards))
+        div().id("watchtower").flex_1().min_h_0().overflow_y_scroll().bg(rgb(BG_WINDOW)).child(
+            div()
+                .max_w(px(940.))
+                .p(px(24.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(header)
+                .child(figures)
+                .child(first)
+                .child(div().flex().flex_wrap().gap(px(14.)).child(strength).child(by_vault))
+                .child(counters),
+        )
     }
 
     // ---- List ------------------------------------------------------------------------------
@@ -3329,6 +3539,14 @@ mod tests {
         assert_eq!(audit.ids(super::Issue::Http).len(), 1);
         assert_eq!(audit.strengths[3], clean.strengths[3] + 2);
         assert!(audit.report.score < 100);
+        // The two entries share one password: one thing to do, which gives points back.
+        let first = &audit.actions[0];
+        assert!(first.issue == super::Issue::Reused && first.item.is_none());
+        assert_eq!(first.title.as_ref(), "Forum, Journal");
+        assert!(first.gain > 0.);
+        assert!(audit.unique_percent.unwrap() < 100 && clean.unique_percent == Some(100));
+        assert!(audit.vault_scores.iter().any(|(vault, score)| *vault == personal && *score < 100));
+        assert!(audit.ids(super::Issue::Old).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

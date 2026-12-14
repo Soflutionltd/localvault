@@ -120,4 +120,45 @@ fn main() {
     shoot(&mut cx, "watchtower-issue.png");
     click(&mut cx, 957., 25.);
     shoot(&mut cx, "menu-help.png");
+
+    // The same page on a vault with things to fix: a shared password, a weak one, an http site.
+    let flawed = folder.join("flawed-vault").join("vault.db");
+    let mut store = demo::open_demo_vault(&flawed, "snapshot").expect("the second demo vault");
+    let personal = store.list_vaults().expect("the vaults")[0].id;
+    for (title, url, password) in [
+        ("Forum", "http://forum.exemple.fr", "abc"),
+        ("Journal", "https://journal.exemple.fr", "abc"),
+        ("Cinéma", "https://cinema.exemple.fr", "soleil2024"),
+    ] {
+        store
+            .put_item(
+                personal,
+                vault_core::ItemDraft {
+                    id: None,
+                    kind: vault_core::ItemKind::Login,
+                    title: title.into(),
+                    urls: vec![url.into()],
+                    username: "camille".into(),
+                    password: password.to_string().into(),
+                    totp_uri: None,
+                    notes: String::new().into(),
+                    custom_fields: Vec::new(),
+                    tags: Vec::new(),
+                    favorite: false,
+                    attachments: Vec::new(),
+                    passkeys: Vec::new(),
+                },
+            )
+            .expect("an entry to fix");
+    }
+    let mut snapshot = Some(Snapshot::read(store).expect("the vault's lists"));
+    let second = cx
+        .open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot.take().expect("one window"), window, cx));
+            cx.new(|cx| Root::new(screen, window, cx))
+        })
+        .expect("a second off-screen window");
+    cx.simulate_click(second.into(), point(px(116.), px(193.)), Modifiers::none());
+    settle(&mut cx);
+    cx.capture_screenshot(second.into()).expect("a picture of the window").save(folder.join("watchtower-flawed.png")).expect("watchtower-flawed.png");
 }
