@@ -177,7 +177,15 @@ impl IpcServer {
                 Err(Error::Io(_)) => return Ok(()),
                 Err(err) => return Err(err),
             };
-            let request = open_sealed(&session, &frame)?;
+            let mut request = open_sealed(&session, &frame)?;
+            if let Some(object) = request.as_object_mut() {
+                // The key this connection proved, so the app can tell its clients apart; a value
+                // the client put there itself is overwritten.
+                object.insert(
+                    PEER_KEY_FIELD.into(),
+                    Value::String(static_key.iter().map(|byte| format!("{byte:02x}")).collect()),
+                );
+            }
             let response = handler(request)
                 .await
                 .unwrap_or_else(|message| serde_json::json!({ "ok": false, "error": message }));
@@ -249,6 +257,9 @@ pub fn host_key_path() -> PathBuf {
 pub fn mcp_key_path() -> PathBuf {
     localvault_dir().join("mcp.key")
 }
+
+/// Field of every request the server hands to the app: the hex public key the client proved.
+pub const PEER_KEY_FIELD: &str = "_ipc_peer_key";
 
 pub fn mcp_pub_path() -> PathBuf {
     localvault_dir().join("mcp.pub")

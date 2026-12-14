@@ -2048,6 +2048,7 @@ async fn api(
             lock_account(&state, Some(&account_id)).await;
             touch::clear_password_for(&account_id);
             account_link::forget_account(&account_id);
+            agent_open::forget_account(&state, &account_id)?;
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.accounts.retain(|a| a.id != account_id);
@@ -5483,7 +5484,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 "browser_show_badge": current_settings.browser_show_badge,
             }));
         }
-        if is_mcp && agent_open::serves(state, cmd) {
+        if is_mcp && agent_open::serves(state, cmd) && agent_open::from_mcp_bridge(state, &request) {
             return Ok(match agent_open::handle_locked(state, cmd, &request) {
                 Ok(mut value) => {
                     if let Some(object) = value.as_object_mut() {
@@ -10098,7 +10099,8 @@ mod tests {
         assert_eq!(browser["error"], "coffre verrouillé");
         assert_eq!(state.locked_agent_reads.lock().unwrap().len(), 1);
 
-        agent_open::set_open(&state, agents, false).unwrap();
+        agent_open::forget_account(&state, PRIMARY_ACCOUNT_ID).unwrap();
+        assert!(state.settings.lock().unwrap().agent_open_vaults.is_empty());
         let closed = handle_ipc(
             &state,
             json!({ "id": 5, "client": "mcp", "cmd": "list_items" }),

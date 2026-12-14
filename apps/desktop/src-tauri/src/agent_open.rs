@@ -1,8 +1,9 @@
 //! Vaults AI agents may read while LocalVault is locked.
 //!
 //! The person picks such a vault in its Integrations tab. The app then keeps that vault's keys,
-//! and only them, in the system keychain (macOS Keychain, Windows Credential Manager), readable by
-//! this app alone. While every account is locked, the MCP bridge's read commands (`vaults`,
+//! and only them, in the system keychain: the macOS Keychain, readable by this app alone, or the
+//! Windows Credential Manager, readable by any program of the Windows session. While every account
+//! is locked, the MCP bridge's read commands (`vaults`,
 //! `list_items`, `search`, `reveal`, `totp`) are answered from those vaults through
 //! [`AgentVaultReader`], which reads the vault file without the master password and never writes.
 //! Changes still need an unlocked app. Each read is written to the account's activity log at the
@@ -166,19 +167,66 @@ fn save_entries(state: &AppState, next: Vec<AgentOpenVault>) -> Result<(), Strin
     Ok(())
 }
 
+/// Why the keys of a vault could not be kept.
+enum KeepError {
+    /// The vault is gone, closed to agents, or no longer readable here: close it to agents.
+    Refused(String),
+    /// Something passing (keychain, account locked): leave things as they are.
+    Passing(String),
+}
+
+impl KeepError {
+    fn message(self) -> String {
+        match self {
+            Self::Refused(message) | Self::Passing(message) => message,
+        }
+    }
+}
+
 /// Writes the vault's current keys to the keychain; returns the vault's name.
-fn store_keys(state: &AppState, account_id: &str, vault_id: Uuid) -> Result<String, String> {
-    let (name, secret) = with_account_store(state, account_id, |store| {
-        let keys = ui(store.agent_vault_keys(vault_id))?;
-        let name = ui(store.list_vaults())?
-            .into_iter()
-            .find(|vault| vault.id == vault_id)
-            .map(|vault| vault.name)
-            .unwrap_or_default();
-        Ok((name, keys.to_secret_string()))
-    })?;
-    put_secret(state, &key_name(account_id, &vault_id.to_string()), &secret)?;
+fn store_keys(state: &AppState, account_id: &str, vault_id: Uuid) -> Result<String, KeepError> {
+    let kept = with_account_store(state, account_id, |store| {
+        let Some(vault) = ui(store.list_vaults())?.into_iter().find(|vault| vault.id == vault_id)
+        else {
+            return Ok(Err("ce coffre n'existe plus sur cet ordinateur".to_string()));
+        };
+        match store.agent_vault_keys(vault_id) {
+            Ok(keys) => Ok(Ok((vault.name, keys.to_secret_string()))),
+            Err(vault_core::Error::Locked) => Err("coffre verrouillé".to_string()),
+            Err(err) => Ok(Err(err.to_string())),
+        }
+    })
+    .map_err(KeepError::Passing)?;
+    let (name, secret) = kept.map_err(KeepError::Refused)?;
+    put_secret(state, &key_name(account_id, &vault_id.to_string()), &secret)
+        .map_err(KeepError::Passing)?;
     Ok(name)
+}
+
+/// Closes to agents every vault of an account removed from this app.
+pub(crate) fn forget_account(state: &AppState, account_id: &str) -> Result<(), String> {
+    let mut next = entries(state);
+    for entry in next.iter().filter(|entry| entry.account_id == account_id) {
+        drop_secret(state, &key_name(&entry.account_id, &entry.vault_id));
+    }
+    next.retain(|entry| entry.account_id != account_id);
+    save_entries(state, next)
+}
+
+/// True when the request came over a connection that proved the MCP bridge's key. An app that
+/// saves nothing (tests) has no such key on disk and takes the request's word for it.
+pub(crate) fn from_mcp_bridge(state: &AppState, request: &Value) -> bool {
+    if !state.persist_settings {
+        return true;
+    }
+    let Some(peer) = request
+        .get(vault_native_host::PEER_KEY_FIELD)
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    std::fs::read_to_string(vault_native_host::mcp_pub_path())
+        .is_ok_and(|bridge| !bridge.trim().is_empty() && bridge.trim().eq_ignore_ascii_case(peer))
 }
 
 /// Opens `vault_id` to agents while the app is locked, or closes it again.
@@ -205,7 +253,7 @@ pub(crate) fn set_open(state: &AppState, vault_id: Uuid, open: bool) -> Result<V
     if is_personal {
         return Err("Le coffre Personnel ne peut pas rester ouvert aux agents : choisissez un coffre dédié.".into());
     }
-    let vault_name = store_keys(state, &account_id, vault_id)?;
+    let vault_name = store_keys(state, &account_id, vault_id).map_err(KeepError::message)?;
     next.retain(|entry| entry.vault_id != vault_key);
     next.push(AgentOpenVault {
         account_id,
@@ -239,10 +287,11 @@ pub(crate) fn refresh_account(state: &AppState, account_id: &str) {
                 }
                 next.push(entry);
             }
-            Err(_) => {
+            Err(KeepError::Refused(_)) => {
                 drop_secret(state, &key_name(&entry.account_id, &entry.vault_id));
                 changed = true;
             }
+            Err(KeepError::Passing(_)) => next.push(entry),
         }
     }
     if changed {
