@@ -15,3 +15,4 @@ pub mod settings;
 /// The same file as the shipped app: one rule for when Touch ID may open an account.
 #[path = "../../desktop/src-tauri/src/unlock_policy.rs"]
 pub mod unlock_policy;
+pub mod vault;

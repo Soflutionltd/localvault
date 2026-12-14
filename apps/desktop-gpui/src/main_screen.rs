@@ -16,6 +16,7 @@ use vault_core::{Item, ItemKind, Store, VaultKind, totp_now};
 use zeroize::Zeroizing;
 
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
+use crate::vault::Vault;
 use crate::ui::{
     ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
     BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
@@ -142,7 +143,7 @@ enum Modal {
 /// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
 /// entry are read when it is selected.
 pub struct Snapshot {
-    store: Store,
+    vault: Vault,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
     account_name: SharedString,
@@ -155,26 +156,38 @@ impl Snapshot {
         self
     }
 
+    /// A vault that stays on this computer.
     pub fn read(store: Store) -> Result<Self, String> {
-        let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
-        let shared = store.vaults_shared_with_others().map_err(unreadable)?;
-        let vaults = store
-            .member_vaults()
-            .map_err(unreadable)?
-            .into_iter()
-            .map(|vault| {
-                let personal = vault.kind == VaultKind::Personal;
-                VaultRow {
-                    id: vault.id,
-                    icon: vault_icon(&vault.icon, vault.id, personal),
-                    name: vault.name.into(),
-                    personal,
-                    shared: shared.contains(&vault.id),
-                }
-            })
-            .collect();
-        Ok(Self { vaults, items: read_items(&store)?, store, account_name: DEMO_ACCOUNT_NAME.into() })
+        Self::of(Vault::local(store))
     }
+
+    pub fn of(vault: Vault) -> Result<Self, String> {
+        let (vaults, items) = {
+            let store = vault.store();
+            (read_vaults(&store)?, read_items(&store)?)
+        };
+        Ok(Self { vaults, items, vault, account_name: DEMO_ACCOUNT_NAME.into() })
+    }
+}
+
+fn read_vaults(store: &Store) -> Result<Vec<VaultRow>, String> {
+    let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
+    let shared = store.vaults_shared_with_others().map_err(unreadable)?;
+    Ok(store
+        .member_vaults()
+        .map_err(unreadable)?
+        .into_iter()
+        .map(|vault| {
+            let personal = vault.kind == VaultKind::Personal;
+            VaultRow {
+                id: vault.id,
+                icon: vault_icon(&vault.icon, vault.id, personal),
+                name: vault.name.into(),
+                personal,
+                shared: shared.contains(&vault.id),
+            }
+        })
+        .collect())
 }
 
 /// Every entry the lists can show: the current ones, the archive and the bin.
@@ -194,7 +207,7 @@ fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
 }
 
 pub struct MainScreen {
-    store: Store,
+    vault: Vault,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
     account_name: SharedString,
@@ -249,8 +262,19 @@ impl MainScreen {
             }
         })
         .detach();
+        // What another device changed shows up here without a click.
+        if let Some(changes) = snapshot.vault.changes() {
+            cx.spawn(async move |this, cx| {
+                while changes.recv().await.is_ok() {
+                    if this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         Self {
-            store: snapshot.store,
+            vault: snapshot.vault,
             vaults: snapshot.vaults,
             items: snapshot.items,
             account_name: snapshot.account_name,
@@ -364,11 +388,12 @@ impl MainScreen {
     }
 
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        match self.store.empty_trash() {
+        let outcome = self.vault.store().empty_trash();
+        match outcome {
             Ok(_) => {
                 self.close_entry();
                 self.show_toast("Corbeille vidée définitivement.".into(), cx);
-                self.reload(cx);
+                self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
         }
@@ -387,7 +412,8 @@ impl MainScreen {
 
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.revealed.clear();
-        match self.store.get_item_any(id) {
+        let outcome = self.vault.store().get_item_any(id);
+        match outcome {
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
@@ -403,11 +429,31 @@ impl MainScreen {
 
     // ---- Changes to the vault -------------------------------------------------------------
 
-    /// Reads the lists and the open entry again after a change.
+    /// After a change made here: the other devices are told, and the lists are read again.
+    fn saved(&mut self, cx: &mut Context<Self>) {
+        self.vault.changed();
+        self.reload(cx);
+    }
+
+    /// Reads the vaults, the lists and the open entry again after a change, made here or
+    /// received from another device.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        match read_items(&self.store) {
-            Ok(items) => self.items = items,
+        let read = {
+            let store = self.vault.store();
+            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?)))
+        };
+        match read {
+            Ok((vaults, items)) => {
+                self.vaults = vaults;
+                self.items = items;
+            }
             Err(message) => self.show_toast(message.into(), cx),
+        }
+        // A vault this device no longer has leaves the sidebar: the list goes back to everything.
+        if let Nav::Vault(vault) = &self.nav
+            && !self.vaults.iter().any(|known| known.id == *vault)
+        {
+            self.nav = Nav::All;
         }
         // A tag no entry carries any more leaves the sidebar: the list goes back to everything.
         if let Nav::Tag(tag) = &self.nav
@@ -415,7 +461,7 @@ impl MainScreen {
         {
             self.nav = Nav::All;
         }
-        self.detail = self.selected.and_then(|id| self.store.get_item_any(id).ok());
+        self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
         if self.detail.is_none() {
             self.selected = None;
         }
@@ -433,14 +479,16 @@ impl MainScreen {
     }
 
     fn toggle_favorite(&mut self, id: Uuid, favorite: bool, cx: &mut Context<Self>) {
-        match self.store.set_favorite(id, favorite) {
-            Ok(_) => self.reload(cx),
+        let outcome = self.vault.store().set_favorite(id, favorite);
+        match outcome {
+            Ok(_) => self.saved(cx),
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn set_archived(&mut self, id: Uuid, archived: bool, cx: &mut Context<Self>) {
-        match self.store.archive_item(id, archived) {
+        let outcome = self.vault.store().archive_item(id, archived);
+        match outcome {
             Ok(_) => {
                 if archived {
                     self.close_entry();
@@ -449,40 +497,43 @@ impl MainScreen {
                     self.nav = Nav::All;
                     self.show_toast("Élément désarchivé.".into(), cx);
                 }
-                self.reload(cx);
+                self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn move_to_trash(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        match self.store.delete_item(id) {
+        let outcome = self.vault.store().delete_item(id);
+        match outcome {
             Ok(()) => {
                 self.close_entry();
                 self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
-                self.reload(cx);
+                self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn restore(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        match self.store.restore_item(id) {
+        let outcome = self.vault.store().restore_item(id);
+        match outcome {
             Ok(_) => {
                 self.nav = Nav::All;
                 self.show_toast("Élément restauré.".into(), cx);
-                self.reload(cx);
+                self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn purge(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        match self.store.purge_item(id) {
+        let outcome = self.vault.store().purge_item(id);
+        match outcome {
             Ok(()) => {
                 self.close_entry();
                 self.show_toast("Élément détruit définitivement.".into(), cx);
-                self.reload(cx);
+                self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
         }
@@ -542,12 +593,13 @@ impl MainScreen {
 
     fn save_editor(&mut self, editor: Entity<ItemEditor>, window: &mut Window, cx: &mut Context<Self>) {
         let request = editor.read(cx).request(cx);
-        match self.store.put_item(request.vault_id, request.draft) {
+        let outcome = self.vault.store().put_item(request.vault_id, request.draft);
+        match outcome {
             Ok(saved) => {
                 self.close_modal(window, cx);
                 self.selected = Some(saved.id);
                 self.revealed.clear();
-                self.reload(cx);
+                self.saved(cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
             }
@@ -2696,7 +2748,7 @@ mod tests {
                 attachments: Vec::new(),
                 passkeys: Vec::new(),
             };
-            screen.store.put_item(vault, draft).unwrap()
+            screen.vault.store().put_item(vault, draft).unwrap()
         });
         screen.update_in(cx, |screen, window, cx| {
             screen.reload(cx);

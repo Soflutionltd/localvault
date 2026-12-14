@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 use localvault_gpui::accounts::{self, Account, OpenError, Proof};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, Snapshot};
+use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
     ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, DANGER, FONT_SANS, INK,
     INK_SECONDARY, icon, paths, rgba_hex,
@@ -238,7 +239,7 @@ impl UnlockScreen {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = marker;
-            Ok(opened)
+            Ok(Vault::local(opened))
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
@@ -261,7 +262,10 @@ impl UnlockScreen {
         self.phase = Phase::Opening;
         cx.notify();
         let opening = cx.background_spawn(async move {
-            let outcome = accounts::open(&account, &password, proof, code.as_deref());
+            // The sync starts with the vault, off the window's thread: the node binds its sockets.
+            let outcome = accounts::open(&account, &password, proof, code.as_deref()).and_then(|(store, hold)| {
+                Vault::synced(&account, store).map(|vault| (vault, hold)).map_err(OpenError::Refused)
+            });
             (outcome, password)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -272,12 +276,12 @@ impl UnlockScreen {
                     this.ask_code(password, proof, Some(message), window, cx);
                 }
                 Err(OpenError::Refused(message)) => this.show_vault(Err(message), window, cx),
-                Ok((store, hold)) => {
+                Ok((vault, hold)) => {
                     this.hold = Some(hold);
                     this.last_activity.set(Instant::now());
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
-                    this.show_vault(Ok(store), window, cx);
+                    this.show_vault(Ok(vault), window, cx);
                 }
             })
         })
@@ -474,7 +478,7 @@ impl UnlockScreen {
         };
         let opening = cx.background_spawn(async move {
             let password = keychain::read()?;
-            open_demo_vault(&path, &password)
+            open_demo_vault(&path, &password).map(Vault::local)
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
@@ -484,9 +488,9 @@ impl UnlockScreen {
     }
 
     /// Shows the main screen over an opened vault, or the reason it did not open.
-    fn show_vault(&mut self, opened: Result<Store, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_vault(&mut self, opened: Result<Vault, String>, window: &mut Window, cx: &mut Context<Self>) {
         let built = opened
-            .and_then(Snapshot::read)
+            .and_then(Snapshot::of)
             .map(|snapshot| match &self.target {
                 Target::Account(account) => snapshot.named(&account.name),
                 Target::Demo(_) => snapshot,
