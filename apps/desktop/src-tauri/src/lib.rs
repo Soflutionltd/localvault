@@ -1266,6 +1266,14 @@ enum Command {
     DeleteVault {
         vault_id: String,
     },
+    SetVaultDetails {
+        vault_id: String,
+        name: String,
+        #[serde(default)]
+        icon: String,
+        #[serde(default)]
+        description: String,
+    },
     ListItems {
         vault_id: String,
     },
@@ -2780,6 +2788,23 @@ async fn api(
                 }
             }
             Ok(res)
+        }
+        Command::SetVaultDetails {
+            vault_id,
+            name,
+            icon,
+            description,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            with_vault_store_mut(&state, vid, |store| {
+                let record = ui(store.set_vault_details(vid, &name, &icon, &description))?;
+                Ok(json!({
+                    "id": vid,
+                    "name": record.name,
+                    "icon": record.icon,
+                    "description": record.description,
+                }))
+            })
         }
         Command::DeleteVault { vault_id } => {
             let vid = parse_uuid(&vault_id)?;
@@ -7195,6 +7220,8 @@ fn vaults_json_for(
             Ok(json!({
                 "id": vault.id,
                 "name": vault.name,
+                "icon": vault.icon,
+                "description": vault.description,
                 "kind": vault.kind.as_str(),
                 "role": vault.role.as_str(),
                 "can_manage": ui(store.can_manage(vault.id))?,

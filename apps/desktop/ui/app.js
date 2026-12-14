@@ -8,6 +8,12 @@ import {
 } from "./brands.js";
 import { createSwitchRow } from "./components/atoms/controls.js";
 import { ICONS, el, icon } from "./components/atoms/dom.js";
+import {
+  FLUENT_VAULT_ICONS,
+  fluentIconUrl,
+  photoToVaultIcon,
+  vaultIconNode,
+} from "./components/molecules/vault-icon.js";
 import { renderBackupSettingsPane } from "./components/organisms/backup-settings.js";
 import { openRestoreBackupModal } from "./components/organisms/restore-wizard.js";
 import {
@@ -880,7 +886,197 @@ function buildAutofillActivationCard(status) {
 }
 
 /**
- * The app's own right-click menu on a vault of the sidebar: share it, or delete it.
+ * Renames a vault and sets its picture and description, for every member.
+ * @param {any} vault
+ */
+function openEditVaultModal(vault) {
+  const backdrop = el("div", "", "modal-backdrop");
+  const close = () => backdrop.remove();
+  wireBackdropDismiss(backdrop, () => close());
+
+  const modal = el("div", "", "compact-modal");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-label", "Modifier le coffre");
+  modal.addEventListener("click", (event) => event.stopPropagation());
+
+  const head = el("div", "", "compact-modal-head");
+  head.append(el("h2", "Modifier le coffre"));
+  const closeBtn = el("button", "", "btn-icon");
+  closeBtn.type = "button";
+  closeBtn.setAttribute("aria-label", "Fermer");
+  closeBtn.append(icon(ICONS.close, 16));
+  closeBtn.addEventListener("click", close);
+  head.append(closeBtn);
+
+  let chosenIcon = String(vault.icon || "");
+  const body = el("div", "", "modal-form-stack");
+
+  const preview = el("div", "", "vault-edit-preview");
+  const drawPreview = () => {
+    preview.replaceChildren(vaultIconNode({ kind: vault.kind, icon: chosenIcon }, 56));
+  };
+
+  const grid = el("div", "", "vault-icon-grid");
+  grid.setAttribute("role", "radiogroup");
+  grid.setAttribute("aria-label", "Icône du coffre");
+  const errNode = el("div", "", "form-error");
+  errNode.hidden = true;
+
+  const photoInput = document.createElement("input");
+  photoInput.type = "file";
+  photoInput.accept = "image/*";
+  photoInput.hidden = true;
+  photoInput.addEventListener("change", async () => {
+    const file = photoInput.files?.[0];
+    photoInput.value = "";
+    if (!file) return;
+    try {
+      chosenIcon = await photoToVaultIcon(file);
+      errNode.hidden = true;
+      drawGrid();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+    }
+  });
+
+  /** @param {HTMLButtonElement} tile @param {string} value @param {string} label */
+  const wireTile = (tile, value, label) => {
+    tile.type = "button";
+    tile.title = label;
+    tile.setAttribute("role", "radio");
+    tile.setAttribute("aria-label", label);
+    tile.setAttribute("aria-checked", String(chosenIcon === value));
+    if (chosenIcon === value) tile.classList.add("selected");
+    tile.addEventListener("click", () => {
+      chosenIcon = value;
+      drawGrid();
+    });
+  };
+
+  function drawGrid() {
+    grid.replaceChildren();
+    const addPhoto = el("button", "", "vault-icon-tile vault-icon-add");
+    addPhoto.type = "button";
+    addPhoto.title = "Importer une photo";
+    addPhoto.setAttribute("aria-label", "Importer une photo");
+    addPhoto.append(icon(ICONS.plus, 18));
+    addPhoto.addEventListener("click", () => photoInput.click());
+    grid.append(addPhoto);
+    if (chosenIcon.startsWith("data:")) {
+      const photoTile = el("button", "", "vault-icon-tile");
+      photoTile.append(vaultIconNode({ icon: chosenIcon }, 30));
+      wireTile(photoTile, chosenIcon, "Votre photo");
+      grid.append(photoTile);
+    }
+    const plain = el("button", "", "vault-icon-tile");
+    plain.append(vaultIconNode({ kind: vault.kind, icon: "" }, 22));
+    wireTile(plain, "", "Icône par défaut");
+    grid.append(plain);
+    for (const [slug, label] of FLUENT_VAULT_ICONS) {
+      const tile = el("button", "", "vault-icon-tile");
+      const img = document.createElement("img");
+      img.src = fluentIconUrl(slug);
+      img.alt = "";
+      img.width = 30;
+      img.height = 30;
+      img.loading = "lazy";
+      img.draggable = false;
+      tile.append(img);
+      wireTile(tile, `fluent:${slug}`, label);
+      grid.append(tile);
+    }
+    drawPreview();
+  }
+
+  const nameField = el("label", "", "field");
+  nameField.append(el("span", "Nom", "field-label"));
+  const nameInput = document.createElement("input");
+  nameInput.className = "input";
+  nameInput.maxLength = 80;
+  nameInput.value = String(vault.name || "");
+  nameInput.required = true;
+  nameField.append(nameInput);
+
+  const descField = el("label", "", "field");
+  descField.append(el("span", "Description", "field-label"));
+  const descInput = document.createElement("textarea");
+  descInput.className = "input";
+  descInput.rows = 3;
+  descInput.maxLength = 500;
+  descInput.placeholder = "À quoi sert ce coffre ? (facultatif)";
+  descInput.value = String(vault.description || "");
+  descField.append(descInput);
+
+  const iconField = el("div", "", "field");
+  iconField.append(el("span", "Icône", "field-label"), grid);
+
+  const sharedNote = vault.shared
+    ? el("p", "Les membres du coffre verront ces changements à leur prochaine synchronisation.", "sec-note")
+    : null;
+  const credit = el("p", "Icônes 3D : Fluent Emoji de Microsoft, sous licence MIT.", "vault-icon-credit");
+
+  const top = el("div", "", "vault-edit-top");
+  const topFields = el("div", "", "vault-edit-top-fields");
+  topFields.append(nameField);
+  top.append(preview, topFields);
+
+  body.append(top, descField, iconField, photoInput, errNode);
+  if (sharedNote) body.append(sharedNote);
+  body.append(credit);
+
+  const foot = el("div", "", "compact-modal-foot");
+  const cancelBtn = el("button", "Annuler", "btn btn-secondary");
+  cancelBtn.type = "button";
+  cancelBtn.addEventListener("click", close);
+  const saveBtn = el("button", "Enregistrer", "btn btn-primary");
+  saveBtn.type = "button";
+  saveBtn.addEventListener("click", async () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      errNode.textContent = "Donnez un nom au coffre.";
+      errNode.hidden = false;
+      nameInput.focus();
+      return;
+    }
+    saveBtn.disabled = true;
+    errNode.hidden = true;
+    try {
+      await api({
+        cmd: "set_vault_details",
+        vault_id: vault.id,
+        name,
+        icon: chosenIcon,
+        description: descInput.value.trim(),
+      });
+      close();
+      showToast("Coffre modifié.");
+      await draw();
+    } catch (error) {
+      errNode.textContent = errorMessage(error);
+      errNode.hidden = false;
+      saveBtn.disabled = false;
+    }
+  });
+  nameInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      saveBtn.click();
+    }
+  });
+  foot.append(cancelBtn, saveBtn);
+
+  drawGrid();
+  modal.append(head, body, foot);
+  backdrop.append(modal);
+  app?.append(backdrop);
+  nameInput.focus();
+  nameInput.select();
+}
+
+/**
+ * The app's own right-click menu on a vault of the sidebar: open, copy its id, edit, share, delete.
  * @param {MouseEvent} event
  * @param {any} vault
  */
@@ -908,6 +1104,17 @@ function openVaultContextMenu(event, vault) {
     activeView = "item";
     draw().catch(() => {});
   });
+  entry("Copier l'identifiant du coffre", async () => {
+    try {
+      await api({ cmd: "copy", text: String(vault.id) });
+      copiedToast("Identifiant du coffre");
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  });
+  if (vault.can_manage) {
+    entry("Modifier le coffre…", () => openEditVaultModal(vault));
+  }
   if (isPersonal) {
     const note = el("div", "Le coffre Personnel ne se partage pas.", "vault-context-note");
     menu.append(el("div", "", "menu-sep"), note);
@@ -3547,9 +3754,7 @@ async function drawShell(status, gen = drawGeneration) {
     if (navSection === "vault" && vault.id === selectedVault && activeView === "item") {
       btn.classList.add("active");
     }
-    const ic = el("span", "", `nav-item-icon ${isPersonal ? "tone-slate" : "tone-indigo"}`);
-    ic.append(icon(isPersonal ? ICONS.shield : ICONS.vault, 15));
-    btn.append(ic, el("span", vault.name, "nav-item-label"));
+    btn.append(vaultIconNode(vault, 20), el("span", vault.name, "nav-item-label"));
     if (vault.shared) {
       const sharedMark = el("span", "", "nav-shared-mark");
       sharedMark.title = "Coffre partagé";
@@ -3560,6 +3765,7 @@ async function drawShell(status, gen = drawGeneration) {
     } else {
       btn.title = "Coffre privé : clic droit pour le partager";
     }
+    if (vault.description) btn.title = vault.description;
     btn.addEventListener("contextmenu", (event) => {
       event.preventDefault();
       openVaultContextMenu(event, vault);
@@ -5164,9 +5370,7 @@ function drawCollectionsModal(status, vaults) {
       }
       draw().catch(() => {});
     });
-    const vIc = el("span", "", `nav-item-icon ${isPersonal ? "tone-slate" : "tone-indigo"}`);
-    vIc.append(icon(isPersonal ? ICONS.shield : ICONS.vault, 14));
-    row.append(chk, vIc, el("span", vault.name, "collections-vault-name"));
+    row.append(chk, vaultIconNode(vault, 18), el("span", vault.name, "collections-vault-name"));
     if (!isPersonal) {
       const sh = el("span", "", "nav-shared-mark");
       sh.append(icon(ICONS.users, 13));
@@ -9345,10 +9549,7 @@ function drawItemModal(vaults) {
     pickerBtn.type = "button";
     pickerBtn.disabled = Boolean(draft.isEdit);
     if (chosenVault) {
-      pickerBtn.append(
-        icon(chosenVault.kind === "personal" ? ICONS.shield : ICONS.vault, 14),
-        el("span", chosenVault.name),
-      );
+      pickerBtn.append(vaultIconNode(chosenVault, 16), el("span", chosenVault.name));
       if (!draft.isEdit) pickerBtn.append(icon(ICONS.chevronDown, 13));
     }
     pickerBtn.addEventListener("click", (event) => {
