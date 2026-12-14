@@ -1888,6 +1888,17 @@ function isForeignFrame(rulesText = "") {
     if (isPlausibleCapturedUsername(displayText, true)) {
       return displayText;
     }
+    // Fallback: an account picker that shows the email as a button or a menu (1Password's
+    // « Se connecter à … » page), never free text, which can be any address on the page.
+    const emailOnly = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const pickers = root.querySelectorAll(
+      'button, [role="button"], [role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="menu"]',
+    );
+    for (const el of pickers) {
+      if (!(el instanceof HTMLElement) || el.getClientRects().length === 0) continue;
+      const text = (el.textContent || "").trim();
+      if (emailOnly.test(text)) return text;
+    }
     return "";
   }
 
