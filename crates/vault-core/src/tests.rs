@@ -103,6 +103,25 @@ fn a_device_added_through_another_one_does_not_make_a_vault_shared() {
 }
 
 #[test]
+fn a_device_counts_the_other_devices_of_its_owner() {
+    let (_mac_dir, mut mac) = fresh("mac.db");
+    let (_phone_dir, mut phone) = fresh("phone.db");
+    let (_friend_dir, friend) = fresh("friend.db");
+    assert_eq!(phone.other_own_device_count().unwrap(), 0);
+    mac.ensure_personal_vault().unwrap();
+    let phone_id = phone.identity().unwrap();
+    let mac_id = mac.identity().unwrap();
+    // The phone scanned the Mac's pairing code: each knows the other as its own device.
+    phone.mark_own_device(&mac_id, false).unwrap();
+    mac.mark_own_device(&phone_id, true).unwrap();
+    // Someone invited to a shared vault is not one of this person's devices.
+    let vault = mac.create_vault("Restaurant", VaultKind::Shared).unwrap();
+    mac.invite(vault, &friend.identity().unwrap(), Role::Editor).unwrap();
+    assert_eq!(phone.other_own_device_count().unwrap(), 1);
+    assert_eq!(mac.other_own_device_count().unwrap(), 1);
+}
+
+#[test]
 fn share_then_revoke_hides_new_items() {
     let (_alice_dir, mut alice) = fresh("alice.db");
     let (_bob_dir, mut bob) = fresh("bob.db");

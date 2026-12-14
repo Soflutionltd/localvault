@@ -1873,6 +1873,40 @@ pub fn account_totp_enabled() -> Result<bool, String> {
     })
 }
 
+/// The open account, named for the two-factor page, and how many other devices of the person
+/// this phone knows: when there are some, the account's code may already live on one of them.
+pub struct MobileTotpContext {
+    pub account_name: String,
+    pub account_email: String,
+    pub other_devices: u32,
+}
+
+pub fn account_totp_context() -> Result<MobileTotpContext, String> {
+    let (account_name, account_email) = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let active_id = if guard.active_account_id.is_empty() {
+            PRIMARY_ACCOUNT_ID
+        } else {
+            guard.active_account_id.as_str()
+        };
+        guard
+            .manifest
+            .accounts
+            .iter()
+            .find(|a| a.id == active_id)
+            .map(|m| (m.name.trim().to_string(), m.email.trim().to_string()))
+            .unwrap_or_default()
+    };
+    let other_devices = with_store(|store, _| {
+        store.other_own_device_count().map_err(|e| e.to_string())
+    })?;
+    Ok(MobileTotpContext {
+        account_name,
+        account_email,
+        other_devices,
+    })
+}
+
 /// A new secret for the account's two-factor code, to add to an authenticator app.
 pub fn begin_account_totp() -> Result<MobileTotpSetup, String> {
     let label = {

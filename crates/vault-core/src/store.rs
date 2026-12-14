@@ -731,6 +731,31 @@ impl Store {
         Ok(guards)
     }
 
+    /// How many other devices of this person this device knows: those paired by QR and those
+    /// it added to its Personal vault. One of them may hold the account's two-factor code even
+    /// when it has not reached this device yet.
+    pub fn other_own_device_count(&self) -> Result<u32> {
+        let me = self.x25519()?;
+        ensure_own_devices(&self.conn)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT x25519 FROM own_device
+             UNION
+             SELECT m.x25519_pub FROM members m JOIN vaults v ON v.id = m.vault_id
+             WHERE v.kind = ?1 AND m.removed = 0 AND m.signer_ed25519 = ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![VaultKind::Personal.as_str(), self.actor()?.as_slice()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
+        let mut count = 0u32;
+        for row in rows {
+            if as_array::<32>(row?)? != me {
+                count = count.saturating_add(1);
+            }
+        }
+        Ok(count)
+    }
+
     /// When the account's two-factor code last changed here, 0 when it never had one.
     pub fn account_guard_updated_at(&self) -> Result<u64> {
         totp_guard_updated_at(&self.conn)

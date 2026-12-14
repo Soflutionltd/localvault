@@ -296,6 +296,9 @@ Future<bool> moveTotpToItem({
 Future<bool> accountTotpEnabled() =>
     RustLib.instance.api.crateApiVaultAccountTotpEnabled();
 
+Future<MobileTotpContext> accountTotpContext() =>
+    RustLib.instance.api.crateApiVaultAccountTotpContext();
+
 /// A new secret for the account's two-factor code, to add to an authenticator app.
 Future<MobileTotpSetup> beginAccountTotp() =>
     RustLib.instance.api.crateApiVaultBeginAccountTotp();
@@ -1756,6 +1759,33 @@ class MobileTotp {
           code == other.code &&
           secondsRemaining == other.secondsRemaining &&
           period == other.period;
+}
+
+/// The open account, named for the two-factor page, and how many other devices of the person
+/// this phone knows: when there are some, the account's code may already live on one of them.
+class MobileTotpContext {
+  final String accountName;
+  final String accountEmail;
+  final int otherDevices;
+
+  const MobileTotpContext({
+    required this.accountName,
+    required this.accountEmail,
+    required this.otherDevices,
+  });
+
+  @override
+  int get hashCode =>
+      accountName.hashCode ^ accountEmail.hashCode ^ otherDevices.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileTotpContext &&
+          runtimeType == other.runtimeType &&
+          accountName == other.accountName &&
+          accountEmail == other.accountEmail &&
+          otherDevices == other.otherDevices;
 }
 
 class MobileTotpSetup {
