@@ -153,43 +153,20 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-.window-titlebar {
+/* No title bar: the window is one surface and the traffic lights sit over the sidebar. This
+   strip, as wide as the sidebar, is what the window is dragged by there; the top bar of the
+   content drags it too. */
+.window-drag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 232px;
   height: 36px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  padding: 0 14px 0 78px;
-  background: var(--bg-topbar);
-  border-bottom: 1px solid var(--border);
-  user-select: none;
-  -webkit-user-select: none;
+  z-index: 90;
 }
 
-.window-titlebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.window-titlebar-icon {
-  width: 19px;
-  height: 19px;
-  border-radius: 5px;
-  background: var(--accent);
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 1px 2px rgba(26, 109, 255, 0.25);
-  flex-shrink: 0;
-}
-
-.window-titlebar-name {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--ink);
+body:has(.app-shell.sidebar-collapsed) .window-drag {
+  width: 78px;
 }
 
 #app {
@@ -670,7 +647,8 @@ textarea.input {
 
 .sidebar-header {
   flex-shrink: 0;
-  padding: 12px 10px 8px;
+  /* The traffic lights sit in the first 36 px. */
+  padding: 40px 10px 8px;
 }
 
 .sidebar-scroll {
@@ -2499,13 +2477,18 @@ textarea.input {
 /* The settings fill the window under the title bar, above the app and below its dialogs. */
 .settings-page {
   position: fixed;
-  top: 36px;
+  top: 0;
   left: 0;
   right: 0;
   bottom: 0;
   z-index: 70;
   display: flex;
   background: var(--bg-surface);
+}
+
+.settings-page .settings-sidebar {
+  /* The traffic lights sit in the first 36 px. */
+  padding-top: 42px;
 }
 
 .settings-page .settings-modal {
@@ -5656,6 +5639,11 @@ textarea.input {
 /* Collapsible sidebar (View -> Hide/Show Sidebar) */
 .app-shell.sidebar-collapsed .sidebar {
   display: none;
+}
+
+/* Without the sidebar the traffic lights sit over the top bar. */
+.app-shell.sidebar-collapsed .topbar {
+  padding-left: 86px;
 }
 
 /* 3-step Export modal */

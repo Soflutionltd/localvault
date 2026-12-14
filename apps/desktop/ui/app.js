@@ -3995,6 +3995,8 @@ async function drawShell(status, gen = drawGeneration) {
   /* Main area */
   const mainArea = el("div", "", "main-area");
   const topbar = el("header", "", "topbar");
+  // The window has no title bar: the empty parts of this bar drag it.
+  topbar.setAttribute("data-tauri-drag-region", "");
 
   const searchWrap = el("div", "", "topbar-search");
   searchWrap.dataset.tour = "search";
