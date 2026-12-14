@@ -5,13 +5,16 @@
 //! shipped app is closed. Started with `--demo`, or on a computer without any account, it opens
 //! a demo vault of its own, filled with made-up entries.
 
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(target_os = "macos")]
 use macos_embedded_touch::{TouchOutcome, ViewRect};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -604,6 +607,7 @@ impl UnlockScreen {
 
     /// True once Touch ID can open what this window unlocks: a password is remembered for it
     /// and, for an account, the settings of the shipped app allow it now.
+    #[cfg(target_os = "macos")]
     fn touch_ready(&self) -> bool {
         match &self.target {
             Target::Demo(_) => self.touch_marker().is_some_and(|marker| marker.exists()),
