@@ -3175,7 +3175,7 @@ const DEFAULT_VAULT_ICONS: [&str; 28] = [
 
 /// `vaultIconNode()`: the chosen picture, else the shield for Personal, else one drawn from the
 /// vault's id so it stays the same on every launch. A photo chosen as icon is not in this pilot.
-fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
+pub(crate) fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
     let load = |slug: &str| {
         VAULT_ICONS
             .get_file(format!("{slug}.webp"))

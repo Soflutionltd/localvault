@@ -8,7 +8,10 @@ pub mod engine;
 pub mod main_screen;
 pub mod ui;
 pub mod settings_page;
+pub mod share_data;
+pub mod share_ui;
 pub mod vault;
+pub mod vault_dialogs;
 /// The backend's own modules: one identity for this computer, one `settings.json`, one rule for
 /// when Touch ID may open an account, one check of passwords against known leaks.
 pub use vault_desktop_engine::{device, settings, unlock_policy, watchtower};
