@@ -124,6 +124,7 @@ struct UnlockScreen {
     /// True while the native Touch ID view is mounted and waiting for a finger (it shows red).
     touch_active: bool,
     _subscription: Subscription,
+    _activation: Subscription,
 }
 
 impl UnlockScreen {
@@ -136,6 +137,24 @@ impl UnlockScreen {
             }
         });
         password.update(cx, |state, cx| state.focus(window, cx));
+        // Like the shipped app: Touch ID listens as soon as the window comes to the front, without
+        // a click, and stops when another window takes the focus.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.auto_touch(window, cx);
+            } else {
+                this.stop_touch();
+                cx.notify();
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // After the first paint, once the fingerprint has a place on screen.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(150))
+                .await;
+            this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
+        })
+        .detach();
         Self {
             password,
             revealed: false,
@@ -148,6 +167,7 @@ impl UnlockScreen {
             touch_slot: Rc::new(Cell::new(Bounds::default())),
             touch_active: false,
             _subscription: subscription,
+            _activation: activation,
         }
     }
 
@@ -179,13 +199,20 @@ impl UnlockScreen {
         cx.notify();
         self.stop_touch();
         let path = self.vault_path.clone();
+        let marker = self.touch_marker();
         // Deriving the key takes about a second: it runs off the interface thread. Once it opens,
         // the password is remembered for Touch ID, as the shipped app does on this screen.
         let opening = cx.background_spawn(async move {
             let opened: OpenedVault = open_demo_vault(&path, &password)?;
             #[cfg(target_os = "macos")]
-            keychain::store(&password)
-                .map_err(|err| format!("Touch ID n'a pas pu être enregistré : {err}"))?;
+            {
+                keychain::store(&password)
+                    .map_err(|err| format!("Touch ID n'a pas pu être enregistré : {err}"))?;
+                std::fs::write(&marker, b"1")
+                    .map_err(|err| format!("Touch ID n'a pas pu être enregistré : {err}"))?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = marker;
             Ok::<_, String>(opened)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -210,19 +237,22 @@ impl UnlockScreen {
     /// shipped app: the fingerprint turns red, and a recognised finger opens the vault.
     #[cfg(target_os = "macos")]
     fn start_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("[touch] click: active={} locked={}", self.touch_active, matches!(self.phase, Phase::Locked { .. }));
         if self.touch_active || !matches!(self.phase, Phase::Locked { .. }) {
             return;
         }
-        let read = keychain::read();
-        eprintln!("[touch] keychain read ok={}", read.is_ok());
-        if let Err(message) = read {
-            self.phase = Phase::Locked { error: Some(message.into()) };
+        // The Keychain itself is only read once the finger is recognised, and off this thread:
+        // macOS may hold that read while it asks for an authorisation.
+        if !self.touch_marker().exists() {
+            self.phase = Phase::Locked {
+                error: Some(
+                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
+                        .into(),
+                ),
+            };
             cx.notify();
             return;
         }
         let Some(ns_window) = ns_window_ptr(window) else {
-            eprintln!("[touch] no NSWindow");
             self.phase = Phase::Locked {
                 error: Some("Fenêtre macOS introuvable pour Touch ID.".into()),
             };
@@ -230,7 +260,6 @@ impl UnlockScreen {
             return;
         };
         let slot = self.touch_slot.get();
-        eprintln!("[touch] slot {slot:?}");
         let rect = ViewRect {
             x: f64::from(f32::from(slot.origin.x)),
             y: f64::from(f32::from(slot.origin.y)),
@@ -238,9 +267,7 @@ impl UnlockScreen {
             height: f64::from(f32::from(slot.size.height)),
         };
         let generation = macos_embedded_touch::next_generation();
-        let mounted = macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect);
-        eprintln!("[touch] mounted={mounted}");
-        if !mounted {
+        if !macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect) {
             self.phase = Phase::Locked {
                 error: Some("Touch ID indisponible sur ce Mac.".into()),
             };
@@ -256,13 +283,21 @@ impl UnlockScreen {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(40))
                 .await;
+            eprintln!("[touch] timer done");
             this.update_in(cx, |_, window, _| {
-                if let Some(ns_window) = ns_window_ptr(window) {
+                let ns_window = ns_window_ptr(window);
+                eprintln!(
+                    "[touch] evaluating: window={} generation ok={}",
+                    ns_window.is_some(),
+                    macos_embedded_touch::current_generation() == generation
+                );
+                if let Some(ns_window) = ns_window {
                     macos_embedded_touch::evaluate_on_main_thread(
                         ns_window,
                         generation,
                         "déverrouiller LocalVault",
                         move |_, outcome| {
+                            eprintln!("[touch] reply {outcome:?}");
                             let _ = sender.try_send(outcome);
                         },
                     );
@@ -276,10 +311,7 @@ impl UnlockScreen {
                 }
                 this.stop_touch();
                 match outcome {
-                    Some(TouchOutcome::Success) => match keychain::read() {
-                        Ok(password) => this.open_with(password, window, cx),
-                        Err(message) => this.phase = Phase::Locked { error: Some(message.into()) },
-                    },
+                    Some(TouchOutcome::Success) => this.open_remembered(window, cx),
                     Some(TouchOutcome::Failed { canceled: true, .. }) | None => {}
                     Some(TouchOutcome::Failed { message, .. }) => {
                         this.phase = Phase::Locked { error: Some(message.into()) };
@@ -296,6 +328,19 @@ impl UnlockScreen {
         .detach();
     }
 
+    /// Starts Touch ID on its own when the window is in front and a password is remembered for it.
+    fn auto_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if window.is_window_active()
+            && matches!(self.phase, Phase::Locked { .. })
+            && self.touch_marker().exists()
+        {
+            self.start_touch(window, cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (window, cx);
+    }
+
     fn stop_touch(&mut self) {
         if self.touch_active {
             self.touch_active = false;
@@ -304,13 +349,16 @@ impl UnlockScreen {
         }
     }
 
-    /// Opens the vault with a password that came from the Keychain after Touch ID.
+    /// Opens the vault with the password remembered in the Keychain, once Touch ID said yes.
     #[cfg(target_os = "macos")]
-    fn open_with(&mut self, password: zeroize::Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_remembered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.phase = Phase::Opening;
         cx.notify();
         let path = self.vault_path.clone();
-        let opening = cx.background_spawn(async move { open_demo_vault(&path, &password) });
+        let opening = cx.background_spawn(async move {
+            let password = keychain::read()?;
+            open_demo_vault(&path, &password)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
             this.update(cx, |this, cx| {
@@ -324,10 +372,23 @@ impl UnlockScreen {
         .detach();
     }
 
+    /// Present once a password is remembered for Touch ID, so nothing has to read the Keychain
+    /// just to know it (the shipped app keeps the same kind of marker).
+    fn touch_marker(&self) -> PathBuf {
+        self.vault_path.with_file_name("touchid.enabled")
+    }
+
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.phase = Phase::Locked { error: None };
         self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(150))
+                .await;
+            this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
+        })
+        .detach();
     }
 
     /// The strip under the traffic lights: empty, so the window is one surface, and it drags the
