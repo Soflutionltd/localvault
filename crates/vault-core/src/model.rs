@@ -305,6 +305,9 @@ pub struct VaultInfo {
     pub name: String,
     pub key_version: u32,
     pub role: Role,
+    /// Empty when the vault has no icon; see [`VaultDetailsRecord::icon`].
+    pub icon: String,
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,9 +411,72 @@ pub struct SyncBundle {
     pub labels: Vec<MemberLabel>,
     #[serde(default)]
     pub transfers: Vec<TransferRecord>,
-    /// Last field on purpose: older builds decode the frame and ignore what follows.
+    /// Older builds decode the frame up to here and ignore what follows.
     #[serde(default)]
     pub account_guard: Option<AccountGuardRecord>,
+    /// After `account_guard` on purpose: builds without vault details stop reading before it.
+    #[serde(default)]
+    pub vault_details: Vec<VaultDetailsRecord>,
+}
+
+/// A vault's shown name, icon and description, set by one of its managers after creation. The
+/// most recent change wins; the name signed at creation stays the fallback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultDetailsRecord {
+    pub vault_id: Uuid,
+    pub name: String,
+    /// Empty, `fluent:<name>` for one of the app's icons, or a small `data:image/...` picture.
+    pub icon: String,
+    pub description: String,
+    pub updated_at: u64,
+    pub signer_ed25519: [u8; 32],
+    #[serde(with = "bytes64")]
+    pub signature: [u8; 64],
+}
+
+pub const VAULT_NAME_MAX_CHARS: usize = 80;
+pub const VAULT_DESCRIPTION_MAX_CHARS: usize = 500;
+/// A picture of about 20 KB, base64 included.
+pub const VAULT_ICON_MAX_BYTES: usize = 40_000;
+
+pub fn vault_details_message(record: &VaultDetailsRecord) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(b"localvault-vault-details-v1");
+    msg.extend_from_slice(record.vault_id.as_bytes());
+    for part in [&record.name, &record.icon, &record.description] {
+        let length = u32::try_from(part.len()).unwrap_or(u32::MAX);
+        msg.extend_from_slice(&length.to_be_bytes());
+        msg.extend_from_slice(part.as_bytes());
+    }
+    msg.extend_from_slice(&record.updated_at.to_be_bytes());
+    msg.extend_from_slice(&record.signer_ed25519);
+    msg
+}
+
+/// Whether the name, icon and description are within what every device accepts.
+pub fn vault_details_valid(name: &str, icon: &str, description: &str) -> bool {
+    let name_chars = name.chars().count();
+    let icon_ok = icon.is_empty()
+        || icon.strip_prefix("fluent:").is_some_and(|slug| {
+            !slug.is_empty()
+                && slug.len() <= 48
+                && slug.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        })
+        || (icon.len() <= VAULT_ICON_MAX_BYTES
+            && ["data:image/webp;base64,", "data:image/png;base64,", "data:image/jpeg;base64,"]
+                .iter()
+                .any(|prefix| {
+                    icon.strip_prefix(prefix).is_some_and(|data| {
+                        !data.is_empty()
+                            && data.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '='))
+                    })
+                }));
+    name == name.trim()
+        && name_chars > 0
+        && name_chars <= VAULT_NAME_MAX_CHARS
+        && !name.chars().any(char::is_control)
+        && description.chars().count() <= VAULT_DESCRIPTION_MAX_CHARS
+        && icon_ok
 }
 
 /// The account's two-factor secret, sealed for one of the same person's devices, so one code
@@ -442,6 +508,36 @@ pub fn account_guard_message(record: &AccountGuardRecord) -> Vec<u8> {
     msg
 }
 
+/// The frame as sent by builds with the shared two-factor secret but without vault details.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardSyncBundle {
+    pub vaults: Vec<VaultRecord>,
+    pub members: Vec<MemberRecord>,
+    pub wrapped_keys: Vec<WrappedKeyRecord>,
+    pub ops: Vec<SignedOp>,
+    #[serde(default)]
+    pub labels: Vec<MemberLabel>,
+    #[serde(default)]
+    pub transfers: Vec<TransferRecord>,
+    #[serde(default)]
+    pub account_guard: Option<AccountGuardRecord>,
+}
+
+impl From<GuardSyncBundle> for SyncBundle {
+    fn from(older: GuardSyncBundle) -> Self {
+        Self {
+            vaults: older.vaults,
+            members: older.members,
+            wrapped_keys: older.wrapped_keys,
+            ops: older.ops,
+            labels: older.labels,
+            transfers: older.transfers,
+            account_guard: older.account_guard,
+            vault_details: Vec::new(),
+        }
+    }
+}
+
 /// The frame as sent by builds with vault transfers but without the shared two-factor secret.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransfersSyncBundle {
@@ -465,6 +561,7 @@ impl From<TransfersSyncBundle> for SyncBundle {
             labels: older.labels,
             transfers: older.transfers,
             account_guard: None,
+            vault_details: Vec::new(),
         }
     }
 }
@@ -490,6 +587,7 @@ impl From<LegacySyncBundle> for SyncBundle {
             labels: legacy.labels,
             transfers: Vec::new(),
             account_guard: None,
+            vault_details: Vec::new(),
         }
     }
 }

@@ -2533,3 +2533,83 @@ Travail,1,login,Cloudflare,DNS prod,,0,https://dash.cloudflare.com,ops@example.c
 
 
 
+
+#[test]
+fn vault_details_reach_every_member_and_only_managers_change_them() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Cuisine", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    alice
+        .set_vault_details(vault, "  Kitchen  ", "fluent:chef", "Suppliers and tablets")
+        .unwrap();
+    let bundle = alice.share_bundle(vault, &bob_id.ed25519).unwrap();
+    bob.accept_share_bundle(&bundle).unwrap();
+    let seen = bob.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
+    assert_eq!(seen.name, "Kitchen");
+    assert_eq!(seen.icon, "fluent:chef");
+    assert_eq!(seen.description, "Suppliers and tablets");
+
+    // An editor may not rename the vault.
+    assert!(matches!(
+        bob.set_vault_details(vault, "Mine", "", "").unwrap_err(),
+        Error::AccessDenied
+    ));
+
+    // A later change wins on the other device too.
+    alice.set_vault_details(vault, "Kitchen 2", "", "").unwrap();
+    sync(&mut alice, &mut bob);
+    let seen = bob.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
+    assert_eq!(seen.name, "Kitchen 2");
+    assert_eq!(seen.icon, "");
+    assert_eq!(seen.description, "");
+}
+
+#[test]
+fn vault_details_refuse_bad_values_and_forged_records() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Cuisine", VaultKind::Shared).unwrap();
+    for (name, icon) in [
+        ("", ""),
+        ("x".repeat(81).as_str(), ""),
+        ("Ok", "https://tracker.example/pixel.png"),
+        ("Ok", "fluent:../etc"),
+        ("Ok", "data:image/svg+xml;base64,PHN2Zz4="),
+    ] {
+        assert!(matches!(
+            alice.set_vault_details(vault, name, icon, "").unwrap_err(),
+            Error::Message(_)
+        ));
+    }
+    let big_picture = format!("data:image/webp;base64,{}", "A".repeat(crate::VAULT_ICON_MAX_BYTES));
+    assert!(alice.set_vault_details(vault, "Ok", &big_picture, "").is_err());
+    alice
+        .set_vault_details(vault, "Ok", "data:image/webp;base64,UklGRg==", "")
+        .unwrap();
+
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    let mut bundle = alice.share_bundle(vault, &bob_id.ed25519).unwrap();
+    // A changed name no longer matches its signature: the record is left out, the rest applies.
+    bundle.vault_details[0].name = "Forged".into();
+    bob.accept_share_bundle(&bundle).unwrap();
+    let seen = bob.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
+    assert_eq!(seen.name, "Cuisine");
+}
+
+#[test]
+fn vault_details_survive_a_backup() {
+    let (dir, mut alice) = fresh("alice.db");
+    let vault = alice.create_vault("Cuisine", VaultKind::Shared).unwrap();
+    alice.set_vault_details(vault, "Kitchen", "fluent:chef", "Notes").unwrap();
+    let backup = alice.export_backup("backup-phrase").unwrap();
+    let restored_path = dir.path().join("restored.db");
+    Store::restore_backup(&restored_path, "backup-phrase", &backup).unwrap();
+    let restored = Store::open(&restored_path, "correct-horse").unwrap();
+    let seen = restored.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
+    assert_eq!(seen.name, "Kitchen");
+    assert_eq!(seen.icon, "fluent:chef");
+    assert_eq!(seen.description, "Notes");
+}

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use vault_core::{
-    ApplyReport, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
+    ApplyReport, GuardSyncBundle, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
     Watermark,
     decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
@@ -1298,6 +1298,7 @@ async fn roundtrip_bundle(
 
 fn decode_bundle(bytes: &[u8], codec: WireCodec) -> Result<SyncBundle> {
     decode::<SyncBundle>(bytes, codec)
+        .or_else(|_| decode::<GuardSyncBundle>(bytes, codec).map(SyncBundle::from))
         .or_else(|_| decode::<TransfersSyncBundle>(bytes, codec).map(SyncBundle::from))
         .or_else(|_| decode::<LegacySyncBundle>(bytes, codec).map(SyncBundle::from))
 }
@@ -1452,6 +1453,49 @@ mod tests {
             // …and we read theirs.
             let theirs = encode(&older, codec);
             assert_eq!(decode_bundle(&theirs, codec).unwrap(), SyncBundle::default());
+        }
+    }
+
+    #[test]
+    fn bundles_cross_between_builds_with_and_without_vault_details() {
+        let guard = vault_core::AccountGuardRecord {
+            recipient_x25519: [7; 32],
+            updated_at: 8,
+            enabled: true,
+            ephemeral_pub: [9; 32],
+            nonce: [10; 24],
+            ciphertext: vec![11; 40],
+            signer_ed25519: [12; 32],
+            signature: [13; 64],
+        };
+        let current = SyncBundle {
+            account_guard: Some(guard.clone()),
+            vault_details: vec![vault_core::VaultDetailsRecord {
+                vault_id: Uuid::from_u128(2),
+                name: "Kitchen".into(),
+                icon: "fluent:chef".into(),
+                description: "Suppliers and tablets".into(),
+                updated_at: 9,
+                signer_ed25519: [3; 32],
+                signature: [6; 64],
+            }],
+            ..SyncBundle::default()
+        };
+        let older = GuardSyncBundle {
+            account_guard: Some(guard),
+            ..GuardSyncBundle::default()
+        };
+        for codec in [WireCodec::PostcardV2, WireCodec::JsonV1] {
+            // A build without vault details reads ours and keeps the two-factor record…
+            let ours = encode(&current, codec);
+            assert_eq!(decode::<GuardSyncBundle>(&ours, codec).unwrap(), older);
+            assert_eq!(decode_bundle(&ours, codec).unwrap(), current);
+            // …and we read its frames without losing it.
+            let theirs = encode(&older, codec);
+            assert_eq!(
+                decode_bundle(&theirs, codec).unwrap(),
+                SyncBundle::from(older.clone())
+            );
         }
     }
 

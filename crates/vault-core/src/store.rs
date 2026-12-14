@@ -28,8 +28,8 @@ use crate::model::{
     AccountGuardRecord, ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
     SyncBundle, TRANSFER_DELAY_MS, TransferRecord, TransferState, VaultInfo, VaultKind,
-    VaultRecord, VaultTransfer, Watermark, WrappedKeyRecord, hosts_match, hosts_match_strict,
-    account_guard_message, label_message, member_message, op_message, transfer_message, vault_message, wrap_message,
+    VaultDetailsRecord, VaultRecord, VaultTransfer, Watermark, WrappedKeyRecord, hosts_match,
+    hosts_match_strict, vault_details_message, vault_details_valid, account_guard_message, label_message, member_message, op_message, transfer_message, vault_message, wrap_message,
 };
 use crate::passkey::{
     PasskeyAssertRequest, PasskeyAssertionOutput, PasskeyCreateRequest, PasskeyRegistrationOutput,
@@ -1298,12 +1298,15 @@ impl Store {
 
     pub fn list_vaults(&self) -> Result<Vec<VaultInfo>> {
         let actor = self.actor()?;
+        ensure_vault_details(&self.conn)?;
         let mut stmt = self.conn.prepare(
-            "SELECT v.id, v.kind, v.name, v.key_version, m.role
+            "SELECT v.id, v.kind, COALESCE(d.name, v.name), v.key_version, m.role,
+                    COALESCE(d.icon, ''), COALESCE(d.description, '')
              FROM vaults v
              JOIN members m ON m.vault_id = v.id
+             LEFT JOIN vault_details d ON d.vault_id = v.id
              WHERE m.ed25519_pub = ?1 AND m.removed = 0
-             ORDER BY CASE WHEN v.kind = 'personal' THEN 0 ELSE 1 END, v.name",
+             ORDER BY CASE WHEN v.kind = 'personal' THEN 0 ELSE 1 END, COALESCE(d.name, v.name)",
         )?;
         let rows = stmt.query_map(params![actor.as_slice()], |row| {
             Ok((
@@ -1312,17 +1315,21 @@ impl Store {
                 row.get::<_, String>(2)?,
                 row.get::<_, u32>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?;
         let mut vaults = Vec::new();
         for row in rows {
-            let (id, kind, name, key_version, role) = row?;
+            let (id, kind, name, key_version, role, icon, description) = row?;
             vaults.push(VaultInfo {
                 id,
                 kind: VaultKind::parse(&kind).ok_or(Error::Corrupt)?,
                 name,
                 key_version,
                 role: Role::parse(&role).ok_or(Error::Corrupt)?,
+                icon,
+                description,
             });
         }
         Ok(vaults)
@@ -1737,6 +1744,7 @@ impl Store {
         let mut vaults = Vec::new();
         let mut wraps = Vec::new();
         let mut labels = Vec::new();
+        let mut details_records = Vec::new();
         for vault in self.list_vaults()? {
             if vault.role != Role::Admin {
                 continue;
@@ -1773,6 +1781,14 @@ impl Store {
                     wraps.push(self.sign_wrap(vault.id, version, wrap.member_x25519, &dek)?);
                 }
             }
+            if let Some(details) = self.vault_details_for(vault.id)?
+                && !admins.contains(&details.signer_ed25519)
+            {
+                let mut record = details;
+                record.signer_ed25519 = me;
+                record.signature = self.sign_bytes(&vault_details_message(&record))?;
+                details_records.push(record);
+            }
             for label in self.labels_for(vault.id)? {
                 if !admins.contains(&label.signer_ed25519) {
                     let mut record = label;
@@ -1782,7 +1798,12 @@ impl Store {
                 }
             }
         }
-        if members.is_empty() && vaults.is_empty() && wraps.is_empty() && labels.is_empty() {
+        if members.is_empty()
+            && vaults.is_empty()
+            && wraps.is_empty()
+            && labels.is_empty()
+            && details_records.is_empty()
+        {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
@@ -1797,6 +1818,9 @@ impl Store {
         }
         for label in &labels {
             insert_label(&tx, label)?;
+        }
+        for details in &details_records {
+            insert_vault_details(&tx, details)?;
         }
         tx.commit()?;
         Ok(())
@@ -2059,6 +2083,7 @@ impl Store {
                 .into_iter()
                 .filter(|label| label.ed25519 == target_ed25519)
                 .collect(),
+            vault_details: self.vault_details_for(vault_id)?.into_iter().collect(),
             ..SyncBundle::default()
         })
     }
@@ -2140,6 +2165,62 @@ impl Store {
             }
         }
         Ok(shared)
+    }
+
+    /// Renames a vault and sets its icon and description, for all its members. Only a manager
+    /// of the vault may; the most recent change wins on every device.
+    pub fn set_vault_details(
+        &mut self,
+        vault_id: uuid::Uuid,
+        name: &str,
+        icon: &str,
+        description: &str,
+    ) -> Result<VaultDetailsRecord> {
+        self.require_manager(vault_id)?;
+        let name = name.trim();
+        let description = description.trim();
+        if !vault_details_valid(name, icon, description) {
+            return Err(Error::Message(
+                "nom, icône ou description du coffre invalide".into(),
+            ));
+        }
+        ensure_vault_details(&self.conn)?;
+        let previous = self.vault_details_for(vault_id)?.map(|d| d.updated_at).unwrap_or(0);
+        let mut record = VaultDetailsRecord {
+            vault_id,
+            name: name.to_string(),
+            icon: icon.to_string(),
+            description: description.to_string(),
+            updated_at: self.now().max(previous.saturating_add(1)),
+            signer_ed25519: self.actor()?,
+            signature: [0; 64],
+        };
+        record.signature = self.sign_bytes(&vault_details_message(&record))?;
+        let tx = self.conn.transaction()?;
+        insert_vault_details(&tx, &record)?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    fn vault_details_for(&self, vault_id: uuid::Uuid) -> Result<Option<VaultDetailsRecord>> {
+        ensure_vault_details(&self.conn)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT vault_id, name, icon, description, updated_at, signer_ed25519, signature
+                 FROM vault_details WHERE vault_id = ?1",
+                params![vault_id.as_bytes().as_slice()],
+                vault_details_from_row,
+            )
+            .optional()?)
+    }
+
+    fn every_vault_details(&self) -> Result<Vec<VaultDetailsRecord>> {
+        let mut out = Vec::new();
+        for vault in self.list_vaults()? {
+            out.extend(self.vault_details_for(vault.id)?);
+        }
+        Ok(out)
     }
 
     pub fn set_member_label(
@@ -2260,6 +2341,7 @@ impl Store {
                 .into_iter()
                 .filter(|label| label.ed25519 == target_ed25519)
                 .collect(),
+            vault_details: self.vault_details_for(vault_id)?.into_iter().collect(),
             ..SyncBundle::default()
         })
     }
@@ -3602,6 +3684,7 @@ impl Store {
             bundle.wrapped_keys.extend(self.all_wraps(*vault_id)?);
             bundle.labels.extend(self.labels_for(*vault_id)?);
             bundle.transfers.extend(self.transfers_for(*vault_id)?);
+            bundle.vault_details.extend(self.vault_details_for(*vault_id)?);
             for op in self.all_ops(*vault_id)? {
                 let after = match marks.get(&(op.vault_id, op.actor)) {
                     Some((ts, counter)) => {
@@ -3745,6 +3828,29 @@ impl Store {
                 continue;
             }
             insert_label(&tx, label)?;
+        }
+        if !bundle.vault_details.is_empty() {
+            ensure_vault_details(&tx)?;
+        }
+        for details in &bundle.vault_details {
+            // A record that fails a check is left out: it never stops the rest of the sync.
+            if verify(
+                &details.signer_ed25519,
+                &vault_details_message(details),
+                &details.signature,
+            )
+            .is_err()
+                || !vault_details_valid(&details.name, &details.icon, &details.description)
+            {
+                continue;
+            }
+            let Some(trust) = trusted.get(&details.vault_id) else {
+                continue;
+            };
+            if !trust.admits(&details.signer_ed25519).unwrap_or(false) {
+                continue;
+            }
+            insert_vault_details(&tx, details)?;
         }
         for record in &bundle.transfers {
             verify(
@@ -4093,6 +4199,7 @@ impl Store {
                     ops: Vec::new(),
                     items: Vec::new(),
                     labels: Vec::new(),
+                    vault_details: Vec::new(),
                     recovery_slot: None,
                     totp_guard: None,
                 })
@@ -4105,6 +4212,7 @@ impl Store {
         snapshot.ops = self.every_op()?;
         snapshot.items = self.every_item_op()?;
         snapshot.labels = self.every_label()?;
+        snapshot.vault_details = self.every_vault_details()?;
         ensure_recovery_slot(&self.conn)?;
         snapshot.recovery_slot = self
             .conn
@@ -4790,6 +4898,12 @@ fn write_restored_snapshot(path: &Path, snapshot: &Snapshot) -> Result<()> {
     for label in &snapshot.labels {
         insert_label(&tx, label)?;
     }
+    if !snapshot.vault_details.is_empty() {
+        ensure_vault_details(&tx)?;
+    }
+    for details in &snapshot.vault_details {
+        insert_vault_details(&tx, details)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -4813,6 +4927,8 @@ struct Snapshot {
     items: Vec<SignedOp>,
     #[serde(default)]
     labels: Vec<MemberLabel>,
+    #[serde(default)]
+    vault_details: Vec<VaultDetailsRecord>,
     #[serde(default)]
     recovery_slot: Option<RecoverySlotRecord>,
     /// The account's two-factor code, still sealed with the account's own key, so a restored
@@ -4900,6 +5016,47 @@ fn insert_label(tx: &Transaction<'_>, label: &MemberLabel) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// Keeps the most recent details of a vault; on the same instant, the larger signer key wins on
+/// every device alike.
+fn insert_vault_details(tx: &Transaction<'_>, details: &VaultDetailsRecord) -> Result<()> {
+    tx.execute(
+        "INSERT INTO vault_details (vault_id, name, icon, description, updated_at, signer_ed25519, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(vault_id) DO UPDATE SET
+           name = excluded.name,
+           icon = excluded.icon,
+           description = excluded.description,
+           updated_at = excluded.updated_at,
+           signer_ed25519 = excluded.signer_ed25519,
+           signature = excluded.signature
+         WHERE excluded.updated_at > vault_details.updated_at
+            OR (excluded.updated_at = vault_details.updated_at
+                AND excluded.signer_ed25519 > vault_details.signer_ed25519)",
+        params![
+            details.vault_id.as_bytes().as_slice(),
+            details.name,
+            details.icon,
+            details.description,
+            sql_i64(details.updated_at),
+            details.signer_ed25519.as_slice(),
+            details.signature.as_slice(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn vault_details_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VaultDetailsRecord> {
+    Ok(VaultDetailsRecord {
+        vault_id: uuid_of(row.get(0)?).map_err(sql_err)?,
+        name: row.get(1)?,
+        icon: row.get(2)?,
+        description: row.get(3)?,
+        updated_at: get_u64(row, 4)?,
+        signer_ed25519: as_array::<32>(row.get(5)?).map_err(sql_err)?,
+        signature: as_array::<64>(row.get(6)?).map_err(sql_err)?,
+    })
 }
 
 fn label_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemberLabel> {
@@ -5370,6 +5527,22 @@ fn all_transfers(conn: &Connection) -> Result<Vec<TransferRecord>> {
         records.push(row?);
     }
     Ok(records)
+}
+
+fn ensure_vault_details(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS vault_details (
+            vault_id BLOB PRIMARY KEY,
+            name TEXT NOT NULL,
+            icon TEXT NOT NULL,
+            description TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            signer_ed25519 BLOB NOT NULL,
+            signature BLOB NOT NULL,
+            FOREIGN KEY (vault_id) REFERENCES vaults(id)
+        );",
+    )?;
+    Ok(())
 }
 
 fn ensure_labels(conn: &Connection) -> Result<()> {
