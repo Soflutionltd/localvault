@@ -980,3 +980,25 @@ test("reads an authenticator code typed into a number field as a 2FA code, not a
   assert.equal(detect.classifyDetailedField({ type: "tel", label: "Numéro de téléphone" }), "tel");
   assert.equal(detect.classifyDetailedField({ type: "tel", name: "phone" }), "tel");
 });
+
+test("an identity carries the password its owner signs up with", () => {
+  const named = detect.parseIdentityRecord({
+    custom_fields: [
+      { name: "E-mail", value: "camille@exemple.fr", kind: "email" },
+      { name: "Clé de secours", value: "abc", kind: "password" },
+      { name: "Mot de passe habituel", value: " Tr0ub4dor & 3 ", kind: "password" },
+    ],
+  });
+  assert.equal(named.password, " Tr0ub4dor & 3 ");
+  assert.equal(named.email, "camille@exemple.fr");
+
+  // Another secret of the sheet is never taken for it, nor a plain text of that name.
+  for (const custom_fields of [
+    [{ name: "Code PIN", value: "1234", kind: "password" }],
+    [{ name: "Mot de passe Wi-Fi", value: "s3cret", kind: "password" }],
+    [{ name: "Mot de passe habituel", value: "visible", kind: "text" }],
+    [],
+  ]) {
+    assert.equal(detect.parseIdentityRecord({ custom_fields }).password, "");
+  }
+});
