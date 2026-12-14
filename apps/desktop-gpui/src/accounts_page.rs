@@ -1073,7 +1073,7 @@ impl AccountsPage {
             sidebar_row("accounts-add", self.shown == Shown::Add)
                 .text_color(rgb(ACCENT))
                 .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(icon(paths::PLUS, 15., ACCENT)))
-                .child(div().flex_1().min_w_0().truncate().child("Ajouter / rejoindre un compte"))
+                .child(div().flex_1().min_w_0().truncate().child("Ajouter un compte"))
                 .on_click(cx.listener(|this, _, window, cx| this.show(Shown::Add, window, cx))),
         )
     }

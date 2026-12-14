@@ -209,6 +209,11 @@ pub fn guardians_of<Zone: TimeZone>(answer: &Value, zone: &Zone) -> (Vec<Guardia
     (guardians, guarded)
 }
 
+/// The identity card of the account, in the answer of `IdentityCard`.
+pub fn card_of(answer: &Value) -> Result<String, String> {
+    Some(text(&answer["payload"])).filter(|card| !card.is_empty()).ok_or_else(|| "Carte d'identité illisible.".to_string())
+}
+
 /// How many guardians received the copy, out of how many, in the answer of `PushGuardians`.
 pub fn pushed_count(answer: &Value) -> (usize, usize) {
     let results = answer["results"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -448,7 +453,7 @@ pub enum Pane {
 
 const PANES: [(Pane, &str, &str, u32); 3] = [
     (Pane::Pairing, "Appareillage", paths::QR, 0x30b0c7),
-    (Pane::Folder, "Dossier de synchronisation", paths::ARCHIVE, 0x0a84ff),
+    (Pane::Folder, "Synchro par dossier", paths::ARCHIVE, 0x0a84ff),
     (Pane::Guardians, "Proches gardiens", paths::SHIELD, 0x34c759),
 ];
 
@@ -656,11 +661,14 @@ impl DevicesPage {
             move |this, answer, window, cx| match answer {
                 Ok(QrAnswer::NeedsProof { account_id, has_totp }) if ask => {
                     this.qr = Qr::NeedsProof;
-                    this.proof_code.update(cx, |state, cx| {
-                        state.set_value("", window, cx);
-                        state.focus(window, cx);
-                    });
+                    this.proof_code.update(cx, |state, cx| state.set_value("", window, cx));
                     this.proof_password.update(cx, |state, cx| state.set_value("", window, cx));
+                    // Without a two-factor code to type, the keyboard stays with the page.
+                    if has_totp {
+                        this.proof_code.update(cx, |state, cx| state.focus(window, cx));
+                    } else {
+                        window.focus(&this.focus, cx);
+                    }
                     this.dialog = Some(Dialog::Proof { account_id, has_totp, error: None });
                 }
                 other => this.show_qr(other),
@@ -910,7 +918,7 @@ impl DevicesPage {
             window,
             cx,
             move |engine| {
-                let card = text(&engine.run(Command::IdentityCard { account_id })?["card"]);
+                let card = card_of(&engine.run(Command::IdentityCard { account_id })?)?;
                 engine.run(Command::Copy { text: card })
             },
             |this, answer, _, cx| match answer {
