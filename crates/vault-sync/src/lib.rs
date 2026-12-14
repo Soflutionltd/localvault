@@ -1475,6 +1475,7 @@ mod tests {
                 name: "Kitchen".into(),
                 icon: "fluent:chef".into(),
                 description: "Suppliers and tablets".into(),
+                access: vault_core::VaultAccess::default(),
                 updated_at: 9,
                 signer_ed25519: [3; 32],
                 signature: [6; 64],

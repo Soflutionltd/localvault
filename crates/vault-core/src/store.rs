@@ -28,7 +28,7 @@ use crate::model::{
     AccountGuardRecord, ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
     SyncBundle, TRANSFER_DELAY_MS, TransferRecord, TransferState, VaultInfo, VaultKind,
-    VaultDetailsRecord, VaultRecord, VaultTransfer, Watermark, WrappedKeyRecord, hosts_match,
+    AgentAccess, AppKind, VaultAccess, VaultDetailsRecord, VaultRecord, VaultTransfer, Watermark, WrappedKeyRecord, hosts_match,
     hosts_match_strict, vault_details_message, vault_details_valid, account_guard_message, label_message, member_message, op_message, transfer_message, vault_message, wrap_message,
 };
 use crate::passkey::{
@@ -146,6 +146,9 @@ pub struct Store {
     time_override: Option<u64>,
     hlc_ts: u64,
     hlc_counter: u32,
+    /// The app this store is opened in: vaults its managers closed to that app stay locked.
+    /// `None` (tests, tools) enforces nothing.
+    app: Option<AppKind>,
 }
 
 impl std::fmt::Debug for Store {
@@ -202,6 +205,7 @@ impl Store {
         Ok(Self {
             conn,
             device_tag: None,
+            app: None,
             unlocked: Some(Unlocked {
                 signing_seed,
                 exchange_seed,
@@ -266,6 +270,7 @@ impl Store {
         let mut store = Self {
             conn,
             device_tag: None,
+            app: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -1136,6 +1141,7 @@ impl Store {
         let mut store = Self {
             conn,
             device_tag: None,
+            app: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -1296,12 +1302,71 @@ impl Store {
         Ok(())
     }
 
+    /// The vaults this device may open in its app.
     pub fn list_vaults(&self) -> Result<Vec<VaultInfo>> {
+        let mut open = Vec::new();
+        for vault in self.member_vaults()? {
+            if self.app_may_open(&vault)? {
+                open.push(vault);
+            }
+        }
+        Ok(open)
+    }
+
+    /// Declares the app this store is opened in, so vaults closed to it stay locked.
+    pub fn set_app(&mut self, app: AppKind) {
+        self.app = Some(app);
+    }
+
+    /// Whether `app` may open the vault. On the desktop app its managers always may, so they can
+    /// change the rule back.
+    pub fn vault_open_to(&self, vault_id: uuid::Uuid, app: AppKind) -> Result<bool> {
+        let access = self.vault_access(vault_id)?;
+        if access.allows(app) {
+            return Ok(true);
+        }
+        Ok(app == AppKind::Desktop && self.can_manage(vault_id)?)
+    }
+
+    /// What AI agents may do in the vault, whoever runs them.
+    pub fn agent_access(&self, vault_id: uuid::Uuid) -> Result<AgentAccess> {
+        Ok(self.vault_access(vault_id)?.agents)
+    }
+
+    fn vault_access(&self, vault_id: uuid::Uuid) -> Result<VaultAccess> {
+        Ok(self
+            .vault_details_for(vault_id)?
+            .map(|details| details.access)
+            .unwrap_or_default())
+    }
+
+    fn app_may_open(&self, vault: &VaultInfo) -> Result<bool> {
+        match self.app {
+            None => Ok(true),
+            Some(app) if vault.access.allows(app) => Ok(true),
+            Some(app) => Ok(app == AppKind::Desktop && self.can_manage(vault.id)?),
+        }
+    }
+
+    fn require_open(&self, vault_id: uuid::Uuid) -> Result<()> {
+        match self.app {
+            Some(app) if !self.vault_open_to(vault_id, app)? => Err(Error::Message(
+                "un administrateur a fermé ce coffre à cette application".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Every vault this device is a member of, whatever app it is opened in.
+    pub fn member_vaults(&self) -> Result<Vec<VaultInfo>> {
         let actor = self.actor()?;
         ensure_vault_details(&self.conn)?;
         let mut stmt = self.conn.prepare(
             "SELECT v.id, v.kind, COALESCE(d.name, v.name), v.key_version, m.role,
-                    COALESCE(d.icon, ''), COALESCE(d.description, '')
+                    COALESCE(d.icon, ''), COALESCE(d.description, ''),
+                    COALESCE(d.open_desktop, 1), COALESCE(d.open_mobile, 1),
+                    COALESCE(d.open_browser, 1), COALESCE(d.open_cli, 1),
+                    COALESCE(d.agents, 'write')
              FROM vaults v
              JOIN members m ON m.vault_id = v.id
              LEFT JOIN vault_details d ON d.vault_id = v.id
@@ -1317,11 +1382,12 @@ impl Store {
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
+                access_from_row(row, 7)?,
             ))
         })?;
         let mut vaults = Vec::new();
         for row in rows {
-            let (id, kind, name, key_version, role, icon, description) = row?;
+            let (id, kind, name, key_version, role, icon, description, access) = row?;
             vaults.push(VaultInfo {
                 id,
                 kind: VaultKind::parse(&kind).ok_or(Error::Corrupt)?,
@@ -1330,6 +1396,7 @@ impl Store {
                 role: Role::parse(&role).ok_or(Error::Corrupt)?,
                 icon,
                 description,
+                access,
             });
         }
         Ok(vaults)
@@ -1572,7 +1639,7 @@ impl Store {
         if *member_ed25519 == actor {
             return Err(Error::LastOwner);
         }
-        let vaults = self.list_vaults()?;
+        let vaults = self.member_vaults()?;
         let mut revoked = 0usize;
         for vault in vaults {
             if !vault.role.is_owner() || !self.can_manage(vault.id)? {
@@ -1704,7 +1771,7 @@ impl Store {
         let own = self.own_devices()?;
         let mut grants = Vec::new();
         let mut protected = 0usize;
-        for vault in self.list_vaults()? {
+        for vault in self.member_vaults()? {
             if vault.kind == VaultKind::Personal || vault.role != Role::Owner {
                 continue;
             }
@@ -1745,7 +1812,7 @@ impl Store {
         let mut wraps = Vec::new();
         let mut labels = Vec::new();
         let mut details_records = Vec::new();
-        for vault in self.list_vaults()? {
+        for vault in self.member_vaults()? {
             if vault.role != Role::Admin {
                 continue;
             }
@@ -2154,7 +2221,7 @@ impl Store {
             own.insert(as_array::<32>(row?)?);
         }
         let mut shared = HashSet::new();
-        for vault in self.list_vaults()? {
+        for vault in self.member_vaults()? {
             if vault.kind == VaultKind::Personal {
                 continue;
             }
@@ -2186,6 +2253,32 @@ impl Store {
                 "nom, icône ou description du coffre non valides".into(),
             ));
         }
+        let access = self.vault_access(vault_id)?;
+        self.write_vault_details(vault_id, name, icon, description, access)
+    }
+
+    /// Decides which apps may open a vault, for all its members. Only a manager of the vault may.
+    pub fn set_vault_access(
+        &mut self,
+        vault_id: uuid::Uuid,
+        access: VaultAccess,
+    ) -> Result<VaultDetailsRecord> {
+        self.require_manager(vault_id)?;
+        let (name, icon, description) = match self.vault_details_for(vault_id)? {
+            Some(details) => (details.name, details.icon, details.description),
+            None => (self.vault_record(vault_id)?.name, String::new(), String::new()),
+        };
+        self.write_vault_details(vault_id, &name, &icon, &description, access)
+    }
+
+    fn write_vault_details(
+        &mut self,
+        vault_id: uuid::Uuid,
+        name: &str,
+        icon: &str,
+        description: &str,
+        access: VaultAccess,
+    ) -> Result<VaultDetailsRecord> {
         ensure_vault_details(&self.conn)?;
         let previous = self.vault_details_for(vault_id)?.map(|d| d.updated_at).unwrap_or(0);
         let mut record = VaultDetailsRecord {
@@ -2193,6 +2286,7 @@ impl Store {
             name: name.to_string(),
             icon: icon.to_string(),
             description: description.to_string(),
+            access,
             updated_at: self.now().max(previous.saturating_add(1)),
             signer_ed25519: self.actor()?,
             signature: [0; 64],
@@ -2209,7 +2303,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT vault_id, name, icon, description, updated_at, signer_ed25519, signature
+                "SELECT vault_id, name, icon, description, updated_at, signer_ed25519, signature,
+                        open_desktop, open_mobile, open_browser, open_cli, agents
                  FROM vault_details WHERE vault_id = ?1",
                 params![vault_id.as_bytes().as_slice()],
                 vault_details_from_row,
@@ -2219,7 +2314,7 @@ impl Store {
 
     fn every_vault_details(&self) -> Result<Vec<VaultDetailsRecord>> {
         let mut out = Vec::new();
-        for vault in self.list_vaults()? {
+        for vault in self.member_vaults()? {
             out.extend(self.vault_details_for(vault.id)?);
         }
         Ok(out)
@@ -4171,6 +4266,7 @@ impl Store {
     }
 
     fn commit_item(&mut self, item: &Item, ts: u64, counter: u32) -> Result<()> {
+        self.require_open(item.vault_id)?;
         let dek = self.copy_dek(item.vault_id, item.key_version)?;
         let payload = seal_item(&dek, item)?;
         let op = self.sign_op(item, payload)?;
@@ -4383,6 +4479,7 @@ impl Store {
     }
 
     fn decrypt_row(&self, row: &StoredItem) -> Result<Item> {
+        self.require_open(row.vault_id)?;
         let dek = self.copy_dek(row.vault_id, row.key_version)?;
         let (nonce, cipher) = split_payload(&row.payload)?;
         let aad = item_aad(
@@ -5030,12 +5127,18 @@ fn insert_label(tx: &Transaction<'_>, label: &MemberLabel) -> Result<()> {
 /// Returns whether the stored details changed.
 fn insert_vault_details(tx: &Transaction<'_>, details: &VaultDetailsRecord) -> Result<bool> {
     let changed = tx.execute(
-        "INSERT INTO vault_details (vault_id, name, icon, description, updated_at, signer_ed25519, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO vault_details (vault_id, name, icon, description, updated_at, signer_ed25519, signature,
+                                    open_desktop, open_mobile, open_browser, open_cli, agents)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(vault_id) DO UPDATE SET
            name = excluded.name,
            icon = excluded.icon,
            description = excluded.description,
+           open_desktop = excluded.open_desktop,
+           open_mobile = excluded.open_mobile,
+           open_browser = excluded.open_browser,
+           open_cli = excluded.open_cli,
+           agents = excluded.agents,
            updated_at = excluded.updated_at,
            signer_ed25519 = excluded.signer_ed25519,
            signature = excluded.signature
@@ -5050,6 +5153,11 @@ fn insert_vault_details(tx: &Transaction<'_>, details: &VaultDetailsRecord) -> R
             sql_i64(details.updated_at),
             details.signer_ed25519.as_slice(),
             details.signature.as_slice(),
+            details.access.desktop,
+            details.access.mobile,
+            details.access.browser,
+            details.access.cli,
+            details.access.agents.as_str(),
         ],
     )?;
     Ok(changed > 0)
@@ -5064,6 +5172,19 @@ fn vault_details_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VaultDeta
         updated_at: get_u64(row, 4)?,
         signer_ed25519: as_array::<32>(row.get(5)?).map_err(sql_err)?,
         signature: as_array::<64>(row.get(6)?).map_err(sql_err)?,
+        access: access_from_row(row, 7)?,
+    })
+}
+
+/// Reads the five access columns starting at `first`.
+fn access_from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<VaultAccess> {
+    let agents: String = row.get(first + 4)?;
+    Ok(VaultAccess {
+        desktop: row.get(first)?,
+        mobile: row.get(first + 1)?,
+        browser: row.get(first + 2)?,
+        cli: row.get(first + 3)?,
+        agents: AgentAccess::parse(&agents).ok_or_else(|| sql_err(Error::Corrupt))?,
     })
 }
 
@@ -5547,6 +5668,11 @@ fn ensure_vault_details(conn: &Connection) -> Result<()> {
             updated_at INTEGER NOT NULL,
             signer_ed25519 BLOB NOT NULL,
             signature BLOB NOT NULL,
+            open_desktop INTEGER NOT NULL DEFAULT 1,
+            open_mobile INTEGER NOT NULL DEFAULT 1,
+            open_browser INTEGER NOT NULL DEFAULT 1,
+            open_cli INTEGER NOT NULL DEFAULT 1,
+            agents TEXT NOT NULL DEFAULT 'write',
             FOREIGN KEY (vault_id) REFERENCES vaults(id)
         );",
     )?;

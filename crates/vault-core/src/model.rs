@@ -308,6 +308,7 @@ pub struct VaultInfo {
     /// Empty when the vault has no icon; see [`VaultDetailsRecord::icon`].
     pub icon: String,
     pub description: String,
+    pub access: VaultAccess,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,10 +429,84 @@ pub struct VaultDetailsRecord {
     /// Empty, `fluent:<name>` for one of the app's icons, or a small `data:image/...` picture.
     pub icon: String,
     pub description: String,
+    /// Which apps may open the vault, decided by its managers for every member.
+    #[serde(default)]
+    pub access: VaultAccess,
     pub updated_at: u64,
     pub signer_ed25519: [u8; 32],
     #[serde(with = "bytes64")]
     pub signature: [u8; 64],
+}
+
+/// The kinds of app a vault can be opened in. Browser extensions and AI agents reach the vault
+/// through the desktop app, which checks their own setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppKind {
+    Desktop,
+    Mobile,
+    Browser,
+    Cli,
+}
+
+/// What AI agents may do in a vault.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentAccess {
+    None = 0,
+    Read = 1,
+    #[default]
+    Write = 2,
+}
+
+impl AgentAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+}
+
+/// Which apps may open a vault. Everything is open until a manager closes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultAccess {
+    pub desktop: bool,
+    pub mobile: bool,
+    pub browser: bool,
+    pub cli: bool,
+    pub agents: AgentAccess,
+}
+
+impl Default for VaultAccess {
+    fn default() -> Self {
+        Self {
+            desktop: true,
+            mobile: true,
+            browser: true,
+            cli: true,
+            agents: AgentAccess::Write,
+        }
+    }
+}
+
+impl VaultAccess {
+    pub fn allows(&self, app: AppKind) -> bool {
+        match app {
+            AppKind::Desktop => self.desktop,
+            AppKind::Mobile => self.mobile,
+            AppKind::Browser => self.browser,
+            AppKind::Cli => self.cli,
+        }
+    }
 }
 
 pub const VAULT_NAME_MAX_CHARS: usize = 80;
@@ -448,6 +523,14 @@ pub fn vault_details_message(record: &VaultDetailsRecord) -> Vec<u8> {
         msg.extend_from_slice(&length.to_be_bytes());
         msg.extend_from_slice(part.as_bytes());
     }
+    let access = &record.access;
+    msg.extend_from_slice(&[
+        u8::from(access.desktop),
+        u8::from(access.mobile),
+        u8::from(access.browser),
+        u8::from(access.cli),
+        access.agents as u8,
+    ]);
     msg.extend_from_slice(&record.updated_at.to_be_bytes());
     msg.extend_from_slice(&record.signer_ed25519);
     msg

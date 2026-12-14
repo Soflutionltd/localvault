@@ -2613,3 +2613,64 @@ fn vault_details_survive_a_backup() {
     assert_eq!(seen.icon, "fluent:chef");
     assert_eq!(seen.description, "Notes");
 }
+
+#[test]
+fn a_vault_closed_to_an_app_stays_locked_there_but_not_for_its_managers_on_desktop() {
+    use crate::{AgentAccess, AppKind, VaultAccess};
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Direction", VaultKind::Shared).unwrap();
+    let open = alice.create_vault("Restaurant", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    for id in [vault, open] {
+        alice.invite(id, &bob_id, Role::Editor).unwrap();
+        let bundle = alice.share_bundle(id, &bob_id.ed25519).unwrap();
+        bob.accept_share_bundle(&bundle).unwrap();
+    }
+    let secret = alice
+        .put_item(vault, login("Banque", "https://banque.example", "s3cret"))
+        .unwrap();
+    let closed = VaultAccess {
+        desktop: false,
+        mobile: false,
+        browser: false,
+        cli: true,
+        agents: AgentAccess::None,
+    };
+    assert!(matches!(
+        bob.set_vault_access(vault, closed).unwrap_err(),
+        Error::AccessDenied
+    ));
+    alice.set_vault_access(vault, closed).unwrap();
+    sync(&mut alice, &mut bob);
+
+    // On Bob's phone the vault and its items are gone; the other vault still works.
+    bob.set_app(AppKind::Mobile);
+    let names: Vec<String> = bob.list_vaults().unwrap().into_iter().map(|v| v.name).collect();
+    assert_eq!(names, vec!["Restaurant".to_string()]);
+    assert!(bob.get_item(secret.id).is_err());
+    assert!(bob.list_all_items().unwrap().iter().all(|item| item.vault_id != vault));
+    assert!(bob.put_item(vault, login("X", "https://x.example", "x")).is_err());
+    bob.put_item(open, login("Y", "https://y.example", "y")).unwrap();
+
+    // Closing a vault never stops it from syncing.
+    alice.set_vault_access(vault, VaultAccess::default()).unwrap();
+    sync(&mut alice, &mut bob);
+    assert_eq!(bob.get_item(secret.id).unwrap().password.as_str(), "s3cret");
+
+    // The command line stays open, agents follow the rule, and a manager keeps desktop access.
+    alice.set_vault_access(vault, closed).unwrap();
+    assert!(alice.vault_open_to(vault, AppKind::Cli).unwrap());
+    assert!(!alice.vault_open_to(vault, AppKind::Browser).unwrap());
+    assert_eq!(alice.agent_access(vault).unwrap(), AgentAccess::None);
+    alice.set_app(AppKind::Desktop);
+    assert_eq!(alice.get_item(secret.id).unwrap().password.as_str(), "s3cret");
+    sync(&mut alice, &mut bob);
+    bob.set_app(AppKind::Desktop);
+    assert!(bob.get_item(secret.id).is_err());
+
+    // Renaming keeps the access rule.
+    alice.set_vault_details(vault, "Direction 2", "", "").unwrap();
+    let info = alice.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
+    assert_eq!(info.access, closed);
+}
