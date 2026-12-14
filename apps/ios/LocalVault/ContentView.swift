@@ -92,7 +92,7 @@ struct ContentView: View {
                         Spacer()
                         Text(member.role == "admin" || member.role == "owner" ? "propriétaire" : member.role == "manager" ? "administrateur" : member.role == "editor" ? "édition" : member.role == "autofill" ? "remplissage seul" : "lecture seule")
                             .foregroundStyle(.secondary)
-                        if member.role != "owner" && member.role != "admin" {
+                        if member.role != "owner" && member.role != "admin" && member.role != "manager" {
                             Button("Retirer") { store.revoke(member: member) }
                         }
                     }

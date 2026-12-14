@@ -10408,13 +10408,13 @@ async function drawShareView(inner, vaults, embedded = false) {
       row.append(info);
       // The owner is untouchable: only its own lost devices can be removed, by the owner.
       if (access.can_manage && !member.me && access.protected && member.role === "admin") {
-        if (member.own && isOwner) {
+        if (isOwner) {
           const dropBtn = el("button", "Retirer cet appareil", "btn btn-danger btn-sm");
           dropBtn.type = "button";
           dropBtn.addEventListener("click", async () => {
             await changeMembers(
               "Retirer cet appareil",
-              `Cet appareil à vous ne recevra plus rien de « ${vault.name} » et la clé du coffre sera renouvelée.`,
+              `${who} ne recevra plus rien de « ${vault.name} » et la clé du coffre sera renouvelée.`,
               (proof) => api({ cmd: "revoke_member", vault_id: vault.id, ed25519: member.ed25519, ...proof }),
               "Appareil retiré et clé du coffre renouvelée.",
             );
