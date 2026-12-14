@@ -76,8 +76,9 @@ pub use security::{
 };
 pub use store::{AgentVaultKeys, AgentVaultReader, BackupInfo, Store};
 pub use tfa_directory::{
-    TFA_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_TOTP_URL, TfaDirectoryMatch, bundled_domain_count,
-    lookup_tfa_support, parse_tfa_directory_v4_totp_json,
+    PASSKEYS_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_TOTP_URL,
+    TfaDirectoryMatch, bundled_domain_count, lookup_passkey_support, lookup_tfa_support,
+    parse_tfa_directory_v4_totp_json,
 };
 pub use totp::{TotpCode, build_totp_otpauth_uri, generate_totp_secret, totp_now};
 

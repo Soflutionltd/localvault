@@ -82,6 +82,33 @@ pub fn lookup_tfa_support(
     url_or_host: &str,
     overlay: Option<&HashMap<String, String>>,
 ) -> Option<TfaDirectoryMatch> {
+    lookup_walking_up(url_or_host, &|candidate| lookup_exact(candidate, overlay))
+}
+
+pub const PASSKEYS_DIRECTORY_ATTRIBUTION: &str =
+    "Data sourced from Passkeys Directory by 2factorauth (CC BY 4.0).";
+
+const BUNDLED_PASSKEYS_JSON: &str = include_str!("../data/passkeys_directory.json");
+
+static BUNDLED_PASSKEYS: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+/// Check whether a URL or host accepts passkeys according to Passkeys Directory, from the copy
+/// shipped with the app: nothing is asked over the network.
+pub fn lookup_passkey_support(url_or_host: &str) -> Option<TfaDirectoryMatch> {
+    let map = BUNDLED_PASSKEYS.get_or_init(|| serde_json::from_str(BUNDLED_PASSKEYS_JSON).unwrap_or_default());
+    lookup_walking_up(url_or_host, &|candidate| {
+        map.get(candidate).map(|doc| TfaDirectoryMatch {
+            domain: candidate.to_string(),
+            documentation_url: (!doc.is_empty()).then(|| doc.clone()),
+        })
+    })
+}
+
+/// Looks a host up as it is, then under its well-known alias, then under each parent domain.
+fn lookup_walking_up(
+    url_or_host: &str,
+    exact: &dyn Fn(&str) -> Option<TfaDirectoryMatch>,
+) -> Option<TfaDirectoryMatch> {
     let raw = normalize_host(url_or_host)?;
     let host = raw.strip_prefix("www.").unwrap_or(&raw);
     if host.is_empty() || !host.contains('.') {
@@ -89,11 +116,11 @@ pub fn lookup_tfa_support(
     }
 
     // 1. Exact host match (handles subdomains like aws.amazon.com, drive.google.com).
-    if let Some(hit) = lookup_exact(host, overlay) {
+    if let Some(hit) = exact(host) {
         return Some(hit);
     }
     if let Some(alias) = domain_alias(host)
-        && let Some(hit) = lookup_exact(alias, overlay)
+        && let Some(hit) = exact(alias)
     {
         return Some(hit);
     }
@@ -104,11 +131,11 @@ pub fn lookup_tfa_support(
         if is_public_suffix_only(parent) {
             break;
         }
-        if let Some(hit) = lookup_exact(parent, overlay) {
+        if let Some(hit) = exact(parent) {
             return Some(hit);
         }
         if let Some(alias) = domain_alias(parent)
-            && let Some(hit) = lookup_exact(alias, overlay)
+            && let Some(hit) = exact(alias)
         {
             return Some(hit);
         }
@@ -159,4 +186,18 @@ pub fn parse_tfa_directory_v4_totp_json(raw: &str) -> Result<HashMap<String, Str
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod passkey_tests {
+    use super::lookup_passkey_support;
+
+    #[test]
+    fn a_site_of_the_passkeys_directory_is_found_under_its_subdomains_too() {
+        assert_eq!(lookup_passkey_support("https://github.com/login").unwrap().domain, "github.com");
+        assert_eq!(lookup_passkey_support("gist.github.com").unwrap().domain, "github.com");
+        assert!(lookup_passkey_support("https://www.paypal.com/signin").is_some());
+        assert!(lookup_passkey_support("https://forum.exemple.fr").is_none());
+        assert!(lookup_passkey_support("localhost").is_none());
+    }
 }
