@@ -16,7 +16,7 @@ use crate::main_screen::{BadgeSize, KINDS, category, item_badge};
 use crate::ui::{
     ACCENT, ACCENT_HOVER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BORDER_ALPHA, BORDER_STRONG_ALPHA,
     ButtonTone, DANGER, FONT_MONO, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black, icon,
-    icon_button, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
+    icon_button, kind_art, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
 };
 
 const SWITCH_ON: u32 = 0x34c759;
@@ -91,21 +91,8 @@ impl Kept {
     }
 }
 
-fn kind_badge(kind: ItemKind) -> Div {
-    let meta = category(kind);
-    div()
-        .size(px(34.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.))
-        .bg(linear_gradient(
-            150.,
-            linear_color_stop(rgb(meta.gradient.0), 0.),
-            linear_color_stop(rgb(meta.gradient.1), 1.),
-        ))
-        .child(icon(meta.icon, 17., 0xffffff))
+fn kind_badge(kind: ItemKind) -> Img {
+    kind_art(kind, 34.)
 }
 
 // ---- Choice of a kind ----------------------------------------------------------------------
@@ -213,7 +200,7 @@ impl Render for ItemPicker {
         }
         let mut hidden = div().flex().gap(px(6.)).opacity(0.72);
         for kind in KINDS.into_iter().filter(|kind| !category(*kind).primary) {
-            hidden = hidden.child(icon(category(kind).icon, 15., INK));
+            hidden = hidden.child(kind_art(kind, 17.));
         }
         backdrop("picker-backdrop")
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PickerEvent::Close)))

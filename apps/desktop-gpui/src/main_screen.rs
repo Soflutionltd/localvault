@@ -25,7 +25,7 @@ use crate::ui::{
     ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
     BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
     INK_SECONDARY, INK_TERTIARY, SLATE, black, column_popover_shadow, icon, icon_button, paths,
-    card_discs, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
+    card_discs, kind_art, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
 };
 
 static VAULT_ICONS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../desktop/ui/icons/fluent");
@@ -1880,11 +1880,8 @@ impl MainScreen {
         let filter = self.filter_query(cx);
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
-            None => (paths::GRID, "Toutes les catégories"),
-            Some(kind) => {
-                let meta = category(kind);
-                (meta.icon, meta.plural)
-            }
+            None => (icon(paths::GRID, 15., ACCENT), "Toutes les catégories"),
+            Some(kind) => (kind_art(kind, 17.), category(kind).plural),
         };
         let categories = div()
             .relative()
@@ -1900,7 +1897,7 @@ impl MainScreen {
                     .items_center()
                     .bg(rgba_hex(0x1a6dff, 0.08))
                     .hover(|style| style.bg(rgba_hex(0x1a6dff, 0.14)))
-                    .child(icon(trigger_icon, 15., ACCENT))
+                    .child(trigger_icon)
                     .child(div().min_w_0().truncate().text_size(px(13.5)).child(trigger_label))
                     .child(icon(paths::CHEVRON_DOWN, 13., INK_SECONDARY))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1927,17 +1924,7 @@ impl MainScreen {
                     }
                     menu = menu.child(
                         Self::column_popover_item(("category", index))
-                            .child(
-                                div()
-                                    .size(px(20.))
-                                    .flex_none()
-                                    .rounded(px(6.))
-                                    .bg(rgb(meta.gradient.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icon(meta.icon, 12., 0xffffff)),
-                            )
+                            .child(kind_art(kind, 20.))
                             .child(div().flex_1().min_w_0().truncate().child(meta.plural))
                             .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_category(Some(kind), cx))),
@@ -3010,8 +2997,6 @@ fn attachments_card(item: &Item) -> Div {
 pub(crate) struct Category {
     pub label: &'static str,
     pub plural: &'static str,
-    pub icon: &'static str,
-    pub gradient: (u32, u32),
     /// Shown at once when adding an entry; the others wait behind "Plus de catégories".
     pub primary: bool,
 }
@@ -3031,22 +3016,22 @@ pub(crate) const KINDS: [ItemKind; 11] = [
     ItemKind::License,
 ];
 
-/// `CATEGORIES` and the `.cat-*` gradients.
+/// `CATEGORIES`.
 pub(crate) fn category(kind: ItemKind) -> Category {
-    let (label, plural, icon, gradient, primary) = match kind {
-        ItemKind::Login => ("Connexion", "Connexions", paths::LOCK, (0x22b8cf, 0x0ca678), true),
-        ItemKind::SecureNote => ("Note sécurisée", "Notes sécurisées", paths::NOTE, (0xfbbf24, 0xf59e0b), true),
-        ItemKind::Card => ("Carte de crédit", "Cartes de crédit", paths::CARD, (0x3b82f6, 0x1d4ed8), true),
-        ItemKind::Identity => ("Identité", "Identités", paths::IDENTITY, (0x34d399, 0x10b981), true),
-        ItemKind::Api => ("Identifiants de l'API", "Identifiants de l'API", paths::CODE, (0x38bdf8, 0x0284c7), true),
-        ItemKind::Ssh => ("Clé SSH", "Clés SSH", paths::TERMINAL, (0x64748b, 0x334155), true),
-        ItemKind::Server => ("Serveur", "Serveurs", paths::SERVER, (0x818cf8, 0x4f46e5), false),
-        ItemKind::Database => ("Base de données", "Bases de données", paths::DATABASE, (0xa78bfa, 0x7c3aed), false),
-        ItemKind::Wifi => ("Routeur Wi-Fi", "Routeurs Wi-Fi", paths::WIFI, (0x60a5fa, 0x2563eb), false),
-        ItemKind::Bank => ("Compte bancaire", "Comptes bancaires", paths::BANK, (0x10b981, 0x047857), false),
-        ItemKind::License => ("Licence logicielle", "Licences logicielles", paths::LICENSE, (0xfb7185, 0xe11d48), false),
+    let (label, plural, primary) = match kind {
+        ItemKind::Login => ("Connexion", "Connexions", true),
+        ItemKind::SecureNote => ("Note sécurisée", "Notes sécurisées", true),
+        ItemKind::Card => ("Carte de crédit", "Cartes de crédit", true),
+        ItemKind::Identity => ("Identité", "Identités", true),
+        ItemKind::Api => ("Identifiants de l'API", "Identifiants de l'API", true),
+        ItemKind::Ssh => ("Clé SSH", "Clés SSH", true),
+        ItemKind::Server => ("Serveur", "Serveurs", false),
+        ItemKind::Database => ("Base de données", "Bases de données", false),
+        ItemKind::Wifi => ("Routeur Wi-Fi", "Routeurs Wi-Fi", false),
+        ItemKind::Bank => ("Compte bancaire", "Comptes bancaires", false),
+        ItemKind::License => ("Licence logicielle", "Licences logicielles", false),
     };
-    Category { label, plural, icon, gradient, primary }
+    Category { label, plural, primary }
 }
 
 #[derive(Clone, Copy)]
@@ -3058,21 +3043,13 @@ pub(crate) enum BadgeSize {
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
 /// picture of its category. The web build's catalogue of brand logos is not in this pilot.
 pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
-    let (side, radius, font, glyph) = match size {
-        BadgeSize::Medium => (34., 8., 12.5, 17.),
-        BadgeSize::Large => (46., 12., 16., 21.),
+    let (side, radius, font) = match size {
+        BadgeSize::Medium => (34., 8., 12.5),
+        BadgeSize::Large => (46., 12., 16.),
     };
     let badge = div().size(px(side)).flex_none().flex().items_center().justify_center();
     if kind != ItemKind::Login {
-        let meta = category(kind);
-        return badge
-            .rounded(px(if matches!(size, BadgeSize::Medium) { 9. } else { radius }))
-            .bg(linear_gradient(
-                150.,
-                linear_color_stop(rgb(meta.gradient.0), 0.),
-                linear_color_stop(rgb(meta.gradient.1), 1.),
-            ))
-            .child(icon(meta.icon, glyph, 0xffffff));
+        return badge.child(kind_art(kind, side));
     }
     let label = if title.trim().is_empty() { "?" } else { title.trim() };
     let seed = if first_url.is_empty() { label } else { first_url };

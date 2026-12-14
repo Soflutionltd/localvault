@@ -1,9 +1,10 @@
 //! Colours, icons and small pieces shared by the screens, copied from the web build
 //! (`apps/desktop/ui/app.css` and `components/atoms/dom.js`) so both look the same.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::*;
+use vault_core::ItemKind;
 
 pub const BG_WINDOW: u32 = 0xf5f5f7;
 pub const BG_SURFACE: u32 = 0xffffff;
@@ -48,15 +49,8 @@ pub mod paths {
     pub const MINUS_CIRCLE: &str = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM8 12h8";
     pub const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0";
     pub const SETTINGS: &str = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-1.5a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z";
-    pub const NOTE: &str = "M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm8 1v5h5M8 13h8M8 17h5";
-    pub const CARD: &str = "M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7Zm0 3h20M6 15h4";
-    pub const IDENTITY: &str = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm6 6a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm-3 6c.7-2 2.2-3 3-3s2.3 1 3 3m4-7h4m-4 4h4";
     pub const CODE: &str = "M8 9 4 12l4 3M16 9l4 3-4 3M13.5 6 10.5 18";
-    pub const TERMINAL: &str = "m4 17 6-5-6-5M12 19h8";
-    pub const SERVER: &str = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm0 10a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Zm4-8h.01M7 17h.01";
-    pub const DATABASE: &str = "M12 3c-4.97 0-9 1.57-9 3.5S7.03 10 12 10s9-1.57 9-3.5S16.97 3 12 3ZM3 6.5V12c0 1.93 4.03 3.5 9 3.5s9-1.57 9-3.5V6.5M3 12v5.5C3 19.43 7.03 21 12 21s9-1.57 9-3.5V12";
     pub const WIFI: &str = "M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M12 20h.01M2 8.8a15 15 0 0 1 20 0";
-    pub const BANK: &str = "M3 10h18M4 10 12 4l8 6M5 10v8M10 10v8M14 10v8M19 10v8M3 18h18M2 21h20";
     pub const CLOSE: &str = "M18 6 6 18M6 6l12 12";
     pub const ARROW_LEFT: &str = "M19 12H5m0 0 6 6m-6-6 6-6";
     pub const TAG: &str = "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8ZM7 7h.01";
@@ -65,7 +59,6 @@ pub mod paths {
     pub const VAULT: &str = "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm9 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z";
     pub const QR: &str = "M3 3h6v6H3V3Zm12 0h6v6h-6V3ZM3 15h6v6H3v-6Zm12 0h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-4 4h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-2-2h2v2h-2v-2Z";
     pub const IMPORT: &str = "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2";
-    pub const LICENSE: &str = "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12Zm-3 0-1.5 6 4.5-2.5L16.5 21 15 15";
 }
 
 /// GPUI draws an SVG picture at the size written in it, whatever the screen: each one is written
@@ -76,6 +69,46 @@ fn svg_image(svg: String, size: f32) -> Img {
     img(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())))
         .size(px(size))
         .flex_none()
+}
+
+/// The picture of a kind of entry, in relief, drawn with no plate behind it. Fluent Emoji by
+/// Microsoft, MIT: the licence sits beside the pictures, which every app of LocalVault shares.
+pub fn kind_art(kind: ItemKind, size: f32) -> Img {
+    macro_rules! art {
+        ($name:literal) => {
+            include_bytes!(concat!("../../desktop/ui/assets/kinds/", $name, ".png")).as_slice()
+        };
+    }
+    static ART: LazyLock<[Arc<Image>; 11]> = LazyLock::new(|| {
+        [
+            art!("login"),
+            art!("securenote"),
+            art!("card"),
+            art!("identity"),
+            art!("api"),
+            art!("ssh"),
+            art!("server"),
+            art!("database"),
+            art!("wifi"),
+            art!("bank"),
+            art!("license"),
+        ]
+        .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
+    });
+    let index = match kind {
+        ItemKind::Login => 0,
+        ItemKind::SecureNote => 1,
+        ItemKind::Card => 2,
+        ItemKind::Identity => 3,
+        ItemKind::Api => 4,
+        ItemKind::Ssh => 5,
+        ItemKind::Server => 6,
+        ItemKind::Database => 7,
+        ItemKind::Wifi => 8,
+        ItemKind::Bank => 9,
+        ItemKind::License => 10,
+    };
+    img(ART[index].clone()).size(px(size)).flex_none()
 }
 
 /// The web build's `icon()`: a 24-unit path stroked at 1.9, drawn at the same size and colour.
