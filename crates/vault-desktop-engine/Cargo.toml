@@ -10,6 +10,8 @@ rust-version.workspace = true
 [features]
 # Mac App Store edition: App Sandbox, no helpers outside the app.
 app-store = []
+# The standalone Rust app manages its own device unlock while both desktops coexist.
+gpui-unlock = []
 
 [dependencies]
 macos-autofill-bridge = { path = "../macos-autofill-bridge" }
