@@ -1312,6 +1312,15 @@ enum Command {
         item_id: String,
         target_vault_ids: Vec<String>,
     },
+    LinkedCopies {
+        item_id: String,
+    },
+    UseLinkedVersion {
+        item_id: String,
+    },
+    UnlinkItem {
+        item_id: String,
+    },
     ToggleFavorite {
         item_id: String,
         favorite: bool,
@@ -3043,12 +3052,36 @@ async fn api(
                 Ok((acc_id.to_string(), found))
             })?;
             let mut seen = HashSet::new();
-            let mut copied = Vec::new();
+            let mut wanted = Vec::new();
             for raw_vid in target_vault_ids {
                 let vid = parse_uuid(&raw_vid)?;
-                if !seen.insert(vid) || vid == source_item.vault_id {
-                    continue;
+                if seen.insert(vid) && vid != source_item.vault_id {
+                    wanted.push(vid);
                 }
+            }
+            // Vaults of the entry's own account get a linked copy, kept in step with the entry;
+            // a vault of another account can only receive an independent copy.
+            let (source_acc, linked, elsewhere) =
+                with_item_store_mut_tagged(&state, source_id, |acc_id, store| {
+                    let (same, other): (Vec<Uuid>, Vec<Uuid>) = wanted
+                        .iter()
+                        .copied()
+                        .partition(|vid| store.vault_role(*vid).is_ok());
+                    let created = ui(store.link_item_to_vaults(source_id, &same))?;
+                    Ok((acc_id.to_string(), created, other))
+                })?;
+            let mut copied: Vec<Value> = linked
+                .iter()
+                .map(|saved| {
+                    json!({
+                        "id": saved.id,
+                        "vault_id": saved.vault_id,
+                        "account_id": source_acc,
+                        "linked": true,
+                    })
+                })
+                .collect();
+            for vid in elsewhere {
                 let draft = ItemDraft {
                     id: None,
                     kind: source_item.kind,
@@ -3078,6 +3111,41 @@ async fn api(
                 "copied": copied.len(),
                 "items": copied,
             }))
+        }
+        Command::LinkedCopies { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            with_item_store(&state, id, |_, store| {
+                let item = ui(store.get_item_any(id))?;
+                let names: HashMap<Uuid, String> = ui(store.list_vaults())?
+                    .into_iter()
+                    .map(|vault| (vault.id, vault.name))
+                    .collect();
+                let copies: Vec<Value> = ui(store.linked_copies(id))?
+                    .iter()
+                    .map(|copy| {
+                        json!({
+                            "id": copy.id,
+                            "vault_id": copy.vault_id,
+                            "vault_name": names.get(&copy.vault_id).cloned().unwrap_or_default(),
+                            "same": copy.same_linked_content(&item),
+                            "archived": copy.archived,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "linked": item.link_id.is_some(), "copies": copies }))
+            })
+        }
+        Command::UseLinkedVersion { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            let updated = with_item_store_mut(&state, id, |store| ui(store.use_linked_version(id)))?;
+            Ok(json!({ "updated": updated }))
+        }
+        Command::UnlinkItem { item_id } => {
+            let id = parse_uuid(&item_id)?;
+            with_item_store_mut(&state, id, |store| {
+                ui(store.unlink_item(id))?;
+                Ok(json!({ "ok": true }))
+            })
         }
         Command::ToggleFavorite { item_id, favorite } => {
             let id = parse_uuid(&item_id)?;

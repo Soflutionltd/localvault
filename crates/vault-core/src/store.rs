@@ -2680,19 +2680,19 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
-        let (existing_archived, existing_attachments, existing_passkeys) =
+        let (existing_archived, existing_attachments, existing_passkeys, existing_link) =
             if let Some(existing) = self.find_item_row(id)? {
                 if existing.vault_id != vault_id {
                     return Err(Error::Message("entrée rattachée à un autre coffre".into()));
                 }
+                let prev = self.decrypt_row(&existing)?;
                 if existing.deleted {
-                    (false, Vec::new(), Vec::new())
+                    (false, Vec::new(), Vec::new(), prev.link_id)
                 } else {
-                    let prev = self.decrypt_row(&existing)?;
-                    (prev.archived, prev.attachments, prev.passkeys)
+                    (prev.archived, prev.attachments, prev.passkeys, prev.link_id)
                 }
             } else {
-                (false, Vec::new(), Vec::new())
+                (false, Vec::new(), Vec::new(), None)
             };
         let attachments = if draft.attachments.is_empty() {
             existing_attachments
@@ -2744,9 +2744,128 @@ impl Store {
             purged: false,
             updated,
             key_version: version,
+            link_id: existing_link,
         };
         self.commit_item(&item, ts, counter)?;
+        self.update_linked_copies(&item)?;
         Ok(item)
+    }
+
+    /// Writes the linked parts of `source` into its other copies that this device may write to.
+    /// Only edits made here travel this way: a change that arrives from another person through
+    /// sync stays in its own vault until someone here chooses it (see [`Store::use_linked_version`]).
+    fn update_linked_copies(&mut self, source: &Item) -> Result<usize> {
+        let mut updated = 0;
+        for mut copy in self.linked_copies(source.id)? {
+            if copy.same_linked_content(source) || !self.role_of(copy.vault_id)?.can_write() {
+                continue;
+            }
+            if self.require_open(copy.vault_id).is_err() {
+                continue;
+            }
+            copy.take_linked_content(source);
+            self.commit_updated_item(copy)?;
+            updated += 1;
+        }
+        Ok(updated)
+    }
+
+    /// The other live copies of an entry, in the vaults this device can open.
+    pub fn linked_copies(&self, item_id: uuid::Uuid) -> Result<Vec<Item>> {
+        let source = self.get_item_any(item_id)?;
+        let Some(link_id) = source.link_id else {
+            return Ok(Vec::new());
+        };
+        let mut copies = Vec::new();
+        for vault in self.list_vaults()? {
+            for row in self.raw_items(vault.id)? {
+                if row.deleted || row.item_id == source.id {
+                    continue;
+                }
+                let Ok(item) = self.decrypt_row(&row) else {
+                    continue;
+                };
+                if item.link_id == Some(link_id) && !item.purged {
+                    copies.push(item);
+                }
+            }
+        }
+        copies.sort_by_key(|copy| copy.vault_id);
+        Ok(copies)
+    }
+
+    /// Adds a linked copy of an entry to each of `target_vault_ids` that does not hold one yet;
+    /// from then on editing any copy here updates the others. Returns the new copies.
+    pub fn link_item_to_vaults(
+        &mut self,
+        item_id: uuid::Uuid,
+        target_vault_ids: &[uuid::Uuid],
+    ) -> Result<Vec<Item>> {
+        let mut source = self.get_item(item_id)?;
+        if !self.role_of(source.vault_id)?.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        for vault_id in target_vault_ids {
+            if !self.role_of(*vault_id)?.can_write() {
+                return Err(Error::AccessDenied);
+            }
+            self.require_open(*vault_id)?;
+        }
+        if source.link_id.is_none() {
+            source.link_id = Some(source.id);
+            source = self.commit_updated_item(source)?;
+        }
+        let link_id = source.link_id;
+        let mut held: HashSet<uuid::Uuid> = self
+            .linked_copies(source.id)?
+            .iter()
+            .map(|copy| copy.vault_id)
+            .collect();
+        held.insert(source.vault_id);
+        let mut created = Vec::new();
+        for vault_id in target_vault_ids {
+            if !held.insert(*vault_id) {
+                continue;
+            }
+            let draft = ItemDraft {
+                id: None,
+                kind: source.kind,
+                title: source.title.clone(),
+                urls: source.urls.clone(),
+                username: source.username.clone(),
+                password: source.password.clone(),
+                totp_uri: source.totp_uri.clone(),
+                notes: source.notes.clone(),
+                custom_fields: source.custom_fields.clone(),
+                tags: source.tags.clone(),
+                favorite: false,
+                attachments: source.attachments.clone(),
+                passkeys: Vec::new(),
+            };
+            let mut copy = self.put_item(*vault_id, draft)?;
+            copy.link_id = link_id;
+            created.push(self.commit_updated_item(copy)?);
+        }
+        Ok(created)
+    }
+
+    /// Makes `item_id` the version every copy uses: its linked parts are written into the others.
+    pub fn use_linked_version(&mut self, item_id: uuid::Uuid) -> Result<usize> {
+        let source = self.get_item(item_id)?;
+        self.update_linked_copies(&source)
+    }
+
+    /// Stops this copy following the others; they keep their own link.
+    pub fn unlink_item(&mut self, item_id: uuid::Uuid) -> Result<Item> {
+        let mut item = self.get_item_any(item_id)?;
+        if !self.role_of(item.vault_id)?.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        if item.link_id.is_none() {
+            return Ok(item);
+        }
+        item.link_id = None;
+        self.commit_updated_item(item)
     }
 
     pub fn add_passkey(&mut self, item_id: uuid::Uuid, passkey: Passkey) -> Result<Item> {
@@ -3110,6 +3229,10 @@ impl Store {
             passkeys: source.passkeys.clone(),
         };
         let mut moved = self.put_item(target_vault_id, draft)?;
+        if source.link_id.is_some() {
+            moved.link_id = source.link_id;
+            moved = self.commit_updated_item(moved)?;
+        }
         if source.archived {
             moved = self.archive_item(moved.id, true)?;
         }

@@ -2703,3 +2703,69 @@ fn a_phone_still_rotates_keys_and_keeps_one_personal_vault_when_vaults_are_close
     // Removing someone changes the vault key even though the phone cannot open the vault.
     alice.revoke(vault, &bob_id.ed25519).unwrap();
 }
+
+#[test]
+fn editing_a_linked_copy_here_updates_the_other_copies() {
+    let (_dir, mut store) = fresh("linked.db");
+    let personal = store.ensure_personal_vault().unwrap();
+    let agents = store.create_vault("Agents", VaultKind::Shared).unwrap();
+    let original = store
+        .put_item(personal, login("Site", "https://site.example", "first"))
+        .unwrap();
+    let copies = store.link_item_to_vaults(original.id, &[agents, agents]).unwrap();
+    assert_eq!(copies.len(), 1);
+    let copy = &copies[0];
+    assert_eq!(copy.vault_id, agents);
+    assert!(copy.link_id.is_some());
+    assert!(store.link_item_to_vaults(original.id, &[agents]).unwrap().is_empty());
+
+    let mut draft = login("Site", "https://site.example", "second");
+    draft.id = Some(original.id);
+    store.put_item(personal, draft).unwrap();
+    assert_eq!(store.get_item(copy.id).unwrap().password.as_str(), "second");
+
+    let mut from_copy = login("Site renamed", "https://site.example", "third");
+    from_copy.id = Some(copy.id);
+    store.put_item(agents, from_copy).unwrap();
+    let back = store.get_item(original.id).unwrap();
+    assert_eq!(back.password.as_str(), "third");
+    assert_eq!(back.title, "Site renamed");
+
+    store.delete_item(copy.id).unwrap();
+    assert!(store.get_item(original.id).is_ok());
+    assert!(store.linked_copies(original.id).unwrap().is_empty());
+}
+
+#[test]
+fn someone_elses_edit_to_a_linked_copy_waits_until_it_is_chosen() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let personal = alice.ensure_personal_vault().unwrap();
+    let family = alice.create_vault("Famille", VaultKind::Shared).unwrap();
+    let original = alice
+        .put_item(personal, login("Box", "https://box.example", "alice"))
+        .unwrap();
+    let copy = alice.link_item_to_vaults(original.id, &[family]).unwrap().remove(0);
+    alice.invite(family, &bob.identity().unwrap(), Role::Editor).unwrap();
+    sync(&mut alice, &mut bob);
+
+    let mut edit = login("Box", "https://box.example", "bob");
+    edit.id = Some(copy.id);
+    bob.put_item(family, edit).unwrap();
+    sync(&mut alice, &mut bob);
+
+    assert_eq!(alice.get_item(copy.id).unwrap().password.as_str(), "bob");
+    assert_eq!(alice.get_item(original.id).unwrap().password.as_str(), "alice");
+    let others = alice.linked_copies(original.id).unwrap();
+    assert!(!others[0].same_linked_content(&alice.get_item(original.id).unwrap()));
+
+    assert_eq!(alice.use_linked_version(copy.id).unwrap(), 1);
+    assert_eq!(alice.get_item(original.id).unwrap().password.as_str(), "bob");
+
+    let unlinked = alice.unlink_item(original.id).unwrap();
+    assert!(unlinked.link_id.is_none());
+    let mut later = login("Box", "https://box.example", "solo");
+    later.id = Some(original.id);
+    alice.put_item(personal, later).unwrap();
+    assert_eq!(alice.get_item(copy.id).unwrap().password.as_str(), "bob");
+}

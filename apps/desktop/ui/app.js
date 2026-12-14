@@ -6678,7 +6678,7 @@ function drawCopyToVaultsModal(item, vaults) {
   modal.addEventListener("click", (event) => event.stopPropagation());
 
   const head = el("div", "", "compact-modal-head");
-  head.append(el("h2", `Copier « ${item.title || "Élément"} »`));
+  head.append(el("h2", `Ajouter « ${item.title || "Élément"} » à d'autres coffres`));
   const closeBtn = el("button", "", "btn-icon");
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", "Fermer");
@@ -6693,7 +6693,7 @@ function drawCopyToVaultsModal(item, vaults) {
   body.append(
     el(
       "p",
-      `L'original reste intact dans « ${sourceVault?.name || "Personnel"} ». Sélectionnez les coffres dans lesquels copier cet élément (mot de passe, 2FA, codes de secours, notes et champs) :`,
+      `L'élément reste dans « ${sourceVault?.name || "Personnel"} ». Choisissez les autres coffres où il doit apparaître. Quand vous le modifierez ici, toutes ses copies seront mises à jour (nom, adresses, identifiant, mot de passe, 2FA, notes et champs). Un coffre d'un autre compte reçoit une copie indépendante.`,
       "section-desc",
     ),
   );
@@ -6753,13 +6753,13 @@ function drawCopyToVaultsModal(item, vaults) {
     copyItemState = null;
     draw().catch(() => {});
   });
-  const confirmBtn = el("button", "Copier", "btn btn-primary");
+  const confirmBtn = el("button", "Ajouter", "btn btn-primary");
   confirmBtn.type = "button";
 
   function updateCopyBtn() {
     const count = copyItemState?.selectedVaultIds.size || 0;
     confirmBtn.disabled = count === 0;
-    confirmBtn.textContent = count > 0 ? `Copier vers ${count} coffre${count > 1 ? "s" : ""}` : "Copier";
+    confirmBtn.textContent = count > 0 ? `Ajouter à ${count} coffre${count > 1 ? "s" : ""}` : "Ajouter";
   }
   updateCopyBtn();
 
@@ -6776,7 +6776,7 @@ function drawCopyToVaultsModal(item, vaults) {
       });
       copyItemState = null;
       showToast(
-        `Copié dans ${res.copied} coffre${res.copied > 1 ? "s" : ""}. L'original reste dans « ${sourceVault?.name || "Personnel"} ».`,
+        `Ajouté dans ${res.copied} coffre${res.copied > 1 ? "s" : ""}. Il reste aussi dans « ${sourceVault?.name || "Personnel"} ».`,
       );
       await draw();
     } catch (error) {
@@ -6790,6 +6790,69 @@ function drawCopyToVaultsModal(item, vaults) {
   modal.append(head, body, foot);
   backdrop.append(modal);
   app?.append(backdrop);
+}
+
+/**
+ * Shows the other vaults an entry also lives in and, when a copy was changed by someone else,
+ * lets the person choose which version every copy keeps.
+ * @param {any} item
+ * @param {HTMLElement} banner
+ */
+async function drawLinkedCopies(item, banner) {
+  if (item.deleted) return;
+  /** @type {{ linked: boolean, copies: Array<{ id: string, vault_id: string, vault_name: string, same: boolean }> }} */
+  const res = await api({ cmd: "linked_copies", item_id: item.id });
+  if (!res.linked || !res.copies.length) return;
+  banner.replaceChildren();
+  const names = res.copies.map((copy) => `« ${copy.vault_name} »`).join(", ");
+  const text = el("span", `Aussi dans ${names}. Une modification faite ici met à jour toutes les copies.`);
+  const row = el("div", "", "actions-row");
+  const unlinkBtn = el("button", "Détacher", "btn btn-secondary btn-sm");
+  unlinkBtn.type = "button";
+  unlinkBtn.title = "Cet élément ne suivra plus ses copies";
+  unlinkBtn.addEventListener("click", async () => {
+    try {
+      await api({ cmd: "unlink_item", item_id: item.id });
+      showToast("Élément détaché : il ne suit plus ses copies.");
+      await draw();
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  });
+  row.append(unlinkBtn);
+  banner.append(text);
+  for (const copy of res.copies.filter((entry) => !entry.same)) {
+    const diff = el("div", "", "item-linked-diff");
+    diff.append(el("span", `La version de « ${copy.vault_name} » est différente : quelqu'un l'a modifiée.`));
+    const keepMine = el("button", "Garder celle-ci partout", "btn btn-secondary btn-sm");
+    keepMine.type = "button";
+    keepMine.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "use_linked_version", item_id: item.id });
+        showToast("Toutes les copies reprennent cette version.");
+        await draw();
+      } catch (error) {
+        showToast(errorMessage(error));
+      }
+    });
+    const takeTheirs = el("button", `Prendre celle de « ${copy.vault_name} »`, "btn btn-primary btn-sm");
+    takeTheirs.type = "button";
+    takeTheirs.addEventListener("click", async () => {
+      try {
+        await api({ cmd: "use_linked_version", item_id: copy.id });
+        showToast(`Toutes les copies reprennent la version de « ${copy.vault_name} ».`);
+        await draw();
+      } catch (error) {
+        showToast(errorMessage(error));
+      }
+    });
+    const diffActions = el("div", "", "actions-row");
+    diffActions.append(keepMine, takeTheirs);
+    diff.append(diffActions);
+    banner.append(diff);
+  }
+  banner.append(row);
+  banner.hidden = false;
 }
 
 /**
@@ -8055,9 +8118,9 @@ async function drawItemView(inner, vaults, vaultMap) {
       openItemEditor(item.kind, vaults, item);
     });
 
-    const copyToVaultBtn = el("button", "Copier vers…", "btn btn-secondary btn-sm");
+    const copyToVaultBtn = el("button", "Ajouter aussi à…", "btn btn-secondary btn-sm");
     copyToVaultBtn.type = "button";
-    copyToVaultBtn.title = "Copier cet élément dans un ou plusieurs autres coffres sans le retirer d'ici";
+    copyToVaultBtn.title = "Mettre cet élément dans d'autres coffres sans le retirer d'ici : les copies restent identiques";
     copyToVaultBtn.addEventListener("click", () => {
       copyItemState = { item, selectedVaultIds: new Set() };
       draw().catch(() => {});
@@ -8096,6 +8159,11 @@ async function drawItemView(inner, vaults, vaultMap) {
     );
     inner.append(afBanner);
   }
+
+  const linkedBanner = el("div", "", "item-status-banner item-linked-banner");
+  linkedBanner.hidden = true;
+  inner.append(linkedBanner);
+  drawLinkedCopies(item, linkedBanner).catch(() => {});
 
   /**
    * @param {string} label

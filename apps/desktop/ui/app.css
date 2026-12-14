@@ -3856,6 +3856,27 @@ textarea.input {
   color: var(--ink-secondary);
 }
 
+.item-linked-banner {
+  flex-wrap: wrap;
+}
+
+.item-linked-banner[hidden] {
+  display: none;
+}
+
+.item-linked-diff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--ink);
+}
+
 .item-status-banner.trash {
   background: var(--danger-bg);
   border-color: rgba(255, 59, 48, 0.22);

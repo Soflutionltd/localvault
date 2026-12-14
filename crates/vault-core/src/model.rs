@@ -307,6 +307,10 @@ pub struct Item {
     pub purged: bool,
     pub updated: Hlc,
     pub key_version: u32,
+    /// Shared by the copies of one entry kept in several vaults: editing one copy here updates the
+    /// others this device may write to. `None` for an entry that lives in a single vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1026,6 +1030,31 @@ pub const AUTOFILL_RULE_KIND: &str = "autofill_rule";
 pub const SSO_PROVIDER_KIND: &str = "sso_provider";
 
 impl Item {
+    /// True when the parts a linked copy carries over (kind, title, addresses, username,
+    /// password, 2FA, notes and custom fields) are the same in both entries.
+    pub fn same_linked_content(&self, other: &Item) -> bool {
+        self.kind == other.kind
+            && self.title == other.title
+            && self.urls == other.urls
+            && self.username == other.username
+            && *self.password == *other.password
+            && self.totp_uri.as_ref().map(|uri| uri.as_str()) == other.totp_uri.as_ref().map(|uri| uri.as_str())
+            && *self.notes == *other.notes
+            && self.custom_fields == other.custom_fields
+    }
+
+    /// Copies the linked parts of `source` into this entry, keeping what belongs to its own vault.
+    pub fn take_linked_content(&mut self, source: &Item) {
+        self.kind = source.kind;
+        self.title = source.title.clone();
+        self.urls = source.urls.clone();
+        self.username = source.username.clone();
+        self.password = source.password.clone();
+        self.totp_uri = source.totp_uri.clone();
+        self.notes = source.notes.clone();
+        self.custom_fields = source.custom_fields.clone();
+    }
+
     pub fn uses_strict_host_match(&self) -> bool {
         self.custom_fields.iter().any(|field| {
             (field.kind == STRICT_HOST_MATCH_KIND
