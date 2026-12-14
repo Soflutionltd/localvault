@@ -355,6 +355,12 @@ let tagsSectionOpen = (() => {
 })();
 /** @type {string} */
 let selectedItem = "";
+/**
+ * Account (or collection) the current selection belongs to; when it changes, the open item and
+ * vault of the previous account are dropped. `null` until the first unlocked draw.
+ * @type {string | null}
+ */
+let selectionScope = null;
 /** @type {"item" | "share" | "wifi" | "chrome" | "generator" | "mcp" | "cli" | "import"} */
 let activeView = "item";
 /** @type {"closed" | "picker" | "editor"} */
@@ -2109,6 +2115,23 @@ async function draw() {
     syncUpdateIndicators();
     return;
   }
+  const unlockedIds = Array.isArray(status.accounts)
+    ? status.accounts
+        .filter((/** @type {any} */ account) => account.unlocked)
+        .map((/** @type {any} */ account) => String(account.id))
+        .sort()
+        .join(",")
+    : "";
+  const scope = `${status.settings?.active_account_id || ""}|${status.settings?.active_collection_id || ""}|${unlockedIds}`;
+  if (selectionScope !== null && selectionScope !== scope) {
+    // Another account is shown: never leave the previous account's item or vault on screen.
+    selectedItem = "";
+    selectedVault = "";
+    selectedTag = "";
+    if (navSection === "vault" || navSection === "tag") navSection = "all";
+    activeView = "item";
+  }
+  selectionScope = scope;
   const activeAccount = Array.isArray(status.accounts)
     ? status.accounts.find(
         (/** @type {any} */ account) =>
