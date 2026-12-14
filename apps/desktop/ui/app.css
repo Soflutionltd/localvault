@@ -2971,6 +2971,18 @@ textarea.input {
   border-radius: 11px;
 }
 
+/* The picture of a kind fills its badge: no plate, no rounding. */
+.cat-art {
+  border-radius: 0;
+  background: none;
+}
+
+.cat-art img {
+  width: 100%;
+  height: 100%;
+  -webkit-user-drag: none;
+}
+
 /* The badge of a payment card whose network is known: its name on its colour, or its two discs. */
 .card-net {
   overflow: hidden;

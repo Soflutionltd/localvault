@@ -1379,17 +1379,17 @@ async function unlockApi(command, options = {}) {
 }
 
 const CATEGORIES = [
-  { id: "login", label: "Connexion", plural: "Connexions", icon: ICONS.lock, tone: "cat-teal", primary: true },
-  { id: "securenote", label: "Note sécurisée", plural: "Notes sécurisées", icon: ICONS.note, tone: "cat-amber", primary: true },
-  { id: "card", label: "Carte de crédit", plural: "Cartes de crédit", icon: ICONS.card, tone: "cat-blue", primary: true },
-  { id: "identity", label: "Identité", plural: "Identités", icon: ICONS.identity, tone: "cat-green", primary: true },
-  { id: "api", label: "Identifiants de l'API", plural: "Identifiants de l'API", icon: ICONS.code, tone: "cat-cyan", primary: true },
-  { id: "ssh", label: "Clé SSH", plural: "Clés SSH", icon: ICONS.terminal, tone: "cat-slate", primary: true },
-  { id: "server", label: "Serveur", plural: "Serveurs", icon: ICONS.server, tone: "cat-indigo", primary: false },
-  { id: "database", label: "Base de données", plural: "Bases de données", icon: ICONS.database, tone: "cat-purple", primary: false },
-  { id: "wifi", label: "Routeur Wi-Fi", plural: "Routeurs Wi-Fi", icon: ICONS.wifi, tone: "cat-sky", primary: false },
-  { id: "bank", label: "Compte bancaire", plural: "Comptes bancaires", icon: ICONS.bank, tone: "cat-emerald", primary: false },
-  { id: "license", label: "Licence logicielle", plural: "Licences logicielles", icon: ICONS.license, tone: "cat-rose", primary: false },
+  { id: "login", label: "Connexion", plural: "Connexions", primary: true },
+  { id: "securenote", label: "Note sécurisée", plural: "Notes sécurisées", primary: true },
+  { id: "card", label: "Carte de crédit", plural: "Cartes de crédit", primary: true },
+  { id: "identity", label: "Identité", plural: "Identités", primary: true },
+  { id: "api", label: "Identifiants de l'API", plural: "Identifiants de l'API", primary: true },
+  { id: "ssh", label: "Clé SSH", plural: "Clés SSH", primary: true },
+  { id: "server", label: "Serveur", plural: "Serveurs", primary: false },
+  { id: "database", label: "Base de données", plural: "Bases de données", primary: false },
+  { id: "wifi", label: "Routeur Wi-Fi", plural: "Routeurs Wi-Fi", primary: false },
+  { id: "bank", label: "Compte bancaire", plural: "Comptes bancaires", primary: false },
+  { id: "license", label: "Licence logicielle", plural: "Licences logicielles", primary: false },
 ];
 
 const FIELD_TYPES = [
@@ -1453,17 +1453,24 @@ function categoryMeta(kind) {
   return CATEGORIES.find((c) => c.id === kind) || CATEGORIES[0];
 }
 
+/**
+ * The picture of a kind, in relief (Fluent Emoji, MIT): it fills what holds it.
+ * @param {string} kind
+ */
+function kindArt(kind) {
+  const art = document.createElement("img");
+  art.src = `assets/kinds/${categoryMeta(kind).id}.png`;
+  art.alt = "";
+  art.draggable = false;
+  return art;
+}
+
 /** @param {string} kind @param {"sm" | "md" | "lg"} [size] */
 function makeCategoryBadge(kind, size = "md") {
-  const meta = categoryMeta(kind);
-  const cls =
-    size === "lg"
-      ? `cat-badge cat-badge-lg ${meta.tone}`
-      : size === "sm"
-        ? `cat-badge cat-badge-sm ${meta.tone}`
-        : `cat-badge ${meta.tone}`;
-  const badge = el("span", "", cls);
-  badge.append(icon(meta.icon, size === "lg" ? 21 : size === "sm" ? 13 : 17));
+  // No plate behind the picture: it stands alone, as large as the badge.
+  const sizeClass = size === "lg" ? " cat-badge-lg" : size === "sm" ? " cat-badge-sm" : "";
+  const badge = el("span", "", `cat-badge cat-art${sizeClass}`);
+  badge.append(kindArt(kind));
   return badge;
 }
 
@@ -7787,8 +7794,8 @@ async function drawItemsColumn(
       catTrigger.append(badge, el("span", "Toutes les catégories", "cat-trigger-label"));
     } else {
       const cat = CATEGORIES.find((c) => c.id === categoryFilter);
-      const badge = el("span", "", `cat-trigger-ico ${cat?.tone || ""}`);
-      badge.append(icon(cat?.icon || ICONS.grid, 13));
+      const badge = el("span", "", "cat-trigger-ico cat-art");
+      badge.append(kindArt(categoryFilter));
       catTrigger.append(badge, el("span", cat?.plural || categoryFilter, "cat-trigger-label"));
     }
     const chev = el("span", "", "cat-trigger-chev");
@@ -7835,14 +7842,8 @@ async function drawItemsColumn(
     pop.setAttribute("role", "menu");
 
     const entries = [
-      { id: "all", label: "Toutes les catégories", iconPath: ICONS.grid, tone: "cat-all", count: lastScopeItems.length },
-      ...CATEGORIES.map((c) => ({
-        id: c.id,
-        label: c.plural,
-        iconPath: c.icon,
-        tone: c.tone,
-        count: counts.get(c.id) || 0,
-      })),
+      { id: "all", label: "Toutes les catégories", count: lastScopeItems.length },
+      ...CATEGORIES.map((c) => ({ id: c.id, label: c.plural, count: counts.get(c.id) || 0 })),
     ];
 
     for (const entry of entries) {
@@ -7851,8 +7852,8 @@ async function drawItemsColumn(
       btn.setAttribute("role", "menuitemradio");
       btn.setAttribute("aria-checked", String(categoryFilter === entry.id));
 
-      const ico = el("span", "", `col-popover-ico ${entry.tone}`);
-      ico.append(icon(entry.iconPath, 14));
+      const ico = el("span", "", entry.id === "all" ? "col-popover-ico cat-all" : "col-popover-ico cat-art");
+      ico.append(entry.id === "all" ? icon(ICONS.grid, 14) : kindArt(entry.id));
       const lbl = el("span", entry.label, "col-popover-label");
       const cnt = el("span", String(entry.count), "col-popover-count");
       btn.append(ico, lbl, cnt);
