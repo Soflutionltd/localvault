@@ -22,6 +22,9 @@ function isForeignFrame(rulesText = "") {
 
 (function initLocalVaultContent() {
   if (!ext || !ext.runtime || !ext.runtime.id) return;
+  // XML and SVG documents (an image or a feed opened in a frame) have no HTML elements: their
+  // elements carry no style, and nothing there is a form to fill.
+  if (!(document.documentElement instanceof HTMLElement)) return;
   let foreign = isForeignFrame("");
   const ACCENT = "#1A6DFF";
   const ICON_URL = typeof ext.runtime.getURL === "function" ? ext.runtime.getURL("icons/icon-32.png") : "";
