@@ -182,22 +182,28 @@ fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Optio
             return Err(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()));
         }
         recent.clear();
-        store
-            .record_activity(
-                "device_confirmed",
-                "Nouvel appareil confirmé",
-                &format!("{} confirmé avec le code 2FA du compte", device_name()),
-                None,
-                None,
-            )
-            .map_err(text)?;
+        // As in the shipped app, the log and the bin never keep an account closed: a line that
+        // cannot be written is reported and the opening goes on.
+        if let Err(err) = store.record_activity(
+            "device_confirmed",
+            "Nouvel appareil confirmé",
+            &format!("{} confirmé avec le code 2FA du compte", device_name()),
+            None,
+            None,
+        ) {
+            eprintln!("[localvault] device confirmation not logged: {err}");
+        }
     }
-    store.purge_expired_trash(30 * 86_400).map_err(text)?;
+    if let Err(err) = store.purge_expired_trash(30 * 86_400) {
+        eprintln!("[localvault] expired bin not emptied: {err}");
+    }
     let method = match proof {
         Proof::Password => "Mot de passe",
         Proof::TouchId => "Touch ID",
     };
-    store.record_activity("unlock", "Coffre déverrouillé", method, None, None).map_err(text)?;
+    if let Err(err) = store.record_activity("unlock", "Coffre déverrouillé", method, None, None) {
+        eprintln!("[localvault] opening not logged: {err}");
+    }
     if proof == Proof::Password {
         // The periodic check of the password counts from here, as in the shipped app. The account
         // is open and its log says so: settings that cannot be written leave that check to come
