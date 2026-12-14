@@ -153,6 +153,8 @@ function isForeignFrame(rulesText = "") {
   let currentDetailedKind = "ignore";
   let activeIndex = 0;
   let suggestions = [];
+  /** Why the list is empty when LocalVault answered with an error, shown instead of "no item". */
+  let suggestionsError = "";
   let popupSearchQuery = "";
   let fieldTypedQuery = "";
   let popupViewMode = "list";
@@ -853,6 +855,7 @@ function isForeignFrame(rulesText = "") {
         }
         const cards = response && Array.isArray(response.cards) ? response.cards : [];
         suggestions = cards.map((card) => ({ ...card, _type: "card" }));
+        suggestionsError = "";
         activeIndex = 0;
         if (quickFillIfSingle && suggestions.length === 1) {
           chooseSuggestion(suggestions[0]);
@@ -876,6 +879,7 @@ function isForeignFrame(rulesText = "") {
         }
         const ids = response && Array.isArray(response.identities) ? response.identities : [];
         suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
+        suggestionsError = "";
         activeIndex = 0;
         if (quickFillIfSingle && suggestions.length === 1) {
           chooseSuggestion(suggestions[0]);
@@ -910,6 +914,9 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       const list = response && Array.isArray(response.matches) ? response.matches : [];
+      suggestionsError = Array.isArray(response?.matches)
+        ? ""
+        : String(response?.error || "").trim() || "LocalVault n'a pas répondu. Réessayez dans un instant.";
       const totpOnly =
         currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
       const effectiveList = totpOnly.length > 0 ? totpOnly : list;
@@ -1546,8 +1553,9 @@ function isForeignFrame(rulesText = "") {
 
     if (!visibleSuggestions.length) {
       const empty = document.createElement("div");
-      empty.textContent =
-        popupSearchQuery.trim() || fieldTypedQuery.trim()
+      empty.textContent = suggestionsError
+        ? suggestionsError
+        : popupSearchQuery.trim() || fieldTypedQuery.trim()
           ? "Aucun identifiant correspondant."
           : "Aucun élément trouvé pour ce site.";
       empty.style.cssText = `font-size:12px;color:${sub};padding:10px 9px;`;
@@ -5599,6 +5607,7 @@ function isForeignFrame(rulesText = "") {
           });
         } else if (list.length > 1) {
           suggestions = list.map((item) => ({ ...item, _type: "login" }));
+          suggestionsError = "";
           currentGroup = "login";
           activeIndex = 0;
           placePopup(target);
