@@ -1439,7 +1439,7 @@ impl Store {
         let protected = self.is_protected(vault_id)?;
         if role == Role::Admin && !protected {
             return Err(Error::Message(
-                "seul un coffre protégé a des administrateurs principaux".into(),
+                "seul un coffre protégé a un propriétaire".into(),
             ));
         }
         if role == Role::Owner && protected {
@@ -1447,6 +1447,7 @@ impl Store {
                 "dans un coffre protégé, invitez un administrateur ou un rôle limité".into(),
             ));
         }
+        self.require_rank(vault_id, None, role)?;
         self.invite_unchecked(vault_id, member, role)
     }
 
@@ -1507,10 +1508,22 @@ impl Store {
             if !self.can_manage(vault_id)? {
                 continue;
             }
-            let already_active = self
+            let active = self
                 .member_record(vault_id, &device.ed25519)?
-                .is_some_and(|record| !record.removed);
-            if already_active {
+                .filter(|record| !record.removed);
+            if let Some(record) = active {
+                // The owner's own device always shares the owner's role.
+                if self.is_protected(vault_id)? && record.role != Role::Admin {
+                    let mut record = record;
+                    record.role = Role::Admin;
+                    record.signer_ed25519 = actor;
+                    self.stamp_member(&mut record)?;
+                    let record = self.sign_member(record)?;
+                    let tx = self.conn.transaction()?;
+                    insert_member(&tx, &record)?;
+                    tx.commit()?;
+                    enrolled += 1;
+                }
                 continue;
             }
             let role = if self.is_protected(vault_id)? {
@@ -1525,6 +1538,18 @@ impl Store {
     }
 
     pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
+        let own_device = self.own_devices()?.contains(member_ed25519);
+        self.revoke_member(vault_id, member_ed25519, own_device)
+    }
+
+    /// `own_device`: the member is one of this person's devices, checked before any removal
+    /// (removing it from the Personal vault first would hide that).
+    fn revoke_member(
+        &mut self,
+        vault_id: uuid::Uuid,
+        member_ed25519: &[u8; 32],
+        own_device: bool,
+    ) -> Result<()> {
         self.require_manager(vault_id)?;
         let member = self
             .member_record(vault_id, member_ed25519)?
@@ -1538,6 +1563,16 @@ impl Store {
         }
         if member.role == Role::Admin && self.admin_count(vault_id)? <= 1 {
             return Err(last_admin());
+        }
+        // The owner's devices are the owner: only the owner removes one of them (a lost device).
+        if member.role == Role::Admin && !own_device {
+            return Err(owner_untouchable());
+        }
+        if self.is_protected(vault_id)?
+            && self.role_of(vault_id)? == Role::Manager
+            && !member.role.is_limited()
+        {
+            return Err(below_only());
         }
         self.remove_and_rotate(vault_id, &[*member_ed25519], None, None)
     }
@@ -1639,6 +1674,7 @@ impl Store {
         if *member_ed25519 == actor {
             return Err(Error::LastOwner);
         }
+        let own_device = self.own_devices()?.contains(member_ed25519);
         let vaults = self.member_vaults()?;
         let mut revoked = 0usize;
         for vault in vaults {
@@ -1651,7 +1687,7 @@ impl Store {
             if member.removed {
                 continue;
             }
-            self.revoke(vault.id, member_ed25519)?;
+            self.revoke_member(vault.id, member_ed25519, own_device)?;
             revoked += 1;
         }
         Ok(revoked)
@@ -1681,7 +1717,7 @@ impl Store {
         let protected = self.is_protected(vault_id)?;
         if role == Role::Admin && !protected {
             return Err(Error::Message(
-                "seul un coffre protégé a des administrateurs principaux".into(),
+                "seul un coffre protégé a un propriétaire".into(),
             ));
         }
         if role == Role::Owner && protected {
@@ -1689,6 +1725,10 @@ impl Store {
                 "dans un coffre protégé, choisissez administrateur ou un rôle limité".into(),
             ));
         }
+        if protected && member.role == Role::Admin {
+            return Err(owner_untouchable());
+        }
+        self.require_rank(vault_id, Some(member.role), role)?;
         if member.role == Role::Admin && self.admin_count(vault_id)? <= 1 {
             return Err(last_admin());
         }
@@ -1716,7 +1756,7 @@ impl Store {
     pub fn can_manage(&self, vault_id: uuid::Uuid) -> Result<bool> {
         let role = self.role_of(vault_id)?;
         Ok(if self.is_protected(vault_id)? {
-            role == Role::Admin
+            matches!(role, Role::Admin | Role::Manager)
         } else {
             role.is_owner()
         })
@@ -1737,6 +1777,31 @@ impl Store {
     fn require_manager(&self, vault_id: uuid::Uuid) -> Result<()> {
         if !self.can_manage(vault_id)? {
             return Err(Error::AccessDenied);
+        }
+        Ok(())
+    }
+
+    /// Everyone manages only the roles below their own: nobody names an owner (the owner only
+    /// changes by a transfer), only the owner names or changes an administrator, and an
+    /// administrator only handles the limited roles.
+    fn require_rank(&self, vault_id: uuid::Uuid, current: Option<Role>, role: Role) -> Result<()> {
+        if !self.is_protected(vault_id)? {
+            if role == Role::Manager {
+                return Err(Error::Message(
+                    "seul un coffre protégé a des administrateurs".into(),
+                ));
+            }
+            return Ok(());
+        }
+        if role == Role::Admin {
+            return Err(Error::Message(
+                "le propriétaire ne se nomme pas : transférez le coffre à un administrateur".into(),
+            ));
+        }
+        if self.role_of(vault_id)? == Role::Manager
+            && (!role.is_limited() || current.is_some_and(|role| !role.is_limited()))
+        {
+            return Err(below_only());
         }
         Ok(())
     }
@@ -1788,6 +1853,25 @@ impl Store {
                 }
             }
             protected += 1;
+        }
+        // One owner per vault: on the creator's device, the other people who were principal
+        // administrators before that rule become administrators.
+        for vault in self.member_vaults()? {
+            if vault.kind == VaultKind::Personal || vault.role != Role::Admin {
+                continue;
+            }
+            if self.vault_record(vault.id)?.creator_ed25519 != me {
+                continue;
+            }
+            for member in self.active_members(vault.id)? {
+                if member.role == Role::Admin && !own.contains(&member.ed25519) {
+                    let mut record = member;
+                    record.role = Role::Manager;
+                    record.signer_ed25519 = me;
+                    self.stamp_member(&mut record)?;
+                    grants.push(self.sign_member(record)?);
+                }
+            }
         }
         if grants.is_empty() {
             return Ok(0);
@@ -1904,7 +1988,7 @@ impl Store {
     ) -> Result<VaultTransfer> {
         if self.role_of(vault_id)? != Role::Admin {
             return Err(Error::Message(
-                "seul un administrateur principal peut transférer ce coffre".into(),
+                "seul le propriétaire peut transférer ce coffre".into(),
             ));
         }
         let me = self.actor()?;
@@ -1913,11 +1997,18 @@ impl Store {
                 "choisissez une autre personne que vous-même".into(),
             ));
         }
-        self.member_record(vault_id, to_ed25519)?
+        let target = self
+            .member_record(vault_id, to_ed25519)?
             .filter(|member| !member.removed)
             .ok_or_else(|| {
                 Error::Message("invitez d'abord cette personne dans le coffre".into())
             })?;
+        if target.role != Role::Manager {
+            return Err(Error::Message(
+                "seul un administrateur du coffre peut en devenir propriétaire : donnez-lui d'abord ce rôle"
+                    .into(),
+            ));
+        }
         if self
             .transfers_for(vault_id)?
             .iter()
@@ -3872,34 +3963,67 @@ impl Store {
                 trusted.insert(*vault_id, Trust::Protected(admins));
             }
         }
+        let mut managers = vault_managers(&tx, &vault_ids)?;
+        let mut still_deferred = Vec::new();
         for vault in deferred_vaults {
             let trust = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
-            if trust.admits(&vault.signer_ed25519)? {
+            if admitted(trust, &managers, vault.id, &vault.signer_ed25519)? {
                 apply_vault_record(&tx, bundle, vault)?;
+            } else {
+                still_deferred.push(vault);
             }
         }
-        for member in changes {
-            verify(
-                &member.signer_ed25519,
-                &member_message(member),
-                &member.signature,
-            )?;
-            let trust = trusted.get(&member.vault_id).ok_or(Error::AccessDenied)?;
-            if !trust.admits(&member.signer_ed25519)? {
-                continue;
+        // What the owner signed goes first: it may name the administrators who signed the rest.
+        for by_owner in [true, false] {
+            if !by_owner {
+                managers = vault_managers(&tx, &vault_ids)?;
             }
-            if let Trust::Protected(admins) = trust
-                && !newer_member(&tx, member, admins)?
-            {
-                continue;
+            for member in &changes {
+                let trust = trusted.get(&member.vault_id).ok_or(Error::AccessDenied)?;
+                let signed_by_owner = matches!(trust, Trust::Protected(admins) if admins.contains(&member.signer_ed25519));
+                if signed_by_owner != by_owner {
+                    continue;
+                }
+                verify(
+                    &member.signer_ed25519,
+                    &member_message(member),
+                    &member.signature,
+                )?;
+                let by_manager = !signed_by_owner
+                    && trust.is_protected()
+                    && managers
+                        .get(&member.vault_id)
+                        .is_some_and(|keys| keys.contains(&member.signer_ed25519));
+                if by_manager {
+                    // An administrator only handles the limited roles, never the owner nor
+                    // another administrator.
+                    let stored_limited = load_member(&tx, member.vault_id, &member.ed25519)?
+                        .is_none_or(|stored| stored.role.is_limited());
+                    if !member.role.is_limited() || !stored_limited {
+                        continue;
+                    }
+                } else if !trust.admits(&member.signer_ed25519)? {
+                    continue;
+                }
+                if let Trust::Protected(admins) = trust
+                    && !newer_member(&tx, member, admins)?
+                {
+                    continue;
+                }
+                if stale_reactivation(&tx, bundle, member)? {
+                    continue;
+                }
+                insert_member(&tx, member)?;
+                observe_member_clock(&mut ts, &mut counter, member);
+                if member.ed25519 == me && member.removed {
+                    revoked_for_me.push(member.vault_id);
+                }
             }
-            if stale_reactivation(&tx, bundle, member)? {
-                continue;
-            }
-            insert_member(&tx, member)?;
-            observe_member_clock(&mut ts, &mut counter, member);
-            if member.ed25519 == me && member.removed {
-                revoked_for_me.push(member.vault_id);
+        }
+        for vault in still_deferred {
+            let trust = trusted.get(&vault.id).ok_or(Error::AccessDenied)?;
+            if admitted(trust, &managers, vault.id, &vault.signer_ed25519)? {
+                apply_vault_record(&tx, bundle, vault)?;
             }
         }
         for wrapped in &bundle.wrapped_keys {
@@ -3909,7 +4033,7 @@ impl Store {
                 &wrapped.signature,
             )?;
             let trust = trusted.get(&wrapped.vault_id).ok_or(Error::AccessDenied)?;
-            if !trust.admits(&wrapped.signer_ed25519)? {
+            if !admitted(trust, &managers, wrapped.vault_id, &wrapped.signer_ed25519)? {
                 continue;
             }
             insert_wrap(&tx, wrapped)?;
@@ -3921,7 +4045,7 @@ impl Store {
                 &label.signature,
             )?;
             let trust = trusted.get(&label.vault_id).ok_or(Error::AccessDenied)?;
-            if !trust.admits(&label.signer_ed25519)? {
+            if !admitted(trust, &managers, label.vault_id, &label.signer_ed25519)? {
                 continue;
             }
             insert_label(&tx, label)?;
@@ -3944,7 +4068,8 @@ impl Store {
             let Some(trust) = trusted.get(&details.vault_id) else {
                 continue;
             };
-            if !trust.admits(&details.signer_ed25519).unwrap_or(false)
+            if !admitted(trust, &managers, details.vault_id, &details.signer_ed25519)
+                .unwrap_or(false)
                 || load_vault(&tx, details.vault_id)?.is_none()
             {
                 continue;
@@ -5535,6 +5660,46 @@ fn newer_member(
     Ok(same_change && !admins.contains(&stored.signer_ed25519))
 }
 
+/// The administrators (not the owner) of each protected vault in a bundle.
+fn vault_managers(
+    conn: &Connection,
+    vault_ids: &[uuid::Uuid],
+) -> Result<HashMap<uuid::Uuid, HashSet<[u8; 32]>>> {
+    let mut stmt = conn.prepare(
+        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role = 'manager' AND removed = 0",
+    )?;
+    let mut managers = HashMap::new();
+    for vault_id in vault_ids {
+        let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        let mut keys = HashSet::new();
+        for row in rows {
+            keys.insert(as_array::<32>(row?)?);
+        }
+        managers.insert(*vault_id, keys);
+    }
+    Ok(managers)
+}
+
+/// Whether a key, a label, a vault record or the vault's details may come from this signer: the
+/// owner, or in a protected vault one of its administrators.
+fn admitted(
+    trust: &Trust,
+    managers: &HashMap<uuid::Uuid, HashSet<[u8; 32]>>,
+    vault_id: uuid::Uuid,
+    signer: &[u8; 32],
+) -> Result<bool> {
+    if trust.is_protected()
+        && managers
+            .get(&vault_id)
+            .is_some_and(|keys| keys.contains(signer))
+    {
+        return Ok(true);
+    }
+    trust.admits(signer)
+}
+
 fn db_admins(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]>> {
     let mut stmt = conn.prepare(
         "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role = 'admin' AND removed = 0",
@@ -5550,8 +5715,18 @@ fn db_admins(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]
 }
 
 fn last_admin() -> Error {
+    Error::Message("le propriétaire reste : transférez le coffre à un administrateur".into())
+}
+
+fn owner_untouchable() -> Error {
     Error::Message(
-        "le dernier administrateur principal reste : transférez le coffre ou nommez-en un autre"
+        "le propriétaire ne se retire ni ne change de rôle : seul un transfert le remplace".into(),
+    )
+}
+
+fn below_only() -> Error {
+    Error::Message(
+        "un administrateur ne gère que les rôles en dessous du sien : édition, lecture seule et remplissage seul"
             .into(),
     )
 }

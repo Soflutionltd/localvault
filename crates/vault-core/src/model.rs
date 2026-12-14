@@ -41,6 +41,10 @@ pub enum Role {
     /// A vault with an active administrator is protected: only administrators sign its keys and
     /// memberships. Kept last so older builds, which cannot enforce that rule, refuse to sync it.
     Admin,
+    /// Administrator of a protected vault: invites, re-roles and removes the members below it
+    /// (edit, read-only, autofill), never the owner nor another administrator. Kept last for the
+    /// same reason as `Admin`.
+    Manager,
 }
 
 impl Role {
@@ -51,6 +55,7 @@ impl Role {
             Self::ReadOnly => "readonly",
             Self::Autofill => "autofill",
             Self::Admin => "admin",
+            Self::Manager => "manager",
         }
     }
 
@@ -61,12 +66,18 @@ impl Role {
             "readonly" => Some(Self::ReadOnly),
             "autofill" => Some(Self::Autofill),
             "admin" => Some(Self::Admin),
+            "manager" => Some(Self::Manager),
             _ => None,
         }
     }
 
     pub fn can_write(self) -> bool {
-        matches!(self, Self::Owner | Self::Editor | Self::Admin)
+        matches!(self, Self::Owner | Self::Editor | Self::Admin | Self::Manager)
+    }
+
+    /// The roles an administrator of a protected vault may give, change or remove.
+    pub fn is_limited(self) -> bool {
+        matches!(self, Self::Editor | Self::ReadOnly | Self::Autofill)
     }
 
     /// Owner rights over the vault's items and, in a vault without administrator, its members.

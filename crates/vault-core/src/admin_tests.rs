@@ -202,7 +202,7 @@ fn transfer_waits_for_acceptance_and_the_delay_then_hands_everything_over() {
     sync(&mut mac, &mut phone);
     assert_eq!(phone.vault_role(vault).unwrap(), Role::Admin);
     let item = mac.put_item(vault, secret_login()).unwrap();
-    let client_id = share(&mut mac, vault, &mut client, Role::Editor);
+    let client_id = share(&mut mac, vault, &mut client, Role::Manager);
     sync(&mut mac, &mut client);
 
     // Not to oneself, not to a stranger, one at a time.
@@ -283,7 +283,7 @@ fn transfer_can_be_declined_or_cancelled_and_its_delay_cannot_be_shortened() {
     let (_a, mut alice) = fresh("alice.db");
     let (_b, mut bob) = fresh("bob.db");
     let vault = alice.create_vault("Mission", VaultKind::Shared).unwrap();
-    let bob_id = share(&mut alice, vault, &mut bob, Role::Editor);
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Manager);
     let after_delay = START_MS + TRANSFER_DELAY_MS + 1;
 
     let declined = alice.offer_vault_transfer(vault, &bob_id.ed25519).unwrap();
@@ -418,7 +418,7 @@ fn a_replayed_older_role_never_comes_back() {
     let (_b, mut bob) = fresh("bob.db");
     let (_c, mut carol) = fresh("carol.db");
     let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
-    let bob_id = share(&mut alice, vault, &mut bob, Role::Admin);
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Manager);
     share(&mut alice, vault, &mut carol, Role::Editor);
     sync(&mut alice, &mut bob);
     sync(&mut alice, &mut carol);
@@ -429,7 +429,7 @@ fn a_replayed_older_role_never_comes_back() {
         .into_iter()
         .find(|member| member.ed25519 == bob_id.ed25519)
         .unwrap();
-    assert_eq!(old_appointment.role, Role::Admin);
+    assert_eq!(old_appointment.role, Role::Manager);
 
     alice.set_time_ms(START_MS + 1_000);
     alice
@@ -459,19 +459,19 @@ fn a_change_wins_over_an_earlier_one_from_a_computer_whose_clock_runs_ahead() {
     let (_b, mut bob) = fresh("bob.db");
     let (_c, mut carol) = fresh("carol.db");
     let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
-    share(&mut alice, vault, &mut bob, Role::Admin);
+    share(&mut alice, vault, &mut bob, Role::Manager);
     let carol_id = share(&mut alice, vault, &mut carol, Role::Editor);
     sync(&mut alice, &mut bob);
     sync(&mut alice, &mut carol);
 
-    // Alice's computer runs an hour ahead when she names Carol administrator.
+    // Alice's computer runs an hour ahead when she makes Carol read-only.
     alice.set_time_ms(START_MS + 3_600_000);
     alice
-        .set_member_role(vault, &carol_id.ed25519, Role::Admin)
+        .set_member_role(vault, &carol_id.ed25519, Role::ReadOnly)
         .unwrap();
     sync(&mut alice, &mut bob);
 
-    // Ten minutes later by the right time, Bob takes it back.
+    // Ten minutes later by the right time, Bob, an administrator, gives edit back.
     bob.set_time_ms(START_MS + 600_000);
     bob.set_member_role(vault, &carol_id.ed25519, Role::Editor)
         .unwrap();
@@ -635,4 +635,151 @@ fn an_administrator_re_signs_details_an_owner_set_before_protection() {
     let seen = carol.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
     assert_eq!(seen.name, "Renamed by Bob");
     assert_eq!(seen.icon, "fluent:key");
+}
+
+#[test]
+fn the_owner_is_untouchable_and_administrators_manage_only_the_roles_below() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    let (_d, mut dave) = fresh("dave.db");
+    let (_e, erin) = fresh("erin.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    alice.put_item(vault, secret_login()).unwrap();
+    let alice_id = alice.identity().unwrap();
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Manager);
+    let carol_id = share(&mut alice, vault, &mut carol, Role::Editor);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+    assert!(bob.can_manage(vault).unwrap());
+    let erin_id = erin.identity().unwrap();
+
+    // Nobody names an owner; only the owner names an administrator.
+    assert!(alice.invite(vault, &erin_id, Role::Admin).is_err());
+    assert!(bob.invite(vault, &erin_id, Role::Admin).is_err());
+    assert!(bob.invite(vault, &erin_id, Role::Manager).is_err());
+    assert!(alice.set_member_role(vault, &bob_id.ed25519, Role::Admin).is_err());
+
+    // The administrator cannot touch the owner.
+    assert!(bob.revoke(vault, &alice_id.ed25519).is_err());
+    assert!(bob.set_member_role(vault, &alice_id.ed25519, Role::Editor).is_err());
+    assert!(bob.offer_vault_transfer(vault, &bob_id.ed25519).is_err());
+    // Nor can the owner remove itself or be turned into something else.
+    assert!(alice.set_member_role(vault, &alice_id.ed25519, Role::Manager).is_err());
+
+    // Below its own role, the administrator does everything, and every device accepts it.
+    let dave_id = share(&mut bob, vault, &mut dave, Role::Editor);
+    bob.set_member_role(vault, &carol_id.ed25519, Role::ReadOnly).unwrap();
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+    sync(&mut alice, &mut dave);
+    for device in [&alice, &bob, &carol, &dave] {
+        assert_eq!(role_in(device, vault, &dave_id.ed25519), Some((Role::Editor, false)));
+        assert_eq!(role_in(device, vault, &carol_id.ed25519), Some((Role::ReadOnly, false)));
+    }
+    assert_eq!(dave.list_all_items().unwrap().len(), 1);
+
+    // Removing someone renews the key; the owner and the others still read the vault.
+    bob.revoke(vault, &dave_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+    assert_eq!(role_in(&alice, vault, &dave_id.ed25519), Some((Role::Editor, true)));
+    assert_eq!(alice.list_all_items().unwrap().len(), 1);
+    assert_eq!(carol.list_all_items().unwrap().len(), 1);
+
+    // The owner names and removes administrators.
+    alice.set_member_role(vault, &bob_id.ed25519, Role::Editor).unwrap();
+    sync(&mut alice, &mut bob);
+    assert!(!bob.can_manage(vault).unwrap());
+}
+
+#[test]
+fn an_administrator_forging_a_change_above_its_role_is_ignored_on_every_device() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    let (_d, mut dave) = fresh("dave.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    let alice_id = alice.identity().unwrap();
+    let bob_id = share(&mut alice, vault, &mut bob, Role::Manager);
+    let carol_id = share(&mut alice, vault, &mut carol, Role::Manager);
+    let dave_id = share(&mut alice, vault, &mut dave, Role::Editor);
+    sync(&mut alice, &mut bob);
+    sync(&mut alice, &mut carol);
+    sync(&mut alice, &mut dave);
+
+    let full = bob.export_ops_since(&[vault], &[]).unwrap();
+    let forge = |who: &[u8; 32], change: &dyn Fn(&mut crate::model::MemberRecord)| {
+        let mut record = full
+            .members
+            .iter()
+            .find(|member| &member.ed25519 == who)
+            .unwrap()
+            .clone();
+        change(&mut record);
+        record.removal_ts = START_MS + 10_000;
+        record.signer_ed25519 = bob_id.ed25519;
+        record.signature = bob.sign_message(&member_message(&record)).unwrap();
+        record
+    };
+    let forged = SyncBundle {
+        members: vec![
+            // Removing the owner, removing another administrator, promoting oneself to owner,
+            // and naming a member administrator.
+            forge(&alice_id.ed25519, &|record| record.removed = true),
+            forge(&carol_id.ed25519, &|record| record.role = Role::Editor),
+            forge(&bob_id.ed25519, &|record| record.role = Role::Admin),
+            forge(&dave_id.ed25519, &|record| record.role = Role::Manager),
+        ],
+        ..SyncBundle::default()
+    };
+    for device in [&mut alice, &mut carol, &mut dave] {
+        device.apply_remote_ops(&forged).unwrap();
+        assert_eq!(role_in(device, vault, &alice_id.ed25519), Some((Role::Admin, false)));
+        assert_eq!(role_in(device, vault, &carol_id.ed25519), Some((Role::Manager, false)));
+        assert_eq!(role_in(device, vault, &bob_id.ed25519), Some((Role::Manager, false)));
+        assert_eq!(role_in(device, vault, &dave_id.ed25519), Some((Role::Editor, false)));
+    }
+}
+
+#[test]
+fn other_people_named_principal_administrators_before_become_administrators() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_p, mut phone) = fresh("phone.db");
+    let (_b, mut bob) = fresh("bob.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Mission", VaultKind::Shared).unwrap();
+    let phone_id = phone.identity().unwrap();
+    mac.enroll_own_device(&phone_id).unwrap();
+    sync(&mut mac, &mut phone);
+    // An older build let the owner name another person principal administrator.
+    let bob_id = share(&mut mac, vault, &mut bob, Role::Manager);
+    let full = mac.export_ops_since(&[vault], &[]).unwrap();
+    let mut legacy = full
+        .members
+        .iter()
+        .find(|member| member.ed25519 == bob_id.ed25519)
+        .unwrap()
+        .clone();
+    legacy.role = Role::Admin;
+    legacy.removal_ts = START_MS + 5_000;
+    legacy.signature = mac.sign_message(&member_message(&legacy)).unwrap();
+    let legacy = SyncBundle {
+        members: vec![legacy],
+        ..SyncBundle::default()
+    };
+    mac.apply_remote_ops(&legacy).unwrap();
+    bob.apply_remote_ops(&legacy).unwrap();
+    assert_eq!(role_in(&mac, vault, &bob_id.ed25519), Some((Role::Admin, false)));
+
+    mac.set_time_ms(START_MS + 10_000);
+    mac.protect_created_vaults().unwrap();
+    sync(&mut mac, &mut bob);
+    sync(&mut mac, &mut phone);
+    for device in [&mac, &phone, &bob] {
+        assert_eq!(role_in(device, vault, &bob_id.ed25519), Some((Role::Manager, false)));
+        assert_eq!(role_in(device, vault, &phone_id.ed25519), Some((Role::Admin, false)));
+    }
+    // The owner's own lost phone can still be removed by the owner.
+    mac.revoke(vault, &phone_id.ed25519).unwrap();
 }
