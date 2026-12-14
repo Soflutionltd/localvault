@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/macos-autofill-bridge",
     "crates/macos-embedded-touch",
+    "crates/macos-mail-compose",
     "crates/vault-core",
     "crates/vault-cli",
     "crates/vault-sync",

@@ -58,6 +58,7 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 macos-embedded-touch = { path = "../../../crates/macos-embedded-touch" }
+macos-mail-compose = { path = "../../../crates/macos-mail-compose" }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
 objc2-core-graphics = { version = "0.3", features = ["CGEventSource", "CGEventTypes", "CGSession"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString"] }

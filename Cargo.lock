@@ -4420,6 +4420,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "macos-mail-compose"
+version = "0.1.0"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8745,6 +8754,7 @@ dependencies = [
  "machine-uid",
  "macos-autofill-bridge",
  "macos-embedded-touch",
+ "macos-mail-compose",
  "objc2-app-kit",
  "objc2-core-graphics",
  "objc2-foundation",
@@ -8830,6 +8840,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

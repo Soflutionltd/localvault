@@ -3,6 +3,7 @@ mod emergency_kit_pdf;
 mod favicons;
 mod macos;
 mod mcp_tools;
+mod invitation_file;
 mod otpauth_link;
 mod screen_capture;
 mod settings;
@@ -287,6 +288,7 @@ pub fn run() {
             macos_autofill_bridge::system::restore_folder_access();
             updater::start_background_checks(app.handle().clone());
             otpauth_link::listen(app.handle());
+            invitation_file::receive_args(app.handle(), &std::env::args().collect::<Vec<_>>());
             let _ = build_and_set_app_menu(app.handle(), &menu_state);
             // Started with the session: only the menu bar icon, the window stays closed.
             setup_tray(
@@ -431,6 +433,10 @@ pub fn run() {
                         hide_to_menu_bar(app_handle);
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                invitation_file::receive_urls(app_handle, &urls);
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen {
@@ -1467,6 +1473,40 @@ enum Command {
         #[serde(default)]
         account_id: Option<String>,
         payload: String,
+    },
+    PendingInvitationFile,
+    DismissInvitationFile,
+    JoinInvitationFile {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+    JoinedInvitations,
+    GiveUpInvitation {
+        vault_id: String,
+    },
+    CreateEmailInvitation {
+        vault_id: String,
+        email: String,
+        role: String,
+        subject: String,
+        body: String,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
+    },
+    ListEmailInvitations,
+    AcceptEmailInvitation {
+        vault_id: String,
+        token: String,
+        #[serde(default)]
+        totp_code: Option<String>,
+        #[serde(default)]
+        current_password: Option<String>,
+    },
+    CancelEmailInvitation {
+        vault_id: String,
+        token: String,
     },
     ListMembers {
         vault_id: String,
@@ -3931,6 +3971,168 @@ async fn api(
         } => {
             let node = node_for_account(&state, account_id.as_deref())?;
             node.accept_share(&payload)
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::PendingInvitationFile => {
+            let Some(text) = invitation_file::pending() else {
+                return Ok(Value::Null);
+            };
+            match vault_sync::parse_invitation(&text) {
+                Ok(file) => Ok(json!({
+                    "vault_name": file.vault_name,
+                    "inviter_label": file.inviter_label,
+                    "inviter_device_name": file.inviter_device_name,
+                    "email": file.email,
+                    "role": file.role,
+                    "expires_unix": file.expires_unix,
+                })),
+                Err(err) => {
+                    invitation_file::dismiss();
+                    Ok(json!({ "error": err.to_string() }))
+                }
+            }
+        }
+        Command::DismissInvitationFile => {
+            invitation_file::dismiss();
+            Ok(json!({ "ok": true }))
+        }
+        Command::JoinInvitationFile { account_id } => {
+            require_remote_sync(&state)?;
+            let node = node_for_account(&state, account_id.as_deref())?;
+            let text = invitation_file::pending().ok_or("Aucune invitation à ouvrir.")?;
+            let file = node.join_invitation(&text).map_err(|err| err.to_string())?;
+            invitation_file::dismiss();
+            Ok(json!({
+                "vault_name": file.vault_name,
+                "inviter_label": file.inviter_label,
+            }))
+        }
+        Command::JoinedInvitations => {
+            let mut list = Vec::new();
+            for node in all_unlocked_nodes(&state) {
+                for joined in node.joined_invitations().map_err(|err| err.to_string())? {
+                    list.push(json!({
+                        "vault_id": joined.vault_id.to_string(),
+                        "vault_name": joined.vault_name,
+                        "inviter_label": joined.inviter_label,
+                        "joined_unix": joined.joined_unix,
+                        "code": joined.code,
+                    }));
+                }
+            }
+            Ok(json!({ "invitations": list }))
+        }
+        Command::GiveUpInvitation { vault_id } => {
+            let vid = parse_uuid(&vault_id)?;
+            for node in all_unlocked_nodes(&state) {
+                node.cancel_joined_invitation(vid)
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        Command::CreateEmailInvitation {
+            vault_id,
+            email,
+            role,
+            subject,
+            body,
+            totp_code,
+            current_password,
+        } => {
+            require_remote_sync(&state)?;
+            let vid = parse_uuid(&vault_id)?;
+            let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            confirm_member_change(
+                &state,
+                vid,
+                MemberChangeProof {
+                    totp_code: totp_code.as_deref(),
+                    current_password: current_password.as_deref(),
+                    require_totp: true,
+                },
+                "inviter une personne dans un coffre",
+            )
+            .await?;
+            let inviter = account_email_for_vault(&state, vid)?;
+            let node = node_for_vault(&state, vid)?;
+            let contents = node
+                .create_invitation(vid, &email, role, &inviter)
+                .map_err(|err| err.to_string())?;
+            let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
+            let path = invitation_file::write_outgoing(&file.vault_name, &file.token, &contents)?;
+            let handle = state
+                .app_handle
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone()
+                .ok_or("Fenêtre LocalVault indisponible.")?;
+            let file_name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let body = body.replace("{file}", &file_name);
+            let composed = invitation_file::compose_email(&handle, &file.email, &subject, &body, &path);
+            if composed.is_err() {
+                let _ = open_path_in_os(&path, true);
+            }
+            Ok(json!({
+                "composed": composed.is_ok(),
+                // Windows opens the message without the file: it is shown in Explorer instead.
+                "attached": composed.is_ok() && !cfg!(target_os = "windows"),
+                "error": composed.err(),
+                "file_name": file_name,
+            }))
+        }
+        Command::ListEmailInvitations => {
+            let mut list = Vec::new();
+            for node in all_unlocked_nodes(&state) {
+                for sent in node.sent_invitations().map_err(|err| err.to_string())? {
+                    list.push(json!({
+                        "token": sent.token,
+                        "vault_id": sent.vault_id.to_string(),
+                        "email": sent.email,
+                        "role": sent.role.as_str(),
+                        "expires_unix": sent.expires_unix,
+                        "requested": sent.requested.map(|request| json!({
+                            "device_name": request.device_name,
+                            "requested_unix": request.requested_unix,
+                            "code": request.code,
+                        })),
+                    }));
+                }
+            }
+            Ok(json!({ "invitations": list }))
+        }
+        Command::AcceptEmailInvitation {
+            vault_id,
+            token,
+            totp_code,
+            current_password,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            require_invitation_of_vault(&state, vid, &token)?;
+            confirm_member_change(
+                &state,
+                vid,
+                MemberChangeProof {
+                    totp_code: totp_code.as_deref(),
+                    current_password: current_password.as_deref(),
+                    require_totp: true,
+                },
+                "laisser entrer une personne dans un coffre",
+            )
+            .await?;
+            node_for_vault(&state, vid)?
+                .accept_invitation(&token)
+                .map_err(|err| err.to_string())?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::CancelEmailInvitation { vault_id, token } => {
+            let vid = parse_uuid(&vault_id)?;
+            require_invitation_of_vault(&state, vid, &token)?;
+            node_for_vault(&state, vid)?
+                .cancel_invitation(&token)
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "ok": true }))
         }
@@ -6715,6 +6917,53 @@ fn with_account_store_mut<T>(
         session.node.notify_local_change();
     }
     outcome
+}
+
+/// Invitations by email reach the other person's device through the encrypted relay.
+/// The invitation a command names belongs to the vault whose access it confirmed.
+fn require_invitation_of_vault(state: &AppState, vault_id: Uuid, token: &str) -> Result<(), String> {
+    let sent = node_for_vault(state, vault_id)?
+        .sent_invitations()
+        .map_err(|err| err.to_string())?;
+    if sent.iter().any(|invite| invite.token == token && invite.vault_id == vault_id) {
+        Ok(())
+    } else {
+        Err("Cette invitation n'existe plus pour ce coffre.".into())
+    }
+}
+
+fn require_remote_sync(state: &AppState) -> Result<(), String> {
+    let on = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remote_relay_sync;
+    if on {
+        Ok(())
+    } else {
+        Err("Activez « Synchronisation à distance chiffrée » dans Réglages > Avancé, puis verrouillez et rouvrez LocalVault pour inviter ou rejoindre par e-mail.".into())
+    }
+}
+
+/// The email of the account that holds a vault, shown to the person invited.
+fn account_email_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, String> {
+    let acc_id = find_account_for_vault(state, vault_id)?;
+    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    let email = if acc_id == settings::PRIMARY_ACCOUNT_ID {
+        settings.profile_email.clone()
+    } else {
+        settings
+            .accounts
+            .iter()
+            .find(|account| account.id == acc_id)
+            .map(|account| account.email.clone())
+            .unwrap_or_default()
+    };
+    let email = email.trim().to_string();
+    if email.is_empty() {
+        return Err("Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.".into());
+    }
+    Ok(email)
 }
 
 fn find_account_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, String> {

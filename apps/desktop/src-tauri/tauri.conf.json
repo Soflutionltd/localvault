@@ -47,7 +47,20 @@
     "macOS": {
       "signingIdentity": "Developer ID Application: Soflution ltd (TB8CC687M3)",
       "minimumSystemVersion": "12.0"
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": ["localvault"],
+        "name": "LocalVault Invitation",
+        "description": "LocalVault invitation",
+        "role": "Viewer",
+        "mimeType": "application/x-localvault-invitation",
+        "exportedType": {
+          "identifier": "com.localvault.invitation",
+          "conformsTo": ["public.json", "public.data"]
+        }
+      }
+    ]
   },
   "plugins": {
     "deep-link": {

@@ -444,6 +444,8 @@ let ownerOnboardingOpen = false;
 let securityOnboardingState = null;
 /** @type {"create" | "join"} */
 let gateOnboardingTab = "create";
+/** The invitation the welcome screen already switched to "create an account" for. */
+let gateTabForcedFor = "";
 /** @type {{ accountName: string, stepIndex: number } | null} */
 let welcomeTourState = null;
 /** @type {{ accountName: string, qrMode: "download" | "pair", showBrowsers: boolean } | null} */
@@ -2517,6 +2519,7 @@ async function draw() {
     if (totpTimer) window.clearInterval(totpTimer);
     syncImportDownloadsWatcher(false);
     secretRowUpdaters = [];
+    dismissKeptDialogs();
     app.replaceChildren();
     drawGate(status);
     syncUpdateIndicators();
@@ -2546,6 +2549,7 @@ async function draw() {
       )
     : null;
   if (activeAccount && !activeAccount.has_totp_guard) {
+    dismissKeptDialogs();
     app.replaceChildren();
     drawTotpRequiredGate(activeAccount);
     syncUpdateIndicators();
@@ -2775,8 +2779,20 @@ async function buildAccountTotpForm(options) {
   return setupForm;
 }
 
+/** Dialogs kept across redraws answer "cancel" before a full-screen page replaces them. */
+function dismissKeptDialogs() {
+  for (const dialog of Array.from(app?.querySelectorAll(":scope > [data-keep-on-redraw]") || [])) {
+    dialog.dispatchEvent(new Event("lv-dismiss"));
+  }
+}
+
 /** @param {any} status */
 function drawGate(status) {
+  const invitationKey = pendingInvitation ? `${pendingInvitation.vault_name}|${pendingInvitation.email}|${pendingInvitation.expires_unix}` : "";
+  if (pendingInvitation && !status.exists && gateTabForcedFor !== invitationKey) {
+    gateOnboardingTab = "create";
+    gateTabForcedFor = invitationKey;
+  }
   const screen = el("section", "", "gate-screen");
   const card = document.createElement("form");
   card.className = "gate-card";
@@ -2791,6 +2807,10 @@ function drawGate(status) {
       "p",
       gateRecoveryMode
         ? "Saisissez votre code de récupération pour définir un nouveau mot de passe maître."
+        : pendingInvitation
+          ? status.exists
+            ? `Déverrouillez LocalVault pour rejoindre « ${pendingInvitation.vault_name} », à l'invitation de ${pendingInvitation.inviter_label}.`
+            : `${pendingInvitation.inviter_label} vous invite dans « ${pendingInvitation.vault_name} ». Créez votre compte avec l'adresse ${pendingInvitation.email}, puis votre demande lui sera envoyée.`
         : status.exists
           ? "Votre coffre-fort universel local."
           : gateOnboardingTab === "join"
@@ -2953,6 +2973,7 @@ function drawGate(status) {
   emailInput.autocomplete = "email";
   emailInput.placeholder = "prenom@exemple.fr";
   emailInput.setAttribute("aria-label", "Adresse e-mail");
+  if (pendingInvitation && !status.exists) emailInput.value = pendingInvitation.email;
   const emailFeedback = el(
     "p",
     "Utilisée localement (et sur votre Kit d'urgence PDF). Aucun e-mail n'est envoyé ; modifiable dans Réglages > Mon compte.",
@@ -3600,6 +3621,9 @@ async function drawShell(status, gen = drawGeneration) {
   if (!initialViewApplied) {
     initialViewApplied = true;
     handlePendingOtpauthLink().catch(() => {});
+    handlePendingInvitation()
+      .catch(() => {})
+      .finally(() => checkInvitationRequests().catch(() => {}));
     if (settings.default_view === "personal" && personalVault) {
       navSection = "vault";
       selectedVault = personalVault.id;
@@ -4290,7 +4314,10 @@ async function drawShell(status, gen = drawGeneration) {
 
   const prevSidebarScroll = app?.querySelector(".sidebar-scroll")?.scrollTop ?? 0;
   shell.append(sidebar, mainArea);
-  app?.replaceChildren(shell);
+  // A question waiting for an answer (2FA confirmation of a join request…) outlives redraws
+  // caused by a sync or by the window coming back to the front.
+  const keptDialogs = app ? Array.from(app.querySelectorAll(":scope > [data-keep-on-redraw]")) : [];
+  app?.replaceChildren(shell, ...keptDialogs);
   if (prevSidebarScroll > 0) {
     sidebarScroll.scrollTop = prevSidebarScroll;
   }
@@ -6431,6 +6458,211 @@ if (otpauthLinkEvents?.listen) {
   otpauthLinkEvents.listen("otpauth-link", () => {
     handlePendingOtpauthLink().catch(() => {});
   });
+  otpauthLinkEvents.listen("invitation-file", () => {
+    refreshPendingInvitation()
+      .then(() => draw())
+      .then(() => handlePendingInvitation())
+      .catch(() => {});
+  });
+}
+
+/* Invitations sent as a file attached to an email (.localvault). Rust keeps an opened file
+   until the person has an account and is signed in. */
+
+/** @type {{ vault_name: string, inviter_label: string, inviter_device_name: string, email: string, role: string, expires_unix: number } | null} */
+let pendingInvitation = null;
+/** Join requests already shown to the person who invited, in this session. @type {Set<string>} */
+const shownInvitationRequests = new Set();
+
+/** @param {string} role */
+function invitationRoleLabel(role) {
+  return role === "admin" || role === "owner"
+    ? "Propriétaire"
+    : role === "manager"
+      ? "Administrateur"
+      : role === "editor"
+        ? "Édition"
+        : role === "autofill"
+          ? "Remplissage seul"
+          : "Lecture seule";
+}
+
+async function refreshPendingInvitation() {
+  /** @type {any} */
+  let info = null;
+  try {
+    info = await api({ cmd: "pending_invitation_file" });
+  } catch {
+    info = null;
+  }
+  if (info?.error) {
+    pendingInvitation = null;
+    showToast(String(info.error));
+    return;
+  }
+  pendingInvitation = info || null;
+}
+
+/**
+ * Asks whether to send the join request of an opened invitation.
+ * @param {NonNullable<typeof pendingInvitation>} info
+ * @returns {Promise<"join" | "later" | "drop">}
+ */
+function askJoinInvitation(info) {
+  return new Promise((resolve) => {
+    const backdrop = el("div", "", "modal-backdrop");
+    backdrop.dataset.keepOnRedraw = "";
+    /** @param {"join" | "later" | "drop"} value */
+    const close = (value) => {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+      resolve(value);
+    };
+    backdrop.addEventListener("lv-dismiss", () => close("later"));
+    /** @param {KeyboardEvent} event */
+    const onKey = (event) => {
+      if (event.key === "Escape") close("later");
+    };
+    document.addEventListener("keydown", onKey);
+    wireBackdropDismiss(backdrop, () => close("later"));
+    const modal = el("div", "", "compact-modal");
+    modal.addEventListener("click", (event) => event.stopPropagation());
+    const until = new Date(info.expires_unix * 1000).toLocaleDateString("fr-FR", {
+      day: "numeric",
+      month: "long",
+    });
+    modal.append(
+      el("h2", `Rejoindre « ${info.vault_name} »`),
+      el(
+        "p",
+        `${info.inviter_label} vous invite avec le rôle ${invitationRoleLabel(info.role)}. Votre demande part vers son appareil « ${info.inviter_device_name} » : le coffre apparaîtra ici dès que votre demande sera acceptée. Invitation valable jusqu'au ${until}.`,
+        "sec-note",
+      ),
+    );
+    const acts = el("div", "", "actions-row");
+    const dropBtn = el("button", "Ignorer l'invitation", "btn btn-ghost btn-sm");
+    dropBtn.type = "button";
+    dropBtn.addEventListener("click", () => close("drop"));
+    const laterBtn = el("button", "Plus tard", "btn btn-secondary btn-sm");
+    laterBtn.type = "button";
+    laterBtn.addEventListener("click", () => close("later"));
+    const joinBtn = el("button", "Envoyer ma demande", "btn btn-primary btn-sm");
+    joinBtn.type = "button";
+    joinBtn.addEventListener("click", () => close("join"));
+    acts.append(dropBtn, laterBtn, joinBtn);
+    modal.append(acts);
+    backdrop.append(modal);
+    app?.append(backdrop);
+    joinBtn.focus();
+  });
+}
+
+/** Once signed in, offers to send the join request of an opened invitation file. */
+async function handlePendingInvitation() {
+  const status = await api({ cmd: "status" });
+  if (!status.unlocked) return;
+  await refreshPendingInvitation();
+  const info = pendingInvitation;
+  if (!info) return;
+  const choice = await askJoinInvitation(info);
+  if (choice === "later") return;
+  if (choice === "drop") {
+    await api({ cmd: "dismiss_invitation_file" });
+    pendingInvitation = null;
+    showToast("Invitation ignorée.");
+    return;
+  }
+  try {
+    await api({
+      cmd: "join_invitation_file",
+      account_id: status.settings?.active_account_id || null,
+    });
+    pendingInvitation = null;
+    showToast(
+      `Demande envoyée à ${info.inviter_label}. « ${info.vault_name} » apparaîtra dès qu'elle sera acceptée.`,
+    );
+  } catch (error) {
+    showToast(errorMessage(error));
+  }
+  await draw();
+}
+
+/** Shows the person who invited each new join request, to let them in with their 2FA code. */
+async function checkInvitationRequests() {
+  if (!currentStatus?.unlocked) return;
+  /** @type {any[]} */
+  let list = [];
+  try {
+    list = (await api({ cmd: "list_email_invitations" })).invitations || [];
+  } catch {
+    return;
+  }
+  const fresh = list.filter((invite) => invite.requested && !shownInvitationRequests.has(invite.token));
+  if (!fresh.length) return;
+  /** @type {any[]} */
+  const vaults = await api({ cmd: "list_vaults" });
+  for (const invite of fresh) {
+    shownInvitationRequests.add(invite.token);
+    const vault = vaults.find((candidate) => candidate.id === invite.vault_id);
+    const vaultName = vault?.name || "un coffre";
+    const proof = await askMemberChange({
+      title: `Quelqu'un a ouvert l'invitation envoyée à ${invite.email}`,
+      detail: `Elle a été ouverte ${invite.requested.device_name ? `sur l'appareil « ${invite.requested.device_name} »` : "sur un appareil inconnu"}, pour rejoindre « ${vaultName} » avec le rôle ${invitationRoleLabel(invite.role)}. Un e-mail peut être transféré : avant d'accepter, demandez à ${invite.email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être ${invite.requested.code}. S'il est différent, fermez cette fenêtre et refusez la demande dans la page du coffre, rubrique Invitations envoyées.`,
+      accountId: vault?.account_id,
+      needsTotp: true,
+      keepOnRedraw: true,
+    });
+    if (!proof) continue;
+    try {
+      await api({ cmd: "accept_email_invitation", vault_id: invite.vault_id, token: invite.token, ...proof });
+      showToast(`${invite.email} a maintenant accès à « ${vaultName} ».`);
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }
+  await draw();
+}
+
+/**
+ * The invitation email, in French on a French system and in English elsewhere.
+ * @param {string} vaultName @param {string} inviter @param {string} fileName
+ */
+function invitationEmailText(vaultName, inviter, fileName) {
+  const download = "https://github.com/Soflutionltd/localvault/releases/latest";
+  if (String(navigator.language || "").toLowerCase().startsWith("fr")) {
+    return {
+      subject: `Rejoignez « ${vaultName} » sur LocalVault`,
+      body: [
+        "Bonjour,",
+        "",
+        `${inviter} vous invite dans le coffre « ${vaultName} » sur LocalVault, le gestionnaire de mots de passe qui garde tout sur vos propres appareils.`,
+        "",
+        `1. Installez LocalVault si vous ne l'avez pas encore : ${download}`,
+        `2. Ouvrez le fichier joint « ${fileName} ».`,
+        "3. Créez votre compte avec cette adresse e-mail (ou déverrouillez LocalVault si vous l'avez déjà), cliquez sur « Envoyer ma demande », puis attendez mon accord.",
+        "",
+        "L'invitation est valable 7 jours.",
+        "",
+        inviter,
+      ].join("\n"),
+    };
+  }
+  return {
+    subject: `Join “${vaultName}” on LocalVault`,
+    body: [
+      "Hello,",
+      "",
+      `${inviter} invites you to the “${vaultName}” vault on LocalVault, the password manager that keeps everything on your own devices.`,
+      "",
+      `1. Install LocalVault if you don't have it yet: ${download}`,
+      `2. Open the attached file “${fileName}”.`,
+      "3. Create your account with this email address (or unlock LocalVault if you already have it), click “Send my request”, then wait for my approval.",
+      "",
+      "This invitation is valid for 7 days.",
+      "",
+      inviter,
+    ].join("\n"),
+  };
 }
 
 /**
@@ -10138,7 +10370,7 @@ async function drawShareView(inner, vaults, embedded = false) {
     el("h3", "2. Inviter une personne sur un coffre"),
     el(
       "p",
-      "Choisissez le coffre (jamais Personnel), collez la carte reçue et choisissez le niveau d'accès.",
+      "Choisissez le coffre (jamais Personnel), l'adresse e-mail et le niveau d'accès. L'invitation part en pièce jointe depuis votre propre messagerie, et vous confirmez l'arrivée de la personne avec votre code 2FA.",
       "section-desc",
     ),
   );
@@ -10234,7 +10466,63 @@ async function drawShareView(inner, vaults, embedded = false) {
     const inviteErr = el("p", "", "gate-error");
     inviteErr.hidden = true;
     const inviteActions = el("div", "", "actions-row");
-    const prepBtn = el("button", "Préparer l'invitation", "btn btn-primary");
+    const mailBtn = el("button", "Inviter par e-mail", "btn btn-primary");
+    mailBtn.type = "button";
+    mailBtn.addEventListener("click", async () => {
+      if (!targetVault) return;
+      const vault = targetVault;
+      inviteErr.hidden = true;
+      const address = email.value.trim();
+      if (!isValidLocalEmail(address)) {
+        inviteErr.textContent = "Saisissez l'adresse e-mail de la personne à inviter.";
+        inviteErr.hidden = false;
+        email.focus();
+        return;
+      }
+      const accounts = Array.isArray(currentStatus?.accounts) ? currentStatus.accounts : [];
+      const account = accounts.find(
+        (/** @type {any} */ candidate) => candidate.id === (vault.account_id || "primary"),
+      );
+      const inviter = String(account?.email || "").trim();
+      if (!inviter) {
+        inviteErr.textContent = "Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.";
+        inviteErr.hidden = false;
+        return;
+      }
+      const proof = await askMemberChange({
+        title: "Inviter par e-mail",
+        detail: `Un message à ${address} s'ouvrira dans votre messagerie, avec l'invitation à « ${vault.name} » en pièce jointe (valable 7 jours). Rien ne part sans vous, et la personne n'entre qu'après votre accord.`,
+        accountId: vault.account_id,
+        needsTotp: true,
+      });
+      if (!proof) return;
+      // The app puts the attached file's real name in place of {file}.
+      const text = invitationEmailText(vault.name, inviter, "{file}");
+      try {
+        const result = await api({
+          cmd: "create_email_invitation",
+          vault_id: vault.id,
+          email: address,
+          role: chosenRole,
+          subject: text.subject,
+          body: text.body,
+          ...proof,
+        });
+        email.value = "";
+        if (result.composed && result.attached) {
+          showToast("Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.");
+        } else if (result.composed) {
+          showToast(`Message prêt : glissez-y le fichier « ${result.file_name} » affiché à l'écran, puis envoyez-le.`);
+        } else {
+          showToast(`${result.error || "Messagerie indisponible"}. Joignez à un e-mail le fichier « ${result.file_name} », affiché à l'écran.`);
+        }
+        await renderSentInvitations();
+      } catch (error) {
+        inviteErr.textContent = errorMessage(error);
+        inviteErr.hidden = false;
+      }
+    });
+    const prepBtn = el("button", "Préparer l'invitation", "btn btn-secondary");
     prepBtn.type = "button";
     const copyInviteBtn = el("button", "Copier l'invitation", "btn btn-secondary");
     copyInviteBtn.type = "button";
@@ -10274,8 +10562,23 @@ async function drawShareView(inner, vaults, embedded = false) {
       showToast("Invitation copiée.");
     });
     inviteActions.append(prepBtn, copyInviteBtn);
+    const mailRow = el("div", "", "actions-row");
+    mailRow.append(mailBtn);
+    const cardWay = document.createElement("details");
+    cardWay.className = "invite-card-way";
+    cardWay.append(
+      el("summary", "Inviter avec la carte d'identité de la personne"),
+      el(
+        "p",
+        "Si elle a déjà LocalVault, collez la carte qu'elle vous a envoyée : l'invitation à lui renvoyer est copiée aussitôt.",
+        "section-desc",
+      ),
+      incoming,
+      inviteActions,
+      inviteOut,
+    );
     if (access.can_manage) {
-      inviteCard.append(vaultSelect, incoming, email, roleSeg, inviteActions, inviteErr, inviteOut);
+      inviteCard.append(vaultSelect, email, roleSeg, mailRow, inviteErr, cardWay);
     } else {
       inviteCard.append(
         vaultSelect,
@@ -10323,6 +10626,35 @@ async function drawShareView(inner, vaults, embedded = false) {
   const acceptRow = el("div", "", "actions-row");
   acceptRow.append(acceptBtn);
   acceptCard.append(received, acceptErr, acceptRow);
+  try {
+    /** @type {any[]} */
+    const waiting = (await api({ cmd: "joined_invitations" })).invitations || [];
+    for (const joined of waiting) {
+      const waitingNote = el(
+        "p",
+        `En attente de l'accord de ${joined.inviter_label} pour rejoindre « ${joined.vault_name} ». Si on vous le demande, votre code est ${joined.code}. Le coffre apparaîtra dès que votre demande sera acceptée.`,
+        "sec-note",
+      );
+      const giveUpBtn = el("button", "Abandonner", "btn btn-secondary btn-sm");
+      giveUpBtn.type = "button";
+      giveUpBtn.addEventListener("click", async () => {
+        giveUpBtn.disabled = true;
+        try {
+          await api({ cmd: "give_up_invitation", vault_id: joined.vault_id });
+          showToast(`Vous ne demandez plus à rejoindre « ${joined.vault_name} ».`);
+          await draw();
+        } catch (error) {
+          giveUpBtn.disabled = false;
+          showToast(errorMessage(error));
+        }
+      });
+      const waitingRow = el("div", "", "actions-row");
+      waitingRow.append(giveUpBtn);
+      acceptCard.append(waitingNote, waitingRow);
+    }
+  } catch {
+    // Waiting invitations are only a reminder: the rest of the page works without them.
+  }
 
   const membersCard = el("div", "", "section-card");
   membersCard.append(el("h3", "Membres, rôles et transfert"));
@@ -10336,7 +10668,72 @@ async function drawShareView(inner, vaults, embedded = false) {
     );
   }
   const membersList = el("div");
-  membersCard.append(membersList);
+  const sentList = el("div", "", "sent-invitations");
+  membersCard.append(membersList, sentList);
+
+  /** Invitations sent by email for this vault: who opened one waits for an answer. */
+  async function renderSentInvitations() {
+    sentList.replaceChildren();
+    if (!targetVault || !access.can_manage) return;
+    const vault = targetVault;
+    /** @type {any[]} */
+    let sent = [];
+    try {
+      sent = ((await api({ cmd: "list_email_invitations" })).invitations || []).filter(
+        (/** @type {any} */ invite) => invite.vault_id === vault.id,
+      );
+    } catch {
+      return;
+    }
+    if (!sent.length) return;
+    sentList.append(el("h4", "Invitations envoyées", "sent-invitations-title"));
+    for (const invite of sent) {
+      const row = el("div", "", "member-row");
+      const info = el("div", "", "member-info");
+      const until = new Date(invite.expires_unix * 1000).toLocaleDateString("fr-FR", {
+        day: "numeric",
+        month: "long",
+      });
+      info.append(
+        el("span", invite.email, "member-email"),
+        el(
+          "span",
+          invite.requested
+            ? `${invitationRoleLabel(invite.role)} · ${invite.requested.device_name ? `ouverte sur « ${invite.requested.device_name} »` : "ouverte"} · code ${invite.requested.code}`
+            : `${invitationRoleLabel(invite.role)} · en attente, valable jusqu'au ${until}`,
+          "member-role",
+        ),
+      );
+      row.append(info);
+      if (invite.requested) {
+        const letIn = el("button", "Accepter", "btn btn-primary btn-sm");
+        letIn.type = "button";
+        letIn.addEventListener("click", async () => {
+          await changeMembers(
+            `Laisser entrer ${invite.email}`,
+            `Un e-mail peut être transféré : avant d'accepter, demandez à ${invite.email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être ${invite.requested.code}. Si c'est bien le cas, cette personne rejoindra « ${vault.name} » avec le rôle ${invitationRoleLabel(invite.role)}.`,
+            (proof) =>
+              api({ cmd: "accept_email_invitation", vault_id: vault.id, token: invite.token, ...proof }),
+            `${invite.email} a maintenant accès à « ${vault.name} ».`,
+          );
+        });
+        row.append(letIn);
+      }
+      const drop = el("button", invite.requested ? "Refuser" : "Annuler", "btn btn-ghost btn-sm");
+      drop.type = "button";
+      drop.addEventListener("click", async () => {
+        try {
+          await api({ cmd: "cancel_email_invitation", vault_id: vault.id, token: invite.token });
+          showToast(invite.requested ? "Demande refusée : l'invitation n'est plus valable." : "Invitation annulée.");
+        } catch (error) {
+          showToast(errorMessage(error));
+        }
+        await renderSentInvitations();
+      });
+      row.append(drop);
+      sentList.append(row);
+    }
+  }
 
   /** @param {string} role */
   function roleLabel(role) {
@@ -10480,13 +10877,15 @@ async function drawShareView(inner, vaults, embedded = false) {
   const transfersCard = await drawTransfersCard();
 
   await renderMembers();
+  await renderSentInvitations();
   if (embedded) {
     inviteCard.querySelector("select")?.setAttribute("hidden", "");
     const inviteTitle = inviteCard.querySelector("h3");
     if (inviteTitle) inviteTitle.textContent = "Inviter une personne";
     const inviteDesc = inviteCard.querySelector(".section-desc");
     if (inviteDesc) {
-      inviteDesc.textContent = "Collez la carte reçue de la personne et choisissez son niveau d'accès.";
+      inviteDesc.textContent =
+        "Saisissez l'adresse e-mail et le niveau d'accès : l'invitation part en pièce jointe depuis votre messagerie, et vous confirmez l'arrivée de la personne avec votre code 2FA.";
     }
     inner.append(membersCard, inviteCard);
     if (transfersCard) inner.append(transfersCard);
@@ -10826,7 +11225,7 @@ async function loadPairingQr(accountId, ask) {
 /**
  * Asks, before a member change, for the account's 2FA code and, on a computer without Touch ID
  * or Windows Hello, the master password. The app then asks Touch ID / Windows Hello itself.
- * @param {{ title: string, detail: string, accountId: string | undefined, needsTotp: boolean }} options
+ * @param {{ title: string, detail: string, accountId: string | undefined, needsTotp: boolean, keepOnRedraw?: boolean }} options
  * @returns {Promise<{ totp_code: string | null, current_password: string | null } | null>}
  */
 function askMemberChange(options) {
@@ -10839,12 +11238,14 @@ function askMemberChange(options) {
   const shortLabel = String(currentStatus?.biometric_short_label || "Touch ID");
   return new Promise((resolve) => {
     const backdrop = el("div", "", "modal-backdrop");
+    if (options.keepOnRedraw) backdrop.dataset.keepOnRedraw = "";
     /** @param {{ totp_code: string | null, current_password: string | null } | null} value */
     const close = (value) => {
       document.removeEventListener("keydown", onKey);
       backdrop.remove();
       resolve(value);
     };
+    backdrop.addEventListener("lv-dismiss", () => close(null));
     /** @param {KeyboardEvent} event */
     const onKey = (event) => {
       if (event.key === "Escape") close(null);
@@ -16305,13 +16706,18 @@ if (tauriEvent?.listen) {
   /** @type {number | null} */
   let vaultChangedTimer = null;
   tauriEvent.listen("vault-changed", () => {
-    if (itemModalMode !== "closed" || importState.importing) return;
+    // A join request is signalled once: look for it even while an item is being edited.
+    if (itemModalMode !== "closed" || importState.importing) {
+      checkInvitationRequests().catch(() => {});
+      return;
+    }
     if (vaultChangedTimer) window.clearTimeout(vaultChangedTimer);
     vaultChangedTimer = window.setTimeout(() => {
       vaultChangedTimer = null;
       if (itemModalMode === "closed" && !importState.importing) {
         draw().catch(() => {});
       }
+      checkInvitationRequests().catch(() => {});
     }, 180);
   });
 
@@ -17255,11 +17661,13 @@ async function handleMenuAction(action) {
   }
 }
 
-draw().catch((error) => {
-  if (!app) return;
-  const wrap = el("section", "", "gate-screen");
-  const card = el("div", "", "gate-card");
-  card.append(el("h1", "LocalVault", "gate-title"), el("p", errorMessage(error), "gate-error"));
-  wrap.append(card);
-  app.replaceChildren(wrap);
-});
+refreshPendingInvitation()
+  .then(() => draw())
+  .catch((error) => {
+    if (!app) return;
+    const wrap = el("section", "", "gate-screen");
+    const card = el("div", "", "gate-card");
+    card.append(el("h1", "LocalVault", "gate-title"), el("p", errorMessage(error), "gate-error"));
+    wrap.append(card);
+    app.replaceChildren(wrap);
+  });

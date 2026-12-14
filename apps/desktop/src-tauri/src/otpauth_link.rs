@@ -72,8 +72,9 @@ pub fn parse_otpauth_link(raw: &str) -> Result<OtpauthLink, String> {
 pub fn builder() -> tauri::Builder<tauri::Wry> {
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         crate::show_main_window(app);
+        crate::invitation_file::receive_args(app, &argv);
     }));
     builder
 }

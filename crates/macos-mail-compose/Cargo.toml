@@ -1,0 +1,16 @@
+[package]
+name = "macos-mail-compose"
+version = "0.1.0"
+description = "Safe bridge to the macOS \"compose email\" sharing service, with attachments"
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSSharingService"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
