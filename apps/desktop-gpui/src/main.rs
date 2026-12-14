@@ -22,6 +22,7 @@ use vault_core::Store;
 use zeroize::Zeroizing;
 
 use localvault_gpui::accounts::{self, Account, OpenError, Proof};
+use localvault_gpui::accounts_page::{RecoveryEvent, RecoveryModal, Way};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::engine::{Engine, Request};
 use vault_desktop_engine::host::PathChosen;
@@ -123,6 +124,12 @@ struct UnlockScreen {
     revealed: bool,
     phase: Phase,
     target: Target,
+    /// The accounts of this computer, to choose the one to unlock, and whether the one chosen
+    /// has a recovery code. Read again each time the window locks.
+    choices: Vec<Account>,
+    has_recovery_code: bool,
+    /// The window that gives an account back, with its recovery code or from a guardian.
+    recovery: Option<(Entity<RecoveryModal>, Subscription)>,
     background: Arc<Image>,
     /// Where the fingerprint sits in the window, measured at each paint: the native Touch ID view
     /// is laid exactly over it.
@@ -178,7 +185,11 @@ impl UnlockScreen {
             this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
         })
         .detach();
+        let (choices, has_recovery_code) = accounts_to_choose(&target);
         Self {
+            choices,
+            has_recovery_code,
+            recovery: None,
             password,
             code,
             awaiting_code: None,
@@ -485,6 +496,7 @@ impl UnlockScreen {
         if window.is_window_active()
             && matches!(self.phase, Phase::Locked { .. })
             && self.awaiting_code.is_none()
+            && self.recovery.is_none()
             && self.touch_ready()
         {
             self.start_touch(window, cx);
@@ -546,7 +558,7 @@ impl UnlockScreen {
             .and_then(|vault| self.start_engine(window, cx).map(|()| vault))
             .and_then(Snapshot::of)
             .map(|snapshot| match &self.target {
-                Target::Account(account) => snapshot.named(&account.name),
+                Target::Account(account) => snapshot.named(&account.name).identified(&account.id),
                 Target::Demo(_) => snapshot,
             })
             .map(|snapshot| match self.engine.clone() {
@@ -558,6 +570,7 @@ impl UnlockScreen {
             Ok(screen) => {
                 self._main = Some(cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
                     MainEvent::Lock => this.lock(window, cx),
+                    MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));
                 self.phase = Phase::Open(screen);
             }
@@ -639,6 +652,7 @@ impl UnlockScreen {
         // Dropping the main screen closes the vault and forgets its keys.
         self._main = None;
         self.hold = None;
+        (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
         self.phase = Phase::Locked { error: reason.map(SharedString::from) };
         self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
@@ -649,6 +663,109 @@ impl UnlockScreen {
             this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
         })
         .detach();
+    }
+
+    /// Closes what is shown and offers to unlock another account of this computer.
+    fn show_account(&mut self, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = accounts::accounts().into_iter().find(|account| account.id == account_id) else {
+            return;
+        };
+        if matches!(self.phase, Phase::Opening) || matches!(&self.target, Target::Account(shown) if shown.id == account.id) {
+            return;
+        }
+        self.stop_touch();
+        self.lock_saying(None, window, cx);
+        self.awaiting_code = None;
+        self.password_given = false;
+        self.target = Target::Account(account);
+        (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
+        cx.notify();
+    }
+
+    /// Opens the window that gives an account back: with its recovery code, or from the copy a
+    /// guardian keeps.
+    fn open_recovery(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(message) = self.start_engine(window, cx) {
+            self.phase = Phase::Locked { error: Some(message.into()) };
+            return cx.notify();
+        }
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let account = match &self.target {
+            Target::Account(account) if self.has_recovery_code => Some((account.id.clone(), SharedString::from(account.name.clone()))),
+            _ => None,
+        };
+        self.stop_touch();
+        let modal = cx.new(|cx| RecoveryModal::new(engine, account, None, true, way, window, cx));
+        modal.update(cx, |modal, cx| modal.focus(window, cx));
+        let watch = cx.subscribe_in(&modal, window, |this, _, event, window, cx| {
+            this.recovery = None;
+            match event {
+                RecoveryEvent::Close => this.password.update(cx, |state, cx| state.focus(window, cx)),
+                // The account is back under this password: it opens like any other.
+                RecoveryEvent::Done { account_id, password } => {
+                    if let Some(account) = accounts::accounts().into_iter().find(|account| &account.id == account_id) {
+                        this.awaiting_code = None;
+                        this.target = Target::Account(account.clone());
+                        (this.choices, this.has_recovery_code) = accounts_to_choose(&this.target);
+                        this.open_account(account, password.clone(), Proof::Password, None, window, cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
+        self.recovery = Some((modal, watch));
+        cx.notify();
+    }
+
+    /// Under the password: the other accounts of this computer, then the ways to get an account
+    /// back without its password.
+    fn gate_links(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let link = |id: &'static str, text: &'static str, way: Way| {
+            div()
+                .id(id)
+                .text_size(px(12.5))
+                .text_color(rgb(INK_SECONDARY))
+                .text_center()
+                .hover(|style| style.text_color(rgb(ACCENT)))
+                .child(text)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_recovery(way, window, cx)))
+        };
+        let shown = match &self.target {
+            Target::Account(account) => account.id.as_str(),
+            Target::Demo(_) => "",
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .when(self.choices.len() > 1, |links| {
+                links.child(div().flex().flex_wrap().justify_center().gap(px(6.)).children(self.choices.iter().enumerate().map(
+                    |(index, account)| {
+                        let (chosen, account_id) = (account.id == shown, account.id.clone());
+                        div()
+                            .id(("gate-account", index))
+                            .px(px(11.))
+                            .py(px(5.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(if chosen { rgb(ACCENT).into() } else { rgba_hex(0x000000, 0.16) })
+                            .bg(rgb(if chosen { BG_SURFACE } else { BG_SURFACE_SUBTLE }))
+                            .text_size(px(12.5))
+                            .font_weight(if chosen { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .text_color(rgb(if chosen { ACCENT } else { INK_SECONDARY }))
+                            .child(SharedString::from(account.name.clone()))
+                            .on_click(cx.listener(move |this, _, window, cx| this.show_account(&account_id, window, cx)))
+                    },
+                )))
+            })
+            .when(self.has_recovery_code, |links| {
+                links.child(link("gate-recover", "Mot de passe oublié ? Utiliser un code de récupération", Way::Code))
+            })
+            .child(link("gate-restore", "Restaurer une sauvegarde (proche gardien)", Way::Guardian))
     }
 
     /// The strip under the traffic lights: empty, so the window is one surface, and it drags the
@@ -968,7 +1085,7 @@ impl Render for UnlockScreen {
                 card = card.child(self.code_step(window, cx));
             }
             Phase::Locked { error } => {
-                card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx));
+                card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx)).child(self.gate_links(cx));
                 if let Some(error) = error {
                     card = card.child(
                         div()
@@ -1031,7 +1148,17 @@ impl Render for UnlockScreen {
                     .child(card),
             )
             .child(self.titlebar())
+            .when_some(self.recovery.as_ref(), |gate, (modal, _)| gate.child(modal.clone()))
             .into_any_element()
+    }
+}
+
+/// The accounts the lock screen offers, and whether the one it unlocks has a recovery code. The
+/// demo vault stands alone: nothing of the accounts of this computer is read for it.
+fn accounts_to_choose(target: &Target) -> (Vec<Account>, bool) {
+    match target {
+        Target::Account(account) => (accounts::accounts(), Store::has_recovery_code_on_disk(&account.db_path)),
+        Target::Demo(_) => (Vec::new(), false),
     }
 }
 
