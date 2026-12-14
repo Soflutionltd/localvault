@@ -2891,6 +2891,14 @@ function isForeignFrame(rulesText = "") {
         previewCard.append(siteIcon, info, editBtn);
         card.append(previewCard);
 
+        // No vault list: the app is locked or not reached, so the destination cannot be chosen.
+        if (vaults.length === 0) {
+          const vaultHint = document.createElement("div");
+          vaultHint.textContent = "Déverrouillez LocalVault sur cet ordinateur pour choisir le coffre.";
+          vaultHint.style.cssText = `font-size:11.5px;color:${sub};padding:0 2px;`;
+          card.append(vaultHint);
+        }
+
         // Account | Vault picker row
         if (vaults.length > 0) {
           const vaultPickerWrap = document.createElement("div");
