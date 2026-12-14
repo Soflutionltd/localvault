@@ -313,6 +313,10 @@ pub struct MobileItemSummary {
     pub has_totp: bool,
     pub has_passkey: bool,
     pub updated_ms: u64,
+    /// The line a list shows under the title; empty when the entry has nothing to tell it apart by.
+    pub subtitle: String,
+    /// The stable name of the network of a payment card (`visa`, `mastercard`…); empty if none.
+    pub card_network: String,
 }
 
 #[derive(Debug, Clone)]
@@ -2949,12 +2953,7 @@ pub fn list_autofill_profiles() -> Result<Vec<MobileAutofillProfile>, String> {
                     })
                     .collect();
                 let (subtitle, brand, last4) = if item.kind == ItemKind::Card {
-                    let raw_num = find_mobile_field(
-                        &item,
-                        &["numéro", "numero", "number", "ccnum", "card number"],
-                        &["vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin"],
-                    )
-                    .unwrap_or("");
+                    let raw_num = vault_core::card_number(&item).unwrap_or("");
                     let digits: String = raw_num.chars().filter(char::is_ascii_digit).collect();
                     let l4 = if digits.len() >= 4 {
                         digits[digits.len() - 4..].to_string()
@@ -2964,15 +2963,9 @@ pub fn list_autofill_profiles() -> Result<Vec<MobileAutofillProfile>, String> {
                     let b = find_mobile_field(&item, &["type", "brand", "réseau", "network"], &[])
                         .map(str::to_string)
                         .unwrap_or_else(|| {
-                            if digits.starts_with('4') {
-                                "Visa".into()
-                            } else if digits.starts_with("34") || digits.starts_with("37") {
-                                "Amex".into()
-                            } else if digits.starts_with('5') {
-                                "Mastercard".into()
-                            } else {
-                                "Carte".into()
-                            }
+                            vault_core::card_network(raw_num)
+                                .map_or("Carte", vault_core::CardNetwork::label)
+                                .to_string()
                         });
                     let sub = if l4.is_empty() {
                         b.clone()
@@ -3125,6 +3118,7 @@ fn parse_uuid(raw: &str) -> Result<Uuid, String> {
 }
 
 fn to_summary(item: &Item) -> MobileItemSummary {
+    let line = vault_core::list_line(item);
     MobileItemSummary {
         id: item.id.to_string(),
         vault_id: item.vault_id.to_string(),
@@ -3140,6 +3134,8 @@ fn to_summary(item: &Item) -> MobileItemSummary {
         has_totp: item.totp_uri.is_some(),
         has_passkey: !item.passkeys.is_empty(),
         updated_ms: item.updated.ts,
+        subtitle: line.subtitle,
+        card_network: line.card_network.map(|network| network.as_str().to_string()).unwrap_or_default(),
     }
 }
 

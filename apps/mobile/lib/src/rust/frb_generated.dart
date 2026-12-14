@@ -3775,8 +3775,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileItemSummary dco_decode_mobile_item_summary(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 14)
-      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return MobileItemSummary(
       id: dco_decode_String(arr[0]),
       vaultId: dco_decode_String(arr[1]),
@@ -3792,6 +3792,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       hasTotp: dco_decode_bool(arr[11]),
       hasPasskey: dco_decode_bool(arr[12]),
       updatedMs: dco_decode_u_64(arr[13]),
+      subtitle: dco_decode_String(arr[14]),
+      cardNetwork: dco_decode_String(arr[15]),
     );
   }
 
@@ -4858,6 +4860,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_hasTotp = sse_decode_bool(deserializer);
     var var_hasPasskey = sse_decode_bool(deserializer);
     var var_updatedMs = sse_decode_u_64(deserializer);
+    var var_subtitle = sse_decode_String(deserializer);
+    var var_cardNetwork = sse_decode_String(deserializer);
     return MobileItemSummary(
       id: var_id,
       vaultId: var_vaultId,
@@ -4873,6 +4877,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       hasTotp: var_hasTotp,
       hasPasskey: var_hasPasskey,
       updatedMs: var_updatedMs,
+      subtitle: var_subtitle,
+      cardNetwork: var_cardNetwork,
     );
   }
 
@@ -5802,6 +5808,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.hasTotp, serializer);
     sse_encode_bool(self.hasPasskey, serializer);
     sse_encode_u_64(self.updatedMs, serializer);
+    sse_encode_String(self.subtitle, serializer);
+    sse_encode_String(self.cardNetwork, serializer);
   }
 
   @protected

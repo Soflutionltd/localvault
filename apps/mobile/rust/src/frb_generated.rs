@@ -3874,6 +3874,8 @@ impl SseDecode for crate::api::vault::MobileItemSummary {
         let mut var_hasTotp = <bool>::sse_decode(deserializer);
         let mut var_hasPasskey = <bool>::sse_decode(deserializer);
         let mut var_updatedMs = <u64>::sse_decode(deserializer);
+        let mut var_subtitle = <String>::sse_decode(deserializer);
+        let mut var_cardNetwork = <String>::sse_decode(deserializer);
         return crate::api::vault::MobileItemSummary {
             id: var_id,
             vault_id: var_vaultId,
@@ -3889,6 +3891,8 @@ impl SseDecode for crate::api::vault::MobileItemSummary {
             has_totp: var_hasTotp,
             has_passkey: var_hasPasskey,
             updated_ms: var_updatedMs,
+            subtitle: var_subtitle,
+            card_network: var_cardNetwork,
         };
     }
 }
@@ -4975,6 +4979,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileItemSummary {
             self.has_totp.into_into_dart().into_dart(),
             self.has_passkey.into_into_dart().into_dart(),
             self.updated_ms.into_into_dart().into_dart(),
+            self.subtitle.into_into_dart().into_dart(),
+            self.card_network.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5773,6 +5779,8 @@ impl SseEncode for crate::api::vault::MobileItemSummary {
         <bool>::sse_encode(self.has_totp, serializer);
         <bool>::sse_encode(self.has_passkey, serializer);
         <u64>::sse_encode(self.updated_ms, serializer);
+        <String>::sse_encode(self.subtitle, serializer);
+        <String>::sse_encode(self.card_network, serializer);
     }
 }
 
