@@ -16,6 +16,30 @@ pub mod tfa_directory;
 mod totp;
 
 pub use error::{Error, Result};
+
+/// Encrypts a small secret the app keeps on this device under a key of its own: the result
+/// carries its random nonce.
+pub fn seal_local(key: &[u8; 32], aad: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+    let nonce = crypto::random_bytes::<24>()?;
+    let mut sealed = nonce.to_vec();
+    sealed.extend(crypto::aead_encrypt(key, &nonce, aad, plain)?);
+    Ok(sealed)
+}
+
+/// Thirty-two random bytes, for a key the app keeps on this device.
+pub fn random_secret() -> Result<[u8; 32]> {
+    crypto::random_bytes::<32>()
+}
+
+/// Opens what [`seal_local`] encrypted with the same key and context.
+pub fn open_local(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
+    if sealed.len() < 24 {
+        return Err(Error::Corrupt);
+    }
+    let (nonce, cipher_text) = sealed.split_at(24);
+    let nonce: [u8; 24] = nonce.try_into().map_err(|_| Error::Corrupt)?;
+    crypto::aead_decrypt(key, &nonce, aad, cipher_text)
+}
 pub use import_1pux::{
     OnePuxImportMode, OnePuxImportReport, OnePuxPreview, OnePuxVaultPreview,
     preview_1password_1pux_bytes, preview_1password_1pux_file,

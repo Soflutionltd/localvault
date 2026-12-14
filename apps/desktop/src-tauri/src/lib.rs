@@ -3,6 +3,7 @@ mod emergency_kit_pdf;
 mod favicons;
 mod macos;
 mod mcp_tools;
+mod account_link;
 mod invitation_file;
 mod otpauth_link;
 mod screen_capture;
@@ -1258,10 +1259,8 @@ enum Command {
         account_id: Option<String>,
     },
     RefreshTfaDirectory,
-    Lock {
-        #[serde(default)]
-        account_id: Option<String>,
-    },
+    /// Locks every account: an account id the interface sends is ignored.
+    Lock {},
     ListVaults,
     CreateVault {
         #[serde(default)]
@@ -2018,6 +2017,7 @@ async fn api(
             }
             lock_account(&state, Some(&account_id)).await;
             touch::clear_password_for(&account_id);
+            account_link::forget_account(&account_id);
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.accounts.retain(|a| a.id != account_id);
@@ -2278,6 +2278,7 @@ async fn api(
             if touch::is_enabled_for(&acc_id) {
                 let _ = touch::store_password_for(&acc_id, &new_password);
             }
+            let _ = account_link::remember(&state, &acc_id, &new_password);
             if let Ok(node) = node_for_account(&state, Some(&acc_id)) {
                 let _ = node.backup_folder_now();
             }
@@ -2789,9 +2790,10 @@ async fn api(
                 "refreshed_at": now,
             }))
         }
-        Command::Lock { account_id } => {
+        Command::Lock {} => {
             touch_embedded::cancel(&app_handle);
-            lock_account(&state, account_id.as_deref()).await;
+            // All accounts lock together, as they unlock together.
+            lock_account(&state, None).await;
             Ok(status(&state))
         }
         Command::ListVaults => {
@@ -5663,8 +5665,18 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 })?;
                 all.extend(matches);
             }
+            // Accounts still locked (one needing its own two-factor code, say): the extension
+            // says so instead of claiming nothing matches this site.
+            let unlocked = ordered_unlocked_account_ids(state);
+            let locked_accounts: Vec<String> = current_settings
+                .accounts
+                .iter()
+                .filter(|account| !unlocked.contains(&account.id))
+                .map(|account| account.name.clone())
+                .collect();
             Ok(json!({
                 "matches": all,
+                "locked_accounts": locked_accounts,
                 "browser_show_badge": current_settings.browser_show_badge,
             }))
         }
@@ -6417,23 +6429,29 @@ async fn open_account_vault(
         totp_code,
     )
     .await;
-    let mut awaiting = state
-        .touch_awaiting_code
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    match &opened {
-        Err(err) if !via_master_password && err.as_str() == NEW_DEVICE_NEEDS_TOTP => {
-            *awaiting = Some(TouchAwaitingCode {
-                account_id: account_id.to_string(),
-                path: path.to_path_buf(),
-                password: Zeroizing::new(password.to_string()),
-                at: Instant::now(),
-            });
+    {
+        let mut awaiting = state
+            .touch_awaiting_code
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        match &opened {
+            Err(err) if !via_master_password && err.as_str() == NEW_DEVICE_NEEDS_TOTP => {
+                *awaiting = Some(TouchAwaitingCode {
+                    account_id: account_id.to_string(),
+                    path: path.to_path_buf(),
+                    password: Zeroizing::new(password.to_string()),
+                    at: Instant::now(),
+                });
+            }
+            Ok(_) => *awaiting = None,
+            Err(_) => {}
         }
-        Ok(_) => *awaiting = None,
-        Err(_) => {}
     }
-    drop(awaiting);
+    if opened.is_ok() {
+        // One unlock opens every account of this device.
+        let _ = account_link::remember(state, account_id, password);
+        account_link::open_others(state).await;
+    }
     opened
 }
 
@@ -6726,6 +6744,7 @@ async fn lock_account(state: &AppState, account_id: Option<&str>) {
                 .unwrap_or_else(|err| err.into_inner())
                 .is_empty()
             {
+                account_link::forget_secret();
                 state
                     .breached_counts
                     .lock()
@@ -6739,6 +6758,7 @@ async fn lock_account(state: &AppState, account_id: Option<&str>) {
             }
         }
         None => {
+            account_link::forget_secret();
             state
                 .breached_counts
                 .lock()

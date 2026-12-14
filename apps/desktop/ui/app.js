@@ -2602,7 +2602,7 @@ function drawTotpRequiredGate(account) {
   const lockBtn = el("button", "Verrouiller", "btn btn-ghost btn-sm");
   lockBtn.type = "button";
   lockBtn.addEventListener("click", async () => {
-    await api({ cmd: "lock", account_id: account.id });
+    await api({ cmd: "lock" });
     await draw();
   });
   acts.append(syncBtn, lockBtn);
@@ -4857,15 +4857,6 @@ function drawAccountMenu(status, vaults) {
     settingsOpen = true;
     draw().catch(() => {});
   });
-  if (activeAccId && unlockedAccounts.length > 1) {
-    const currentAcc = accounts.find((/** @type {any} */ a) => a.id === activeAccId);
-    addEntry(`Verrouiller ${currentAcc?.name || "ce compte"}`, "", async () => {
-      await api({ cmd: "lock", account_id: activeAccId });
-      await updateSettings({ active_account_id: "" });
-      showToast("Compte verrouillé.");
-      await draw();
-    });
-  }
   addEntry(unlockedAccounts.length > 1 ? "Tout verrouiller" : "Verrouiller", "⇧⌘L", () => {
     lockNow().catch(() => {});
   });
@@ -5547,16 +5538,6 @@ function drawAccountsModal(status, vaults, allItems) {
       });
       rowActs.append(shareAccBtn);
 
-      if (accounts.filter((/** @type {any} */ a) => a.unlocked).length > 1) {
-        const lockAccBtn = el("button", "Verrouiller", "btn btn-secondary btn-sm");
-        lockAccBtn.type = "button";
-        lockAccBtn.addEventListener("click", async () => {
-          await api({ cmd: "lock", account_id: acc.id });
-          showToast(`Compte « ${acc.name} » verrouillé.`);
-          await draw();
-        });
-        rowActs.append(lockAccBtn);
-      }
     } else {
       const unlockBtn = el("button", "Déverrouiller", "btn btn-primary btn-sm");
       unlockBtn.type = "button";

@@ -2380,6 +2380,19 @@ impl Store {
         Ok(())
     }
 
+    /// A key only this unlocked account can produce, with which the app keeps what lets it open
+    /// the other accounts of this device at the same time (one unlock for all, like the
+    /// accounts of one person).
+    pub fn account_link_key(&self) -> Result<Zeroizing<[u8; 32]>> {
+        let unlocked = self.unlocked()?;
+        let mut identity = [0u8; 64];
+        identity[..32].copy_from_slice(&*unlocked.signing_seed);
+        identity[32..].copy_from_slice(&*unlocked.exchange_seed);
+        let key = crate::crypto::derive_account_link_key(&identity);
+        identity.zeroize();
+        Ok(Zeroizing::new(key?))
+    }
+
     pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 64]> {
         let unlocked = self.unlocked()?;
         let signing = ed25519_dalek::SigningKey::from_bytes(&unlocked.signing_seed);

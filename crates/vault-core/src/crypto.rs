@@ -223,6 +223,15 @@ pub fn derive_activity_log_key(identity: &[u8; 64]) -> Result<[u8; 32]> {
     Ok(okm)
 }
 
+/// The key with which an unlocked account opens the other accounts of the same device.
+pub fn derive_account_link_key(identity: &[u8; 64]) -> Result<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(b"localvault-account-link-salt-v1"), identity);
+    let mut okm = [0u8; 32];
+    hk.expand(b"localvault-account-link-key-v1", &mut okm)
+        .map_err(|_| Error::Crypto("hkdf".into()))?;
+    Ok(okm)
+}
+
 pub fn encode_recovery_code(raw: &[u8; 20]) -> String {
     let mut chars = Vec::with_capacity(32);
     let mut buffer: u32 = 0;

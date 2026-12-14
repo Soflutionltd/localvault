@@ -937,3 +937,17 @@ fn another_owner_device_renews_the_key_an_hour_after_the_first_one_went_missing(
     relay.apply_remote_ops(&SyncBundle::default()).unwrap();
     assert!(version(&relay) > start, "after an hour the relay renews the key");
 }
+
+#[test]
+fn an_unlocked_account_derives_the_same_link_key_every_time_and_only_it_opens_its_secrets() {
+    let (_a, alice) = fresh("alice.db");
+    let (_b, bob) = fresh("bob.db");
+    let key = alice.account_link_key().unwrap();
+    assert_eq!(*key, *alice.account_link_key().unwrap());
+    assert_ne!(*key, *bob.account_link_key().unwrap());
+    let secret = crate::random_secret().unwrap();
+    let sealed = crate::seal_local(&key, b"context", &secret).unwrap();
+    assert_eq!(crate::open_local(&key, b"context", &sealed).unwrap(), secret.to_vec());
+    assert!(crate::open_local(&key, b"other", &sealed).is_err());
+    assert!(crate::open_local(&bob.account_link_key().unwrap(), b"context", &sealed).is_err());
+}
