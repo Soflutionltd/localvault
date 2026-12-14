@@ -225,7 +225,7 @@ export function renderBackupSettingsPane({
   const copyMyCardBtn = createButton("Copier ma carte d'identité", "btn btn-secondary btn-sm", async () => {
     try {
       const res = await api({ cmd: "identity_card", account_id: targetAccountId });
-      await api({ cmd: "copy", text: String(res?.card || "") });
+      await api({ cmd: "copy", text: String(res?.payload || "") });
       showToast(
         "Carte d'identité copiée : envoyez-la au proche qui souhaite vous choisir comme gardien.",
       );
