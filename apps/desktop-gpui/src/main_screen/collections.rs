@@ -302,12 +302,17 @@ impl MainScreen {
             cx.notify();
         });
         name.update(cx, |state, cx| state.focus(window, cx));
-        let settings = Settings::load();
-        let profile_name = if settings.profile_name.is_empty() { "Compte personnel".to_string() } else { settings.profile_name };
+        // A demo or secondary account must never show the primary user's system name.
+        let profile_color = match self.account_id.as_deref() {
+            None => "blue".into(),
+            Some(id) if id == crate::settings::PRIMARY_ACCOUNT_ID => Settings::load().profile_color,
+            Some(id) => Settings::load().accounts.into_iter().find(|record| record.id == id)
+                .map_or_else(|| "blue".into(), |record| record.color),
+        };
         self.collections.window = Some(CollectionsWindow {
             draft: Draft::fresh(now_ms()),
             name,
-            profile: (profile_name, settings.profile_color),
+            profile: (self.account_name.to_string(), profile_color),
             _watch: watch,
         });
         cx.notify();

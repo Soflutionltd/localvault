@@ -51,6 +51,13 @@ fn main() {
         cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
         settle(cx);
     };
+    // A quick check of the collection editor without visiting every other screen.
+    if std::env::args().nth(2).as_deref() == Some("--collections") {
+        click(&mut cx, 116., 69.);
+        click(&mut cx, 90., 301.);
+        shoot(&mut cx, "collections.png");
+        return;
+    }
     shoot(&mut cx, "main-empty.png");
 
     // The entry the reference picture of the web build shows: the last of the list.
@@ -111,6 +118,9 @@ fn main() {
     click(&mut cx, 40., 390.);
     click(&mut cx, 116., 69.);
     shoot(&mut cx, "menu-account.png");
+    click(&mut cx, 90., 301.);
+    shoot(&mut cx, "collections.png");
+    click(&mut cx, 926., 126.);
 
     // The security page, the entries of its first card, then the help menu.
     click(&mut cx, 700., 400.);
