@@ -123,9 +123,23 @@ pub struct ListLine {
     pub card_network: Option<CardNetwork>,
 }
 
+/// The longest beginning of a note a list shows, in characters.
+const NOTE_EXCERPT_CHARS: usize = 80;
+
+/// The first line of a note that says something, without the marks Markdown opens a line with,
+/// cut to what a list has room for.
+fn note_excerpt(notes: &str) -> String {
+    notes
+        .lines()
+        .map(|line| line.trim_start_matches(['#', '>', '-', '*', ' ', '\t']).trim())
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(NOTE_EXCERPT_CHARS).collect())
+        .unwrap_or_default()
+}
+
 /// What a list shows for an entry. A card shows its masked number, never the whole of it; an
-/// identity shows the name it carries; every other kind shows its user name, or else its first
-/// address.
+/// identity shows the name it carries; a secure note shows how it begins; every other kind shows
+/// its user name, or else its first address.
 pub fn list_line(item: &Item) -> ListLine {
     let fallback = || {
         let username = item.username.trim();
@@ -142,6 +156,7 @@ pub fn list_line(item: &Item) -> ListLine {
             let name = name.trim();
             ListLine { subtitle: if name.is_empty() { fallback() } else { name.to_string() }, card_network: None }
         }
+        ItemKind::SecureNote => ListLine { subtitle: note_excerpt(&item.notes), card_network: None },
         _ => ListLine { subtitle: fallback(), card_network: None },
     }
 }
@@ -228,6 +243,20 @@ mod tests {
 
         // A card with no number yet says nothing rather than something false.
         assert_eq!(list_line(&item(ItemKind::Card, &[("N° de vérification", "123456789012")])), ListLine::default());
+    }
+
+    #[test]
+    fn a_note_shows_how_it_begins_and_no_other_kind_shows_its_notes() {
+        let mut note = item(ItemKind::SecureNote, &[]);
+        assert_eq!(list_line(&note).subtitle, "");
+        note.notes = Zeroizing::new("\n\n# Code du portail\nLe reste ne se lit pas ici.".into());
+        assert_eq!(list_line(&note).subtitle, "Code du portail");
+        note.notes = Zeroizing::new("é".repeat(200));
+        assert_eq!(list_line(&note).subtitle.chars().count(), 80);
+
+        let mut login = item(ItemKind::Login, &[]);
+        login.notes = Zeroizing::new("Question secrète : le nom du chat".into());
+        assert_eq!(list_line(&login).subtitle, "");
     }
 
     #[test]
