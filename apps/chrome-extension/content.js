@@ -915,6 +915,20 @@ function isForeignFrame(rulesText = "") {
       }
       const list = response && Array.isArray(response.matches) ? response.matches : [];
       const lockedAccounts = Array.isArray(response?.locked_accounts) ? response.locked_accounts : [];
+      // The other accounts of this device are still opening after an unlock: ask again shortly
+      // instead of saying they are locked.
+      const openingRetries = Number(options.openingRetries || 0);
+      if (list.length === 0 && response?.accounts_opening === true && openingRetries < 20) {
+        suggestions = [];
+        suggestionsError = "Ouverture de vos comptes…";
+        placePopup(target);
+        paintPopup();
+        window.setTimeout(() => {
+          if (currentField !== target || !target.isConnected) return;
+          openSuggestionsForField(target, { ...options, forceOpen: true, openingRetries: openingRetries + 1 });
+        }, 500);
+        return;
+      }
       suggestionsError = !Array.isArray(response?.matches)
         ? String(response?.error || "").trim() || "LocalVault n'a pas répondu. Réessayez dans un instant."
         : list.length === 0 && lockedAccounts.length > 0

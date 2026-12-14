@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use vault_core::Store;
 use zeroize::Zeroizing;
@@ -164,10 +165,33 @@ pub(crate) fn remember(state: &AppState, account_id: &str, password: &str) -> Re
 /// Opens the other accounts of this device whose password the link secret protects. An account
 /// that needs its two-factor code on this device, or whose password changed elsewhere, stays
 /// locked: the person unlocks it on its own once, which links it again.
-pub(crate) async fn open_others(state: &AppState) {
+/// The other accounts are being opened after an unlock, behind it.
+static OPENING_OTHERS: AtomicBool = AtomicBool::new(false);
+
+/// Accounts of this device are still opening after an unlock: the extension waits for them
+/// instead of saying they are locked.
+pub(crate) fn is_opening_others() -> bool {
+    OPENING_OTHERS.load(Ordering::SeqCst)
+}
+
+/// Marks the opening as begun before its task starts, so the extension never asks in between.
+pub(crate) fn will_open_others() {
+    OPENING_OTHERS.store(true, Ordering::SeqCst);
+}
+
+/// Returns whether any account was opened.
+pub(crate) async fn open_others(state: &AppState) -> bool {
+    OPENING_OTHERS.store(true, Ordering::SeqCst);
+    let opened_any = open_others_now(state).await;
+    OPENING_OTHERS.store(false, Ordering::SeqCst);
+    opened_any
+}
+
+async fn open_others_now(state: &AppState) -> bool {
     let Some(secret) = current_secret() else {
-        return;
+        return false;
     };
+    let mut opened_any = false;
     let unlocked = crate::ordered_unlocked_account_ids(state);
     let accounts: Vec<String> = state
         .settings
@@ -193,24 +217,41 @@ pub(crate) async fn open_others(state: &AppState) {
             continue;
         };
         let db_path = resolve_account_path(state, &account_id, None);
-        let store = match Store::open(&db_path, password) {
-            Ok(store) => store,
-            Err(vault_core::Error::BadPassword) => {
+        // The key derivation is slow on purpose: it runs off the threads that answer the app
+        // and the browser extension.
+        let open_path = db_path.clone();
+        let open_password = Zeroizing::new(password.to_string());
+        let opened =
+            tokio::task::spawn_blocking(move || Store::open(&open_path, open_password.as_str()))
+                .await;
+        let store = match opened {
+            Ok(Ok(store)) => store,
+            Ok(Err(vault_core::Error::BadPassword)) => {
                 let _ = std::fs::remove_file(&path);
                 continue;
             }
-            Err(_) => continue,
+            Ok(Err(_)) | Err(_) => continue,
         };
+        // Everything was locked while this account was being opened: it stays locked.
+        if current_secret().is_none() {
+            continue;
+        }
         OPENING_LINKED
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .push(account_id.clone());
-        let _ = bind_account_store(state, &account_id, store, &db_path, false, true, None).await;
+        if bind_account_store(state, &account_id, store, &db_path, false, true, None)
+            .await
+            .is_ok()
+        {
+            opened_any = true;
+        }
         OPENING_LINKED
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .retain(|id| id != &account_id);
     }
+    opened_any
 }
 
 /// Every account is locked: the link secret leaves memory.

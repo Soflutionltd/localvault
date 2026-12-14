@@ -5696,6 +5696,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             Ok(json!({
                 "matches": all,
                 "locked_accounts": locked_accounts,
+                "accounts_opening": account_link::is_opening_others(),
                 "browser_show_badge": current_settings.browser_show_badge,
             }))
         }
@@ -6467,9 +6468,28 @@ async fn open_account_vault(
         }
     }
     if opened.is_ok() {
-        // One unlock opens every account of this device.
+        // One unlock opens every account of this device. Each opening derives that account's
+        // key, which takes a while: the unlock answers first and the others open behind it.
         let _ = account_link::remember(state, account_id, password);
-        account_link::open_others(state).await;
+        let handle = state
+            .app_handle
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        match handle {
+            Some(handle) => {
+                account_link::will_open_others();
+                tauri::async_runtime::spawn(async move {
+                    let shared = handle.state::<Arc<AppState>>().inner().clone();
+                    if account_link::open_others(&shared).await {
+                        let _ = handle.emit("vault-changed", ());
+                    }
+                });
+            }
+            None => {
+                account_link::open_others(state).await;
+            }
+        }
     }
     opened
 }
