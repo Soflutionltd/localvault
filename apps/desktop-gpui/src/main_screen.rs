@@ -54,9 +54,9 @@ enum Nav {
 }
 
 /// `Aide`: where the other pieces of LocalVault are found. Same addresses as the web build.
-const HELP_LINKS: [(&str, &str); 2] = [
+const HELP_LINKS: [(&str, &str); 3] = [
     ("Installer l'extension du navigateur", "https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb"),
-    ("Télécharger LocalVault pour un autre appareil", "https://lobby.antoinep-templates.workers.dev/apps/localvault"),
+    ("Télécharger LocalVault pour un autre appareil", "https://lobby.antoinep-templates.workers.dev/apps/localvault"),    ("Nous contacter", "mailto:contact@soflution.com"),
 ];
 
 /// The keys this window answers to, as the help menu lists them.
