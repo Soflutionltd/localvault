@@ -696,7 +696,7 @@ let cachedActivityEvents = [];
 let activityLoading = false;
 /** @type {boolean} */
 let tfaAutoRefreshAttempted = false;
-/** @type {"account" | "general" | "pairing" | "backup" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
+/** @type {"account" | "people" | "general" | "pairing" | "backup" | "appearance" | "security" | "privacy" | "browser" | "autofill" | "shortcuts" | "developer" | "labs" | "advanced" | "about"} */
 let settingsTab = "account";
 /** @type {boolean} */
 let initialViewApplied = false;
@@ -6657,6 +6657,297 @@ function invitationEmailText(vaultName, inviter, fileName) {
       inviter,
     ].join("\n"),
   };
+}
+
+/**
+ * The message inviting someone to install LocalVault, with no vault shared yet.
+ * @param {string} inviter
+ */
+function appInvitationEmailText(inviter) {
+  if (String(navigator.language || "").toLowerCase().startsWith("fr")) {
+    return {
+      subject: `${inviter} vous invite sur LocalVault`,
+      body: [
+        "Bonjour,",
+        "",
+        "Je vous invite à utiliser LocalVault pour sécuriser vos mots de passe. C'est un gestionnaire de mots de passe gratuit qui garde tout sur vos propres appareils, sans serveur.",
+        "",
+        `1. Téléchargez l'application (Windows, Mac ou Linux) : ${LOCALVAULT_DOWNLOAD_PAGE}`,
+        "2. Créez votre compte avec cette adresse e-mail.",
+        "3. Je pourrai ensuite partager des coffres avec vous.",
+        "",
+        "Bien à vous,",
+        inviter,
+      ].join("\n"),
+    };
+  }
+  return {
+    subject: `${inviter} invites you to LocalVault`,
+    body: [
+      "Hello,",
+      "",
+      "I'd like you to use LocalVault to keep your passwords safe. It's a free password manager that keeps everything on your own devices, with no server.",
+      "",
+      `1. Download the app (Windows, Mac or Linux): ${LOCALVAULT_DOWNLOAD_PAGE}`,
+      "2. Create your account with this email address.",
+      "3. I'll then be able to share vaults with you.",
+      "",
+      "Best regards,",
+      inviter,
+    ].join("\n"),
+  };
+}
+
+/**
+ * Settings > Organisation: invite someone to a vault or only to the app, and see everyone who
+ * shares a vault with you or has an invitation waiting.
+ * @param {HTMLElement} pane
+ * @param {any} status
+ * @param {any[]} vaults
+ */
+async function drawPeopleSettings(pane, status, vaults) {
+  const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
+  const manageable = vaults.filter(
+    (vault) => vault.kind !== "personal" && ["admin", "owner", "manager"].includes(vault.role),
+  );
+  const showAccount = new Set(vaults.map((vault) => vault.account_id || "primary")).size > 1;
+  /** @param {any} vault */
+  const vaultLabel = (vault) =>
+    showAccount ? `${vault.name} (${vault.account_name || "Compte"})` : vault.name;
+  /** @param {string | undefined} accountId */
+  const emailOf = (accountId) =>
+    String(
+      accounts.find((/** @type {any} */ account) => account.id === (accountId || "primary"))?.email || "",
+    ).trim();
+
+  const inviteGrp = el("div", "", "setting-group");
+  inviteGrp.append(
+    el("h3", "Inviter une personne"),
+    el(
+      "p",
+      "Invitez-la sur un coffre pour partager ses entrées, ou seulement sur l'application : vous partagerez des coffres plus tard, depuis cette page ou celle du coffre.",
+      "section-desc",
+    ),
+  );
+  const email = document.createElement("input");
+  email.type = "email";
+  email.className = "input";
+  email.placeholder = "prenom@exemple.fr";
+  email.setAttribute("aria-label", "Adresse e-mail de la personne");
+
+  const target = document.createElement("select");
+  target.className = "input";
+  target.setAttribute("aria-label", "Coffre à partager");
+  const appOnly = document.createElement("option");
+  appOnly.value = "";
+  appOnly.textContent = "Aucun coffre pour l'instant (seulement l'application)";
+  target.append(appOnly);
+  for (const vault of manageable) {
+    const option = document.createElement("option");
+    option.value = vault.id;
+    option.textContent = vaultLabel(vault);
+    target.append(option);
+  }
+  if (manageable.length) target.value = manageable[0].id;
+
+  let chosenRole = "editor";
+  const roleSeg = el("div", "", "segmented");
+  /** @type {Array<{btn: HTMLButtonElement, role: string}>} */
+  let roleBtns = [];
+  const drawRoles = () => {
+    roleSeg.replaceChildren();
+    const vault = manageable.find((candidate) => candidate.id === target.value);
+    roleSeg.hidden = !vault;
+    if (!vault) return;
+    // Only the owner of a protected vault names an administrator.
+    const top = vault.role === "admin" ? "manager" : vault.role === "owner" ? "owner" : "";
+    roleBtns = [
+      ...(top ? [{ role: top, text: top === "manager" ? "Administrateur" : "Propriétaire" }] : []),
+      { role: "editor", text: "Édition" },
+      { role: "readonly", text: "Lecture seule" },
+      { role: "autofill", text: "Remplissage seul" },
+    ].map(({ role, text }) => {
+      const btn = el("button", text);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        chosenRole = role;
+        for (const other of roleBtns) other.btn.classList.toggle("active", other.role === role);
+      });
+      roleSeg.append(btn);
+      return { btn, role };
+    });
+    if (!roleBtns.some((entry) => entry.role === chosenRole)) chosenRole = "editor";
+    for (const entry of roleBtns) entry.btn.classList.toggle("active", entry.role === chosenRole);
+  };
+  target.addEventListener("change", drawRoles);
+  drawRoles();
+
+  const inviteErr = el("p", "", "gate-error");
+  inviteErr.hidden = true;
+  const sendBtn = el("button", "Inviter par e-mail", "btn btn-primary");
+  sendBtn.type = "button";
+  sendBtn.addEventListener("click", async () => {
+    inviteErr.hidden = true;
+    const address = email.value.trim();
+    if (!isValidLocalEmail(address)) {
+      inviteErr.textContent = "Saisissez l'adresse e-mail de la personne à inviter.";
+      inviteErr.hidden = false;
+      email.focus();
+      return;
+    }
+    const vault = manageable.find((candidate) => candidate.id === target.value);
+    const inviter = emailOf(vault ? vault.account_id : currentSettings?.active_account_id);
+    if (!inviter) {
+      inviteErr.textContent = "Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.";
+      inviteErr.hidden = false;
+      return;
+    }
+    try {
+      if (!vault) {
+        const text = appInvitationEmailText(inviter);
+        await api({ cmd: "compose_app_invitation", email: address, subject: text.subject, body: text.body });
+        email.value = "";
+        showToast("Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.");
+        return;
+      }
+      const proof = await askMemberChange({
+        title: "Inviter par e-mail",
+        detail: `Un message à ${address} s'ouvrira dans votre messagerie, avec l'invitation à « ${vault.name} » en pièce jointe (valable 7 jours). Rien ne part sans vous, et la personne n'entre qu'après votre accord.`,
+        accountId: vault.account_id,
+        needsTotp: true,
+      });
+      if (!proof) return;
+      // The app puts the attached file's real name in place of {file}.
+      const text = invitationEmailText(vault.name, inviter, "{file}");
+      const result = await api({
+        cmd: "create_email_invitation",
+        vault_id: vault.id,
+        email: address,
+        role: chosenRole,
+        subject: text.subject,
+        body: text.body,
+        ...proof,
+      });
+      email.value = "";
+      if (result.composed && result.attached) {
+        showToast("Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.");
+      } else if (result.composed) {
+        showToast(`Message prêt : glissez-y le fichier « ${result.file_name} » affiché à l'écran, puis envoyez-le.`);
+      } else {
+        showToast(`${result.error || "Messagerie indisponible"}. Joignez à un e-mail le fichier « ${result.file_name} », affiché à l'écran.`);
+      }
+      await drawPeople();
+    } catch (error) {
+      inviteErr.textContent = errorMessage(error);
+      inviteErr.hidden = false;
+    }
+  });
+  const sendRow = el("div", "", "actions-row");
+  sendRow.append(sendBtn);
+  inviteGrp.append(
+    el("span", "Adresse e-mail", "field-label"),
+    email,
+    el("span", "Coffre", "field-label"),
+    target,
+    roleSeg,
+    inviteErr,
+    sendRow,
+  );
+  if (!manageable.length) {
+    inviteGrp.append(
+      el(
+        "p",
+        "Pour partager un coffre, créez d'abord un coffre autre que Personnel : le coffre Personnel n'est jamais partagé.",
+        "section-desc",
+      ),
+    );
+  }
+
+  const peopleGrp = el("div", "", "setting-group");
+  const peopleList = el("div");
+  peopleGrp.append(el("h3", "Personnes de vos coffres"), peopleList);
+
+  const drawPeople = async () => {
+    const shared = vaults.filter((vault) => vault.kind !== "personal");
+    const [memberLists, invitations] = await Promise.all([
+      Promise.all(
+        shared.map((vault) =>
+          api({ cmd: "list_members", vault_id: vault.id })
+            .then((/** @type {any} */ access) => ({ vault, members: access.members || [] }))
+            .catch(() => ({ vault, members: [] })),
+        ),
+      ),
+      api({ cmd: "list_email_invitations" })
+        .then((/** @type {any} */ answer) => answer.invitations || [])
+        .catch(() => []),
+    ]);
+    peopleList.replaceChildren();
+    // One row per person, with every vault they share and each invitation still waiting.
+    /** @type {Map<string, {name: string, places: Array<{vault: any, text: string}>}>} */
+    const people = new Map();
+    /**
+     * @param {string} name
+     * @param {any} vault
+     * @param {string} text
+     */
+    const addPlace = (name, vault, text) => {
+      const key = name.toLowerCase();
+      const person = people.get(key) || { name, places: [] };
+      person.places.push({ vault, text });
+      people.set(key, person);
+    };
+    for (const { vault, members } of memberLists) {
+      for (const member of members) {
+        if (member.me || member.removed) continue;
+        addPlace(member.label || "Autre appareil", vault, invitationRoleLabel(member.role));
+      }
+    }
+    for (const invite of invitations) {
+      const vault = vaults.find((candidate) => candidate.id === invite.vault_id);
+      if (!vault) continue;
+      const until = new Date(invite.expires_unix * 1000).toLocaleDateString("fr-FR", {
+        day: "numeric",
+        month: "long",
+      });
+      addPlace(
+        invite.email,
+        vault,
+        `${invitationRoleLabel(invite.role)}, invitation en attente jusqu'au ${until}`,
+      );
+    }
+    const count = people.size;
+    for (const person of people.values()) {
+      const row = el("div", "", "member-row");
+      const info = el("div", "", "member-info");
+      info.append(
+        el("span", person.name, "member-email"),
+        el(
+          "span",
+          person.places.map((place) => `${vaultLabel(place.vault)} : ${place.text}`).join(" · "),
+          "member-role",
+        ),
+      );
+      const actions = el("div", "", "actions-row");
+      for (const vault of new Set(person.places.map((place) => place.vault))) {
+        const open = el("button", vault.name, "btn btn-secondary btn-sm");
+        open.type = "button";
+        open.title = `Gérer l'accès au coffre « ${vault.name} »`;
+        open.addEventListener("click", () => {
+          settingsOpen = false;
+          openVaultPage(vault.id, "people");
+        });
+        actions.append(open);
+      }
+      row.append(info, actions);
+      peopleList.append(row);
+    }
+    if (!count) {
+      peopleList.append(el("p", "Personne ne partage encore un coffre avec vous.", "section-desc"));
+    }
+  };
+
+  pane.append(inviteGrp, el("div", "", "sec-divider"), peopleGrp);
+  await drawPeople();
 }
 
 /**
@@ -12852,6 +13143,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   /** @type {Array<{id: typeof settingsTab, label: string, ic: string, color: string, sepBefore?: boolean}>} */
   const allTabs = [
     { id: "account", label: "Mon compte", ic: ICONS.user, color: "c-indigo" },
+    { id: "people", label: "Organisation", ic: ICONS.users, color: "c-purple" },
     { id: "general", label: "Général", ic: ICONS.gear, color: "c-blue" },
     { id: "pairing", label: "Appareillage", ic: ICONS.qr, color: "c-teal" },
     { id: "backup", label: "Sauvegarde", ic: ICONS.shield, color: "c-green" },
@@ -12956,6 +13248,10 @@ function makeSettingCheckBlock(labelText, descText, checked, onChange) {
  * @param {any[]} vaults
  */
 function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
+  if (settingsTab === "people") {
+    drawPeopleSettings(pane, status, vaults).catch((err) => showToast(errorMessage(err)));
+    return;
+  }
   if (settingsTab === "account") {
     const stack = el("div", "", "account-settings-stack");
     const accountsList = Array.isArray(status.accounts) ? status.accounts : [];

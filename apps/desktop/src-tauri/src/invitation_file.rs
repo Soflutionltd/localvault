@@ -205,8 +205,7 @@ pub fn compose_email(
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn mailto_url(to: &str, subject: &str, body: &str) -> String {
+pub(crate) fn mailto_url(to: &str, subject: &str, body: &str) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     format!(
         "mailto:{}?subject={}&body={}",

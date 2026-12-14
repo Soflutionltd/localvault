@@ -709,6 +709,23 @@ fn open_path_in_os(path: &Path, reveal: bool) -> Result<(), String> {
     }
 }
 
+/// One address only: a local part, a domain with a dot, no spaces or separators that would add
+/// another recipient to the message.
+fn is_plausible_email(address: &str) -> bool {
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    address.len() <= 254
+        && !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains('@')
+        && !address
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ",;<>\"?&".contains(c))
+}
+
 fn open_url_in_os(url: &str) -> Result<(), String> {
     #[cfg(all(target_os = "macos", feature = "app-store"))]
     {
@@ -1481,6 +1498,12 @@ enum Command {
     OpenDataFolder,
     OpenExternalUrl {
         url: String,
+    },
+    /// A new message inviting someone to install LocalVault, with no vault shared yet.
+    ComposeAppInvitation {
+        email: String,
+        subject: String,
+        body: String,
     },
     IdentityCard {
         #[serde(default)]
@@ -4025,6 +4048,14 @@ async fn api(
                 return Err("seules les adresses http:// ou https:// peuvent être ouvertes".into());
             }
             open_url_in_os(trimmed)?;
+            Ok(json!({ "ok": true }))
+        }
+        Command::ComposeAppInvitation { email, subject, body } => {
+            let address = email.trim();
+            if !is_plausible_email(address) {
+                return Err("Saisissez l'adresse e-mail de la personne à inviter.".into());
+            }
+            open_url_in_os(&invitation_file::mailto_url(address, &subject, &body))?;
             Ok(json!({ "ok": true }))
         }
         Command::IdentityCard { account_id } => {
