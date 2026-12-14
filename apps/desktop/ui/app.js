@@ -918,7 +918,7 @@ function openEditVaultModal(vault) {
 
   const preview = el("div", "", "vault-edit-preview");
   const drawPreview = () => {
-    preview.replaceChildren(vaultIconNode({ kind: vault.kind, icon: chosenIcon }, 56));
+    preview.replaceChildren(vaultIconNode({ kind: vault.kind, id: vault.id, icon: chosenIcon }, 56));
   };
 
   const grid = el("div", "", "vault-icon-grid");
@@ -975,7 +975,7 @@ function openEditVaultModal(vault) {
       grid.append(photoTile);
     }
     const plain = el("button", "", "vault-icon-tile");
-    plain.append(vaultIconNode({ kind: vault.kind, icon: "" }, 22));
+    plain.append(vaultIconNode({ kind: vault.kind, id: vault.id, icon: "" }, 30));
     wireTile(plain, "", "Icône par défaut");
     grid.append(plain);
     for (const [slug, label] of FLUENT_VAULT_ICONS) {

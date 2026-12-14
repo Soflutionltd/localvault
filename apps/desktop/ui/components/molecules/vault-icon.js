@@ -3,7 +3,7 @@
  * default vault glyph. The 3D icons are Microsoft's Fluent Emoji (MIT licence, see
  * icons/fluent/LICENSE).
  */
-import { ICONS, el, icon } from "../atoms/dom.js";
+import { el } from "../atoms/dom.js";
 
 /** @type {ReadonlyArray<readonly [string, string]>} slug, then the label read aloud */
 export const FLUENT_VAULT_ICONS = [
@@ -93,31 +93,78 @@ export function fluentIconUrl(slug) {
 }
 
 /**
- * @param {{ kind?: string, icon?: string, name?: string }} vault
+ * Icons a vault gets when nobody chose one: everyday, neutral pictures, so two vaults rarely look
+ * alike and none suggests a topic it is not about.
+ */
+const DEFAULT_SLUGS = [
+  "key",
+  "locked-with-key",
+  "old-key",
+  "briefcase",
+  "gem-stone",
+  "rocket",
+  "star",
+  "puzzle-piece",
+  "package",
+  "globe-with-meridians",
+  "high-voltage",
+  "crown",
+  "sun",
+  "crescent-moon",
+  "rainbow",
+  "seedling",
+  "herb",
+  "lotus",
+  "fire",
+  "red-heart",
+  "camera",
+  "musical-note",
+  "books",
+  "toolbox",
+  "gear",
+  "envelope",
+  "clipboard",
+  "teddy-bear",
+];
+
+/**
+ * The icon a vault shows until someone picks one: the Personal vault always gets the shield, any
+ * other vault a picture drawn from its id, so it stays the same on every launch and device.
+ * @param {{ kind?: string, id?: string, name?: string }} vault
+ * @returns {string}
+ */
+export function defaultVaultIconSlug(vault) {
+  if (vault.kind === "personal") return "shield";
+  const seed = String(vault.id || vault.name || "");
+  let hash = 2166136261;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return DEFAULT_SLUGS[(hash >>> 0) % DEFAULT_SLUGS.length];
+}
+
+/**
+ * @param {{ kind?: string, id?: string, icon?: string, name?: string }} vault
  * @param {number} size
  * @returns {HTMLSpanElement}
  */
 export function vaultIconNode(vault, size) {
   const value = String(vault.icon || "");
-  const slug = value.startsWith("fluent:") ? value.slice("fluent:".length) : "";
+  const chosenSlug = value.startsWith("fluent:") ? value.slice("fluent:".length) : "";
   const isPhoto = PHOTO_PREFIXES.some((prefix) => value.startsWith(prefix));
-  if (KNOWN_SLUGS.has(slug) || isPhoto) {
-    const wrap = el("span", "", `vault-avatar${isPhoto ? " vault-avatar-photo" : ""}`);
-    wrap.style.width = `${size}px`;
-    wrap.style.height = `${size}px`;
-    const img = document.createElement("img");
-    img.src = isPhoto ? value : fluentIconUrl(slug);
-    img.alt = "";
-    img.draggable = false;
-    img.width = size;
-    img.height = size;
-    wrap.append(img);
-    return wrap;
-  }
-  const isPersonal = vault.kind === "personal";
-  const glyph = el("span", "", `nav-item-icon ${isPersonal ? "tone-slate" : "tone-indigo"}`);
-  glyph.append(icon(isPersonal ? ICONS.shield : ICONS.vault, Math.max(12, size - 3)));
-  return glyph;
+  const slug = KNOWN_SLUGS.has(chosenSlug) ? chosenSlug : defaultVaultIconSlug(vault);
+  const wrap = el("span", "", `vault-avatar${isPhoto ? " vault-avatar-photo" : ""}`);
+  wrap.style.width = `${size}px`;
+  wrap.style.height = `${size}px`;
+  const img = document.createElement("img");
+  img.src = isPhoto ? value : fluentIconUrl(slug);
+  img.alt = "";
+  img.draggable = false;
+  img.width = size;
+  img.height = size;
+  wrap.append(img);
+  return wrap;
 }
 
 /**
