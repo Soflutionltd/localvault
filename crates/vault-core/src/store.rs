@@ -1061,7 +1061,7 @@ impl Store {
     ) -> Result<Self> {
         if new_master_password.chars().count() < 8 {
             return Err(Error::Message(
-                "le nouveau mot de passe maître doit contenir au moins 8 caractères".into(),
+                "le nouveau mot de passe doit contenir au moins 8 caractères".into(),
             ));
         }
         let conn = open_conn(path, false)?;
@@ -4429,7 +4429,7 @@ impl Store {
         }
         if new_master_password.chars().count() < 8 {
             return Err(Error::Message(
-                "le nouveau mot de passe maître doit contenir au moins 8 caractères".into(),
+                "le nouveau mot de passe doit contenir au moins 8 caractères".into(),
             ));
         }
         let (header, header_bytes, cipher) = parse_backup_v2(bytes)?;

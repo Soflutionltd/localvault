@@ -315,7 +315,7 @@ export function renderBackupSettingsPane({
   const kitGrp = createSettingGroup({
     title: "Kit d'urgence PDF (vol total + oubli du mot de passe)",
     description:
-      "Génère un document PDF A4 officiel contenant votre clé de récupération 160 bits (QR code vectoriel + texte), votre adresse e-mail locale, l'emplacement de votre dossier chiffré et vos proches gardiens. Votre mot de passe maître n'est jamais écrit dedans.",
+      "Génère un document PDF A4 officiel contenant votre clé de récupération 160 bits (QR code vectoriel + texte), votre adresse e-mail locale, l'emplacement de votre dossier chiffré et vos proches gardiens. Votre mot de passe n'est jamais écrit dedans.",
   });
   const kitCodeInput = document.createElement("input");
   kitCodeInput.type = "text";

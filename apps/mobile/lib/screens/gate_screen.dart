@@ -381,7 +381,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                     TextField(
                       controller: passCtrl,
                       obscureText: true,
-                      decoration: const InputDecoration(labelText: 'Mot de passe maître'),
+                      decoration: const InputDecoration(labelText: 'Mot de passe'),
                     )
                   else ...[
                     TextField(
@@ -396,7 +396,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                       controller: newPwCtrl,
                       obscureText: true,
                       decoration: const InputDecoration(
-                        labelText: 'Nouveau mot de passe maître (8 caractères min.)',
+                        labelText: 'Nouveau mot de passe (8 caractères min.)',
                       ),
                     ),
                   ],
@@ -502,7 +502,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     if (payload == null) return;
     final password = _passwordCtrl.text;
     if (password.length < 8) {
-      setState(() => _error = 'Utilisez au moins 8 caractères pour votre mot de passe maître.');
+      setState(() => _error = 'Utilisez au moins 8 caractères pour votre mot de passe.');
       return;
     }
     setState(() {
@@ -536,7 +536,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   Future<void> _submitCreate() async {
     final password = _passwordCtrl.text;
     if (password.length < 10) {
-      setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe maître.');
+      setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe.');
       return;
     }
     if (password != _confirmCtrl.text) {
@@ -569,7 +569,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   Future<void> _submitUnlock() async {
     final password = _passwordCtrl.text;
     if (password.isEmpty) {
-      setState(() => _error = 'Entrez votre mot de passe maître.');
+      setState(() => _error = 'Entrez votre mot de passe.');
       return;
     }
     setState(() {
@@ -649,7 +649,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
           setState(() {
             _biometricSaved = false;
             _error =
-                'Saisissez votre mot de passe maître une fois pour réactiver $_biometricLabel.';
+                'Saisissez votre mot de passe une fois pour réactiver $_biometricLabel.';
           });
           return;
         case BiometricAuthOutcome.unavailable:
@@ -1115,8 +1115,8 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                                 final err = BiometricStore.lastStorageError;
                                 setState(() {
                                   _error = err != null
-                                      ? 'Trousseau iOS indisponible ($err). Saisissez votre mot de passe maître.'
-                                      : 'Saisissez votre mot de passe maître une fois pour enregistrer $_biometricLabel sur cet appareil.';
+                                      ? 'Trousseau iOS indisponible ($err). Saisissez votre mot de passe.'
+                                      : 'Saisissez votre mot de passe une fois pour enregistrer $_biometricLabel sur cet appareil.';
                                 });
                               }
                             },
@@ -1138,7 +1138,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                   else
                     Text(
                       _biometricAvailable && !_biometricSaved && !_biometricDisabledByUser
-                          ? 'Déverrouillez une fois avec votre mot de passe maître pour activer $_biometricLabel automatiquement.'
+                          ? 'Déverrouillez une fois avec votre mot de passe pour activer $_biometricLabel automatiquement.'
                           : 'LocalVault est verrouillé.',
                       textAlign: TextAlign.center,
                       style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14),
@@ -1225,7 +1225,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
               ),
               const SizedBox(height: 18),
               Text(
-                'Choisissez le mot de passe maître qui protégera votre coffre sur cet appareil (vous pouvez utiliser le même que sur votre Mac).',
+                'Choisissez le mot de passe qui protégera votre coffre sur cet appareil (vous pouvez utiliser le même que sur votre Mac).',
                 style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant, height: 1.4),
               ),
               const SizedBox(height: 16),
@@ -1235,7 +1235,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                 textInputAction: TextInputAction.done,
                 onSubmitted: (_) => _submitLinkDevice(),
                 decoration: InputDecoration(
-                  labelText: 'Mot de passe maître',
+                  labelText: 'Mot de passe',
                   suffixIcon: IconButton(
                     icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                     onPressed: () => setState(() => _obscure = !_obscure),
@@ -1289,7 +1289,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Choisissez un mot de passe maître robuste (10 caractères minimum). Il chiffre votre coffre en local avec Argon2id + XChaCha20-Poly1305.',
+                'Choisissez un mot de passe robuste (10 caractères minimum). Il chiffre votre coffre en local avec Argon2id + XChaCha20-Poly1305.',
                 style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant, height: 1.4),
               ),
               const SizedBox(height: 18),
@@ -1297,7 +1297,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                 controller: _passwordCtrl,
                 obscureText: _obscure,
                 decoration: InputDecoration(
-                  labelText: 'Mot de passe maître',
+                  labelText: 'Mot de passe',
                   suffixIcon: IconButton(
                     icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                     onPressed: () => setState(() => _obscure = !_obscure),
@@ -1308,7 +1308,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
               TextField(
                 controller: _confirmCtrl,
                 obscureText: _obscure,
-                decoration: const InputDecoration(labelText: 'Confirmer le mot de passe maître'),
+                decoration: const InputDecoration(labelText: 'Confirmer le mot de passe'),
                 onSubmitted: (_) => _submitCreate(),
               ),
               if (_error != null) ...[
@@ -1368,7 +1368,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                 controller: _passwordCtrl,
                 obscureText: _obscure,
                 decoration: InputDecoration(
-                  labelText: 'Nouveau mot de passe maître',
+                  labelText: 'Nouveau mot de passe',
                   suffixIcon: IconButton(
                     icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                     onPressed: () => setState(() => _obscure = !_obscure),

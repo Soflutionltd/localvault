@@ -461,7 +461,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Saisissez une dernière fois votre mot de passe maître pour autoriser le déverrouillage rapide par $_biometricLabel.',
+                'Saisissez une dernière fois votre mot de passe pour autoriser le déverrouillage rapide par $_biometricLabel.',
               ),
               const SizedBox(height: 12),
               TextField(
@@ -469,7 +469,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 obscureText: true,
                 autofocus: true,
                 decoration: const InputDecoration(
-                  labelText: 'Mot de passe maître',
+                  labelText: 'Mot de passe',
                 ),
               ),
               if (dialogError != null) ...[
@@ -492,7 +492,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : () async {
                       final pw = passCtrl.text;
                       if (pw.isEmpty) {
-                        setDialogState(() => dialogError = 'Entrez votre mot de passe maître.');
+                        setDialogState(() => dialogError = 'Entrez votre mot de passe.');
                         return;
                       }
                       setDialogState(() {
@@ -510,7 +510,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       } catch (_) {
                         setDialogState(() {
                           verifying = false;
-                          dialogError = 'Mot de passe maître incorrect.';
+                          dialogError = 'Mot de passe incorrect.';
                         });
                         return;
                       }
@@ -981,7 +981,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 autofocus: true,
                 obscureText: true,
                 decoration: const InputDecoration(
-                  labelText: 'Mot de passe maître',
+                  labelText: 'Mot de passe',
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -1395,7 +1395,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Conservez ce code hors ligne. Il permet de réinitialiser votre mot de passe maître sans perdre vos données.',
+                'Conservez ce code hors ligne. Il permet de réinitialiser votre mot de passe sans perdre vos données.',
                 style: TextStyle(fontSize: 13),
               ),
               const SizedBox(height: 12),

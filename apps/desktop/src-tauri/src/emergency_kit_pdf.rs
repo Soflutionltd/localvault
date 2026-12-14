@@ -400,7 +400,7 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
 
     c.fill_rgb(0.24, 0.30, 0.40);
     let rec_desc = wrap_text(
-        "Cette clé permet de déverrouiller votre coffre et réinitialiser votre mot de passe maître en cas d'oubli, ainsi que de restaurer vos sauvegardes .lvbk (mots de passe et codes 2FA inclus) après un vol ou une perte.",
+        "Cette clé permet de déverrouiller votre coffre et réinitialiser votre mot de passe en cas d'oubli, ainsi que de restaurer vos sauvegardes .lvbk (mots de passe et codes 2FA inclus) après un vol ou une perte.",
         60,
     );
     for (idx, line) in rec_desc.iter().take(4).enumerate() {
@@ -411,7 +411,7 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
 
     cursor += card2_h + 14.0;
 
-    // Card 3: Mot de passe maître (handwritten blank line)
+    // Card 3: Mot de passe (handwritten blank line)
     let card3_h = 84.0;
     c.fill_rgb(1.0, 1.0, 1.0);
     c.stroke_rgb(0.84, 0.88, 0.92);
@@ -424,7 +424,7 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
         9.5,
         MARGIN + 16.0,
         cursor + 20.0,
-        "MOT DE PASSE MAÎTRE (FACULTATIF · À ÉCRIRE À LA MAIN APRÈS IMPRESSION)",
+        "MOT DE PASSE (FACULTATIF · À ÉCRIRE À LA MAIN APRÈS IMPRESSION)",
     );
     c.stroke_rgb(0.55, 0.60, 0.68);
     c.line_width(0.9);
@@ -435,7 +435,7 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
         8.5,
         MARGIN + 16.0,
         cursor + 70.0,
-        "LocalVault n'inscrit jamais votre mot de passe maître dans ce PDF. Ne le notez à la main que si ce document est rangé en lieu sûr.",
+        "LocalVault n'inscrit jamais votre mot de passe dans ce PDF. Ne le notez à la main que si ce document est rangé en lieu sûr.",
     );
 
     cursor += card3_h + 14.0;
@@ -517,7 +517,7 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
         "1. Installez LocalVault sur votre nouvel appareil (Mac ou iPhone).",
         "2. Sur l'écran d'accueil, cliquez sur « Restaurer une sauvegarde ».",
         "3. Choisissez votre dernier fichier .lvbk (iCloud Drive, Google Drive, Dropbox, clé USB) ou scannez le QR d'un proche gardien.",
-        "4. Choisissez « Code de récupération », saisissez ou scannez la clé 160 bits ci-dessus, puis définissez un nouveau mot de passe maître.",
+        "4. Choisissez « Code de récupération », saisissez ou scannez la clé 160 bits ci-dessus, puis définissez un nouveau mot de passe.",
     ];
     c.fill_rgb(0.32, 0.10, 0.10);
     let mut step_y = cursor + 38.0;

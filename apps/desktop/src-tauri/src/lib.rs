@@ -1775,7 +1775,7 @@ async fn api(
                 Ok(json!(ok))
             })?;
             if verified != json!(true) {
-                return Err("mot de passe maître incorrect".into());
+                return Err("mot de passe incorrect".into());
             }
             let normalized = {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -1802,7 +1802,7 @@ async fn api(
                 return Err("le nom du compte est requis".into());
             }
             if password.len() < 8 {
-                return Err("le mot de passe maître doit contenir au moins 8 caractères".into());
+                return Err("le mot de passe doit contenir au moins 8 caractères".into());
             }
             let password = Zeroizing::new(password);
             let account_id = format!("acc-{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -1862,7 +1862,7 @@ async fn api(
                 return Err("le nom du compte est requis".into());
             }
             if password.len() < 8 {
-                return Err("le mot de passe maître local doit contenir au moins 8 caractères".into());
+                return Err("le mot de passe local doit contenir au moins 8 caractères".into());
             }
             let trimmed_payload = payload.trim().to_string();
             if trimmed_payload.is_empty() {
@@ -1942,7 +1942,7 @@ async fn api(
             }
             if password.len() < 8 {
                 return Err(
-                    "le mot de passe maître local doit contenir au moins 8 caractères".into(),
+                    "le mot de passe local doit contenir au moins 8 caractères".into(),
                 );
             }
             let db_path = primary_db_path();
@@ -2171,7 +2171,7 @@ async fn api(
                 Ok(json!(ok))
             })?;
             if verified != json!(true) {
-                return Err("mot de passe maître incorrect".into());
+                return Err("mot de passe incorrect".into());
             }
             touch::store_password_for(&acc_id, &password)?;
             {
@@ -2278,7 +2278,7 @@ async fn api(
                 ui(store.change_master_password(&current_password, &new_password))?;
                 let _ = store.record_activity(
                     "master_password_changed",
-                    "Mot de passe maître modifié",
+                    "Mot de passe modifié",
                     "Clé principale du compte renouvelée",
                     None,
                     None,
@@ -2348,7 +2348,7 @@ async fn api(
             let policy = device_unlock_policy_for(&state, &acc_id);
             if !policy.allowed {
                 return Err(policy.reason.unwrap_or_else(|| {
-                    "saisissez votre mot de passe maître pour déverrouiller".into()
+                    "saisissez votre mot de passe pour déverrouiller".into()
                 }));
             }
             // Touch ID already passed and only the 2FA code was missing: the code finishes it.
@@ -2407,7 +2407,7 @@ async fn api(
                     .unwrap_or_else(|err| err.into_inner());
                 if !verified {
                     failures.push(now);
-                    return Err("Mot de passe maître incorrect.".into());
+                    return Err("Mot de passe incorrect.".into());
                 }
                 failures.clear();
             } else {
@@ -2415,7 +2415,7 @@ async fn api(
                 if !policy.allowed || !(policy.allow_biometrics || policy.allow_mac_password) {
                     return Err(policy
                         .reason
-                        .unwrap_or_else(|| "Saisissez votre mot de passe maître.".into()));
+                        .unwrap_or_else(|| "Saisissez votre mot de passe.".into()));
                 }
                 touch::load_password_for(
                     &account_id,
@@ -5104,7 +5104,7 @@ async fn handle_ipc_async(
                     "id": id,
                     "ok": false,
                     "unlocked": false,
-                    "error": policy.reason.unwrap_or_else(|| "Saisissez votre mot de passe maître pour déverrouiller.".into())
+                    "error": policy.reason.unwrap_or_else(|| "Saisissez votre mot de passe pour déverrouiller.".into())
                 }));
             }
             let password = match touch::load_password_for(
@@ -5194,7 +5194,7 @@ async fn handle_ipc_async(
                     "id": id,
                     "ok": false,
                     "unlocked": false,
-                    "error": "Saisissez votre mot de passe maître."
+                    "error": "Saisissez votre mot de passe."
                 }));
             }
             let primary_id = state
@@ -5229,7 +5229,7 @@ async fn handle_ipc_async(
                             "id": id,
                             "ok": false,
                             "unlocked": false,
-                            "error": "Mot de passe maître incorrect."
+                            "error": "Mot de passe incorrect."
                         }));
                     }
                 }
@@ -6554,7 +6554,7 @@ async fn bind_account_store(
             }
         }
         let method = if via_master_password {
-            "Mot de passe maître"
+            "Mot de passe"
         } else if account_link::is_opening_linked(account_id) {
             "Ouvert avec un autre compte de cet appareil"
         } else {
@@ -7171,7 +7171,7 @@ fn evaluate_device_unlock(
             allowed: false,
             allow_biometrics: false,
             allow_mac_password: false,
-            reason: Some("Saisissez votre mot de passe maître une première fois pour activer Touch ID sur cette session.".into()),
+            reason: Some("Saisissez votre mot de passe une première fois pour activer Touch ID sur cette session.".into()),
         };
     }
     if settings.require_master_password_days > 0 {
@@ -7183,7 +7183,7 @@ fn evaluate_device_unlock(
                 allowed: false,
                 allow_biometrics: false,
                 allow_mac_password: false,
-                reason: Some("Vérification périodique : saisissez votre mot de passe maître.".into()),
+                reason: Some("Vérification périodique : saisissez votre mot de passe.".into()),
             };
         }
     }
@@ -7259,11 +7259,11 @@ fn verify_sensitive_action(
     totp_code: Option<&str>,
 ) -> Result<(), String> {
     if current_password.is_empty() {
-        return Err("Mot de passe maître actuel requis.".into());
+        return Err("Mot de passe actuel requis.".into());
     }
     let has_totp = with_account_store(state, account_id, |store| {
         if !ui(store.verify_master_password(current_password))? {
-            return Err("Mot de passe maître actuel incorrect.".into());
+            return Err("Mot de passe actuel incorrect.".into());
         }
         Ok(ui(store.has_account_totp())?.is_some())
     })?;
@@ -7353,7 +7353,7 @@ async fn confirm_account_proof(
     } else {
         let password = proof.current_password.unwrap_or("");
         if password.is_empty() {
-            return Err("Mot de passe maître requis pour confirmer.".into());
+            return Err("Mot de passe requis pour confirmer.".into());
         }
         check_totp_guard_rate_limit(state, &account_id)?;
         let ok = with_account_store(state, &account_id, |store| {
@@ -7361,7 +7361,7 @@ async fn confirm_account_proof(
         })?;
         if !ok {
             record_totp_guard_failure(state, &account_id);
-            return Err("Mot de passe maître incorrect.".into());
+            return Err("Mot de passe incorrect.".into());
         }
     }
     if !proof.require_totp {
@@ -8663,7 +8663,7 @@ async fn restore_vault_bytes_and_open(
     } else {
         let pass = passphrase.unwrap_or_default();
         if pass.is_empty() {
-            return Err("mot de passe maître ou code de récupération requis".into());
+            return Err("mot de passe ou code de récupération requis".into());
         }
         let res = Store::restore_backup(&staging, &pass, bytes);
         if let Err(err) = res {

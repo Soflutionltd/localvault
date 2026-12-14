@@ -1570,7 +1570,7 @@ const SECURITY_PRESETS = [
   {
     id: "balanced",
     label: "Équilibré",
-    description: "Touch ID actif, verrouillage en veille et après 10 min, mot de passe maître toutes les 2 semaines.",
+    description: "Touch ID actif, verrouillage en veille et après 10 min, mot de passe toutes les 2 semaines.",
     values: {
       unlock_with_touch_id: true,
       unlock_with_mac_password: true,
@@ -1583,7 +1583,7 @@ const SECURITY_PRESETS = [
   {
     id: "strict",
     label: "Sécurité maximale",
-    description: "Touch ID après saisie initiale, verrouillage en veille et après 5 min, mot de passe maître chaque jour.",
+    description: "Touch ID après saisie initiale, verrouillage en veille et après 5 min, mot de passe chaque jour.",
     values: {
       unlock_with_touch_id: true,
       unlock_with_mac_password: false,
@@ -2668,16 +2668,16 @@ async function buildAccountTotpForm(options) {
     return input;
   };
   const passCtrl = createPasswordInputWithEye({
-    placeholder: "Mot de passe maître actuel",
+    placeholder: "Mot de passe actuel",
     autocomplete: "current-password",
-    ariaLabel: "Mot de passe maître actuel",
+    ariaLabel: "Mot de passe actuel",
   });
   const currentCodeInput = replacing ? codeField() : null;
   const newCodeInput = codeField();
 
   const fieldsGrid = el("div", "", "account-two-col");
   const pwWrap = el("div", "", "field-group");
-  pwWrap.append(el("span", "Mot de passe maître actuel", "field-label"), passCtrl.box);
+  pwWrap.append(el("span", "Mot de passe actuel", "field-label"), passCtrl.box);
   fieldsGrid.append(pwWrap);
   if (currentCodeInput) {
     const currentWrap = el("div", "", "field-group");
@@ -2715,7 +2715,7 @@ async function buildAccountTotpForm(options) {
     const digits = newCodeInput.value.replace(/\D/g, "");
     const currentDigits = currentCodeInput ? currentCodeInput.value.replace(/\D/g, "") : "";
     if (!passCtrl.input.value) {
-      setupErr.textContent = "Saisissez votre mot de passe maître actuel.";
+      setupErr.textContent = "Saisissez votre mot de passe actuel.";
       setupErr.hidden = false;
       passCtrl.input.focus();
       return;
@@ -2806,7 +2806,7 @@ function drawGate(status) {
     el(
       "p",
       gateRecoveryMode
-        ? "Saisissez votre code de récupération pour définir un nouveau mot de passe maître."
+        ? "Saisissez votre code de récupération pour définir un nouveau mot de passe."
         : pendingInvitation
           ? status.exists
             ? `Déverrouillez LocalVault pour rejoindre « ${pendingInvitation.vault_name} », à l'invitation de ${pendingInvitation.inviter_label}.`
@@ -2815,7 +2815,7 @@ function drawGate(status) {
           ? "Votre coffre-fort universel local."
           : gateOnboardingTab === "join"
             ? "Collez le code d'appairage reçu pour rejoindre un compte partagé."
-            : "Votre coffre-fort universel local. Choisissez un mot de passe maître.",
+            : "Votre coffre-fort universel local. Choisissez un mot de passe.",
       "gate-subtitle",
     ),
   );
@@ -2839,7 +2839,7 @@ function drawGate(status) {
     codeField.append(codeInput);
 
     const newPassField = el("div", "", "field");
-    newPassField.append(el("label", "Nouveau mot de passe maître", "field-label"));
+    newPassField.append(el("label", "Nouveau mot de passe", "field-label"));
     const newPass = document.createElement("input");
     newPass.type = "password";
     newPass.className = "input";
@@ -2908,7 +2908,7 @@ function drawGate(status) {
           remember_touch_id: touchSwitch.input.checked,
         });
         gateRecoveryMode = false;
-        showToast("Mot de passe maître réinitialisé.");
+        showToast("Mot de passe réinitialisé.");
         await draw();
       } catch (error) {
         errorBox.textContent = errorMessage(error);
@@ -2934,8 +2934,8 @@ function drawGate(status) {
   password.type = "password";
   password.className = "input";
   password.autocomplete = status.exists ? "current-password" : "new-password";
-  password.placeholder = status.exists ? "Mot de passe maître" : "Choisir un mot de passe maître solide";
-  password.setAttribute("aria-label", "Mot de passe maître");
+  password.placeholder = status.exists ? "Mot de passe" : "Choisir un mot de passe solide";
+  password.setAttribute("aria-label", "Mot de passe");
 
   const eyeBtn = el("button", "", status.exists ? "password-eye gate-eye-btn" : "password-eye");
   eyeBtn.type = "button";
@@ -2951,7 +2951,7 @@ function drawGate(status) {
   const bioUi = getBiometricUi(status);
   const isFirstJoin = !status.exists && gateOnboardingTab === "join";
   if (isFirstJoin) {
-    password.placeholder = "Mot de passe maître local (8+ caractères)";
+    password.placeholder = "Mot de passe local (8+ caractères)";
   }
 
   // First-run onboarding fields (name/pairing/email + confirm password with eye + strength meter)
@@ -2981,9 +2981,9 @@ function drawGate(status) {
   );
 
   const confirmPass = createPasswordInputWithEye({
-    placeholder: "Répéter le mot de passe maître",
+    placeholder: "Répéter le mot de passe",
     autocomplete: "new-password",
-    ariaLabel: "Confirmer le mot de passe maître",
+    ariaLabel: "Confirmer le mot de passe",
   });
   const strengthBlock = createMasterPasswordStrengthBlock({ showMatch: true });
 
@@ -3040,7 +3040,7 @@ function drawGate(status) {
       const pwLenOk = password.value.length >= 8;
       submit.disabled = !hasPayload || !pwLenOk || !matches;
       hint.textContent =
-        "Connexion directe chiffrée de bout en bout via le relais P2P. Choisissez un mot de passe maître local pour ce poste.";
+        "Connexion directe chiffrée de bout en bout via le relais P2P. Choisissez un mot de passe local pour ce poste.";
       hint.hidden = false;
       return;
     }
@@ -3063,7 +3063,7 @@ function drawGate(status) {
 
     submit.disabled = !emailOk || !pwSolid || !matches;
     hint.textContent =
-      "Votre mot de passe maître ne quitte jamais votre appareil. À l'étape suivante, vous téléchargerez votre Kit d'urgence PDF.";
+      "Votre mot de passe ne quitte jamais votre appareil. À l'étape suivante, vous téléchargerez votre Kit d'urgence PDF.";
     hint.hidden = false;
   }
   updateGateControls();
@@ -3101,7 +3101,7 @@ function drawGate(status) {
       const isUserCancel =
         !msg ||
         msg.toLowerCase().includes("annulé") ||
-        msg === "Saisissez votre mot de passe maître.";
+        msg === "Saisissez votre mot de passe.";
       if (!isUserCancel) {
         errorBox.textContent = msg;
         errorBox.hidden = false;
@@ -3146,13 +3146,13 @@ function drawGate(status) {
         return;
       }
       if (password.value.length < 8) {
-        errorBox.textContent = "Choisissez un mot de passe maître local d'au moins 8 caractères.";
+        errorBox.textContent = "Choisissez un mot de passe local d'au moins 8 caractères.";
         errorBox.hidden = false;
         password.focus();
         return;
       }
       if (password.value !== confirmPass.input.value) {
-        errorBox.textContent = "Les deux mots de passe maîtres doivent être identiques.";
+        errorBox.textContent = "Les deux mots de passe doivent être identiques.";
         errorBox.hidden = false;
         confirmPass.input.focus();
         return;
@@ -3167,13 +3167,13 @@ function drawGate(status) {
       }
       if (!isSolidMasterPassword(password.value)) {
         errorBox.textContent =
-          "Choisissez un mot de passe maître solide (au moins 12 caractères, niveau Bon ou Fort).";
+          "Choisissez un mot de passe solide (au moins 12 caractères, niveau Bon ou Fort).";
         errorBox.hidden = false;
         password.focus();
         return;
       }
       if (password.value !== confirmPass.input.value) {
-        errorBox.textContent = "Les deux mots de passe maîtres doivent être identiques.";
+        errorBox.textContent = "Les deux mots de passe doivent être identiques.";
         errorBox.hidden = false;
         confirmPass.input.focus();
         return;
@@ -3189,7 +3189,7 @@ function drawGate(status) {
         await triggerTouchUnlock();
         return;
       }
-      errorBox.textContent = "Saisissez votre mot de passe maître.";
+      errorBox.textContent = "Saisissez votre mot de passe.";
       errorBox.hidden = false;
       password.focus();
       return;
@@ -3362,14 +3362,14 @@ function drawGate(status) {
       nameField.append(el("label", "Nom du compte (optionnel)", "field-label"), joinNameInput);
 
       const passField = el("div", "", "field");
-      passField.append(el("label", "Mot de passe maître local", "field-label"));
+      passField.append(el("label", "Mot de passe local", "field-label"));
       const passBox = el("div", "", "password-box");
       passBox.append(password, eyeBtn);
       passField.append(passBox, strengthBlock.wrap);
 
       const confirmField = el("div", "", "field");
       confirmField.append(
-        el("label", "Confirmer le mot de passe maître", "field-label"),
+        el("label", "Confirmer le mot de passe", "field-label"),
         confirmPass.box,
       );
 
@@ -3397,14 +3397,14 @@ function drawGate(status) {
       emailField.append(el("label", "Adresse e-mail", "field-label"), emailInput, emailFeedback);
 
       const passField = el("div", "", "field");
-      passField.append(el("label", "Mot de passe maître", "field-label"));
+      passField.append(el("label", "Mot de passe", "field-label"));
       const passBox = el("div", "", "password-box");
       passBox.append(password, eyeBtn);
       passField.append(passBox, strengthBlock.wrap);
 
       const confirmField = el("div", "", "field");
       confirmField.append(
-        el("label", "Confirmer le mot de passe maître", "field-label"),
+        el("label", "Confirmer le mot de passe", "field-label"),
         confirmPass.box,
       );
 
@@ -4618,7 +4618,7 @@ function drawBrowserUnlockModal(acc, request) {
     embeddedSlot.append(icon(ICONS.touch, 28));
     embeddedCaption = el(
       "p",
-      `Autoriser avec ${bioUi.shortLabel} ou le mot de passe maître`,
+      `Autoriser avec ${bioUi.shortLabel} ou le mot de passe`,
       "embedded-touch-caption",
     );
     embeddedPanel.append(embeddedSlot, embeddedCaption);
@@ -4628,20 +4628,20 @@ function drawBrowserUnlockModal(acc, request) {
       body.append(fallbackTouchBtn);
     }
   } else if (fallbackTouchBtn) {
-    body.append(fallbackTouchBtn, el("p", "ou avec votre mot de passe maître", "sec-note"));
+    body.append(fallbackTouchBtn, el("p", "ou avec votre mot de passe", "sec-note"));
   }
 
   const pwInput = document.createElement("input");
   pwInput.type = "password";
   pwInput.className = "input";
-  pwInput.placeholder = "Mot de passe maître";
+  pwInput.placeholder = "Mot de passe";
   pwInput.autocomplete = "current-password";
   const pwBtn = el("button", "Autoriser", "btn btn-secondary");
   pwBtn.type = "submit";
   modal.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!pwInput.value) {
-      errNode.textContent = "Saisissez votre mot de passe maître.";
+      errNode.textContent = "Saisissez votre mot de passe.";
       errNode.hidden = false;
       pwInput.focus();
       return;
@@ -4666,7 +4666,7 @@ function drawBrowserUnlockModal(acc, request) {
     const captionEl = embeddedCaption;
     const armBrowserEmbeddedTouch = () => {
       errNode.hidden = true;
-      captionEl.textContent = `Autoriser avec ${bioUi.shortLabel} ou le mot de passe maître`;
+      captionEl.textContent = `Autoriser avec ${bioUi.shortLabel} ou le mot de passe`;
       mountEmbeddedTouchId({
         slotEl,
         accountId: acc.id,
@@ -5724,18 +5724,18 @@ function drawAddAccountModal() {
 
   const passCtrl = createPasswordInputWithEye({
     placeholder: isCreate
-      ? "Choisir un mot de passe maître solide (12+ caractères)"
-      : "Mot de passe maître local (8 caractères min.)",
+      ? "Choisir un mot de passe solide (12+ caractères)"
+      : "Mot de passe local (8 caractères min.)",
     autocomplete: "new-password",
-    ariaLabel: "Mot de passe maître",
+    ariaLabel: "Mot de passe",
   });
   passCtrl.input.required = true;
   passCtrl.input.minLength = isCreate ? 12 : 8;
 
   const confirmCtrl = createPasswordInputWithEye({
-    placeholder: "Répéter le mot de passe maître",
+    placeholder: "Répéter le mot de passe",
     autocomplete: "new-password",
-    ariaLabel: "Confirmer le mot de passe maître",
+    ariaLabel: "Confirmer le mot de passe",
   });
   const strengthBlock = createMasterPasswordStrengthBlock({ showMatch: true });
   const bioUi = getBiometricUi();
@@ -5820,13 +5820,13 @@ function drawAddAccountModal() {
       }
       if (!isSolidMasterPassword(passCtrl.input.value)) {
         errNode.textContent =
-          "Choisissez un mot de passe maître solide (12+ caractères, niveau Bon ou Fort).";
+          "Choisissez un mot de passe solide (12+ caractères, niveau Bon ou Fort).";
         errNode.hidden = false;
         passCtrl.input.focus();
         return;
       }
       if (passCtrl.input.value !== confirmCtrl.input.value) {
-        errNode.textContent = "Les deux mots de passe maîtres doivent être identiques.";
+        errNode.textContent = "Les deux mots de passe doivent être identiques.";
         errNode.hidden = false;
         confirmCtrl.input.focus();
         return;
@@ -5938,13 +5938,13 @@ function drawAddAccountModal() {
     body.append(el("label", "Code d'appairage", "field-label"), payloadArea);
   }
   body.append(
-    el("label", isCreate ? "Mot de passe maître" : "Mot de passe maître local", "field-label"),
+    el("label", isCreate ? "Mot de passe" : "Mot de passe local", "field-label"),
     passCtrl.box,
   );
   if (isCreate) {
     body.append(
       strengthBlock.wrap,
-      el("label", "Confirmer le mot de passe maître", "field-label"),
+      el("label", "Confirmer le mot de passe", "field-label"),
       confirmCtrl.box,
     );
   }
@@ -6101,7 +6101,7 @@ function drawUnlockAccountModal(acc) {
   passInput.type = "password";
   passInput.className = "input";
   passInput.required = true;
-  passInput.placeholder = "Mot de passe maître de ce compte";
+  passInput.placeholder = "Mot de passe de ce compte";
 
   const rememberLabel = el("label", "", "check-inline");
   const rememberCheck = document.createElement("input");
@@ -6112,7 +6112,7 @@ function drawUnlockAccountModal(acc) {
     rememberLabel.hidden = true;
   }
 
-  body.append(el("label", "Mot de passe maître", "field-label"), passInput, rememberLabel, errNode);
+  body.append(el("label", "Mot de passe", "field-label"), passInput, rememberLabel, errNode);
 
   const foot = el("div", "", "modal-foot");
   const cancelBtn = el("button", "Annuler", "btn btn-secondary");
@@ -11290,12 +11290,12 @@ function askMemberChange(options) {
     let passCtrl = null;
     if (!biometric) {
       passCtrl = createPasswordInputWithEye({
-        placeholder: "Mot de passe maître",
+        placeholder: "Mot de passe",
         autocomplete: "current-password",
-        ariaLabel: "Mot de passe maître",
+        ariaLabel: "Mot de passe",
       });
       const passField = el("div", "", "field-group");
-      passField.append(el("span", "Mot de passe maître", "field-label"), passCtrl.box);
+      passField.append(el("span", "Mot de passe", "field-label"), passCtrl.box);
       form.append(passField);
     } else {
       form.append(el("p", `${shortLabel} vous sera ensuite demandé.`, "sec-note"));
@@ -11320,7 +11320,7 @@ function askMemberChange(options) {
         return;
       }
       if (passCtrl && !passCtrl.input.value) {
-        errBox.textContent = "Saisissez votre mot de passe maître.";
+        errBox.textContent = "Saisissez votre mot de passe.";
         errBox.hidden = false;
         passCtrl.input.focus();
         return;
@@ -13015,7 +13015,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       totpHeadRow,
       el(
         "p",
-        "Obligatoire. Un code à 6 chiffres (Google Authenticator, Apple Mots de passe, Authy…) en plus du mot de passe maître, à la première ouverture du compte sur un nouvel appareil, pour ajouter un appareil, gérer les coffres partagés, changer le mot de passe maître ou le Kit d'urgence. La double authentification peut changer d'application, elle ne se désactive pas.",
+        "Obligatoire. Un code à 6 chiffres (Google Authenticator, Apple Mots de passe, Authy…) en plus du mot de passe, à la première ouverture du compte sur un nouvel appareil, pour ajouter un appareil, gérer les coffres partagés, changer le mot de passe ou le Kit d'urgence. La double authentification peut changer d'application, elle ne se désactive pas.",
         "sec-note",
       ),
     );
@@ -13063,11 +13063,11 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     totpBody.append(totpActs, setupHost);
     totpCard.append(totpBody);
 
-    // 3. Changer le mot de passe maître du compte sélectionné
+    // 3. Changer le mot de passe du compte sélectionné
     const bioUiAccount = getBiometricUi(status);
     const pwCard = el("form", "", "setting-group account-section-card");
     pwCard.append(
-      el("h3", `Mot de passe maître · ${selectedAcc.name || "Compte"}`),
+      el("h3", `Mot de passe · ${selectedAcc.name || "Compte"}`),
       el(
         "p",
         `Modifie immédiatement la clé de déverrouillage de ce compte (et met à jour ${bioUiAccount.shortLabel} si activé). Son Kit d'urgence reste valide.${hasTotpGuard ? " Un code 2FA (Google Authenticator) est requis." : ""}`,
@@ -13076,19 +13076,19 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     );
 
     const curPass = createPasswordInputWithEye({
-      placeholder: "Mot de passe maître actuel",
+      placeholder: "Mot de passe actuel",
       autocomplete: "current-password",
-      ariaLabel: "Mot de passe maître actuel",
+      ariaLabel: "Mot de passe actuel",
     });
     const newPass = createPasswordInputWithEye({
-      placeholder: "Nouveau mot de passe maître solide (12+ caractères)",
+      placeholder: "Nouveau mot de passe solide (12+ caractères)",
       autocomplete: "new-password",
-      ariaLabel: "Nouveau mot de passe maître",
+      ariaLabel: "Nouveau mot de passe",
     });
     const confirmNewPass = createPasswordInputWithEye({
-      placeholder: "Confirmer le nouveau mot de passe maître",
+      placeholder: "Confirmer le nouveau mot de passe",
       autocomplete: "new-password",
-      ariaLabel: "Confirmer le nouveau mot de passe maître",
+      ariaLabel: "Confirmer le nouveau mot de passe",
     });
     const pwTotpInput = document.createElement("input");
     pwTotpInput.className = "input input-mono totp-code-input";
@@ -13102,7 +13102,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const pwErrorBox = el("p", "", "gate-error");
     pwErrorBox.hidden = true;
 
-    const savePwBtn = el("button", "Mettre à jour le mot de passe maître", "btn btn-primary btn-sm");
+    const savePwBtn = el("button", "Mettre à jour le mot de passe", "btn btn-primary btn-sm");
     savePwBtn.type = "submit";
     savePwBtn.disabled = true;
 
@@ -13123,7 +13123,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const curField = el("div", "", "field-group");
     curField.append(el("span", "Mot de passe actuel", "field-label"), curPass.box);
     const newField = el("div", "", "field-group");
-    newField.append(el("span", "Nouveau mot de passe maître", "field-label"), newPass.box, pwMeter.wrap);
+    newField.append(el("span", "Nouveau mot de passe", "field-label"), newPass.box, pwMeter.wrap);
     const confField = el("div", "", "field-group");
     confField.append(el("span", "Confirmer le nouveau mot de passe", "field-label"), confirmNewPass.box);
     const pwTotpField = el("div", "", "field-group");
@@ -13164,12 +13164,12 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         confirmNewPass.input.value = "";
         pwTotpInput.value = "";
         updatePwFormState();
-        showToast(`Mot de passe maître mis à jour pour « ${selectedAcc.name} ».`);
+        showToast(`Mot de passe mis à jour pour « ${selectedAcc.name} ».`);
       } catch (err) {
         pwErrorBox.textContent = errorMessage(err);
         pwErrorBox.hidden = false;
       } finally {
-        savePwBtn.textContent = "Mettre à jour le mot de passe maître";
+        savePwBtn.textContent = "Mettre à jour le mot de passe";
         updatePwFormState();
       }
     });
@@ -13199,9 +13199,9 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     kitConfirmForm.hidden = true;
     const kitConfirmTitle = el("p", "", "sec-note");
     const kitPass = createPasswordInputWithEye({
-      placeholder: "Mot de passe maître actuel",
+      placeholder: "Mot de passe actuel",
       autocomplete: "current-password",
-      ariaLabel: "Mot de passe maître actuel",
+      ariaLabel: "Mot de passe actuel",
     });
     const kitTotp = document.createElement("input");
     kitTotp.className = "input input-mono totp-code-input";
@@ -13216,12 +13216,12 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const kitConfirmGrid = el("div", "", hasTotpGuard ? "account-two-col" : "field-group");
     if (hasTotpGuard) {
       const kPw = el("div", "", "field-group");
-      kPw.append(el("span", "Mot de passe maître actuel", "field-label"), kitPass.box);
+      kPw.append(el("span", "Mot de passe actuel", "field-label"), kitPass.box);
       const kCode = el("div", "", "field-group");
       kCode.append(el("span", "Code 2FA (Google Authenticator)", "field-label"), kitTotp);
       kitConfirmGrid.append(kPw, kCode);
     } else {
-      kitConfirmGrid.append(el("span", "Mot de passe maître actuel", "field-label"), kitPass.box);
+      kitConfirmGrid.append(el("span", "Mot de passe actuel", "field-label"), kitPass.box);
     }
 
     const kitConfirmActs = el("div", "", "actions-row");
@@ -13245,7 +13245,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       kitErr.hidden = true;
       const totpDigits = kitTotp.value.replace(/\D/g, "");
       if (!kitPass.input.value) {
-        kitErr.textContent = "Saisissez votre mot de passe maître actuel.";
+        kitErr.textContent = "Saisissez votre mot de passe actuel.";
         kitErr.hidden = false;
         kitPass.input.focus();
         return;
@@ -13886,14 +13886,14 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         confirmBox.append(
           el(
             "span",
-            "Confirmez votre mot de passe maître pour l'enregistrer dans le gestionnaire d'identifiants local :",
+            "Confirmez votre mot de passe pour l'enregistrer dans le gestionnaire d'identifiants local :",
             "sec-note",
           ),
         );
         const pwInput = document.createElement("input");
         pwInput.type = "password";
         pwInput.className = "input";
-        pwInput.placeholder = "Mot de passe maître";
+        pwInput.placeholder = "Mot de passe";
         const errNode = el("p", "", "gate-error");
         errNode.hidden = true;
         const actRow = el("div", "", "actions-row");
@@ -13927,7 +13927,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       unlockGrp.append(
         el(
           "p",
-          "Déverrouillage biométrique indisponible sur cet appareil. Le mot de passe maître reste requis.",
+          "Déverrouillage biométrique indisponible sur cet appareil. Le mot de passe reste requis.",
           "sec-note",
         ),
       );
@@ -13949,7 +13949,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     devSel.className = "input";
     for (const [val, label] of [
       ["always", "Toujours"],
-      ["after_master", "Après le mot de passe maître"],
+      ["after_master", "Après le mot de passe"],
       ["never", "Jamais"],
     ]) {
       const opt = document.createElement("option");
@@ -13966,7 +13966,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     unlockGrp.append(devRow);
 
     const reqRow = el("div", "", "sec-inline-select");
-    reqRow.append(el("span", "Exiger le mot de passe maître :"));
+    reqRow.append(el("span", "Exiger le mot de passe :"));
     const reqSel = document.createElement("select");
     reqSel.className = "input";
     for (const [val, label] of [
@@ -13992,7 +13992,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const recNote = el("p", "", "sec-note");
     recNote.append(
       document.createTextNode(
-        "LocalVault ne peut pas réinitialiser votre mot de passe maître à distance. Pour éviter de l'oublier, ressaisissez-le régulièrement ou configurez un code de récupération local. ",
+        "LocalVault ne peut pas réinitialiser votre mot de passe à distance. Pour éviter de l'oublier, ressaisissez-le régulièrement ou configurez un code de récupération local. ",
       ),
     );
     const recLink = el(
@@ -14479,7 +14479,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
       el("h3", "Restriction navigateur (poste partagé)"),
       el(
         "p",
-        "Limite strictement ce que l'extension Chrome peut voir et remplir sur ce Mac. Imposé côté application et protégé par votre mot de passe maître.",
+        "Limite strictement ce que l'extension Chrome peut voir et remplir sur ce Mac. Imposé côté application et protégé par votre mot de passe.",
         "section-desc",
       ),
     );
@@ -14542,7 +14542,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     const masterInput = document.createElement("input");
     masterInput.type = "password";
     masterInput.className = "input";
-    masterInput.placeholder = "Mot de passe maître requis pour enregistrer la restriction";
+    masterInput.placeholder = "Mot de passe requis pour enregistrer la restriction";
 
     const restrictErr = el("p", "", "gate-error");
     restrictErr.hidden = true;
@@ -14551,7 +14551,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     saveRestrictBtn.addEventListener("click", async () => {
       restrictErr.hidden = true;
       if (!masterInput.value) {
-        restrictErr.textContent = "Saisissez votre mot de passe maître pour valider.";
+        restrictErr.textContent = "Saisissez votre mot de passe pour valider.";
         restrictErr.hidden = false;
         return;
       }
@@ -15103,7 +15103,7 @@ function drawSecurityOnboardingModal(status) {
       el("h2", `Téléchargez votre Kit d'urgence PDF${accountLabel}`, "detail-title"),
       el(
         "p",
-        "Votre coffre est créé et chiffré. Voici sa clé de récupération 160 bits unique : imprimez le PDF ou rangez-le hors de cet ordinateur. Il permet de débloquer ce compte si vous oubliez son mot de passe maître, ou de restaurer ses données après un vol.",
+        "Votre coffre est créé et chiffré. Voici sa clé de récupération 160 bits unique : imprimez le PDF ou rangez-le hors de cet ordinateur. Il permet de débloquer ce compte si vous oubliez son mot de passe, ou de restaurer ses données après un vol.",
         "sec-note",
       ),
       el("div", st.recoveryCode, "recovery-code-box"),
@@ -16221,7 +16221,7 @@ function drawRecoveryModal(status) {
     modal.append(
       el(
         "p",
-        "Conservez ce code en lieu sûr (imprimé ou dans un coffre physique). Il ne sera plus jamais affiché après fermeture de cette fenêtre et permet de réinitialiser votre mot de passe maître sans perdre vos données.",
+        "Conservez ce code en lieu sûr (imprimé ou dans un coffre physique). Il ne sera plus jamais affiché après fermeture de cette fenêtre et permet de réinitialiser votre mot de passe sans perdre vos données.",
         "sec-note",
       ),
       el("div", freshRecoveryCode, "recovery-code-box"),
@@ -16265,17 +16265,17 @@ function drawRecoveryModal(status) {
   } else {
     const desc = hasRec
       ? "Un code de récupération est déjà actif sur ce compte. En générer un nouveau invalidera automatiquement le précédent."
-      : "Crée un code cryptographique aléatoire (160 bits) qui enveloppe votre identité locale. Si vous oubliez votre mot de passe maître, ce code vous permet d'en définir un nouveau sans rien perdre.";
+      : "Crée un code cryptographique aléatoire (160 bits) qui enveloppe votre identité locale. Si vous oubliez votre mot de passe, ce code vous permet d'en définir un nouveau sans rien perdre.";
     modal.append(el("p", desc, "sec-note"));
 
     const authForm = el("div", "", "modal-form-stack");
     const passCtrl = createPasswordInputWithEye({
-      placeholder: "Mot de passe maître actuel",
+      placeholder: "Mot de passe actuel",
       autocomplete: "current-password",
-      ariaLabel: "Mot de passe maître actuel",
+      ariaLabel: "Mot de passe actuel",
     });
     const passField = el("div", "", "field-group");
-    passField.append(el("span", "Mot de passe maître actuel", "field-label"), passCtrl.box);
+    passField.append(el("span", "Mot de passe actuel", "field-label"), passCtrl.box);
     authForm.append(passField);
 
     /** @type {HTMLInputElement | null} */
@@ -16301,7 +16301,7 @@ function drawRecoveryModal(status) {
     const readAuth = () => {
       errBox.hidden = true;
       if (!passCtrl.input.value) {
-        errBox.textContent = "Saisissez votre mot de passe maître actuel.";
+        errBox.textContent = "Saisissez votre mot de passe actuel.";
         errBox.hidden = false;
         passCtrl.input.focus();
         return null;

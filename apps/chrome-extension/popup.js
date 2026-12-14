@@ -3218,7 +3218,7 @@ function renderOffline(container) {
             : waitingForTouch
               ? "Confirmez avec Touch ID ou le mot de passe de votre Mac."
               : showMasterForm
-                ? "Saisissez votre mot de passe maître."
+                ? "Saisissez votre mot de passe."
                 : statusState.touchIdAvailable
                   ? "Déverrouillez avec Touch ID ou le mot de passe de votre Mac."
                   : `LocalVault s'ouvre sur votre ordinateur : confirmez avec ${confirmWith}.`,
@@ -3243,7 +3243,7 @@ function renderOffline(container) {
       unlockBtn.addEventListener("click", () => {
         void (statusState.touchIdAvailable ? startTouchUnlock() : startAppUnlock());
       });
-      const masterLink = el("button", "Utiliser le mot de passe maître", "unlock-link");
+      const masterLink = el("button", "Utiliser le mot de passe", "unlock-link");
       masterLink.type = "button";
       masterLink.addEventListener("click", () => {
         unlockError = "";
@@ -3259,7 +3259,7 @@ function renderOffline(container) {
       const pwInput = document.createElement("input");
       pwInput.type = unlockShowPassword ? "text" : "password";
       pwInput.className = "input";
-      pwInput.placeholder = "Mot de passe maître";
+      pwInput.placeholder = "Mot de passe";
       pwInput.autocomplete = "current-password";
       pwInput.disabled = unlockBusy;
 
@@ -3298,7 +3298,7 @@ function renderOffline(container) {
         event.preventDefault();
         const password = pwInput.value;
         if (!password) {
-          unlockError = "Saisissez votre mot de passe maître.";
+          unlockError = "Saisissez votre mot de passe.";
           draw();
           return;
         }
@@ -3314,7 +3314,7 @@ function renderOffline(container) {
         } else {
           unlockBusy = false;
           unlockBusyLabel = "";
-          unlockError = (res && res.error) || "Mot de passe maître incorrect.";
+          unlockError = (res && res.error) || "Mot de passe incorrect.";
           draw();
         }
       });

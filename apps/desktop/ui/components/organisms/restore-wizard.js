@@ -93,7 +93,7 @@ export function openRestoreBackupModal({
 
     const modeRow = el("div", "", "actions-row");
     const pwModeBtn = createButton(
-      "Mot de passe maître",
+      "Mot de passe",
       unlockMode === "password" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm",
       () => {
         unlockMode = "password";
@@ -121,7 +121,7 @@ export function openRestoreBackupModal({
       passInput = document.createElement("input");
       passInput.type = "password";
       passInput.className = "input";
-      passInput.placeholder = "Mot de passe maître (ou phrase de sauvegarde)";
+      passInput.placeholder = "Mot de passe (ou phrase de sauvegarde)";
       body.append(passInput);
     } else {
       recCodeInput = document.createElement("input");
@@ -131,7 +131,7 @@ export function openRestoreBackupModal({
       newPwInput = document.createElement("input");
       newPwInput.type = "password";
       newPwInput.className = "input";
-      newPwInput.placeholder = "Nouveau mot de passe maître (8 caractères min.)";
+      newPwInput.placeholder = "Nouveau mot de passe (8 caractères min.)";
       body.append(recCodeInput, newPwInput);
     }
 

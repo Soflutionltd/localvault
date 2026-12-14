@@ -325,7 +325,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 obscureText: _obscurePass,
                 autocorrect: false,
                 decoration: InputDecoration(
-                  labelText: 'Mot de passe maître local (8+ caractères)',
+                  labelText: 'Mot de passe local (8+ caractères)',
                   border: const OutlineInputBorder(),
                   suffixIcon: IconButton(
                     icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -352,7 +352,7 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
                 obscureText: _obscureConfirm,
                 autocorrect: false,
                 decoration: InputDecoration(
-                  labelText: 'Confirmer le mot de passe maître',
+                  labelText: 'Confirmer le mot de passe',
                   border: const OutlineInputBorder(),
                   suffixIcon: IconButton(
                     icon: Icon(_obscureConfirm ? Icons.visibility_outlined : Icons.visibility_off_outlined),

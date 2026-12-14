@@ -259,7 +259,7 @@ class _BiometricSetupScreenState extends State<BiometricSetupScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Déverrouillez facilement LocalVault avec votre appareil au lieu de saisir votre mot de passe maître à chaque ouverture.',
+                'Déverrouillez facilement LocalVault avec votre appareil au lieu de saisir votre mot de passe à chaque ouverture.',
                 style: TextStyle(fontSize: 15, height: 1.4, color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 24),

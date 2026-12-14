@@ -20,7 +20,7 @@ pub enum Error {
     Corrupt,
     #[error("paramètres de dérivation refusés")]
     WeakKdf,
-    #[error("mot de passe maître trop court")]
+    #[error("mot de passe trop court")]
     ShortPassword,
     #[error("dernier propriétaire : révocation refusée")]
     LastOwner,

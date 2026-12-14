@@ -160,7 +160,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     final digits = _code.text.replaceAll(RegExp(r'\D'), '');
     final currentDigits = _currentCode.text.replaceAll(RegExp(r'\D'), '');
     if (_password.text.isEmpty) {
-      setState(() => _error = 'Saisissez votre mot de passe maître.');
+      setState(() => _error = 'Saisissez votre mot de passe.');
       return;
     }
     if (widget.replacing && currentDigits.length != 6) {
@@ -350,7 +350,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                   obscureText: true,
                   autofillHints: const [AutofillHints.password],
                   decoration: const InputDecoration(
-                    labelText: 'Mot de passe maître',
+                    labelText: 'Mot de passe',
                     helperText: 'Pour confirmer que c\'est bien vous.',
                   ),
                 ),

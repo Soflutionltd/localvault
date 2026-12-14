@@ -608,7 +608,7 @@ pub fn create_secondary_account(
         return Err("Saisissez un nom pour ce compte.".into());
     }
     if password.chars().count() < 8 {
-        return Err("Choisissez un mot de passe maître d'au moins 8 caractères.".into());
+        return Err("Choisissez un mot de passe d'au moins 8 caractères.".into());
     }
     let root_dir = {
         let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -683,7 +683,7 @@ pub fn join_secondary_account(
             .to_string()
     })?;
     if password.chars().count() < 8 {
-        return Err("Choisissez un mot de passe maître local d'au moins 8 caractères.".into());
+        return Err("Choisissez un mot de passe local d'au moins 8 caractères.".into());
     }
     let root_dir = {
         let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -966,7 +966,7 @@ pub fn unlock_or_create(
                     .or_default();
                 entry.push((
                     now_secs(),
-                    "Mot de passe maître incorrect sur cet appareil.".into(),
+                    "Mot de passe incorrect sur cet appareil.".into(),
                 ));
                 if entry.len() > 25 {
                     let drop_n = entry.len() - 25;
@@ -1942,7 +1942,7 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
             .enable_account_totp(&current_password, &secret, code.trim())
             .map(|_| ())
             .map_err(|e| match e {
-                vault_core::Error::BadPassword => "Mot de passe maître incorrect.".to_string(),
+                vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
                 vault_core::Error::Totp(_) => "Code 2FA incorrect.".to_string(),
                 other => other.to_string(),
             })
@@ -1969,7 +1969,7 @@ pub fn replace_account_totp(
             .replace_account_totp(&current_password, current_code.trim(), &secret, code.trim())
             .map(|_| ())
             .map_err(|e| match e {
-                vault_core::Error::BadPassword => "Mot de passe maître incorrect.".to_string(),
+                vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
                 vault_core::Error::Totp(detail) => format!("Code 2FA : {detail}."),
                 other => other.to_string(),
             })
@@ -2024,7 +2024,7 @@ pub fn get_pairing_payload(
                 && !store.verify_master_password(password).map_err(|e| e.to_string())?
             {
                 record_two_factor_failure();
-                return Err("Mot de passe maître incorrect.".into());
+                return Err("Mot de passe incorrect.".into());
             }
             if !store.verify_account_totp(&code).map_err(|e| e.to_string())? {
                 record_two_factor_failure();
@@ -2333,7 +2333,7 @@ fn restore_mobile_backup_bytes(
         new_master_password.to_string()
     } else {
         if passphrase.is_empty() {
-            return Err("mot de passe maître ou code de récupération requis".into());
+            return Err("mot de passe ou code de récupération requis".into());
         }
         if let Err(err) = Store::restore_backup(&staging, passphrase, bytes) {
             let _ = std::fs::remove_file(&staging);
@@ -2538,7 +2538,7 @@ pub fn security_audit() -> Result<MobileSecurityAudit, String> {
                 vault_id: None,
                 account_id: Some(active_id.clone()),
                 title: format!("Clé de secours absente ({acc_name})"),
-                detail: "Générez une clé de secours imprimable pour retrouver votre coffre en cas d'oubli du mot de passe maître.".to_string(),
+                detail: "Générez une clé de secours imprimable pour retrouver votre coffre en cas d'oubli du mot de passe.".to_string(),
                 action_url: None,
                 count: None,
             });

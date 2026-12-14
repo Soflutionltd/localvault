@@ -1497,7 +1497,7 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
             ),
           ),
           const _Caption(
-            'La biométrie sera suspendue jusqu\'à ce que vous saisissiez votre mot de passe maître.',
+            'La biométrie sera suspendue jusqu\'à ce que vous saisissiez votre mot de passe.',
           ),
         ],
       ),
@@ -2252,19 +2252,19 @@ class _MasterPasswordDialogState extends State<_MasterPasswordDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Mot de passe maître'),
+      title: const Text('Mot de passe'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Cet appareil n\'a ni Face ID, ni Touch ID, ni code : confirmez avec votre mot de passe maître.'),
+          const Text('Cet appareil n\'a ni Face ID, ni Touch ID, ni code : confirmez avec votre mot de passe.'),
           const SizedBox(height: 12),
           TextField(
             controller: _controller,
             autofocus: true,
             obscureText: true,
             autofillHints: const [AutofillHints.password],
-            decoration: const InputDecoration(hintText: 'Mot de passe maître'),
+            decoration: const InputDecoration(hintText: 'Mot de passe'),
             onSubmitted: (_) => _submit(),
           ),
         ],

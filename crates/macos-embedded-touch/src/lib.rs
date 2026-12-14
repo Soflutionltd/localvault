@@ -65,19 +65,19 @@ mod imp {
             || code == LAError::SystemCancel.0
             || code == LAError::UserFallback.0
         {
-            return (true, "Saisissez votre mot de passe maître.".to_string());
+            return (true, "Saisissez votre mot de passe.".to_string());
         }
         if code == LAError::AuthenticationFailed.0 {
             return (
                 false,
-                "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe maître."
+                "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe."
                     .to_string(),
             );
         }
         if code == LAError::BiometryLockout.0 {
             return (
                 false,
-                "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
+                "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe."
                     .to_string(),
             );
         }
@@ -90,12 +90,12 @@ mod imp {
         if code == LAError::BiometryNotAvailable.0 || code == LAError::BiometryDisconnected.0 {
             return (
                 false,
-                "Touch ID indisponible sur ce Mac. Saisissez votre mot de passe maître.".to_string(),
+                "Touch ID indisponible sur ce Mac. Saisissez votre mot de passe.".to_string(),
             );
         }
         (
             false,
-            "Impossible de vérifier Touch ID. Saisissez votre mot de passe maître.".to_string(),
+            "Impossible de vérifier Touch ID. Saisissez votre mot de passe.".to_string(),
         )
     }
 
@@ -289,7 +289,7 @@ mod imp {
                 } else {
                     (
                         false,
-                        "Vérification Touch ID refusée. Saisissez votre mot de passe maître."
+                        "Vérification Touch ID refusée. Saisissez votre mot de passe."
                             .to_string(),
                     )
                 };

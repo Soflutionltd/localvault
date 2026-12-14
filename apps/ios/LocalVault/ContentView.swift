@@ -24,7 +24,7 @@ struct ContentView: View {
     private var gate: some View {
         Form {
             Text("LocalVault").font(.largeTitle)
-            SecureField("Mot de passe maître", text: $password)
+            SecureField("Mot de passe", text: $password)
             Toggle("Face ID ensuite", isOn: $remember)
             Button("Déverrouiller") {
                 store.unlock(password: password, rememberFaceID: remember)

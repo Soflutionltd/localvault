@@ -66,13 +66,13 @@ mod imp {
             Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
                 let _ = std::fs::remove_file(marker_path_for(account_id));
                 return Err(
-                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe maître."
+                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
                         .to_string(),
                 );
             }
             Err(err) => {
                 return Err(format!(
-                    "Impossible de lire le Trousseau ({}) : {}. Saisissez votre mot de passe maître pour réenregistrer Touch ID.",
+                    "Impossible de lire le Trousseau ({}) : {}. Saisissez votre mot de passe pour réenregistrer Touch ID.",
                     err.code(),
                     err
                 ));
@@ -119,14 +119,14 @@ mod imp {
     pub(super) fn format_auth_error(err: AuthError) -> String {
         match err {
             AuthError::UserCanceled | AuthError::AppCanceled | AuthError::SystemCanceled => {
-                "Touch ID annulé. Saisissez votre mot de passe maître.".to_string()
+                "Touch ID annulé. Saisissez votre mot de passe.".to_string()
             }
-            AuthError::UserFallback => "Saisissez votre mot de passe maître.".to_string(),
+            AuthError::UserFallback => "Saisissez votre mot de passe.".to_string(),
             AuthError::Authentication => {
-                "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe maître.".to_string()
+                "Empreinte non reconnue. Réessayez ou saisissez votre mot de passe.".to_string()
             }
             AuthError::Exhausted => {
-                "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
+                "Touch ID est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe."
                     .to_string()
             }
             AuthError::NotEnrolled | AuthError::NotConfigured => {
@@ -252,15 +252,15 @@ mod imp {
     fn format_auth_error(err: AuthError) -> String {
         match err {
             AuthError::UserCanceled | AuthError::AppCanceled | AuthError::SystemCanceled => {
-                "Windows Hello annulé. Saisissez votre mot de passe maître.".to_string()
+                "Windows Hello annulé. Saisissez votre mot de passe.".to_string()
             }
-            AuthError::UserFallback => "Saisissez votre mot de passe maître.".to_string(),
+            AuthError::UserFallback => "Saisissez votre mot de passe.".to_string(),
             AuthError::Authentication => {
-                "Vérification Windows Hello refusée. Réessayez ou saisissez votre mot de passe maître."
+                "Vérification Windows Hello refusée. Réessayez ou saisissez votre mot de passe."
                     .to_string()
             }
             AuthError::Exhausted => {
-                "Windows Hello est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe maître."
+                "Windows Hello est temporairement verrouillé après trop d'essais. Saisissez votre mot de passe."
                     .to_string()
             }
             AuthError::NotEnrolled | AuthError::NotConfigured => {
@@ -268,7 +268,7 @@ mod imp {
                     .to_string()
             }
             AuthError::Unavailable | AuthError::BiometryDisconnected | AuthError::NotPaired => {
-                "Windows Hello est indisponible sur ce PC. Saisissez votre mot de passe maître."
+                "Windows Hello est indisponible sur ce PC. Saisissez votre mot de passe."
                     .to_string()
             }
             other => format!("Échec Windows Hello : {other}."),
@@ -333,7 +333,7 @@ mod imp {
             Err(keyring::Error::NoEntry) => {
                 let _ = std::fs::remove_file(marker_path_for(account_id));
                 Err(
-                    "Aucun mot de passe enregistré pour Windows Hello. Déverrouillez une fois avec votre mot de passe maître."
+                    "Aucun mot de passe enregistré pour Windows Hello. Déverrouillez une fois avec votre mot de passe."
                         .to_string(),
                 )
             }
@@ -363,7 +363,7 @@ mod imp {
         _allow_biometrics: bool,
         _allow_device_password: bool,
     ) -> Result<Zeroizing<String>, String> {
-        Err("Utilisez votre mot de passe maître pour déverrouiller LocalVault sur cet appareil.".to_string())
+        Err("Utilisez votre mot de passe pour déverrouiller LocalVault sur cet appareil.".to_string())
     }
 
     pub async fn confirm_presence(_reason: &str) -> Result<(), String> {
