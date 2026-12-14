@@ -187,14 +187,20 @@ fn score_loss(total: u32, breached: usize, weak: usize, reused: usize, two_facto
 }
 
 /// The security report of the entries in use. The check against known leaks needs the network
-/// and is not run here: the page shows what the vault alone tells.
-fn read_audit(store: &Store, breached: &HashMap<Uuid, u64>) -> Result<Audit, String> {
+/// and is not run here: the page shows what the vault alone tells. `record` keeps today's score
+/// in the history: left out while the leaks are still unknown, so a day never holds a score
+/// counted without them next to days counted with them.
+fn read_audit(store: &Store, breached: &HashMap<Uuid, u64>, record: bool) -> Result<Audit, String> {
     let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
     let items = store.list_all_items().map_err(unreadable)?;
     let dismissed: HashSet<String> = store.list_dismissed_alerts().map_err(unreadable)?.into_iter().collect();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
     let mut audit = audit_of(&items, now, breached, &dismissed);
-    store.record_security_score(now / 86_400_000, audit.report.score).map_err(unreadable)?;
+    if record {
+        // The history is local and secondary: a vault that cannot be written today (full disk,
+        // file in use) still opens and still shows the days it already holds.
+        let _ = store.record_security_score(now / 86_400_000, audit.report.score);
+    }
     audit.history = store.security_score_history(30).map_err(unreadable)?;
     Ok(audit)
 }
@@ -279,7 +285,9 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
                 } else {
                     "Mot de passe vu dans une fuite de données".into()
                 },
-                gain: now_loss - loss_after(1, 0, 0, 0),
+                // The score caps what leaks cost: each leaked password carries an equal share of
+                // it, or the second one would look free to fix.
+                gain: (now_loss - loss_after(report.breached_ids.len(), 0, 0, 0)) / report.breached_ids.len() as f32,
             });
         }
         if weak.contains(&id) && !shared.contains(&item.id) {
@@ -451,7 +459,7 @@ impl Snapshot {
     pub fn of(vault: Vault) -> Result<Self, String> {
         let (vaults, items, audit) = {
             let store = vault.store();
-            (read_vaults(&store)?, read_items(&store)?, read_audit(&store, &HashMap::new())?)
+            (read_vaults(&store)?, read_items(&store)?, read_audit(&store, &HashMap::new(), !Settings::load().hibp_breach_check_enabled)?)
         };
         Ok(Self { vaults, items, audit, vault, account_name: DEMO_ACCOUNT_NAME.into() })
     }
@@ -791,7 +799,7 @@ impl MainScreen {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let read = {
             let store = self.vault.store();
-            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store, &self.breached)?)))
+            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?)))
         };
         match read {
             Ok((vaults, items, audit)) => {
@@ -3694,7 +3702,7 @@ mod tests {
     fn the_security_page_counts_weak_and_reused_passwords() {
         let dir = std::env::temp_dir().join(format!("localvault-gpui-audit-{}", std::process::id()));
         let mut store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
-        let clean = super::read_audit(&store, &super::HashMap::new()).unwrap();
+        let clean = super::read_audit(&store, &super::HashMap::new(), true).unwrap();
         assert!(clean.ids(super::Issue::Weak).is_empty());
         assert_eq!(clean.report.score, 100);
 
@@ -3721,7 +3729,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        let audit = super::read_audit(&store, &super::HashMap::new()).unwrap();
+        let audit = super::read_audit(&store, &super::HashMap::new(), true).unwrap();
         assert_eq!(audit.ids(super::Issue::Weak).len(), 2);
         assert_eq!(audit.ids(super::Issue::Reused).len(), 2);
         assert_eq!(audit.ids(super::Issue::Http).len(), 1);
@@ -3739,11 +3747,20 @@ mod tests {
 
         // A password the search found in a leak comes first and costs the most.
         let forum = store.list_all_items().unwrap().into_iter().find(|item| item.title == "Forum").unwrap().id;
-        let leaked = super::read_audit(&store, &super::HashMap::from([(forum, 3)])).unwrap();
+        // A reading made while the leaks are unknown leaves the history alone.
+        let unrecorded = super::read_audit(&store, &super::HashMap::from([(forum, 3)]), false).unwrap();
+        assert_eq!(unrecorded.history[0].1, audit.report.score);
+        let leaked = super::read_audit(&store, &super::HashMap::from([(forum, 3)]), true).unwrap();
         assert_eq!(leaked.ids(super::Issue::Leaked).len(), 1);
         assert!(leaked.actions[0].issue == super::Issue::Leaked && leaked.actions[0].item == Some(forum));
         assert!(leaked.report.score < audit.report.score);
-        // One score a day: the three readings of today left one line.
+        // Two leaked passwords both stay worth fixing: the capped cost is shared between them.
+        let other = store.list_all_items().unwrap().into_iter().find(|item| item.id != forum && !item.password.is_empty()).unwrap().id;
+        let both = super::read_audit(&store, &super::HashMap::from([(forum, 3), (other, 1)]), false).unwrap();
+        let leaks: Vec<_> = both.actions.iter().filter(|action| action.issue == super::Issue::Leaked).collect();
+        assert_eq!(leaks.len(), 2);
+        assert!(leaks.iter().all(|action| action.gain >= 1.));
+        // One score a day: the recorded readings of today left one line.
         assert_eq!(leaked.history.len(), 1);
         assert_eq!(leaked.history[0].1, leaked.report.score);
         std::fs::remove_dir_all(dir).unwrap();
