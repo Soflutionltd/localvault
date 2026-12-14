@@ -778,12 +778,15 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     let file = alice
         .create_invitation(vault_id, "bob@example.com", Role::Editor, "alice@example.com")
         .unwrap();
-    // The owner role is never handed out by a file, and a changed file is refused.
-    assert!(
-        alice
-            .create_invitation(vault_id, "bob@example.com", Role::Admin, "alice@example.com")
-            .is_err()
-    );
+    // The owner may invite a co-owner by file too (the inviter still confirms the newcomer), and a
+    // changed file is refused.
+    let co_owner = alice
+        .create_invitation(vault_id, "carol@example.com", Role::Admin, "alice@example.com")
+        .unwrap();
+    let co_owner: serde_json::Value = serde_json::from_str(&co_owner).unwrap();
+    alice
+        .cancel_invitation(co_owner["token"].as_str().unwrap())
+        .unwrap();
     let mut tampered: serde_json::Value = serde_json::from_str(&file).unwrap();
     tampered["role"] = serde_json::json!("manager");
     assert!(bob.join_invitation(&tampered.to_string()).is_err());

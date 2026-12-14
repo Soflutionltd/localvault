@@ -1563,6 +1563,18 @@ impl Store {
     }
 
     pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
+        let own_device = self.is_own_device(member_ed25519)?;
+        self.revoke_member(vault_id, member_ed25519, own_device)
+    }
+
+    /// `own_device`: the member is one of this person's devices, checked before a removal from
+    /// several vaults starts (removing it from the Personal vault first would hide it).
+    fn revoke_member(
+        &mut self,
+        vault_id: uuid::Uuid,
+        member_ed25519: &[u8; 32],
+        own_device: bool,
+    ) -> Result<()> {
         self.require_manager(vault_id)?;
         let member = self
             .member_record(vault_id, member_ed25519)?
@@ -1577,9 +1589,13 @@ impl Store {
         if member.role == Role::Admin && self.admin_count(vault_id)? <= 1 {
             return Err(last_admin());
         }
-        // The owner's devices are the owner: only the owner removes one of them (a lost device).
-        if member.role == Role::Admin && self.role_of(vault_id)? != Role::Admin {
-            return Err(owner_untouchable());
+        // An owner's devices are that owner: only the owner removes one of them (a lost device),
+        // or leaves. Co-owners never remove each other.
+        if member.role == Role::Admin {
+            let mine = own_device || *member_ed25519 == self.actor()?;
+            if self.role_of(vault_id)? != Role::Admin || !mine {
+                return Err(owner_untouchable());
+            }
         }
         if self.is_protected(vault_id)? && self.role_of(vault_id)? == Role::Manager {
             let leaving = *member_ed25519 == self.actor()?;
@@ -1698,6 +1714,7 @@ impl Store {
         if *member_ed25519 == actor {
             return Err(Error::LastOwner);
         }
+        let own_device = self.is_own_device(member_ed25519)?;
         let vaults = self.member_vaults()?;
         let mut revoked = 0usize;
         for vault in vaults {
@@ -1710,7 +1727,7 @@ impl Store {
             if member.removed {
                 continue;
             }
-            self.revoke(vault.id, member_ed25519)?;
+            self.revoke_member(vault.id, member_ed25519, own_device)?;
             revoked += 1;
         }
         Ok(revoked)
@@ -1816,9 +1833,10 @@ impl Store {
             }
             return Ok(());
         }
-        if role == Role::Admin {
+        // A co-owner has every right of the owner: only an owner names one.
+        if role == Role::Admin && self.role_of(vault_id)? != Role::Admin {
             return Err(Error::Message(
-                "le propriétaire ne se nomme pas : transférez le coffre à un administrateur".into(),
+                "seul un propriétaire nomme un autre propriétaire".into(),
             ));
         }
         if self.role_of(vault_id)? == Role::Manager
@@ -6045,7 +6063,7 @@ fn last_admin() -> Error {
 
 fn owner_untouchable() -> Error {
     Error::Message(
-        "le propriétaire ne se retire ni ne change de rôle : seul un transfert le remplace".into(),
+        "un propriétaire ne se retire ni ne change de rôle : lui seul peut quitter le coffre".into(),
     )
 }
 
