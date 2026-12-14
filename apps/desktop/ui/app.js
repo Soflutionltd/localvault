@@ -12721,16 +12721,23 @@ function drawImportView(inner, vaults) {
  */
 function drawSettingsModal(status, vaults = cachedVaults) {
   const settings = status.settings || currentSettings || {};
-  const backdrop = el("div", "", "modal-backdrop");
-  wireBackdropDismiss(backdrop, () => {
+  // A page over the whole window, not a dialog: the app stays as it was underneath, so leaving
+  // the settings brings back the same vault and item.
+  const page = el("div", "", "settings-page");
+  const closeSettings = () => {
     settingsOpen = false;
     draw().catch(() => {});
-  });
+  };
 
   const modal = el("div", "", "settings-modal");
   const side = el("nav", "", "settings-sidebar");
   const sideTitle = el("div", "", "settings-sidebar-title");
-  sideTitle.append(el("span", "Réglages"));
+  const backBtn = el("button", "", "settings-back");
+  backBtn.type = "button";
+  backBtn.setAttribute("aria-label", "Retour à LocalVault");
+  backBtn.append(el("span", "‹", "settings-back-chevron"), el("span", "Retour"));
+  backBtn.addEventListener("click", closeSettings);
+  sideTitle.append(backBtn, el("span", "Réglages", "settings-sidebar-heading"));
   const sideScroll = el("div", "", "settings-sidebar-scroll");
   side.append(sideTitle, sideScroll);
 
@@ -12779,10 +12786,7 @@ function drawSettingsModal(status, vaults = cachedVaults) {
   closeBtn.type = "button";
   closeBtn.setAttribute("aria-label", "Fermer les réglages");
   closeBtn.append(icon(ICONS.close, 16));
-  closeBtn.addEventListener("click", () => {
-    settingsOpen = false;
-    draw().catch(() => {});
-  });
+  closeBtn.addEventListener("click", closeSettings);
   header.append(closeBtn);
 
   const pane = el("div", "", "settings-pane");
@@ -12806,8 +12810,8 @@ function drawSettingsModal(status, vaults = cachedVaults) {
 
   body.append(header, pane);
   modal.append(side, body);
-  backdrop.append(modal);
-  app?.append(backdrop);
+  page.append(modal);
+  app?.append(page);
 }
 
 /**

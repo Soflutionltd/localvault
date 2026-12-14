@@ -2488,11 +2488,67 @@ textarea.input {
 .settings-sidebar-title {
   flex-shrink: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
   padding: 2px 18px 10px;
   font-weight: 700;
   font-size: 14px;
+}
+
+/* The settings fill the window under the title bar, above the app and below its dialogs. */
+.settings-page {
+  position: fixed;
+  top: 36px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 70;
+  display: flex;
+  background: var(--bg-surface);
+}
+
+.settings-page .settings-modal {
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.settings-page .settings-pane > * {
+  max-width: 760px;
+}
+
+.settings-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-back:hover {
+  background: var(--bg-hover);
+}
+
+.settings-back:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings-back-chevron {
+  font-size: 18px;
+  line-height: 1;
+  margin-top: -2px;
 }
 
 .settings-sidebar-scroll {
