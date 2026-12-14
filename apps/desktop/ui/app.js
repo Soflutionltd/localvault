@@ -2973,7 +2973,13 @@ function drawGate(status) {
   emailInput.autocomplete = "email";
   emailInput.placeholder = "prenom@exemple.fr";
   emailInput.setAttribute("aria-label", "Adresse e-mail");
-  if (pendingInvitation && !status.exists) emailInput.value = pendingInvitation.email;
+  // An invitation is for one address: the account is created with it, as the inviter expects.
+  const invitedEmail = pendingInvitation && !status.exists ? pendingInvitation.email : "";
+  if (invitedEmail) {
+    emailInput.value = invitedEmail;
+    emailInput.readOnly = true;
+    emailInput.title = "L'adresse à laquelle vous avez été invité";
+  }
   const emailFeedback = el(
     "p",
     "Utilisée localement (et sur votre Kit d'urgence PDF). Aucun e-mail n'est envoyé ; modifiable dans Réglages > Mon compte.",
@@ -6607,43 +6613,47 @@ async function checkInvitationRequests() {
 /** The LocalVault extension on the Chrome Web Store, for Chrome, Brave and Edge. */
 const CHROME_WEB_STORE_URL = "https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb";
 
+/** The LocalVault page of the Lobby Suite site, with every download. */
+const LOCALVAULT_DOWNLOAD_PAGE = "https://lobby.antoinep-templates.workers.dev/apps/localvault";
+
 /**
  * The invitation email, in French on a French system and in English elsewhere.
  * @param {string} vaultName @param {string} inviter @param {string} fileName
  */
 function invitationEmailText(vaultName, inviter, fileName) {
-  const download = "https://github.com/Soflutionltd/localvault/releases/latest";
   if (String(navigator.language || "").toLowerCase().startsWith("fr")) {
     return {
-      subject: `Rejoignez « ${vaultName} » sur LocalVault`,
+      subject: `${inviter} vous invite sur LocalVault`,
       body: [
         "Bonjour,",
         "",
-        `${inviter} vous invite dans le coffre « ${vaultName} » sur LocalVault, le gestionnaire de mots de passe qui garde tout sur vos propres appareils.`,
+        `Je vous invite à utiliser LocalVault pour sécuriser vos mots de passe. C'est un gestionnaire de mots de passe gratuit qui garde tout sur vos propres appareils, sans serveur. Je partage avec vous le coffre « ${vaultName} ».`,
         "",
-        `1. Installez LocalVault si vous ne l'avez pas encore : ${download}`,
-        `2. Ouvrez le fichier joint « ${fileName} ».`,
-        "3. Créez votre compte avec cette adresse e-mail (ou déverrouillez LocalVault si vous l'avez déjà), cliquez sur « Envoyer ma demande », puis attendez mon accord.",
+        `1. Téléchargez l'application (Windows, Mac ou Linux) : ${LOCALVAULT_DOWNLOAD_PAGE}`,
+        `2. Une fois LocalVault installé, double-cliquez sur le fichier joint « ${fileName} » : l'application s'ouvre sur l'invitation.`,
+        "3. Créez votre compte avec cette adresse e-mail, puis cliquez sur « Envoyer ma demande ». Je confirmerai de mon côté.",
         "",
         "L'invitation est valable 7 jours.",
         "",
+        "Bien à vous,",
         inviter,
       ].join("\n"),
     };
   }
   return {
-    subject: `Join “${vaultName}” on LocalVault`,
+    subject: `${inviter} invites you to LocalVault`,
     body: [
       "Hello,",
       "",
-      `${inviter} invites you to the “${vaultName}” vault on LocalVault, the password manager that keeps everything on your own devices.`,
+      `I'd like you to use LocalVault to keep your passwords safe. It's a free password manager that keeps everything on your own devices, with no server. I'm sharing the “${vaultName}” vault with you.`,
       "",
-      `1. Install LocalVault if you don't have it yet: ${download}`,
-      `2. Open the attached file “${fileName}”.`,
-      "3. Create your account with this email address (or unlock LocalVault if you already have it), click “Send my request”, then wait for my approval.",
+      `1. Download the app (Windows, Mac or Linux): ${LOCALVAULT_DOWNLOAD_PAGE}`,
+      `2. Once LocalVault is installed, double-click the attached file “${fileName}”: the app opens on the invitation.`,
+      "3. Create your account with this email address, then click “Send my request”. I'll confirm on my side.",
       "",
       "This invitation is valid for 7 days.",
       "",
+      "Best regards,",
       inviter,
     ].join("\n"),
   };
