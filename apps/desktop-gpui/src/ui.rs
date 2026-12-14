@@ -89,6 +89,18 @@ pub fn icon(path: &str, size: f32, color: u32) -> Img {
     )
 }
 
+/// The two overlapping discs of a payment network's mark: the left one red, the right one in
+/// `right`, and the lens where they meet in `both`.
+pub fn card_discs(right: u32, both: u32, size: f32) -> Img {
+    let drawn = size * SVG_SCALE;
+    svg_image(
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{drawn}" height="{drawn}" viewBox="0 0 24 24"><circle cx="7.5" cy="12" r="7.5" fill="#eb001b"/><circle cx="16.5" cy="12" r="7.5" fill="#{right:06x}"/><path d="M12 6a7.5 7.5 0 0 1 0 12a7.5 7.5 0 0 1 0-12Z" fill="#{both:06x}"/></svg>"##
+        ),
+        size,
+    )
+}
+
 /// `makeRingSvg()`: a faint track and an arc that covers `ratio` of the circle, from the top.
 pub fn ring(ratio: f32, color: u32, track: u32, size: f32) -> Img {
     let circumference = 2. * std::f32::consts::PI * 7.;

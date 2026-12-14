@@ -125,6 +125,8 @@ fn seed(store: &mut Store, personal: uuid::Uuid) -> vault_core::Result<()> {
                 with_password: false,
                 fields: &[
                     ("Titulaire", "Camille Martin", "text"),
+                    // A number the networks publish for tests: it belongs to no one.
+                    ("Numéro", "5555 5555 5555 4444", "text"),
                     ("Date d'expiration", "08 / 2029", "text"),
                 ],
                 ..login("Carte commune", "", "")

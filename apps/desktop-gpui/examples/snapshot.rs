@@ -132,6 +132,13 @@ fn main() {
     shoot(&mut cx, "settings-security.png");
     click(&mut cx, 60., 63.);
 
+    // The payment cards: the mark of the network, the masked number, and the card opened.
+    click(&mut cx, 116., 121.);
+    click(&mut cx, 340., 75.);
+    click(&mut cx, 340., 228.);
+    click(&mut cx, 380., 128.);
+    shoot(&mut cx, "cards.png");
+
     // The same page on a vault with things to fix: a shared password, a weak one, an http site.
     let flawed = folder.join("flawed-vault").join("vault.db");
     let mut store = demo::open_demo_vault(&flawed, "snapshot").expect("the second demo vault");

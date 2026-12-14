@@ -13,7 +13,7 @@ use gpui_kit::*;
 use include_dir::{Dir, include_dir};
 use uuid::Uuid;
 use vault_core::security::SecurityAuditReport;
-use vault_core::{Item, ItemKind, Store, VaultKind, audit_items, lookup_passkey_support, totp_now};
+use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, list_line, lookup_passkey_support, totp_now};
 use zeroize::Zeroizing;
 
 use crate::engine::Engine;
@@ -25,7 +25,7 @@ use crate::ui::{
     ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
     BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
     INK_SECONDARY, INK_TERTIARY, SLATE, black, column_popover_shadow, icon, icon_button, paths,
-    popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
+    card_discs, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
 };
 
 static VAULT_ICONS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../desktop/ui/icons/fluent");
@@ -414,7 +414,11 @@ struct ItemRow {
     vault_id: Uuid,
     kind: ItemKind,
     title: String,
-    username: String,
+    /// What the list shows under the title, as every app of LocalVault tells it; empty when
+    /// the entry has nothing to tell it apart by.
+    subtitle: String,
+    /// The payment network of a card whose number names one.
+    card_network: Option<CardNetwork>,
     first_url: String,
     search_text: String,
     /// What the filter of the list reads: title, identifier, sites and tags, in lower case.
@@ -2256,10 +2260,8 @@ impl MainScreen {
         let in_trash = self.nav == Nav::Trash && row.deleted;
         let subtitle = if in_trash {
             format!("Expire dans {} j", days_left_in_trash(row.deleted_at))
-        } else if !row.username.is_empty() {
-            row.username.clone()
-        } else if !row.first_url.is_empty() {
-            row.first_url.clone()
+        } else if !row.subtitle.is_empty() {
+            row.subtitle.clone()
         } else {
             category(row.kind).label.to_string()
         };
@@ -2306,7 +2308,10 @@ impl MainScreen {
                     line.hover(|style| style.bg(black(HOVER_ALPHA)))
                 }
             })
-            .child(item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Medium))
+            .child(match row.card_network {
+                Some(network) => card_network_badge(network, BadgeSize::Medium),
+                None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Medium),
+            })
             .child(
                 div()
                     .flex_1()
@@ -2574,7 +2579,10 @@ impl MainScreen {
                     .items_center()
                     .gap(px(14.))
                     .min_w_0()
-                    .child(item_badge(item.kind, &item.title, &first_url, BadgeSize::Large))
+                    .child(match list_line(item).card_network {
+                        Some(network) => card_network_badge(network, BadgeSize::Large),
+                        None => item_badge(item.kind, &item.title, &first_url, BadgeSize::Large),
+                    })
                     .child(identity_text),
             )
             .when(!item.deleted && !item.archived, |head| {
@@ -3073,6 +3081,34 @@ pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: Bad
         .child(tracked(&monogram_letters(label), -0.02 * font))
 }
 
+/// The badge of a payment card whose network is known, in the sizes of [`item_badge`]: the
+/// network's name on its colour, or its two discs. The same marks as the other apps draw.
+pub(crate) fn card_network_badge(network: CardNetwork, size: BadgeSize) -> Div {
+    let (side, radius, font) = match size {
+        BadgeSize::Medium => (34., 9., 9.),
+        BadgeSize::Large => (46., 12., 12.),
+    };
+    let badge = || div().size(px(side)).flex_none().flex().items_center().justify_center().rounded(px(radius));
+    let named = |background: u32, text: &'static str, scale: f32| {
+        badge()
+            .bg(rgb(background))
+            .text_color(rgb(0xffffff))
+            .text_size(px(font * scale))
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .child(text)
+    };
+    match network {
+        CardNetwork::Visa => named(0x1434cb, "VISA", 1.15).italic(),
+        CardNetwork::Amex => named(0x016fd0, "AMEX", 1.),
+        CardNetwork::Discover => named(0xff6000, "DISCOVER", 0.62),
+        CardNetwork::Diners => named(0x0079be, "DINERS", 0.62),
+        CardNetwork::Jcb => named(0x0b4ea2, "JCB", 1.),
+        CardNetwork::UnionPay => named(0xd10429, "UnionPay", 0.62),
+        CardNetwork::Mastercard => badge().bg(rgb(0xf0f0f2)).child(card_discs(0xf79e1b, 0xff5f00, side * 0.68)),
+        CardNetwork::Maestro => badge().bg(rgb(0xf0f0f2)).child(card_discs(0x00a2e5, 0x7375cf, side * 0.68)),
+    }
+}
+
 const MONOGRAM_PALETTES: [(u32, u32); 8] = [
     (0xece6d8, 0x5c4b2c),
     (0xe5e2f5, 0x463b8a),
@@ -3172,6 +3208,7 @@ fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
 }
 
 fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
+    let line = list_line(&item);
     let first_url = item.urls.first().cloned().unwrap_or_default();
     let search_text = fold(&format!(
         "{} {} {} {}",
@@ -3183,6 +3220,8 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        subtitle: line.subtitle,
+        card_network: line.card_network,
         filter_text,
         tags: item.tags,
         id: item.id,
@@ -3190,7 +3229,6 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
         kind: item.kind,
         has_totp: item.totp_uri.is_some(),
         title: item.title,
-        username: item.username,
         first_url,
         search_text,
         favorite: item.favorite,
@@ -3823,6 +3861,22 @@ mod tests {
         // One score a day: the recorded readings of today left one line.
         assert_eq!(leaked.history.len(), 1);
         assert_eq!(leaked.history[0].1, leaked.report.score);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_card_of_the_list_shows_its_network_and_its_masked_number() {
+        let dir = std::env::temp_dir().join(format!("localvault-gpui-cards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
+        let rows = super::read_items(&store).unwrap();
+        let card = rows.iter().find(|row| row.kind == super::ItemKind::Card).unwrap();
+        assert_eq!(card.subtitle, "5555 **** 4444");
+        assert_eq!(card.card_network, Some(super::CardNetwork::Mastercard));
+        // A login keeps its user name, and no entry but a card names a network.
+        assert!(rows.iter().filter(|row| row.kind != super::ItemKind::Card).all(|row| row.card_network.is_none()));
+        assert!(rows.iter().any(|row| row.kind == super::ItemKind::Login && row.subtitle == "camille@exemple.fr"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
