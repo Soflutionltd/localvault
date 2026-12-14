@@ -21,51 +21,28 @@ default = ["login-item-plugin"]
 login-item-plugin = ["dep:tauri-plugin-autostart"]
 # Mac App Store edition, built with --no-default-features: App Sandbox, no self-update,
 # no helpers outside the app, login item through ServiceManagement.
-app-store = []
+app-store = ["vault-desktop-engine/app-store"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 macos-autofill-bridge = { path = "../../../crates/macos-autofill-bridge" }
-arboard = "3"
-base64 = "0.22"
-hex = "0.4"
-machine-uid = "0.6.0"
 percent-encoding = "2"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-autostart = { version = "2.7", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
-uuid = { version = "1", features = ["v4", "serde"] }
 vault-core = { path = "../../../crates/vault-core" }
+vault-desktop-engine = { path = "../../../crates/vault-desktop-engine" }
 vault-native-host = { path = "../../../crates/vault-native-host" }
-vault-sync = { path = "../../../crates/vault-sync" }
-zeroize = { version = "1", features = ["derive"] }
-
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-robius-authentication = "0.3"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-macos-embedded-touch = { path = "../../../crates/macos-embedded-touch" }
-macos-mail-compose = { path = "../../../crates/macos-mail-compose" }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSPasteboard", "NSPasteboardItem", "NSResponder"] }
-objc2-core-graphics = { version = "0.3", features = ["CGEventSource", "CGEventTypes", "CGSession"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString"] }
-security-framework = "3"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-keyring = "4.2"
 
 [lints]
 workspace = true

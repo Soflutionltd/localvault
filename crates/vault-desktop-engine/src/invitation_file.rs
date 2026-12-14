@@ -7,7 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Url};
+use serde_json::Value;
+
+use crate::host::Host;
 
 pub const INVITATION_EXTENSION: &str = "localvault";
 const INVITATION_EVENT: &str = "invitation-file";
@@ -31,7 +33,7 @@ fn read_invitation(path: &Path) -> Option<String> {
 }
 
 /// Keeps the last invitation file among `paths` and tells the UI.
-pub fn receive_paths(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) {
+pub fn receive_paths(host: &dyn Host, paths: impl IntoIterator<Item = PathBuf>) {
     let Some(text) = paths
         .into_iter()
         .filter(|path| is_invitation_path(path))
@@ -41,21 +43,13 @@ pub fn receive_paths(app: &AppHandle, paths: impl IntoIterator<Item = PathBuf>) 
         return;
     };
     *PENDING.lock().unwrap_or_else(|err| err.into_inner()) = Some(text);
-    crate::show_main_window(app);
-    let _ = app.emit(INVITATION_EVENT, ());
-}
-
-/// Files opened from the Finder arrive as `file://` URLs (macOS).
-pub fn receive_urls(app: &AppHandle, urls: &[Url]) {
-    receive_paths(
-        app,
-        urls.iter().filter_map(|url| url.to_file_path().ok()),
-    );
+    host.show_main_window();
+    host.emit(INVITATION_EVENT, Value::Null);
 }
 
 /// Files opened on Windows and Linux arrive as arguments of the process.
-pub fn receive_args(app: &AppHandle, args: &[String]) {
-    receive_paths(app, args.iter().skip(1).map(PathBuf::from));
+pub fn receive_args(host: &dyn Host, args: &[String]) {
+    receive_paths(host, args.iter().skip(1).map(PathBuf::from));
 }
 
 /// The invitation file waiting to be handled, without taking it.
@@ -143,7 +137,7 @@ fn forget_old_invitation_files(root: &Path) {
 /// Opens a new message in the default mail app with the invitation attached. Nothing is sent:
 /// the person checks it and sends it from their own address.
 pub fn compose_email(
-    app: &AppHandle,
+    host: &dyn Host,
     to: &str,
     subject: &str,
     body: &str,
@@ -158,11 +152,10 @@ pub fn compose_email(
             body.to_string(),
             attachment.to_path_buf(),
         );
-        app.run_on_main_thread(move || {
+        host.run_on_main_thread(Box::new(move || {
             let outcome = macos_mail_compose::compose(&[&to], &subject, &body, &[&attachment]);
             let _ = tx.send(outcome);
-        })
-        .map_err(|err| err.to_string())?;
+        }))?;
         match rx.recv().map_err(|err| err.to_string())? {
             Ok(()) => Ok(()),
             Err(macos_mail_compose::ComposeError::NoMailApp) => Err(
@@ -173,7 +166,7 @@ pub fn compose_email(
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = app;
+        let _ = host;
         let mut child = std::process::Command::new("xdg-email")
             .arg("--subject")
             .arg(subject)
@@ -194,13 +187,13 @@ pub fn compose_email(
     {
         // Windows has no reliable way to attach a file to a new message in every mail app: the
         // message opens without it, and the file is shown in Explorer, ready to drag in.
-        let _ = app;
+        let _ = host;
         crate::open_url_in_os(&mailto_url(to, subject, body))?;
         crate::open_path_in_os(attachment, true)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (app, to, subject, body, attachment);
+        let _ = (host, to, subject, body, attachment);
         Err("Messagerie indisponible sur ce système".into())
     }
 }

@@ -8634,6 +8634,27 @@ dependencies = [
 name = "vault-desktop"
 version = "0.1.15"
 dependencies = [
+ "macos-autofill-bridge",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-dialog",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tokio",
+ "vault-core",
+ "vault-desktop-engine",
+ "vault-native-host",
+]
+
+[[package]]
+name = "vault-desktop-engine"
+version = "0.1.0"
+dependencies = [
  "arboard",
  "base64 0.22.1",
  "hex",
@@ -8653,13 +8674,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-deep-link",
- "tauri-plugin-dialog",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
  "tokio",
  "uuid",
  "vault-core",

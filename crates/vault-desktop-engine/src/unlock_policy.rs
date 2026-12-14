@@ -1,6 +1,6 @@
 //! When Touch ID or the password of this computer may stand in for the password of an account.
 
-use crate::settings::Settings;
+use super::settings::Settings;
 
 pub struct DeviceUnlockPolicy {
     pub allowed: bool,

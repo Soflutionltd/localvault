@@ -10,6 +10,7 @@ members = [
     "crates/vault-native-host",
     "crates/vault-mcp",
     "crates/vault-ffi",
+    "crates/vault-desktop-engine",
     "apps/desktop/src-tauri",
 ]
 exclude = ["apps/mobile/rust"]

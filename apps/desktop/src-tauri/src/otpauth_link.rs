@@ -74,7 +74,10 @@ pub fn builder() -> tauri::Builder<tauri::Wry> {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         crate::show_main_window(app);
-        crate::invitation_file::receive_args(app, &argv);
+        crate::engine::invitation_file::receive_args(
+            &crate::tauri_host::TauriHost::new(app.clone()),
+            &argv,
+        );
     }));
     builder
 }

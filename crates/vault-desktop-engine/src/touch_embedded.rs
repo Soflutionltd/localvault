@@ -2,9 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use tauri::AppHandle;
 
 use crate::AppState;
+use crate::host::Host;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct EmbeddedTouchRect {
@@ -22,9 +22,8 @@ mod imp {
 
     use macos_embedded_touch::{TouchOutcome, ViewRect};
     use serde_json::json;
-    use tauri::{AppHandle, Emitter, Manager};
-
     use super::EmbeddedTouchRect;
+    use crate::host::Host;
     use crate::{AppState, VaultOpening, approve_browser_unlock, open_account_vault, touch};
 
     fn to_view_rect(rect: EmbeddedTouchRect) -> ViewRect {
@@ -41,7 +40,7 @@ mod imp {
     }
 
     pub fn start(
-        app_handle: AppHandle,
+        app_handle: Arc<dyn Host>,
         state: Arc<AppState>,
         account_id: String,
         resolved_path: PathBuf,
@@ -59,21 +58,18 @@ mod imp {
         let view_rect = to_view_rect(rect);
 
         app_handle
-            .run_on_main_thread(move || {
+            .run_on_main_thread(Box::new(move || {
                 if macos_embedded_touch::current_generation() != generation {
                     return;
                 }
-                let Some(window) = handle_for_main.get_webview_window("main") else {
-                    return;
-                };
-                let Ok(ns_win_ptr) = window.ns_window() else {
+                let Some(ns_win_ptr) = handle_for_main.main_window_ns_ptr() else {
                     return;
                 };
 
                 let mounted =
                     macos_embedded_touch::mount_on_main_thread(ns_win_ptr, generation, view_rect);
                 if !mounted {
-                    let _ = handle_for_main.emit(
+                    handle_for_main.emit(
                         "embedded-touch-result",
                         json!({
                             "ok": false,
@@ -95,20 +91,17 @@ mod imp {
 
                 // Let AppKit finish one layout/composite cycle before starting evaluatePolicy
                 // so coreauthd activates Touch ID immediately without requiring a click.
-                tauri::async_runtime::spawn(async move {
+                handle_for_main.spawn(Box::pin(async move {
                     tokio::time::sleep(Duration::from_millis(40)).await;
                     if macos_embedded_touch::current_generation() != generation {
                         return;
                     }
                     let handle_main_eval = handle_for_eval.clone();
-                    let _ = handle_for_eval.run_on_main_thread(move || {
+                    let _ = handle_for_eval.run_on_main_thread(Box::new(move || {
                         if macos_embedded_touch::current_generation() != generation {
                             return;
                         }
-                        let Some(window) = handle_main_eval.get_webview_window("main") else {
-                            return;
-                        };
-                        let Ok(ns_win_ptr) = window.ns_window() else {
+                        let Some(ns_win_ptr) = handle_main_eval.main_window_ns_ptr() else {
                             return;
                         };
                         let handle_for_outcome = handle_main_eval.clone();
@@ -129,11 +122,11 @@ mod imp {
                                     TouchOutcome::Success => {
                                         if let Some(request_id) = browser_request_for_outcome.clone() {
                                             let h = handle_for_outcome.clone();
-                                            let _ = h.run_on_main_thread(move || {
+                                            let _ = h.run_on_main_thread(Box::new(move || {
                                                 macos_embedded_touch::unmount_on_main_thread(Some(
                                                     outcome_gen,
                                                 ));
-                                            });
+                                            }));
                                             let payload = match approve_browser_unlock(
                                                 &state_for_outcome,
                                                 &request_id,
@@ -149,27 +142,26 @@ mod imp {
                                                     "error": msg,
                                                 }),
                                             };
-                                            let _ = handle_for_outcome
-                                                .emit("embedded-touch-result", payload);
+                                            handle_for_outcome.emit("embedded-touch-result", payload);
                                             return;
                                         }
                                         let handle_async = handle_for_outcome.clone();
                                         let state_async = Arc::clone(&state_for_outcome);
                                         let acc_id_async = acc_id_for_outcome.clone();
                                         let path_async = path_for_outcome.clone();
-                                        tauri::async_runtime::spawn(async move {
+                                        handle_for_outcome.spawn(Box::pin(async move {
                                             let password = match touch::read_keychain_password_for(
                                                 &acc_id_async,
                                             ) {
                                                 Ok(pw) => pw,
                                                 Err(msg) => {
                                                     let h = handle_async.clone();
-                                                    let _ = h.run_on_main_thread(move || {
+                                                    let _ = h.run_on_main_thread(Box::new(move || {
                                                         macos_embedded_touch::unmount_on_main_thread(
                                                             Some(outcome_gen),
                                                         );
-                                                    });
-                                                    let _ = handle_async.emit(
+                                                    }));
+                                                    handle_async.emit(
                                                         "embedded-touch-result",
                                                         json!({
                                                             "ok": false,
@@ -195,11 +187,11 @@ mod imp {
                                             )
                                             .await;
                                             let h = handle_async.clone();
-                                            let _ = h.run_on_main_thread(move || {
+                                            let _ = h.run_on_main_thread(Box::new(move || {
                                                 macos_embedded_touch::unmount_on_main_thread(Some(
                                                     outcome_gen,
                                                 ));
-                                            });
+                                            }));
                                             if macos_embedded_touch::current_generation()
                                                 != outcome_gen
                                             {
@@ -207,7 +199,7 @@ mod imp {
                                             }
                                             match open_res {
                                                 Ok(_) => {
-                                                    let _ = handle_async.emit(
+                                                    handle_async.emit(
                                                         "embedded-touch-result",
                                                         json!({
                                                             "ok": true,
@@ -216,7 +208,7 @@ mod imp {
                                                     );
                                                 }
                                                 Err(msg) => {
-                                                    let _ = handle_async.emit(
+                                                    handle_async.emit(
                                                         "embedded-touch-result",
                                                         json!({
                                                             "ok": false,
@@ -227,20 +219,20 @@ mod imp {
                                                     );
                                                 }
                                             }
-                                        });
+                                        }));
                                     }
                                     TouchOutcome::Failed { canceled, message } => {
                                         let h = handle_for_outcome.clone();
-                                        let _ = h.run_on_main_thread(move || {
+                                        let _ = h.run_on_main_thread(Box::new(move || {
                                             macos_embedded_touch::unmount_on_main_thread(Some(
                                                 outcome_gen,
                                             ));
-                                        });
+                                        }));
                                         if macos_embedded_touch::current_generation() != outcome_gen
                                         {
                                             return;
                                         }
-                                        let _ = handle_for_outcome.emit(
+                                        handle_for_outcome.emit(
                                             "embedded-touch-result",
                                             json!({
                                                 "ok": false,
@@ -252,12 +244,12 @@ mod imp {
                                     }
                                     TouchOutcome::Unavailable => {
                                         let h = handle_for_outcome.clone();
-                                        let _ = h.run_on_main_thread(move || {
+                                        let _ = h.run_on_main_thread(Box::new(move || {
                                             macos_embedded_touch::unmount_on_main_thread(Some(
                                                 outcome_gen,
                                             ));
-                                        });
-                                        let _ = handle_for_outcome.emit(
+                                        }));
+                                        handle_for_outcome.emit(
                                             "embedded-touch-result",
                                             json!({
                                                 "ok": false,
@@ -271,33 +263,30 @@ mod imp {
                                 }
                             },
                         );
-                    });
-                });
-            })
+                    }));
+                }));
+            }))
             .map_err(|err| format!("Impossible d'initialiser Touch ID intégré : {err}"))?;
 
         Ok(true)
     }
 
-    pub fn update_rect(app_handle: &AppHandle, rect: EmbeddedTouchRect) {
+    pub fn update_rect(app_handle: &Arc<dyn Host>, rect: EmbeddedTouchRect) {
         let handle_for_main = app_handle.clone();
         let view_rect = to_view_rect(rect);
-        let _ = app_handle.run_on_main_thread(move || {
-            let Some(window) = handle_for_main.get_webview_window("main") else {
-                return;
-            };
-            let Ok(ns_win_ptr) = window.ns_window() else {
+        let _ = app_handle.run_on_main_thread(Box::new(move || {
+            let Some(ns_win_ptr) = handle_for_main.main_window_ns_ptr() else {
                 return;
             };
             macos_embedded_touch::update_rect_on_main_thread(ns_win_ptr, view_rect);
-        });
+        }));
     }
 
-    pub fn cancel(app_handle: &AppHandle) {
+    pub fn cancel(app_handle: &Arc<dyn Host>) {
         let _ = macos_embedded_touch::next_generation();
-        let _ = app_handle.run_on_main_thread(|| {
+        let _ = app_handle.run_on_main_thread(Box::new(|| {
             macos_embedded_touch::unmount_on_main_thread(None);
-        });
+        }));
     }
 }
 
@@ -305,17 +294,16 @@ mod imp {
 mod imp {
     use std::path::PathBuf;
     use std::sync::Arc;
-    use tauri::AppHandle;
-
     use super::EmbeddedTouchRect;
     use crate::AppState;
+    use crate::host::Host;
 
     pub fn is_available() -> bool {
         false
     }
 
     pub fn start(
-        _app_handle: AppHandle,
+        _app_handle: Arc<dyn Host>,
         _state: Arc<AppState>,
         _account_id: String,
         _resolved_path: PathBuf,
@@ -326,9 +314,9 @@ mod imp {
         Ok(false)
     }
 
-    pub fn update_rect(_app_handle: &AppHandle, _rect: EmbeddedTouchRect) {}
+    pub fn update_rect(_app_handle: &Arc<dyn Host>, _rect: EmbeddedTouchRect) {}
 
-    pub fn cancel(_app_handle: &AppHandle) {}
+    pub fn cancel(_app_handle: &Arc<dyn Host>) {}
 }
 
 pub fn is_available() -> bool {
@@ -336,7 +324,7 @@ pub fn is_available() -> bool {
 }
 
 pub fn start(
-    app_handle: AppHandle,
+    app_handle: Arc<dyn Host>,
     state: Arc<AppState>,
     account_id: String,
     resolved_path: PathBuf,
@@ -347,10 +335,10 @@ pub fn start(
     imp::start(app_handle, state, account_id, resolved_path, reason, rect, browser_request)
 }
 
-pub fn update_rect(app_handle: &AppHandle, rect: EmbeddedTouchRect) {
+pub fn update_rect(app_handle: &Arc<dyn Host>, rect: EmbeddedTouchRect) {
     imp::update_rect(app_handle, rect);
 }
 
-pub fn cancel(app_handle: &AppHandle) {
+pub fn cancel(app_handle: &Arc<dyn Host>) {
     imp::cancel(app_handle);
 }

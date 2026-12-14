@@ -182,12 +182,12 @@ pub(crate) fn is_opening_others() -> bool {
 }
 
 /// Marks the opening as begun before its task starts, so the extension never asks in between.
-pub(crate) fn will_open_others() {
+pub fn will_open_others() {
     OPENING_OTHERS.store(true, Ordering::SeqCst);
 }
 
 /// The opening announced by [`will_open_others`] did not happen, or is over.
-pub(crate) fn done_opening_others() {
+pub fn done_opening_others() {
     OPENING_OTHERS.store(false, Ordering::SeqCst);
 }
 
@@ -278,7 +278,7 @@ pub(crate) fn is_resuming() -> bool {
 /// and the browser extension stays usable. Nothing is kept when no account is open, and nothing on
 /// Windows, whose credential store any program of the session can read, nor on Linux: the app
 /// then starts locked, as before.
-pub(crate) fn hand_over_for_update(state: &AppState) {
+pub fn hand_over_for_update(state: &AppState) {
     if !cfg!(target_os = "macos") {
         return;
     }
@@ -296,7 +296,7 @@ pub(crate) fn hand_over_for_update(state: &AppState) {
 }
 
 /// The update did not restart the app after all: nothing stays in the keychain.
-pub(crate) fn drop_hand_over() {
+pub fn drop_hand_over() {
     crate::agent_open::keychain::delete(RESUME_ENTRY);
 }
 
@@ -334,7 +334,7 @@ fn parse_hand_over(entry: &str, now: u64) -> Option<(Zeroizing<[u8; 32]>, Vec<St
 
 /// At launch after an update: opens again the accounts that were open before the restart.
 /// Returns whether any account was opened.
-pub(crate) async fn resume_after_update(state: &AppState) -> bool {
+pub async fn resume_after_update(state: &AppState) -> bool {
     if !cfg!(target_os = "macos") || !state.persist_settings {
         return false;
     }

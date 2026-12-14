@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Url};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 
-use crate::settings;
+use crate::engine::settings;
 
 /// First native background check slightly after boot to avoid competing with UI startup.
 const BACKGROUND_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(6);
@@ -182,21 +182,9 @@ pub fn start_background_checks(app: AppHandle) {
 /// The accounts open now open again in the new version, so the browser extension keeps working.
 fn hand_over_open_accounts(app: &AppHandle) {
     use tauri::Manager;
-    if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
-        crate::account_link::hand_over_for_update(&state);
+    if let Some(state) = app.try_state::<std::sync::Arc<crate::engine::AppState>>() {
+        crate::engine::account_link::hand_over_for_update(&state);
     }
-}
-
-/// When LocalVault was last used, by its window or the browser extension (seconds since epoch).
-static LAST_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Someone used LocalVault just now: an update waits before restarting it.
-pub(crate) fn note_use() {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    LAST_USE.store(now, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// How long LocalVault must go unused before a downloaded update installs on its own.
@@ -239,7 +227,7 @@ fn idle_enough(app: &AppHandle) -> bool {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let last = LAST_USE.load(std::sync::atomic::Ordering::Relaxed);
+    let last = crate::engine::last_use_epoch_secs();
     let unused = now.saturating_sub(last) >= IDLE_INSTALL_AFTER.as_secs();
     let window_open = app.get_webview_window("main").is_some_and(|window| {
         window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
@@ -273,7 +261,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         hand_over_open_accounts(&app);
         if let Err(err) = staged.update.install(&staged.bytes) {
             crate::forget_window_for_relaunch();
-            crate::account_link::drop_hand_over();
+            crate::engine::account_link::drop_hand_over();
             return Err(err.to_string());
         }
         crate::allow_explicit_exit();
@@ -307,7 +295,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .await;
     if let Err(err) = installed {
         crate::forget_window_for_relaunch();
-        crate::account_link::drop_hand_over();
+        crate::engine::account_link::drop_hand_over();
         return Err(err.to_string());
     }
 
