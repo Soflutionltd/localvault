@@ -1028,6 +1028,32 @@ impl Store {
         Ok(keys)
     }
 
+    /// Keeps the security score of a day, one value per day: the last one written wins. Kept on
+    /// this device only, like the activity log.
+    pub fn record_security_score(&self, day: u64, score: u32) -> Result<()> {
+        let _ = self.unlocked()?;
+        ensure_score_history(&self.conn)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO score_history (day, score) VALUES (?1, ?2)",
+            params![day as i64, score],
+        )?;
+        Ok(())
+    }
+
+    /// The last `limit` days a score was kept for, oldest first, as (day, score).
+    pub fn security_score_history(&self, limit: usize) -> Result<Vec<(u64, u32)>> {
+        let _ = self.unlocked()?;
+        ensure_score_history(&self.conn)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT day, score FROM score_history ORDER BY day DESC LIMIT ?1")?;
+        let mut days = stmt
+            .query_map(params![limit as i64], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, u32>(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        days.reverse();
+        Ok(days)
+    }
+
     pub fn has_recovery_code_on_disk(path: &Path) -> bool {
         if !path.is_file() {
             return false;
@@ -6898,4 +6924,11 @@ impl AgentVaultReader {
             .find(|item| item.id == item_id)
             .ok_or(Error::ItemNotFound)
     }
+}
+
+fn ensure_score_history(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS score_history (day INTEGER PRIMARY KEY, score INTEGER NOT NULL);",
+    )?;
+    Ok(())
 }

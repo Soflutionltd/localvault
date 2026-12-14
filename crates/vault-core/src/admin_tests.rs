@@ -1013,3 +1013,15 @@ fn a_person_with_full_access_administers_every_shared_vault_now_and_later() {
     assert_eq!(role_in(&alice, roof, &bob_id.ed25519), None);
     assert_eq!(role_in(&alice, cave, &bob_id.ed25519), Some((Role::Manager, true)));
 }
+
+#[test]
+fn the_security_score_keeps_one_value_a_day() {
+    let (_dir, store) = fresh("score.db");
+    assert!(store.security_score_history(30).unwrap().is_empty());
+    store.record_security_score(20_000, 61).unwrap();
+    store.record_security_score(20_001, 70).unwrap();
+    store.record_security_score(20_001, 74).unwrap();
+    store.record_security_score(20_003, 80).unwrap();
+    assert_eq!(store.security_score_history(30).unwrap(), vec![(20_000, 61), (20_001, 74), (20_003, 80)]);
+    assert_eq!(store.security_score_history(2).unwrap(), vec![(20_001, 74), (20_003, 80)]);
+}
