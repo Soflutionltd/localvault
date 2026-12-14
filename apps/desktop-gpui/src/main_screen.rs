@@ -1103,63 +1103,54 @@ impl MainScreen {
                 div()
                     .id("categories")
                     .h(px(30.))
-                    .px(px(8.))
-                    .gap(px(7.))
+                    .px(px(10.))
+                    .gap(px(8.))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
-                    .hover(|style| style.bg(black(HOVER_ALPHA)))
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .flex_none()
-                            .rounded(px(6.))
-                            .bg(rgb(BG_SURFACE_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(trigger_icon, 13., INK)),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(trigger_label),
-                    )
-                    .child(icon(paths::CHEVRON_DOWN, 13., INK))
+                    .bg(rgba_hex(0x1a6dff, 0.08))
+                    .hover(|style| style.bg(rgba_hex(0x1a6dff, 0.14)))
+                    .child(icon(trigger_icon, 15., ACCENT))
+                    .child(div().min_w_0().truncate().text_size(px(13.5)).child(trigger_label))
+                    .child(icon(paths::CHEVRON_DOWN, 13., INK_SECONDARY))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Categories, cx))),
             )
             .when(self.popover == Some(Popover::Categories), |wrap| {
-                let mut menu = Self::column_popover("categories-menu").left_0().w(px(251.3)).max_h(px(360.));
-                let entries = std::iter::once((None, "Toutes les catégories", paths::GRID, scope.len())).chain(
-                    KINDS.iter().map(|kind| {
-                        let meta = category(*kind);
-                        (Some(*kind), meta.plural, meta.icon, scope.iter().filter(|item| item.kind == *kind).count())
-                    }),
+                let mut menu = Self::column_popover("categories-menu").left_0().w(px(264.)).max_h(px(520.));
+                menu = menu.child(
+                    Self::column_popover_item("category-all")
+                        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., ACCENT)))
+                        .child(div().flex_1().min_w_0().truncate().child("Toutes les catégories"))
+                        .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_category(None, cx))),
                 );
-                for (index, (kind, label, path, count)) in entries.enumerate() {
-                    let active = self.category == kind;
-                    let ink = if active { ACCENT } else { INK };
+                // Only the kinds this list holds, the everyday ones first, the others under a line.
+                let present = |kind: &ItemKind| self.category == Some(*kind) || scope.iter().any(|item| item.kind == *kind);
+                let mut ruled = false;
+                for (index, kind) in KINDS.iter().filter(|kind| present(kind)).enumerate() {
+                    let kind = *kind;
+                    let meta = category(kind);
+                    if !meta.primary && !ruled {
+                        ruled = true;
+                        menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)));
+                    }
                     menu = menu.child(
-                        Self::column_popover_item(("category", index), active)
+                        Self::column_popover_item(("category", index))
                             .child(
                                 div()
-                                    .size(px(22.))
+                                    .size(px(20.))
                                     .flex_none()
                                     .rounded(px(6.))
-                                    .bg(rgb(BG_SURFACE_SUBTLE))
+                                    .bg(rgb(meta.gradient.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(path, 14., ink)),
+                                    .child(icon(meta.icon, 12., 0xffffff)),
                             )
-                            .child(div().flex_1().min_w_0().truncate().child(label))
-                            .child(div().flex_none().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).child(count.to_string()))
-                            .when(active, |item| item.child(icon(paths::CHECK, 13., ACCENT)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.choose_category(kind, cx))),
+                            .child(div().flex_1().min_w_0().truncate().child(meta.plural))
+                            .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_category(Some(kind), cx))),
                     );
                 }
                 wrap.child(deferred(menu).with_priority(1))
@@ -1188,7 +1179,7 @@ impl MainScreen {
                 for (index, (mode, label)) in SORT_MODES.into_iter().enumerate() {
                     let active = self.sort == mode;
                     menu = menu.child(
-                        Self::column_popover_item(("sort-mode", index), active)
+                        Self::column_popover_item(("sort-mode", index))
                             .child(div().flex_1().min_w_0().truncate().child(label))
                             .when(active, |item| item.child(icon(paths::CHECK, 13., ACCENT)))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_sort(mode, cx))),
@@ -1357,24 +1348,19 @@ impl MainScreen {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
-    fn column_popover_item(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    /// A quiet row: the chosen one is told by its check mark alone, never by a tinted band.
+    fn column_popover_item(id: impl Into<ElementId>) -> Stateful<Div> {
         div()
             .id(id)
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(9.))
+            .gap(px(10.))
             .py(px(7.))
-            .px(px(9.))
+            .px(px(10.))
             .rounded(px(8.))
-            .text_size(px(13.))
-            .map(|item| {
-                if active {
-                    item.bg(rgba_hex(0x1a6dff, 0.1)).text_color(rgb(ACCENT)).font_weight(FontWeight::SEMIBOLD)
-                } else {
-                    item.font_weight(FontWeight::MEDIUM).hover(|style| style.bg(black(HOVER_ALPHA)))
-                }
-            })
+            .text_size(px(13.5))
+            .hover(|style| style.bg(black(HOVER_ALPHA)))
     }
 
     /// `drawAccountMenu()`: the accounts, then what concerns them, the settings and the lock.
