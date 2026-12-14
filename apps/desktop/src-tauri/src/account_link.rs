@@ -273,11 +273,15 @@ pub(crate) fn is_resuming() -> bool {
     RESUMING.load(Ordering::SeqCst)
 }
 
-/// Before an update restarts the app: keeps the link secret and the open accounts in the system
-/// keychain for a few minutes, so the new version opens them again and the browser extension
-/// stays usable. Nothing is kept when no account is open, or where no keychain is available
-/// (the app then starts locked, as before).
+/// Before an update restarts the app: keeps the link secret and the open accounts in the macOS
+/// Keychain, readable by LocalVault alone, for a few minutes, so the new version opens them again
+/// and the browser extension stays usable. Nothing is kept when no account is open, and nothing on
+/// Windows, whose credential store any program of the session can read, nor on Linux: the app
+/// then starts locked, as before.
 pub(crate) fn hand_over_for_update(state: &AppState) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     let open = crate::ordered_unlocked_account_ids(state);
     let Some(secret) = current_secret() else {
         return;
@@ -286,11 +290,8 @@ pub(crate) fn hand_over_for_update(state: &AppState) {
         return;
     }
     let expires = crate::now_epoch_secs() + RESUME_TTL_SECS;
-    let entry = Zeroizing::new(format!(
-        "v1:{expires}:{}:{}",
-        hex::encode(secret.as_ref()),
-        open.join(",")
-    ));
+    let secret_hex = Zeroizing::new(hex::encode(secret.as_ref()));
+    let entry = Zeroizing::new(format!("v1:{expires}:{}:{}", secret_hex.as_str(), open.join(",")));
     let _ = crate::agent_open::keychain::set(RESUME_ENTRY, &entry);
 }
 
@@ -334,7 +335,7 @@ fn parse_hand_over(entry: &str, now: u64) -> Option<(Zeroizing<[u8; 32]>, Vec<St
 /// At launch after an update: opens again the accounts that were open before the restart.
 /// Returns whether any account was opened.
 pub(crate) async fn resume_after_update(state: &AppState) -> bool {
-    if !crate::agent_open::keychain::AVAILABLE || !state.persist_settings {
+    if !cfg!(target_os = "macos") || !state.persist_settings {
         return false;
     }
     let Some((secret, accounts)) = take_hand_over() else {

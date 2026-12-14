@@ -1768,7 +1768,10 @@ async fn api(
         | Command::Totp { .. }
         | Command::GetSettings
         | Command::GetFavicons { .. } => {}
-        _ => touch(&state),
+        _ => {
+            touch(&state);
+            updater::note_use();
+        }
     }
     match command {
         Command::Status => Ok(status(&state)),
@@ -5061,6 +5064,10 @@ async fn handle_ipc_async(
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
     let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
+    // The extension asks for the lock state on its own every minute: that is not a use.
+    if !matches!(cmd, "status" | "ping" | "hello" | "version") {
+        updater::note_use();
+    }
 
     match cmd {
         "focus_desktop" => {

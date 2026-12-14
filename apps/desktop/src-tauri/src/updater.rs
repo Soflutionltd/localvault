@@ -187,12 +187,26 @@ fn hand_over_open_accounts(app: &AppHandle) {
     }
 }
 
+/// When LocalVault was last used, by its window or the browser extension (seconds since epoch).
+static LAST_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Someone used LocalVault just now: an update waits before restarting it.
+pub(crate) fn note_use() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    LAST_USE.store(now, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// How long LocalVault must go unused before a downloaded update installs on its own.
 const IDLE_INSTALL_AFTER: Duration = Duration::from_secs(5 * 60);
 const IDLE_INSTALL_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 /// With automatic updates on, installs a downloaded update once LocalVault has gone unused for
-/// a few minutes and its window is not in front: the app restarts with its accounts still open.
+/// a few minutes, by its window and by the browser extension, while its window is closed: the
+/// app restarts with its accounts still open. An open window installs it itself after a pause
+/// (it knows when something is being typed or edited).
 pub fn start_idle_install(app: AppHandle) {
     if cfg!(feature = "app-store") {
         return;
@@ -221,19 +235,16 @@ pub fn start_idle_install(app: AppHandle) {
 
 fn idle_enough(app: &AppHandle) -> bool {
     use tauri::Manager;
-    let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() else {
-        return false;
-    };
-    let unused = state
-        .last_activity
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .elapsed()
-        >= IDLE_INSTALL_AFTER;
-    let in_front = app
-        .get_webview_window("main")
-        .is_some_and(|window| window.is_focused().unwrap_or(false));
-    unused && !in_front
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let last = LAST_USE.load(std::sync::atomic::Ordering::Relaxed);
+    let unused = now.saturating_sub(last) >= IDLE_INSTALL_AFTER.as_secs();
+    let window_open = app.get_webview_window("main").is_some_and(|window| {
+        window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+    });
+    unused && !window_open
 }
 
 /// Creates a local encrypted backup snapshot of all vault databases and settings,
