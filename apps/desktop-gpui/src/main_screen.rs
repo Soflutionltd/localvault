@@ -16,6 +16,8 @@ use vault_core::security::SecurityAuditReport;
 use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, list_line, lookup_passkey_support, totp_now};
 use zeroize::Zeroizing;
 
+mod attachments;
+
 use crate::engine::Engine;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
@@ -534,6 +536,8 @@ pub struct MainScreen {
     toast: Option<SharedString>,
     toast_generation: u64,
     modal: Option<Modal>,
+    /// A text file of an entry, read over the screen.
+    attachment_preview: Option<attachments::AttachmentPreview>,
     engine: Option<Engine>,
     /// The settings, shown over the whole screen while they are open.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -609,6 +613,7 @@ impl MainScreen {
             )),
             toast: None,
             toast_generation: 0,
+            attachment_preview: None,
             modal: None,
             engine: snapshot.engine,
             settings: None,
@@ -2435,7 +2440,7 @@ impl MainScreen {
             inner = inner.child(notes.build());
         }
         if !item.attachments.is_empty() || !item.deleted {
-            inner = inner.child(attachments_card(item));
+            inner = inner.child(self.attachments_card(item, cx));
         }
         if !item.tags.is_empty() && !item.deleted {
             let mut tags = div().flex().flex_wrap().gap(px(6.)).py(px(2.));
@@ -2820,6 +2825,7 @@ impl Render for MainScreen {
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
             })
+            .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
             })
@@ -2956,42 +2962,6 @@ fn section_heading(text: &str) -> Div {
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(INK_TERTIARY))
         .child(tracked(text, 0.66))
-}
-
-fn attachments_card(item: &Item) -> Div {
-    let title = if item.attachments.is_empty() {
-        "Pièces jointes chiffrées".to_string()
-    } else {
-        format!("Pièces jointes chiffrées ({})", item.attachments.len())
-    };
-    let mut card = card_shell().py(px(14.)).px(px(16.)).gap(px(10.)).child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(row_label(title))
-            .child(small_button("attach", "+ Joindre un fichier", ButtonTone::Ghost)),
-    );
-    if item.attachments.is_empty() {
-        card = card.child(
-            div()
-                .text_size(px(12.5))
-                .line_height(relative(1.5))
-                .text_color(rgb(INK_SECONDARY))
-                .child(
-                    "Aucune pièce jointe. Certificats (.p12, .pem), clés privées, licences, fichiers .env ou PDF jusqu'à 25 Mo.",
-                ),
-        );
-    }
-    for attachment in &item.attachments {
-        card = card.child(
-            div()
-                .text_size(px(13.))
-                .text_color(rgb(INK))
-                .child(attachment.name.clone()),
-        );
-    }
-    card
 }
 
 pub(crate) struct Category {
