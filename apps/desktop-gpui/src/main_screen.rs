@@ -17,7 +17,9 @@ use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, lis
 use zeroize::Zeroizing;
 
 mod attachments;
+mod collections;
 mod entry_views;
+mod markdown;
 mod passkeys;
 
 use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
@@ -583,6 +585,10 @@ pub struct MainScreen {
     tags_open: bool,
     /// "Tous les comptes" or the one account of the pilot: with one account both show the same.
     all_accounts: bool,
+    /// The groups of vaults of the settings, and the one the screen is narrowed to.
+    collections: collections::Collections,
+    /// The setting that draws the notes as Markdown.
+    markdown_notes: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -590,9 +596,9 @@ impl EventEmitter<MainEvent> for MainScreen {}
 
 impl MainScreen {
     pub fn new(snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("Rechercher dans {}", snapshot.account_name))
-        });
+        let collections = collections::Collections::read(&Settings::load());
+        let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
         let subscriptions = [
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -637,7 +643,9 @@ impl MainScreen {
         Self {
             vault: snapshot.vault,
             vaults: snapshot.vaults,
-            items: snapshot.items,
+            items: snapshot.items.into_iter().filter(|item| collections.shows(item.vault_id)).collect(),
+            collections,
+            markdown_notes: Settings::load().markdown_notes,
             audit: snapshot.audit,
             breached: HashMap::new(),
             leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
@@ -884,15 +892,16 @@ impl MainScreen {
         };
         match read {
             Ok((vaults, items, audit)) => {
+                self.collections.follow(&Settings::load());
                 self.vaults = vaults;
-                self.items = items;
+                self.items = items.into_iter().filter(|item| self.collections.shows(item.vault_id)).collect();
                 self.audit = audit;
             }
             Err(message) => self.show_toast(message.into(), cx),
         }
         // A vault this device no longer has leaves the sidebar: the list goes back to everything.
         if let Nav::Vault(vault) = &self.nav
-            && !self.vaults.iter().any(|known| known.id == *vault)
+            && !(self.collections.shows(*vault) && self.vaults.iter().any(|known| known.id == *vault))
         {
             self.nav = Nav::All;
         }
@@ -1188,7 +1197,9 @@ impl MainScreen {
 
     /// Follows the one setting this screen keeps in memory: the search of known leaks.
     fn settings_saved(&mut self, cx: &mut Context<Self>) {
-        let enabled = Settings::load().hibp_breach_check_enabled;
+        let settings = Settings::load();
+        self.markdown_notes = settings.markdown_notes;
+        let enabled = settings.hibp_breach_check_enabled;
         if enabled && self.leaks == Leaks::Off {
             self.leaks = Leaks::Ready;
         } else if !enabled && self.leaks != Leaks::Off {
@@ -1342,14 +1353,14 @@ impl MainScreen {
                     .items_center()
                     .gap(px(9.))
                     .min_w_0()
-                    .child(account_avatar(&self.account_name))
+                    .child(self.scope_badge())
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.account_name.clone()),
+                            .child(self.scope_name()),
                     ),
             )
             .child(icon(paths::CHEVRON_DOWN, 14., INK));
@@ -1397,13 +1408,13 @@ impl MainScreen {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_heading("COFFRES"))
+                .child(section_heading(&self.vaults_heading()))
                 .child(
                     icon_button("add-vault", paths::PLUS, 14., INK_SECONDARY)
                         .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
                 ),
         );
-        for vault in &self.vaults {
+        for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
             let leading = match &vault.icon {
                 Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
                 None => icon(paths::LOCK, 15., INK_SECONDARY).into_any_element(),
@@ -2355,8 +2366,13 @@ impl MainScreen {
                     )
                 })
         };
-        let choose = |all: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.choose_account(all, cx));
-        let close = || cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.close_popover(cx));
+        let choose = |all: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.leave_collection(window, cx);
+                this.choose_account(all, cx);
+            })
+        };
+        let narrowed = self.collections.active().is_some();
         let accounts = |start: Start| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.open_accounts(start, window, cx));
         div()
             .id("account-menu")
@@ -2379,14 +2395,14 @@ impl MainScreen {
                 row("menu-all".into())
                     .child(round(paths::LOCK))
                     .child(label("Tous les comptes".into()))
-                    .when(self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(true)),
             )
             .child(
                 row("menu-account".into())
                     .child(account_avatar(&self.account_name))
                     .child(label(self.account_name.clone()))
-                    .when(!self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(false)),
             )
             .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, color))| {
@@ -2406,9 +2422,10 @@ impl MainScreen {
                     .child(label("Ajouter ou rejoindre un compte…".into()))
                     .on_click(accounts(Start::Add)),
             )
+            .children(self.collections_menu(cx))
             .child(separator())
             .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
-            .child(entry("menu-collection", "Créer une collection…", "").on_click(close()))
+            .child(entry("menu-collection", "Créer une collection…", "").on_click(cx.listener(|this, _, window, cx| this.open_collections(window, cx))))
             .child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
                 this.close_popover(cx);
                 this.center.update(cx, |center, cx| center.open_organisation(window, cx));
@@ -2607,7 +2624,11 @@ impl MainScreen {
             let mut notes = Card::default();
             notes.push(
                 div().py(px(13.)).px(px(16.)).flex().flex_col().gap(px(2.)).child(row_label("Remarques")).child(
-                    div().text_size(px(14.)).text_color(rgb(INK)).child(item.notes.to_string()),
+                    if self.markdown_notes {
+                        markdown::note(&item.notes)
+                    } else {
+                        div().text_size(px(14.)).text_color(rgb(INK)).child(item.notes.to_string())
+                    },
                 ),
             );
             inner = inner.child(notes.build());
@@ -3006,6 +3027,7 @@ impl Render for MainScreen {
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.collections_layer(cx), |root, layer| root.child(layer))
             .child(self.center.clone())
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
