@@ -27,8 +27,8 @@ pub fn seal_local(key: &[u8; 32], aad: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Thirty-two random bytes, for a key the app keeps on this device.
-pub fn random_secret() -> Result<[u8; 32]> {
-    crypto::random_bytes::<32>()
+pub fn random_secret() -> Result<zeroize::Zeroizing<[u8; 32]>> {
+    Ok(zeroize::Zeroizing::new(crypto::random_bytes::<32>()?))
 }
 
 /// Opens what [`seal_local`] encrypted with the same key and context.

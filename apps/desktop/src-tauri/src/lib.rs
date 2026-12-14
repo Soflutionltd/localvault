@@ -1882,6 +1882,7 @@ async fn api(
                 Ok(report) => report,
                 Err(err) => {
                     lock_account(&state, Some(&account_id)).await;
+                    account_link::forget_account(&account_id);
                     let _ = std::fs::remove_dir_all(&dir);
                     return Err(format!("échec de la connexion au compte : {err}"));
                 }
@@ -1962,6 +1963,7 @@ async fn api(
                 Ok(report) => report,
                 Err(err) => {
                     lock_account(&state, Some(PRIMARY_ACCOUNT_ID)).await;
+                    account_link::forget_account(PRIMARY_ACCOUNT_ID);
                     let _ = std::fs::remove_file(&db_path);
                     let _ = std::fs::remove_file(format!("{}-wal", db_path.display()));
                     let _ = std::fs::remove_file(format!("{}-shm", db_path.display()));
@@ -6536,6 +6538,8 @@ async fn bind_account_store(
         }
         let method = if via_master_password {
             "Mot de passe maître"
+        } else if account_link::is_opening_linked(account_id) {
+            "Ouvert avec un autre compte de cet appareil"
         } else {
             "Touch ID"
         };

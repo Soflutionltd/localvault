@@ -15,6 +15,18 @@ use crate::{AppState, bind_account_store, resolve_account_path, ui, with_account
 
 static LINK_SECRET: Mutex<Option<Zeroizing<[u8; 32]>>> = Mutex::new(None);
 
+/// Accounts being opened right now by another account's unlock, for the activity log.
+static OPENING_LINKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// This account is being opened by the unlock of another account of this device.
+pub(crate) fn is_opening_linked(account_id: &str) -> bool {
+    OPENING_LINKED
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .iter()
+        .any(|id| id == account_id)
+}
+
 fn links_dir() -> Option<PathBuf> {
     primary_db_path()
         .parent()
@@ -59,17 +71,18 @@ fn current_secret() -> Option<Zeroizing<[u8; 32]>> {
         .clone()
 }
 
-fn any_wrap_exists() -> bool {
+/// Another account of this device already keeps the link secret (this account's own file, maybe
+/// left over from an identity that no longer exists, does not count).
+fn another_wrap_exists(account_id: &str) -> bool {
     let Some(dir) = links_dir() else {
         return false;
     };
+    let own = format!("key-{account_id}.bin");
     std::fs::read_dir(dir)
         .map(|entries| {
             entries.flatten().any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("key-")
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with("key-") && name != own
             })
         })
         .unwrap_or(false)
@@ -78,8 +91,12 @@ fn any_wrap_exists() -> bool {
 fn unwrap_secret(account_id: &str, key: &[u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
     let sealed = std::fs::read(file_for("key", account_id)?).ok()?;
     let plain = Zeroizing::new(vault_core::open_local(key, &wrap_context(account_id), &sealed).ok()?);
-    let secret: [u8; 32] = plain.as_slice().try_into().ok()?;
-    Some(Zeroizing::new(secret))
+    if plain.len() != 32 {
+        return None;
+    }
+    let mut secret = Zeroizing::new([0u8; 32]);
+    secret.copy_from_slice(&plain);
+    Some(secret)
 }
 
 fn wrap_secret(account_id: &str, key: &[u8; 32], secret: &[u8; 32]) -> Result<(), String> {
@@ -88,29 +105,49 @@ fn wrap_secret(account_id: &str, key: &[u8; 32], secret: &[u8; 32]) -> Result<()
     write_link_file(&path, &sealed)
 }
 
+/// Makes this account's file hold the given secret, replacing a stale or different one.
+fn ensure_wrapped(account_id: &str, key: &[u8; 32], secret: &[u8; 32]) -> Result<(), String> {
+    match unwrap_secret(account_id, key) {
+        Some(held) if *held == *secret => Ok(()),
+        _ => wrap_secret(account_id, key, secret),
+    }
+}
+
 /// After an account opened with its master password (typed or released by Touch ID): keeps
 /// what lets the next unlock of any account of this device open this one too.
 pub(crate) fn remember(state: &AppState, account_id: &str, password: &str) -> Result<(), String> {
     let key = with_account_store(state, account_id, |store| ui(store.account_link_key()))?;
-    let secret = match current_secret() {
-        Some(secret) => Some(secret),
-        None => match unwrap_secret(account_id, &key) {
-            Some(secret) => Some(secret),
-            // The first account linked on this device creates the secret. When other accounts
-            // already hold one, this account gets it the next time one of them opens.
-            None if !any_wrap_exists() => {
-                Some(Zeroizing::new(ui(vault_core::random_secret())?))
+    let other_keys: Vec<(String, Zeroizing<[u8; 32]>)> = crate::ordered_unlocked_account_ids(state)
+        .into_iter()
+        .filter(|other| other != account_id)
+        .filter_map(|other| {
+            let other_key = with_account_store(state, &other, |store| ui(store.account_link_key())).ok()?;
+            Some((other, other_key))
+        })
+        .collect();
+    // One unlock at a time decides the secret, so two accounts opening together never pick two.
+    let mut held = LINK_SECRET.lock().unwrap_or_else(|err| err.into_inner());
+    if held.is_none() {
+        *held = unwrap_secret(account_id, &key);
+    }
+    if held.is_none() {
+        for (other, other_key) in &other_keys {
+            if let Some(secret) = unwrap_secret(other, other_key) {
+                *held = Some(secret);
+                break;
             }
-            None => None,
-        },
-    };
-    let Some(secret) = secret else {
+        }
+    }
+    // The first account linked on this device creates the secret. When a locked account already
+    // keeps one, this account gets it the next time that account opens.
+    if held.is_none() && !another_wrap_exists(account_id) {
+        *held = Some(ui(vault_core::random_secret())?);
+    }
+    let Some(secret) = held.clone() else {
         return Ok(());
     };
-    *LINK_SECRET.lock().unwrap_or_else(|err| err.into_inner()) = Some(secret.clone());
-    if unwrap_secret(account_id, &key).is_none() {
-        wrap_secret(account_id, &key, &secret)?;
-    }
+    drop(held);
+    ensure_wrapped(account_id, &key, &secret)?;
     let path = file_for("password", account_id).ok_or("compte inconnu")?;
     let sealed = ui(vault_core::seal_local(
         &secret,
@@ -118,16 +155,8 @@ pub(crate) fn remember(state: &AppState, account_id: &str, password: &str) -> Re
         password.as_bytes(),
     ))?;
     write_link_file(&path, &sealed)?;
-    // Accounts opened earlier, before the secret existed in memory, learn it too.
-    for other in crate::ordered_unlocked_account_ids(state) {
-        if other == account_id {
-            continue;
-        }
-        if let Ok(other_key) = with_account_store(state, &other, |store| ui(store.account_link_key()))
-            && unwrap_secret(&other, &other_key).is_none()
-        {
-            let _ = wrap_secret(&other, &other_key, &secret);
-        }
+    for (other, other_key) in &other_keys {
+        let _ = ensure_wrapped(other, other_key, &secret);
     }
     Ok(())
 }
@@ -172,7 +201,15 @@ pub(crate) async fn open_others(state: &AppState) {
             }
             Err(_) => continue,
         };
+        OPENING_LINKED
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(account_id.clone());
         let _ = bind_account_store(state, &account_id, store, &db_path, false, true, None).await;
+        OPENING_LINKED
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|id| id != &account_id);
     }
 }
 

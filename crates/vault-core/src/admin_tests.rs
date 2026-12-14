@@ -946,7 +946,7 @@ fn an_unlocked_account_derives_the_same_link_key_every_time_and_only_it_opens_it
     assert_eq!(*key, *alice.account_link_key().unwrap());
     assert_ne!(*key, *bob.account_link_key().unwrap());
     let secret = crate::random_secret().unwrap();
-    let sealed = crate::seal_local(&key, b"context", &secret).unwrap();
+    let sealed = crate::seal_local(&key, b"context", secret.as_slice()).unwrap();
     assert_eq!(crate::open_local(&key, b"context", &sealed).unwrap(), secret.to_vec());
     assert!(crate::open_local(&key, b"other", &sealed).is_err());
     assert!(crate::open_local(&bob.account_link_key().unwrap(), b"context", &sealed).is_err());
