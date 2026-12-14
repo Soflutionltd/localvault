@@ -16,6 +16,7 @@ import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/utils/item_search.dart';
 import 'package:mobile/widgets/brand_badge.dart';
+import 'package:mobile/widgets/card_network_badge.dart';
 import 'package:mobile/widgets/new_item_sheet.dart';
 import 'package:mobile/widgets/watchtower_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -1560,13 +1561,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Stack(
               clipBehavior: Clip.none,
               children: [
-                ItemBrandBadge(
-                  kind: item.kind,
-                  title: item.title,
-                  urls: item.urls,
-                  showWebsiteIcons: _showWebsiteIcons,
+                CardNetworkBadge(
+                  network: item.kind == 'card' ? item.cardNetwork : '',
                   size: 40,
                   borderRadius: 11,
+                  fallback: ItemBrandBadge(
+                    kind: item.kind,
+                    title: item.title,
+                    urls: item.urls,
+                    showWebsiteIcons: _showWebsiteIcons,
+                    size: 40,
+                    borderRadius: 11,
+                  ),
                 ),
                 if (showFavBadge || item.favorite)
                   Positioned(
@@ -1594,9 +1600,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    item.username.isNotEmpty
-                        ? item.username
-                        : (item.urls.isNotEmpty ? item.urls.first : cat.label),
+                    item.subtitle.isNotEmpty ? item.subtitle : cat.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),

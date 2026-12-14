@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `admit_device`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `name_device`, `normalize_domain`, `now_secs`, `parse_uuid`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `admit_device`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `name_device`, `normalize_domain`, `now_secs`, `opened_as_mobile`, `parse_uuid`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -1408,6 +1408,12 @@ class MobileItemSummary {
   final bool hasPasskey;
   final BigInt updatedMs;
 
+  /// The line a list shows under the title; empty when the entry has nothing to tell it apart by.
+  final String subtitle;
+
+  /// The stable name of the network of a payment card (`visa`, `mastercard`…); empty if none.
+  final String cardNetwork;
+
   const MobileItemSummary({
     required this.id,
     required this.vaultId,
@@ -1423,6 +1429,8 @@ class MobileItemSummary {
     required this.hasTotp,
     required this.hasPasskey,
     required this.updatedMs,
+    required this.subtitle,
+    required this.cardNetwork,
   });
 
   @override
@@ -1440,7 +1448,9 @@ class MobileItemSummary {
       hasPassword.hashCode ^
       hasTotp.hashCode ^
       hasPasskey.hashCode ^
-      updatedMs.hashCode;
+      updatedMs.hashCode ^
+      subtitle.hashCode ^
+      cardNetwork.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1460,7 +1470,9 @@ class MobileItemSummary {
           hasPassword == other.hasPassword &&
           hasTotp == other.hasTotp &&
           hasPasskey == other.hasPasskey &&
-          updatedMs == other.updatedMs;
+          updatedMs == other.updatedMs &&
+          subtitle == other.subtitle &&
+          cardNetwork == other.cardNetwork;
 }
 
 class MobilePairingPreview {

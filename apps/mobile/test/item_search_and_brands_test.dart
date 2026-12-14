@@ -29,6 +29,8 @@ MobileItemSummary _item({
     hasTotp: false,
     hasPasskey: false,
     updatedMs: BigInt.from(1700000000000),
+    subtitle: username,
+    cardNetwork: '',
   );
 }
 
