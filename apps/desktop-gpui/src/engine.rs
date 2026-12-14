@@ -114,6 +114,9 @@ pub struct Engine {
     state: Arc<AppState>,
     host: Arc<dyn Host>,
     requests: async_channel::Receiver<Request>,
+    /// Held while an account is being closed: an opening waits for it, so a late closing never
+    /// takes away the account that was just opened again.
+    closing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Engine {
@@ -126,7 +129,7 @@ impl Engine {
         let (sender, requests) = async_channel::unbounded();
         let host: Arc<dyn Host> = Arc::new(WindowHost { requests: sender });
         *state.host.lock().unwrap_or_else(|err| err.into_inner()) = Some(host.clone());
-        Ok(Self { state, host, requests })
+        Ok(Self { state, host, requests, closing: Arc::default() })
     }
 
     /// What the backend asks of the window, in order. Serve it on the window's thread.
@@ -138,15 +141,28 @@ impl Engine {
     /// was typed, not released by Touch ID.
     pub fn adopt(&self, account_id: &str, vault: &Vault, path: &Path, with_password: bool) -> Result<(), String> {
         let node = vault.node().ok_or("ce coffre ne se synchronise pas : le moteur ne peut pas le prendre en charge")?;
-        runtime()?.block_on(self.state.adopt_session(account_id, node, path, with_password));
+        runtime()?.block_on(async {
+            let _closed = self.closing.lock().await;
+            // This window writes the settings too: the backend must not save an older copy.
+            self.state.reload_settings();
+            self.state.adopt_session(account_id, node, path, with_password).await;
+        });
         Ok(())
     }
 
-    /// Closes an account for the backend: its commands are refused again.
+    /// Closes an account for the backend: its commands are refused again. Call it from the
+    /// window's thread, never from a task of the runtime. The closing itself runs in the
+    /// background; an opening that follows waits for it.
     pub fn lock(&self, account_id: &str) {
+        let closing = self.closing.clone().blocking_lock_owned();
         let (state, account_id) = (self.state.clone(), account_id.to_string());
         if let Ok(runtime) = runtime() {
-            runtime.spawn(async move { lock_account(&state, Some(&account_id)).await });
+            runtime.spawn(async move {
+                // Closing may save the settings: on today's copy, not the one read at start.
+                state.reload_settings();
+                lock_account(&state, Some(&account_id)).await;
+                drop(closing);
+            });
         }
     }
 

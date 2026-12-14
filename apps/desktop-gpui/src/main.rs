@@ -295,6 +295,13 @@ impl UnlockScreen {
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
                     this.show_vault(Ok(vault), window, cx);
+                    // A vault that could not be shown is closed for the backend as well.
+                    if !matches!(this.phase, Phase::Open(_)) {
+                        this.hold = None;
+                        if let Some(engine) = &this.engine {
+                            engine.lock(&opened.id);
+                        }
+                    }
                 }
             })
         })
