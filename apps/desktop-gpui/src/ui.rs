@@ -1,0 +1,189 @@
+//! Colours, icons and small pieces shared by the screens, copied from the web build
+//! (`apps/desktop/ui/app.css` and `components/atoms/dom.js`) so both look the same.
+
+use std::sync::Arc;
+
+use gpui_kit::*;
+
+pub const BG_WINDOW: u32 = 0xf5f5f7;
+pub const BG_SURFACE: u32 = 0xffffff;
+pub const BG_SURFACE_SUBTLE: u32 = 0xf2f2f7;
+pub const BG_DETAIL: u32 = 0xfbfbfd;
+pub const INK: u32 = 0x1d1d1f;
+pub const INK_SECONDARY: u32 = 0x6e6e73;
+pub const INK_TERTIARY: u32 = 0x8e8e93;
+pub const ACCENT: u32 = 0x0071e3;
+pub const ACCENT_HOVER: u32 = 0x0077ed;
+pub const DANGER: u32 = 0xd93025;
+pub const AMBER: u32 = 0xf59e0b;
+pub const SLATE: u32 = 0x64748b;
+
+/// `--bg-hover`, `--bg-active`, `--border` and `--border-strong`: black at these opacities.
+pub const HOVER_ALPHA: f32 = 0.048;
+pub const ACTIVE_ALPHA: f32 = 0.075;
+pub const BORDER_ALPHA: f32 = 0.085;
+pub const BORDER_STRONG_ALPHA: f32 = 0.16;
+
+pub const FONT_SANS: &str = ".SystemUIFont";
+/// `ui-monospace` on macOS: the system's own monospaced face (SF Mono).
+pub const FONT_MONO: &str = ".AppleSystemUIFontMonospaced";
+
+pub mod paths {
+    pub const LOCK: &str = "M7 11V7a5 5 0 0 1 10 0v4M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z";
+    pub const TOUCH: &str = "M12 11a2 2 0 0 1 2 2c0 2.5-.6 4.8-1.8 6.8M8.5 13a3.5 3.5 0 0 1 7 0c0 1.8-.3 3.4-.9 4.9M6 12a6 6 0 0 1 12 0c0 2.6-.5 5-1.5 7M12 3a9 9 0 0 1 9 9M3 12a9 9 0 0 1 5-8";
+    pub const EYE: &str = "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z";
+    pub const EYE_OFF: &str = "M17.9 17.9A10.1 10.1 0 0 1 12 19c-6.4 0-10-7-10-7a18.5 18.5 0 0 1 5.1-5.9M9.9 4.2A9.1 9.1 0 0 1 12 5c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.2 3.2M1 1l22 22";
+    pub const ARROW_RIGHT: &str = "M5 12h14m-6-6 6 6-6 6";
+    pub const GRID: &str = "M4 4h7v7H4V4Zm9 0h7v7h-7V4ZM4 13h7v7H4v-7Zm9 0h7v7h-7v-7Z";
+    pub const STAR: &str = "M12 2.5 14.9 8.4l6.5.9-4.7 4.6 1.1 6.5L12 17.3 6.2 20.4l1.1-6.5-4.7-4.6 6.5-.9L12 2.5Z";
+    pub const USERS: &str = "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm12 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75";
+    pub const CHEVRON_DOWN: &str = "m6 9 6 6 6-6";
+    pub const CHEVRON_RIGHT: &str = "m9 6 6 6-6 6";
+    pub const SEARCH: &str = "M21 21l-4.3-4.3M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z";
+    pub const PLUS: &str = "M12 5v14M5 12h14";
+    pub const SORT: &str = "M3 6h13M3 12h9M3 18h5M17 8v12m0 0-3-3m3 3 3-3";
+    pub const FILTER_LIST: &str = "M3 6h14M3 12h10M3 18h6M16 17a3 3 0 1 0 6 0 3 3 0 0 0-6 0Zm5.2 2.2 1.8 1.8";
+    pub const LARGE_TYPE: &str = "M4 7V5h16v2M12 5v14M9 19h6";
+    pub const ARCHIVE: &str = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v3H3V5Zm2 3v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4";
+    pub const MINUS_CIRCLE: &str = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM8 12h8";
+    pub const BELL: &str = "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0";
+    pub const SETTINGS: &str = "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-1.5a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z";
+    pub const NOTE: &str = "M6 3h9l5 5v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm8 1v5h5M8 13h8M8 17h5";
+    pub const CARD: &str = "M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7Zm0 3h20M6 15h4";
+    pub const IDENTITY: &str = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm6 6a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm-3 6c.7-2 2.2-3 3-3s2.3 1 3 3m4-7h4m-4 4h4";
+    pub const CODE: &str = "M8 9 4 12l4 3M16 9l4 3-4 3M13.5 6 10.5 18";
+    pub const TERMINAL: &str = "m4 17 6-5-6-5M12 19h8";
+    pub const SERVER: &str = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Zm0 10a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Zm4-8h.01M7 17h.01";
+    pub const DATABASE: &str = "M12 3c-4.97 0-9 1.57-9 3.5S7.03 10 12 10s9-1.57 9-3.5S16.97 3 12 3ZM3 6.5V12c0 1.93 4.03 3.5 9 3.5s9-1.57 9-3.5V6.5M3 12v5.5C3 19.43 7.03 21 12 21s9-1.57 9-3.5V12";
+    pub const WIFI: &str = "M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M12 20h.01M2 8.8a15 15 0 0 1 20 0";
+    pub const BANK: &str = "M3 10h18M4 10 12 4l8 6M5 10v8M10 10v8M14 10v8M19 10v8M3 18h18M2 21h20";
+    pub const LICENSE: &str = "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12Zm-3 0-1.5 6 4.5-2.5L16.5 21 15 15";
+}
+
+/// GPUI draws an SVG picture at the size written in it, whatever the screen: each one is written
+/// at twice the size it is shown at, so it stays sharp on a Retina screen.
+const SVG_SCALE: f32 = 2.;
+
+fn svg_image(svg: String, size: f32) -> Img {
+    img(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())))
+        .size(px(size))
+        .flex_none()
+}
+
+/// The web build's `icon()`: a 24-unit path stroked at 1.9, drawn at the same size and colour.
+pub fn icon(path: &str, size: f32, color: u32) -> Img {
+    let drawn = size * SVG_SCALE;
+    svg_image(
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{drawn}" height="{drawn}" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"##
+        ),
+        size,
+    )
+}
+
+/// `makeRingSvg()`: a faint track and an arc that covers `ratio` of the circle, from the top.
+pub fn ring(ratio: f32, color: u32, track: u32, size: f32) -> Img {
+    let circumference = 2. * std::f32::consts::PI * 7.;
+    let offset = circumference * (1. - ratio.clamp(0., 1.));
+    let drawn = size * SVG_SCALE;
+    svg_image(
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{drawn}" height="{drawn}" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="none" stroke="#{track:06x}" stroke-opacity="0.16" stroke-width="2.6"/><circle cx="10" cy="10" r="7" fill="none" stroke="#{color:06x}" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="{circumference:.2}" stroke-dashoffset="{offset:.2}" transform="rotate(-90 10 10)"/></svg>"##
+        ),
+        size,
+    )
+}
+
+pub fn rgba_hex(color: u32, alpha: f32) -> Hsla {
+    let mut value: Hsla = rgb(color).into();
+    value.a = alpha;
+    value
+}
+
+pub fn black(alpha: f32) -> Hsla {
+    rgba_hex(0x000000, alpha)
+}
+
+/// CSS `letter-spacing` for a short label: GPUI has none, so each character is its own box.
+pub fn tracked(text: &str, spacing: f32) -> Div {
+    let mut row = div().flex().flex_none();
+    for (index, character) in text.chars().enumerate() {
+        let glyph = if character == ' ' { '\u{a0}' } else { character };
+        let mut cell = div().flex_none().child(SharedString::from(glyph.to_string()));
+        if index > 0 {
+            cell = cell.ml(px(spacing));
+        }
+        row = row.child(cell);
+    }
+    row
+}
+
+pub fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: black(alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
+/// `.btn-icon`: a 30 px square that only shows a tint under the pointer.
+pub fn icon_button(id: impl Into<ElementId>, path: &str, icon_size: f32, color: u32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(30.))
+        .flex_none()
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(|style| style.bg(black(HOVER_ALPHA)))
+        .child(icon(path, icon_size, color))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ButtonTone {
+    Primary,
+    Secondary,
+    Danger,
+    Ghost,
+}
+
+/// `.btn.btn-sm` in its four tones: 29 px high, 12.5 px medium text.
+pub fn small_button(id: impl Into<ElementId>, label: &'static str, tone: ButtonTone) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .h(px(29.))
+        .px(px(10.))
+        .flex_none()
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .child(label);
+    match tone {
+        ButtonTone::Primary => base
+            .bg(rgb(ACCENT))
+            .text_color(rgb(0xffffff))
+            .shadow(shadow(1., 2., 0.12))
+            .hover(|style| style.bg(rgb(ACCENT_HOVER))),
+        ButtonTone::Secondary => base
+            .bg(rgb(BG_SURFACE))
+            .text_color(rgb(INK))
+            .border_1()
+            .border_color(black(BORDER_STRONG_ALPHA))
+            .shadow(shadow(1., 3., 0.05))
+            .hover(|style| style.bg(rgb(0xf3f3f3))),
+        ButtonTone::Danger => base
+            .bg(rgba_hex(DANGER, 0.1))
+            .text_color(rgb(DANGER))
+            .hover(|style| style.bg(rgba_hex(DANGER, 0.16))),
+        ButtonTone::Ghost => base
+            .text_color(rgb(INK_SECONDARY))
+            .hover(|style| style.bg(black(HOVER_ALPHA)).text_color(rgb(INK))),
+    }
+}

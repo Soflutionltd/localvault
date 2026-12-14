@@ -1,7 +1,8 @@
-//! Pilot of the LocalVault desktop interface in Rust with GPUI: the unlock screen only.
+//! Pilot of the LocalVault desktop interface in Rust with GPUI: the unlock screen, then the main
+//! screen (sidebar, list, detail) in a first step that only reads the vault.
 //!
-//! It opens a demo vault of its own (created at first use with the password typed), never the
-//! accounts of the installed app, so trying it cannot touch real data.
+//! It opens a demo vault of its own, filled with made-up entries, never the accounts of the
+//! installed app, so trying it cannot touch real data.
 
 use std::path::{Path, PathBuf};
 
@@ -15,40 +16,15 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Root;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use vault_core::{KdfParams, Store};
+use vault_core::Store;
 use zeroize::Zeroizing;
 
-// The lock screen's colours and icons, copied from apps/desktop/ui (app.css, atoms/dom.js).
-const BG_WINDOW: u32 = 0xf5f5f7;
-const BG_SURFACE: u32 = 0xffffff;
-const BG_SURFACE_SUBTLE: u32 = 0xf2f2f7;
-const INK: u32 = 0x1d1d1f;
-const INK_SECONDARY: u32 = 0x6e6e73;
-const ACCENT: u32 = 0x0071e3;
-const ACCENT_HOVER: u32 = 0x0077ed;
-const DANGER: u32 = 0xd93025;
-
-const LOCK: &str = "M7 11V7a5 5 0 0 1 10 0v4M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z";
-const TOUCH: &str = "M12 11a2 2 0 0 1 2 2c0 2.5-.6 4.8-1.8 6.8M8.5 13a3.5 3.5 0 0 1 7 0c0 1.8-.3 3.4-.9 4.9M6 12a6 6 0 0 1 12 0c0 2.6-.5 5-1.5 7M12 3a9 9 0 0 1 9 9M3 12a9 9 0 0 1 5-8";
-const EYE: &str = "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z";
-const EYE_OFF: &str = "M17.9 17.9A10.1 10.1 0 0 1 12 19c-6.4 0-10-7-10-7a18.5 18.5 0 0 1 5.1-5.9M9.9 4.2A9.1 9.1 0 0 1 12 5c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.2 3.2M1 1l22 22";
-const ARROW_RIGHT: &str = "M5 12h14m-6-6 6 6-6 6";
-
-/// The web build's `icon()`: a 24-unit stroked path, drawn here at the same size and colour.
-fn icon(path: &str, size: f32, stroke_width: f32, color: u32) -> impl IntoElement {
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="{stroke_width}" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"##
-    );
-    img(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())))
-        .size(px(size))
-        .flex_none()
-}
-
-fn rgba_hex(color: u32, alpha: f32) -> Hsla {
-    let mut value: Hsla = rgb(color).into();
-    value.a = alpha;
-    value
-}
+use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
+use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, Snapshot};
+use localvault_gpui::ui::{
+    ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, DANGER, FONT_SANS, INK,
+    INK_SECONDARY, icon, paths, rgba_hex,
+};
 
 /// The demo vault's password for Touch ID, kept in the login Keychain like the shipped app does,
 /// under a service of its own so it never meets the real accounts.
@@ -99,17 +75,11 @@ fn ns_window_ptr(window: &Window) -> Option<*mut std::ffi::c_void> {
     Some(objc2::rc::Retained::as_ptr(&ns_window) as *mut std::ffi::c_void)
 }
 
-/// What the unlock screen shows once the vault is open.
-struct OpenedVault {
-    vault_names: Vec<String>,
-    item_count: usize,
-    created: bool,
-}
-
 enum Phase {
     Locked { error: Option<SharedString> },
     Opening,
-    Open(OpenedVault),
+    /// The vault is open: the main screen takes the whole window.
+    Open(Entity<MainScreen>),
 }
 
 struct UnlockScreen {
@@ -125,6 +95,7 @@ struct UnlockScreen {
     touch_active: bool,
     _subscription: Subscription,
     _activation: Subscription,
+    _main: Option<Subscription>,
 }
 
 impl UnlockScreen {
@@ -168,6 +139,7 @@ impl UnlockScreen {
             touch_active: false,
             _subscription: subscription,
             _activation: activation,
+            _main: None,
         }
     }
 
@@ -203,7 +175,7 @@ impl UnlockScreen {
         // Deriving the key takes about a second: it runs off the interface thread. Once it opens,
         // the password is remembered for Touch ID, as the shipped app does on this screen.
         let opening = cx.background_spawn(async move {
-            let opened: OpenedVault = open_demo_vault(&path, &password)?;
+            let opened: Store = open_demo_vault(&path, &password)?;
             #[cfg(target_os = "macos")]
             {
                 keychain::store(&password)
@@ -217,18 +189,7 @@ impl UnlockScreen {
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
-            this.update_in(cx, |this, window, cx| {
-                this.phase = match outcome {
-                    Ok(opened) => Phase::Open(opened),
-                    Err(message) => {
-                        this.password.update(cx, |state, cx| state.focus(window, cx));
-                        Phase::Locked {
-                            error: Some(message.into()),
-                        }
-                    }
-                };
-                cx.notify();
-            })
+            this.update_in(cx, |this, window, cx| this.show_vault(outcome, window, cx))
         })
         .detach();
     }
@@ -352,15 +313,29 @@ impl UnlockScreen {
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
-            this.update(cx, |this, cx| {
-                this.phase = match outcome {
-                    Ok(opened) => Phase::Open(opened),
-                    Err(message) => Phase::Locked { error: Some(message.into()) },
-                };
-                cx.notify();
-            })
+            this.update_in(cx, |this, window, cx| this.show_vault(outcome, window, cx))
         })
         .detach();
+    }
+
+    /// Shows the main screen over an opened vault, or the reason it did not open.
+    fn show_vault(&mut self, opened: Result<Store, String>, window: &mut Window, cx: &mut Context<Self>) {
+        let built = opened
+            .and_then(Snapshot::read)
+            .map(|snapshot| cx.new(|cx| MainScreen::new(snapshot, window, cx)));
+        match built {
+            Ok(screen) => {
+                self._main = Some(cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
+                    MainEvent::Lock => this.lock(window, cx),
+                }));
+                self.phase = Phase::Open(screen);
+            }
+            Err(message) => {
+                self.password.update(cx, |state, cx| state.focus(window, cx));
+                self.phase = Phase::Locked { error: Some(message.into()) };
+            }
+        }
+        cx.notify();
     }
 
     /// Present once a password is remembered for Touch ID, so nothing has to read the Keychain
@@ -370,6 +345,8 @@ impl UnlockScreen {
     }
 
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Dropping the main screen closes the vault and forgets its keys.
+        self._main = None;
         self.phase = Phase::Locked { error: None };
         self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
@@ -432,7 +409,7 @@ impl UnlockScreen {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(LOCK, 26., 1.9, 0xf0dfb8)),
+                    .child(icon(paths::LOCK, 26., 0xf0dfb8)),
             )
             .child(
                 div()
@@ -478,7 +455,7 @@ impl UnlockScreen {
                             .size_full(),
                     )
                     // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
-                    .when(!self.touch_active, |slot| slot.child(icon(TOUCH, 26., 1.9, INK)))
+                    .when(!self.touch_active, |slot| slot.child(icon(paths::TOUCH, 26., INK)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         #[cfg(target_os = "macos")]
                         this.start_touch(window, cx);
@@ -538,7 +515,7 @@ impl UnlockScreen {
             .items_center()
             .justify_center()
             .hover(|style| style.bg(rgba_hex(0x000000, 0.048)))
-            .child(icon(if self.revealed { EYE_OFF } else { EYE }, 16., 1.9, INK_SECONDARY))
+            .child(icon(if self.revealed { paths::EYE_OFF } else { paths::EYE }, 16., INK_SECONDARY))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_reveal(window, cx)));
         let arrow = div()
             .id("submit")
@@ -559,46 +536,13 @@ impl UnlockScreen {
                 }
             })
             .child(icon(
-                ARROW_RIGHT,
+                paths::ARROW_RIGHT,
                 16.,
-                1.9,
                 if has_value { 0xffffff } else { INK_SECONDARY },
             ))
             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx)));
         div().w_full().flex().items_center().gap(px(8.)).child(field.child(eye).child(arrow))
     }
-}
-
-fn open_demo_vault(path: &Path, password: &str) -> Result<OpenedVault, String> {
-    let created = !path.exists();
-    let mut store = if created {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("Dossier de démonstration impossible à créer : {err}"))?;
-        }
-        Store::create(path, password, &KdfParams::default())
-            .map_err(|err| format!("Coffre de démonstration impossible à créer : {err}"))?
-    } else {
-        Store::open(path, password).map_err(|_| "Mot de passe incorrect.".to_string())?
-    };
-    store
-        .ensure_personal_vault()
-        .map_err(|err| format!("Coffre Personnel indisponible : {err}"))?;
-    let vaults = store
-        .member_vaults()
-        .map_err(|err| format!("Coffres illisibles : {err}"))?;
-    let mut item_count = 0;
-    for vault in &vaults {
-        item_count += store
-            .list_items(vault.id)
-            .map_err(|err| format!("Éléments illisibles : {err}"))?
-            .len();
-    }
-    Ok(OpenedVault {
-        vault_names: vaults.into_iter().map(|vault| vault.name).collect(),
-        item_count,
-        created,
-    })
 }
 
 impl Render for UnlockScreen {
@@ -632,53 +576,13 @@ impl Render for UnlockScreen {
             Phase::Opening => {
                 card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx));
             }
-            Phase::Open(opened) => {
-                card = card.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(13.5))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
-                                .child(if opened.created {
-                                    "Coffre de démonstration créé et ouvert"
-                                } else {
-                                    "Coffre de démonstration ouvert"
-                                }),
-                        )
-                        .child(div().text_color(rgb(INK_SECONDARY)).child(format!(
-                            "{} : {} élément(s)",
-                            opened.vault_names.join(", "),
-                            opened.item_count
-                        )))
-                        .child(
-                            div()
-                                .id("lock")
-                                .mt(px(6.))
-                                .px(px(14.))
-                                .h(px(32.))
-                                .rounded(px(8.))
-                                .flex()
-                                .items_center()
-                                .bg(rgb(BG_SURFACE_SUBTLE))
-                                .text_color(rgb(INK))
-                                .hover(|style| style.bg(rgba_hex(0x000000, 0.075)))
-                                .child("Verrouiller")
-                                .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
-                        ),
-                );
-            }
+            Phase::Open(screen) => return screen.clone().into_any_element(),
         }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .font_family(".SystemUIFont")
+            .font_family(FONT_SANS)
             .text_size(px(14.))
             .line_height(relative(1.45))
             .relative()
@@ -707,13 +611,8 @@ impl Render for UnlockScreen {
                     .child(card),
             )
             .child(self.titlebar())
+            .into_any_element()
     }
-}
-
-fn demo_vault_path() -> PathBuf {
-    std::env::temp_dir()
-        .join("localvault-gpui-pilot")
-        .join("vault.db")
 }
 
 /// First launch of the pilot: makes the demo vault with a random password and remembers it for
@@ -726,7 +625,7 @@ fn prepare_demo_vault(path: &Path) -> Result<(), String> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).map_err(|err| format!("Hasard indisponible : {err}"))?;
     let password = Zeroizing::new(hex::encode(bytes));
-    open_demo_vault(path, &password)?;
+    drop(open_demo_vault(path, &password)?);
     keychain::store(&password)?;
     std::fs::write(path.with_file_name("touchid.enabled"), b"1").map_err(|err| err.to_string())
 }
@@ -738,6 +637,7 @@ fn main() {
     }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
+        cx.bind_keys([KeyBinding::new("cmd-shift-l", LockVault, None)]);
         // Same window as apps/desktop/src-tauri/tauri.conf.json: 1140 x 760, at least 900 wide,
         // its own title bar under the traffic lights.
         let bounds = Bounds::centered(None, size(px(1140.), px(760.)), cx);
@@ -762,25 +662,6 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::open_demo_vault;
-
-    #[test]
-    fn the_demo_vault_is_created_once_then_opens_only_with_its_password() {
-        let dir = std::env::temp_dir().join(format!("localvault-gpui-test-{}", std::process::id()));
-        let path = dir.join("vault.db");
-        let first = open_demo_vault(&path, "correct horse").unwrap();
-        assert!(first.created);
-        assert_eq!(first.item_count, 0);
-        assert_eq!(first.vault_names.len(), 1);
-        let again = open_demo_vault(&path, "correct horse").unwrap();
-        assert!(!again.created);
-        assert_eq!(
-            open_demo_vault(&path, "wrong").err().as_deref(),
-            Some("Mot de passe incorrect.")
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     #[gpui_kit::test]
     fn a_click_on_the_fingerprint_reaches_touch_id(cx: &mut gpui_kit::TestAppContext) {
         use super::{Phase, UnlockScreen};

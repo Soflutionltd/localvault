@@ -16,6 +16,9 @@ vault-core = { path = "../../crates/vault-core" }
 zeroize = "1"
 getrandom = "0.3"
 hex = "0.4"
+uuid = "1"
+include_dir = "0.7"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
 macos-embedded-touch = { path = "../../crates/macos-embedded-touch" }
 
