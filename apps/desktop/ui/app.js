@@ -5280,7 +5280,7 @@ function drawAccountsModal(status, vaults, allItems) {
   const actionSpecs = [
     {
       title: "Partager un coffre précis",
-      desc: "Partager un coffre partagé (jamais Personnel) et révoquer l'accès à tout moment.",
+      desc: "Partager un coffre (jamais Personnel) et révoquer l'accès à tout moment.",
       ic: ICONS.share,
       onClick: () => {
         accountsModalOpen = false;
@@ -6183,7 +6183,7 @@ function drawCopyToVaultsModal(item, vaults) {
     listWrap.append(
       el(
         "p",
-        "Aucun autre coffre disponible. Créez un coffre partagé dans la barre latérale ou déverrouillez un autre compte.",
+        "Aucun autre coffre disponible. Créez un coffre dans la barre latérale ou déverrouillez un autre compte.",
         "sec-note",
       ),
     );
@@ -6210,7 +6210,9 @@ function drawCopyToVaultsModal(item, vaults) {
           "span",
           multiAccounts
             ? `${v.account_name || "Compte"} · ${vaultKindLabel(v)}`
-            : `Coffre ${vaultKindLabel(v).toLowerCase()}`,
+            : v.kind === "personal"
+              ? "Coffre Personnel"
+              : `Coffre ${vaultKindLabel(v).toLowerCase()}`,
           "sec-note",
         ),
       );
@@ -7355,7 +7357,11 @@ async function drawItemView(inner, vaults, vaultMap) {
         ),
       );
       const actions = el("div", "", "actions-row");
-      const shareBtn = el("button", "Partager ce coffre", "btn btn-secondary");
+      const shareBtn = el(
+        "button",
+        activeVault.shared ? "Gérer le partage" : "Partager ce coffre",
+        "btn btn-secondary",
+      );
       shareBtn.type = "button";
       shareBtn.addEventListener("click", () => {
         activeView = "share";
@@ -9767,7 +9773,7 @@ async function drawShareView(inner, vaults) {
     "Partage de coffre",
     targetVault
       ? `Coffre sélectionné : « ${targetVault.name} ». Le coffre Personnel n'est jamais partageable. Synchronisation chiffrée en Wi-Fi local et via relais E2EE à distance.`
-      : "Le coffre Personnel est strictement privé. Créez un coffre partagé pour collaborer et retirer l'accès à tout moment.",
+      : "Le coffre Personnel est strictement privé. Créez un autre coffre pour collaborer et retirer l'accès à tout moment.",
   );
 
   let selectedIdentityAccount =
@@ -9829,10 +9835,10 @@ async function drawShareView(inner, vaults) {
 
   const inviteCard = el("div", "", "section-card");
   inviteCard.append(
-    el("h3", "2. Inviter une personne sur un coffre partagé"),
+    el("h3", "2. Inviter une personne sur un coffre"),
     el(
       "p",
-      "Choisissez le coffre partagé (jamais Personnel), collez la carte reçue et choisissez le niveau d'accès.",
+      "Choisissez le coffre (jamais Personnel), collez la carte reçue et choisissez le niveau d'accès.",
       "section-desc",
     ),
   );
@@ -9840,7 +9846,7 @@ async function drawShareView(inner, vaults) {
   if (!shareableVaults.length) {
     const emptyNote = el(
       "p",
-      "Vous n'avez pas encore de coffre partagé. Créez-en un maintenant pour y copier des mots de passe depuis votre coffre Personnel.",
+      "Vous n'avez pas encore de coffre à partager. Créez-en un maintenant pour y copier des mots de passe depuis votre coffre Personnel.",
       "sec-note",
     );
     const quickCreateForm = document.createElement("form");
@@ -9848,7 +9854,7 @@ async function drawShareView(inner, vaults) {
     const quickName = document.createElement("input");
     quickName.className = "input";
     quickName.placeholder = "Ex. Projet, Équipe, Partenaire…";
-    const quickBtn = el("button", "Créer un coffre partagé", "btn btn-primary btn-sm");
+    const quickBtn = el("button", "Créer un coffre", "btn btn-primary btn-sm");
     quickBtn.type = "submit";
     quickCreateForm.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -9861,7 +9867,7 @@ async function drawShareView(inner, vaults) {
       });
       shareVaultId = created.id;
       selectedVault = created.id;
-      showToast("Coffre partagé créé.");
+      showToast("Coffre créé.");
       await draw();
     });
     quickCreateForm.append(quickName, quickBtn);
@@ -10072,7 +10078,7 @@ async function drawShareView(inner, vaults) {
   async function renderMembers() {
     membersList.replaceChildren();
     if (!targetVault) {
-      membersList.append(el("p", "Aucun coffre partagé sélectionné.", "section-desc"));
+      membersList.append(el("p", "Aucun coffre sélectionné.", "section-desc"));
       return;
     }
     const vault = targetVault;
