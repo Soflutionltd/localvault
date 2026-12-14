@@ -129,6 +129,7 @@ fn main() {
         ("Forum", "http://forum.exemple.fr", "abc"),
         ("Journal", "https://journal.exemple.fr", "abc"),
         ("Cinéma", "https://cinema.exemple.fr", "soleil2024"),
+        ("Dépôt de code", "https://github.com/login", "Exemple-de-mot-2-passe-long"),
     ] {
         store
             .put_item(
@@ -158,7 +159,7 @@ fn main() {
     }
     let mut snapshot = Some(Snapshot::read(store).expect("the vault's lists"));
     let second = cx
-        .open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {
+        .open_offscreen_window(size(px(1140.), px(940.)), |window, cx| {
             let screen = cx.new(|cx| MainScreen::new(snapshot.take().expect("one window"), window, cx));
             cx.new(|cx| Root::new(screen, window, cx))
         })

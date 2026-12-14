@@ -13,7 +13,7 @@ use gpui_kit::*;
 use include_dir::{Dir, include_dir};
 use uuid::Uuid;
 use vault_core::security::SecurityAuditReport;
-use vault_core::{Item, ItemKind, Store, VaultKind, audit_items, totp_now};
+use vault_core::{Item, ItemKind, Store, VaultKind, audit_items, lookup_passkey_support, totp_now};
 use zeroize::Zeroizing;
 
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
@@ -72,9 +72,11 @@ enum Issue {
     TwoFactor,
     Http,
     Old,
+    Passkey,
 }
 
-const ISSUES: [Issue; 6] = [Issue::Leaked, Issue::Reused, Issue::Weak, Issue::Old, Issue::TwoFactor, Issue::Http];
+const ISSUES: [Issue; 7] =
+    [Issue::Leaked, Issue::Reused, Issue::Weak, Issue::Old, Issue::TwoFactor, Issue::Passkey, Issue::Http];
 
 impl Issue {
     fn title(self) -> &'static str {
@@ -85,6 +87,7 @@ impl Issue {
             Self::TwoFactor => "2FA disponible",
             Self::Http => "Sites en http",
             Self::Old => "Inchangés 1 an",
+            Self::Passkey => "Clés d'accès possibles",
         }
     }
 
@@ -96,6 +99,7 @@ impl Issue {
             Self::TwoFactor => paths::SHIELD,
             Self::Http => paths::WIFI,
             Self::Old => paths::ARCHIVE,
+            Self::Passkey => paths::TOUCH,
         }
     }
 
@@ -104,6 +108,7 @@ impl Issue {
             Self::Leaked | Self::Reused | Self::Weak => 0xff3b30,
             Self::TwoFactor => 0x8e5cf6,
             Self::Http | Self::Old => AMBER,
+            Self::Passkey => ACCENT,
         }
     }
 }
@@ -134,6 +139,8 @@ struct Audit {
     average_age_days: Option<u64>,
     /// Entries with a password that have not changed for a year.
     old_ids: Vec<String>,
+    /// Logins without a passkey on a site the Passkeys Directory lists.
+    passkey_ids: Vec<String>,
     /// The score of each vault that holds a login.
     vault_scores: Vec<(Uuid, u32)>,
     /// The three things that give the most back to the score.
@@ -162,6 +169,7 @@ impl Audit {
             Issue::TwoFactor => &self.report.two_fa_available_ids,
             Issue::Http => &self.report.insecure_http_ids,
             Issue::Old => &self.old_ids,
+            Issue::Passkey => &self.passkey_ids,
         }
     }
 }
@@ -314,6 +322,11 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
         two_factor_percent: percent(logins.iter().filter(|item| item.totp_uri.is_some()).count(), logins.len()),
         average_age_days: (!secrets.is_empty()).then(|| ages / secrets.len() as u64),
         old_ids,
+        passkey_ids: logins
+            .iter()
+            .filter(|item| item.passkeys.is_empty() && item.urls.iter().any(|url| lookup_passkey_support(url).is_some()))
+            .map(|item| item.id.to_string())
+            .collect(),
         vault_scores,
         actions,
         history: Vec::new(),
@@ -1691,7 +1704,7 @@ impl MainScreen {
                 card_shell()
                     .id(("issue", index))
                     .flex_1()
-                    .min_w(px(128.))
+                    .min_w(px(108.))
                     .py(px(14.))
                     .px(px(16.))
                     .gap(px(2.))
@@ -1721,7 +1734,13 @@ impl MainScreen {
                 .child(figures)
                 .child(first)
                 .child(div().flex().flex_wrap().gap(px(14.)).child(strength).child(by_vault))
-                .child(counters),
+                .child(counters)
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(INK_SECONDARY))
+                        .child("Sites à clés d'accès : Passkeys Directory, par 2factorauth (CC BY 4.0). Sites à 2FA : 2FA Directory, par 2factorauth (licence MIT)."),
+                ),
         )
     }
 
@@ -3716,6 +3735,7 @@ mod tests {
         assert!(audit.unique_percent.unwrap() < 100 && clean.unique_percent == Some(100));
         assert!(audit.vault_scores.iter().any(|(vault, score)| *vault == personal && *score < 100));
         assert!(audit.ids(super::Issue::Old).is_empty());
+        assert!(audit.ids(super::Issue::Passkey).is_empty());
 
         // A password the search found in a leak comes first and costs the most.
         let forum = store.list_all_items().unwrap().into_iter().find(|item| item.title == "Forum").unwrap().id;
