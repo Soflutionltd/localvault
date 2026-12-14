@@ -47,3 +47,38 @@ all = { level = "warn", priority = -1 }
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", features = ["test-support"] }
+
+# Windows and Linux installers (cargo-packager, run by .github/workflows/desktop-gpui.yml after
+# scripts/stage-package.sh). Same identifier, icons, helpers, file type and link scheme as the
+# Tauri app (apps/desktop/src-tauri/tauri.conf.json). The Mac bundle is not made from this:
+# scripts/build-macos-app.sh assembles it, with the AutoFill extension and its entitlements.
+[package.metadata.packager]
+product-name = "LocalVault"
+identifier = "com.localvault.desktop"
+publisher = "Soflution"
+description = "LocalVault"
+out-dir = "target/packages"
+binaries-dir = "target/package-stage"
+binaries = [{ path = "localvault", main = true }]
+external-binaries = [
+    "target/package-stage/vault-mcp",
+    "target/package-stage/vault-native-host",
+    "target/package-stage/vault-cli",
+]
+icons = [
+    "../desktop/src-tauri/icons/32x32.png",
+    "../desktop/src-tauri/icons/128x128.png",
+    "../desktop/src-tauri/icons/128x128@2x.png",
+    "../desktop/src-tauri/icons/icon.icns",
+    "../desktop/src-tauri/icons/icon.ico",
+]
+
+[[package.metadata.packager.file-associations]]
+extensions = ["localvault"]
+name = "LocalVault Invitation"
+description = "LocalVault invitation"
+mime-type = "application/x-localvault-invitation"
+role = "viewer"
+
+[[package.metadata.packager.deep-link-protocols]]
+schemes = ["otpauth"]

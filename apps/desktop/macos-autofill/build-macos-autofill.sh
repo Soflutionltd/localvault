@@ -22,7 +22,8 @@ mkdir -p "$APPEX_DIR/Contents/MacOS"
 SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
 ARCHS=(arm64 x86_64)
 MIN_MACOS="14.0"
-APP_VERSION="$(plutil -extract version raw "$SCRIPT_DIR/../src-tauri/tauri.conf.json")"
+# The Rust app (apps/desktop-gpui) embeds the same extension under its own version.
+APP_VERSION="${LOCALVAULT_APP_VERSION:-$(plutil -extract version raw "$SCRIPT_DIR/../src-tauri/tauri.conf.json")}"
 
 # build_universal <output> <swiftc arguments...>
 build_universal() {
