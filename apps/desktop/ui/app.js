@@ -4292,6 +4292,7 @@ function drawAccountMenu(status, vaults) {
   }
   allAccBtn.addEventListener("click", async () => {
     accountMenuOpen = false;
+    menu.remove(); // close at once, the new account may take a moment to draw
     if (activeColId || activeAccId) {
       await updateSettings({ active_collection_id: "", active_account_id: "" });
     }
@@ -4322,6 +4323,7 @@ function drawAccountMenu(status, vaults) {
     }
     row.addEventListener("click", async () => {
       accountMenuOpen = false;
+      menu.remove(); // close at once, the new account may take a moment to draw
       if (!acc.unlocked) {
         closeTopModals();
         await requestUnlockAccount(acc);
@@ -4369,6 +4371,7 @@ function drawAccountMenu(status, vaults) {
       }
       colRow.addEventListener("click", async () => {
         accountMenuOpen = false;
+        menu.remove(); // close at once, the new account may take a moment to draw
         await updateSettings({ active_collection_id: col.id, active_account_id: "" });
         navSection = "all";
         activeView = "item";
