@@ -7810,6 +7810,8 @@ fn items_public_for_with_dates(
             let created_at = created_map
                 .and_then(|map| map.get(&item.id).copied())
                 .unwrap_or(updated_at);
+            // What the list shows under the title: never more of a card than its two ends.
+            let line = vault_core::list_line(item);
             json!({
                 "id": item.id,
                 "vault_id": item.vault_id,
@@ -7818,6 +7820,9 @@ fn items_public_for_with_dates(
                 "account_color": account_color,
                 "kind": item.kind.as_str(),
                 "title": item.title,
+                "subtitle": line.subtitle,
+                "card_network": line.card_network.map(vault_core::CardNetwork::as_str),
+                "card_network_label": line.card_network.map(vault_core::CardNetwork::label),
                 "username": item.username,
                 "urls": item.urls,
                 "tags": item.tags,
