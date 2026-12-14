@@ -7515,3 +7515,38 @@ textarea.input {
   font-size: 11px;
   color: var(--ink-tertiary);
 }
+
+/* A vault's page. */
+.vault-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.vault-page-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.vault-page-text {
+  min-width: 0;
+}
+
+.vault-page-text .detail-sub {
+  overflow-wrap: anywhere;
+}
+
+.vault-page-tabs {
+  margin-bottom: 16px;
+  align-self: flex-start;
+}
+
+.vault-page-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}

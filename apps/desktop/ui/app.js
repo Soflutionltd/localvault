@@ -367,7 +367,7 @@ let selectedItem = "";
  * @type {string | null}
  */
 let selectionScope = null;
-/** @type {"item" | "share" | "wifi" | "chrome" | "generator" | "mcp" | "cli" | "import"} */
+/** @type {"item" | "share" | "vault" | "wifi" | "chrome" | "generator" | "mcp" | "cli" | "import"} */
 let activeView = "item";
 /** @type {"closed" | "picker" | "editor"} */
 let itemModalMode = "closed";
@@ -658,6 +658,8 @@ function mountEmbeddedTouchId({
 let copyItemState = null;
 /** @type {string} */
 let shareVaultId = "";
+/** The tab shown on a vault's page: "people", "integrations" or "apps". */
+let vaultPageTab = "people";
 /** @type {string} */
 let pairDeviceAccountId = "";
 /** @type {boolean} */
@@ -1115,16 +1117,12 @@ function openVaultContextMenu(event, vault) {
   if (vault.can_manage) {
     entry("Modifier le coffre…", () => openEditVaultModal(vault));
   }
+  entry("Gérer l'accès…", () => openVaultPage(vault.id, "apps"));
   if (isPersonal) {
     const note = el("div", "Le coffre Personnel ne se partage pas.", "vault-context-note");
     menu.append(el("div", "", "menu-sep"), note);
   } else {
-    entry(vault.shared ? "Gérer le partage…" : "Partager…", () => {
-      selectedVault = vault.id;
-      shareVaultId = vault.id;
-      activeView = "share";
-      draw().catch(() => {});
-    });
+    entry(vault.shared ? "Gérer le partage…" : "Partager…", () => openVaultPage(vault.id, "people"));
     if (vault.can_manage) {
       menu.append(el("div", "", "menu-sep"));
       entry(
@@ -3787,10 +3785,7 @@ async function drawShell(status, gen = drawGeneration) {
       quickShare.append(icon(ICONS.share, 13));
       quickShare.addEventListener("click", (event) => {
         event.stopPropagation();
-        selectedVault = vault.id;
-        shareVaultId = vault.id;
-        activeView = "share";
-        draw().catch(() => {});
+        openVaultPage(vault.id, "people");
       });
       rowWrap.append(quickShare);
     }
@@ -4243,6 +4238,7 @@ async function drawShell(status, gen = drawGeneration) {
     (navSection === "developer" &&
       (activeView === "item" || activeView === "mcp" || activeView === "cli")) ||
     activeView === "share" ||
+    activeView === "vault" ||
     activeView === "wifi" ||
     activeView === "chrome" ||
     activeView === "generator" ||
@@ -7661,11 +7657,11 @@ async function drawItemView(inner, vaults, vaultMap) {
         "btn btn-secondary",
       );
       shareBtn.type = "button";
-      shareBtn.addEventListener("click", () => {
-        activeView = "share";
-        draw().catch(() => {});
-      });
-      actions.append(shareBtn);
+      shareBtn.addEventListener("click", () => openVaultPage(activeVault.id, "people"));
+      const accessBtn = el("button", "Gérer l'accès", "btn btn-secondary");
+      accessBtn.type = "button";
+      accessBtn.addEventListener("click", () => openVaultPage(activeVault.id, "apps"));
+      actions.append(shareBtn, accessBtn);
 
       if (activeVault.can_manage) {
         const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
@@ -10003,6 +9999,10 @@ function drawDeveloperCli(inner, status) {
  * @param {any[]} vaults
  */
 async function drawToolWorkspace(inner, status, vaults) {
+  if (activeView === "vault") {
+    await drawVaultPage(inner, vaults);
+    return;
+  }
   if (activeView === "share") {
     await drawShareView(inner, vaults);
     return;
@@ -10044,7 +10044,12 @@ function toolHeader(title, subtitle) {
  * @param {HTMLElement} inner
  * @param {any[]} vaults
  */
-async function drawShareView(inner, vaults) {
+/**
+ * @param {HTMLElement} inner
+ * @param {any[]} vaults
+ * @param {boolean} [embedded] inside a vault's page: only its members and the invitation
+ */
+async function drawShareView(inner, vaults, embedded = false) {
   const shareableVaults = vaults.filter((vault) => vault.kind !== "personal");
   const unlockedAccountIds = [...new Set(vaults.map((v) => v.account_id).filter(Boolean))];
   const accountNameById = new Map(
@@ -10446,9 +10451,219 @@ async function drawShareView(inner, vaults) {
   const transfersCard = await drawTransfersCard();
 
   await renderMembers();
+  if (embedded) {
+    inviteCard.querySelector("select")?.setAttribute("hidden", "");
+    const inviteTitle = inviteCard.querySelector("h3");
+    if (inviteTitle) inviteTitle.textContent = "Inviter une personne";
+    const inviteDesc = inviteCard.querySelector(".section-desc");
+    if (inviteDesc) {
+      inviteDesc.textContent = "Collez la carte reçue de la personne et choisissez son niveau d'accès.";
+    }
+    inner.append(membersCard, inviteCard);
+    if (transfersCard) inner.append(transfersCard);
+    return;
+  }
   inner.append(head);
   if (transfersCard) inner.append(transfersCard);
   inner.append(myCard, inviteCard, acceptCard, membersCard);
+}
+
+/**
+ * Opens a vault's page on one of its tabs.
+ * @param {string} vaultId
+ * @param {string} [tab]
+ */
+function openVaultPage(vaultId, tab = "people") {
+  selectedVault = vaultId;
+  shareVaultId = vaultId;
+  vaultPageTab = tab;
+  activeView = "vault";
+  draw().catch(() => {});
+}
+
+/**
+ * A vault's page: its picture, name and description, then who has access, which AI agents
+ * may use it, and which apps may open it.
+ * @param {HTMLElement} inner
+ * @param {any[]} vaults
+ */
+async function drawVaultPage(inner, vaults) {
+  const vault = vaults.find((v) => v.id === selectedVault);
+  if (!vault) {
+    activeView = "item";
+    await draw();
+    return;
+  }
+  const isPersonal = vault.kind === "personal";
+  const access = {
+    desktop: vault.access?.desktop !== false,
+    mobile: vault.access?.mobile !== false,
+    browser: vault.access?.browser !== false,
+    cli: vault.access?.cli !== false,
+    agents: String(vault.access?.agents || "write"),
+  };
+
+  const head = el("div", "", "vault-page-head");
+  const identity = el("div", "", "vault-page-identity");
+  const text = el("div", "", "vault-page-text");
+  text.append(el("h2", vault.name, "detail-title"));
+  text.append(
+    el(
+      "p",
+      vault.description || (isPersonal ? "Votre coffre privé." : "Aucune description."),
+      "detail-sub",
+    ),
+  );
+  identity.append(vaultIconNode(vault, 56), text);
+  const headActions = el("div", "", "actions-row");
+  if (vault.can_manage) {
+    const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
+    editBtn.type = "button";
+    editBtn.addEventListener("click", () => openEditVaultModal(vault));
+    headActions.append(editBtn);
+  }
+  const openBtn = el("button", "Afficher les éléments", "btn btn-secondary btn-sm");
+  openBtn.type = "button";
+  openBtn.addEventListener("click", () => {
+    navSection = "vault";
+    selectedItem = "";
+    activeView = "item";
+    draw().catch(() => {});
+  });
+  const closeBtn = el("button", "Fermer", "btn btn-secondary btn-sm");
+  closeBtn.type = "button";
+  closeBtn.addEventListener("click", () => {
+    activeView = "item";
+    draw().catch(() => {});
+  });
+  headActions.append(openBtn, closeBtn);
+  head.append(identity, headActions);
+
+  const tabs = el("div", "", "segmented vault-page-tabs");
+  tabs.setAttribute("role", "tablist");
+  const body = el("div", "", "vault-page-body");
+  for (const [key, label] of [
+    ["people", "Personnes"],
+    ["integrations", "Intégrations"],
+    ["apps", "Accès à l'application"],
+  ]) {
+    const tab = el("button", label);
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(vaultPageTab === key));
+    if (vaultPageTab === key) tab.className = "active";
+    tab.addEventListener("click", () => {
+      vaultPageTab = key;
+      draw().catch(() => {});
+    });
+    tabs.append(tab);
+  }
+
+  const managerNote = vault.can_manage
+    ? null
+    : el("p", "Seule une personne qui gère ce coffre peut changer ces réglages.", "sec-note");
+
+  /** @param {Partial<typeof access>} change */
+  const saveAccess = async (change) => {
+    try {
+      await api({ cmd: "set_vault_access", vault_id: vault.id, ...access, ...change });
+      showToast("Accès du coffre mis à jour.");
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+    await draw();
+  };
+
+  if (vaultPageTab === "people") {
+    if (isPersonal) {
+      const card = el("div", "", "section-card");
+      card.append(
+        el("h3", "Personnes"),
+        el("p", "Le coffre Personnel est à vous seul et ne se partage pas. Vos autres appareils y ont accès.", "section-desc"),
+      );
+      body.append(card);
+    } else {
+      await drawShareView(body, vaults, true);
+      const more = el("button", "Montrer ma carte ou accepter une invitation…", "btn btn-secondary btn-sm");
+      more.type = "button";
+      more.addEventListener("click", () => {
+        activeView = "share";
+        draw().catch(() => {});
+      });
+      body.append(more);
+    }
+  } else if (vaultPageTab === "integrations") {
+    const card = el("div", "", "section-card");
+    card.append(
+      el("h3", "Agents IA"),
+      el(
+        "p",
+        "Ce que les agents IA (Claude, Cursor, ChatGPT…) peuvent faire dans ce coffre, pour tous ses membres.",
+        "section-desc",
+      ),
+    );
+    const seg = el("div", "", "segmented");
+    for (const [value, label] of [
+      ["none", "Aucun accès"],
+      ["read", "Lecture seule"],
+      ["write", "Lecture et écriture"],
+    ]) {
+      const btn = el("button", label);
+      btn.type = "button";
+      if (access.agents === value) btn.className = "active";
+      btn.disabled = !vault.can_manage;
+      btn.addEventListener("click", () => {
+        if (access.agents !== value) saveAccess({ agents: value });
+      });
+      seg.append(btn);
+    }
+    card.append(seg);
+    if (!currentSettings?.mcp_enabled) {
+      card.append(
+        el(
+          "p",
+          "Les agents IA sont désactivés sur cet ordinateur : aucun agent ne voit ce coffre pour l'instant. Activez-les dans la section Développeur de la barre latérale.",
+          "sec-note",
+        ),
+      );
+    }
+    if (managerNote) card.append(managerNote);
+    body.append(card);
+  } else {
+    const card = el("div", "", "section-card");
+    card.append(
+      el("h3", "Accès à l'application"),
+      el(
+        "p",
+        "Choisissez dans quelles apps LocalVault ce coffre s'ouvre, pour tous ses membres. Les changements s'appliquent sur leurs appareils à la prochaine synchronisation.",
+        "section-desc",
+      ),
+    );
+    for (const [key, title, desc] of [
+      ["desktop", "App de bureau", "Mac, Windows et Linux. Les personnes qui gèrent le coffre gardent toujours l'accès dans cette app."],
+      ["mobile", "App mobile", "iPhone, iPad et Android, avec le remplissage automatique et l'extension Safari du téléphone."],
+      ["browser", "Extension de navigateur", "Chrome, Brave, Edge et Firefox sur ordinateur."],
+      ["cli", "Ligne de commande", "L'outil localvault dans le Terminal."],
+    ]) {
+      const sw = createSwitchRow(title, desc, Boolean(access[/** @type {"desktop"|"mobile"|"browser"|"cli"} */ (key)]));
+      sw.input.disabled = !vault.can_manage;
+      sw.input.addEventListener("change", () => {
+        saveAccess({ [key]: sw.input.checked });
+      });
+      card.append(sw.row);
+    }
+    card.append(
+      el(
+        "p",
+        "Ces règles sont respectées par toutes les apps LocalVault. Elles ne remplacent pas le retrait d'une personne : quelqu'un qui ne doit plus voir ce coffre doit en être retiré.",
+        "sec-note",
+      ),
+    );
+    if (managerNote) card.append(managerNote);
+    body.append(card);
+  }
+
+  inner.append(head, tabs, body);
 }
 
 /** @param {number} ms */
