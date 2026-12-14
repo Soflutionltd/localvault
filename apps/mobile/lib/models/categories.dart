@@ -4,29 +4,28 @@ import 'package:mobile/src/rust/api/vault.dart';
 class CategoryMeta {
   final String id;
   final String label;
-  final IconData icon;
-  final Color color;
 
   const CategoryMeta({
     required this.id,
     required this.label,
-    required this.icon,
-    required this.color,
   });
+
+  /// The picture of the kind, in relief (Fluent Emoji by Microsoft, MIT).
+  String get artAsset => 'assets/kinds/$id.png';
 }
 
 const List<CategoryMeta> kCategories = [
-  CategoryMeta(id: 'login', label: 'Connexion', icon: Icons.lock_outline_rounded, color: Color(0xFF0F6E56)),
-  CategoryMeta(id: 'securenote', label: 'Note sécurisée', icon: Icons.description_outlined, color: Color(0xFFD97706)),
-  CategoryMeta(id: 'card', label: 'Carte de crédit', icon: Icons.credit_card_rounded, color: Color(0xFF2563EB)),
-  CategoryMeta(id: 'identity', label: 'Identité', icon: Icons.badge_outlined, color: Color(0xFF7C3AED)),
-  CategoryMeta(id: 'api', label: 'Identifiants API', icon: Icons.api_rounded, color: Color(0xFF0891B2)),
-  CategoryMeta(id: 'ssh', label: 'Clé SSH', icon: Icons.terminal_rounded, color: Color(0xFF334155)),
-  CategoryMeta(id: 'server', label: 'Serveur', icon: Icons.dns_outlined, color: Color(0xFF4F46E5)),
-  CategoryMeta(id: 'database', label: 'Base de données', icon: Icons.storage_rounded, color: Color(0xFF059669)),
-  CategoryMeta(id: 'wifi', label: 'Routeur Wi-Fi', icon: Icons.wifi_rounded, color: Color(0xFF0284C7)),
-  CategoryMeta(id: 'bank', label: 'Compte bancaire', icon: Icons.account_balance_outlined, color: Color(0xFFB45309)),
-  CategoryMeta(id: 'license', label: 'Licence logicielle', icon: Icons.verified_outlined, color: Color(0xFF9333EA)),
+  CategoryMeta(id: 'login', label: 'Connexion'),
+  CategoryMeta(id: 'securenote', label: 'Note sécurisée'),
+  CategoryMeta(id: 'card', label: 'Carte de crédit'),
+  CategoryMeta(id: 'identity', label: 'Identité'),
+  CategoryMeta(id: 'api', label: 'Identifiants API'),
+  CategoryMeta(id: 'ssh', label: 'Clé SSH'),
+  CategoryMeta(id: 'server', label: 'Serveur'),
+  CategoryMeta(id: 'database', label: 'Base de données'),
+  CategoryMeta(id: 'wifi', label: 'Routeur Wi-Fi'),
+  CategoryMeta(id: 'bank', label: 'Compte bancaire'),
+  CategoryMeta(id: 'license', label: 'Licence logicielle'),
 ];
 
 CategoryMeta categoryMetaOf(String kind) {

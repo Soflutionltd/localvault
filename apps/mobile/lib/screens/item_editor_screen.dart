@@ -548,7 +548,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                   final cat = kCategories[idx];
                   final selected = cat.id == _kind;
                   return ChoiceChip(
-                    avatar: Icon(cat.icon, size: 16, color: selected ? null : cat.color),
+                    avatar: Image.asset(cat.artAsset, width: 18, height: 18, excludeFromSemantics: true),
                     label: Text(cat.label),
                     selected: selected,
                     onSelected: (_) => _changeKind(cat.id),
