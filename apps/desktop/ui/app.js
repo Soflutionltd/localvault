@@ -868,7 +868,9 @@ function openVaultContextMenu(event, vault) {
   };
   /** @param {KeyboardEvent} ev */
   const onKey = (ev) => {
-    if (ev.key === "Escape") close();
+    if (ev.key !== "Escape") return;
+    ev.stopPropagation();
+    close();
   };
   function close() {
     menu.remove();
@@ -2204,6 +2206,7 @@ function syncPendingHostBanner(pendingKey) {
 async function draw() {
   if (!app) return;
   const gen = ++drawGeneration;
+  closeVaultContextMenu?.();
   teardownEmbeddedTouchId(true);
   closeSearchPopover();
   const status = await api({ cmd: "status" });
