@@ -132,6 +132,7 @@ fn copy_to_clipboard(text: &str) -> bool {
         .is_ok()
 }
 
+#[cfg(unix)]
 fn user_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
