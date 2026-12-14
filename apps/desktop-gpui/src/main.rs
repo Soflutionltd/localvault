@@ -20,7 +20,7 @@ use gpui_kit::*;
 use vault_core::Store;
 use zeroize::Zeroizing;
 
-use localvault_gpui::accounts::{self, Account};
+use localvault_gpui::accounts::{self, Account, OpenError, Proof};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, Snapshot};
 use localvault_gpui::ui::{
@@ -93,8 +93,19 @@ enum Target {
     Account(Account),
 }
 
+/// `showNewDeviceCodePrompt()`: what the card says while it asks for the two-factor code.
+const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
+
 struct UnlockScreen {
     password: Entity<InputState>,
+    /// The two-factor code of an account this computer opens for the first time.
+    code: Entity<InputState>,
+    /// Set while that code is asked for: the password already given and how it was proved, kept
+    /// to try the opening again with the code.
+    awaiting_code: Option<(Zeroizing<String>, Proof)>,
+    /// True once the password opened the account in this run: a setting lets Touch ID work only
+    /// after that.
+    password_given: bool,
     revealed: bool,
     phase: Phase,
     target: Target,
@@ -104,7 +115,7 @@ struct UnlockScreen {
     touch_slot: Rc<Cell<Bounds<Pixels>>>,
     /// True while the native Touch ID view is mounted and waiting for a finger (it shows red).
     touch_active: bool,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
     _activation: Subscription,
     _main: Option<Subscription>,
 }
@@ -119,6 +130,13 @@ impl UnlockScreen {
             }
         });
         password.update(cx, |state, cx| state.focus(window, cx));
+        let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code 2FA à 6 chiffres"));
+        let code_subscription = cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => this.submit_code(window, cx),
+                _ => cx.notify(),
+            }
+        });
         // Like the shipped app: Touch ID listens as soon as the window comes to the front, without
         // a click, and stops when another window takes the focus.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
@@ -139,6 +157,9 @@ impl UnlockScreen {
         .detach();
         Self {
             password,
+            code,
+            awaiting_code: None,
+            password_given: false,
             revealed: false,
             phase: Phase::Locked { error: None },
             target,
@@ -148,7 +169,7 @@ impl UnlockScreen {
             )),
             touch_slot: Rc::new(Cell::new(Bounds::default())),
             touch_active: false,
-            _subscription: subscription,
+            _subscriptions: [subscription, code_subscription],
             _activation: activation,
             _main: None,
         }
@@ -178,18 +199,17 @@ impl UnlockScreen {
         }
         self.password
             .update(cx, |state, cx| state.set_value("", window, cx));
+        self.stop_touch();
+        let path = match self.target.clone() {
+            Target::Account(account) => return self.open_account(account, password, Proof::Password, None, window, cx),
+            Target::Demo(path) => path,
+        };
         self.phase = Phase::Opening;
         cx.notify();
-        self.stop_touch();
-        let target = self.target.clone();
         let marker = self.touch_marker();
         // Deriving the key takes about a second: it runs off the interface thread. Once it opens,
         // the password is remembered for Touch ID, as the shipped app does on this screen.
         let opening = cx.background_spawn(async move {
-            let path = match target {
-                Target::Account(account) => return accounts::open(&account, &password),
-                Target::Demo(path) => path,
-            };
             let opened: Store = open_demo_vault(&path, &password)?;
             #[cfg(target_os = "macos")]
             if let Some(marker) = marker {
@@ -209,6 +229,84 @@ impl UnlockScreen {
         .detach();
     }
 
+    /// Opens an account of this computer off the interface thread. A computer the account never
+    /// saw is asked for the two-factor code, and the opening is tried again with it.
+    fn open_account(
+        &mut self,
+        account: Account,
+        password: Zeroizing<String>,
+        proof: Proof,
+        code: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.phase = Phase::Opening;
+        cx.notify();
+        let opening = cx.background_spawn(async move {
+            let outcome = accounts::open(&account, &password, proof, code.as_deref());
+            (outcome, password)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (outcome, password) = opening.await;
+            this.update_in(cx, |this, window, cx| match outcome {
+                Err(OpenError::NeedsTotp) => this.ask_code(password, proof, None, window, cx),
+                Err(OpenError::Refused(message)) if this.awaiting_code.is_some() => {
+                    this.ask_code(password, proof, Some(message), window, cx);
+                }
+                Err(OpenError::Refused(message)) => this.show_vault(Err(message), window, cx),
+                Ok(store) => {
+                    this.awaiting_code = None;
+                    this.password_given |= proof == Proof::Password;
+                    this.show_vault(Ok(store), window, cx);
+                }
+            })
+        })
+        .detach();
+    }
+
+    /// Shows the card that takes the two-factor code, with what went wrong at the last try.
+    fn ask_code(
+        &mut self,
+        password: Zeroizing<String>,
+        proof: Proof,
+        problem: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.awaiting_code = Some((password, proof));
+        self.phase = Phase::Locked { error: problem.map(SharedString::from) };
+        self.code.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn submit_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Opening | Phase::Open(_)) {
+            return;
+        }
+        let (Some((password, proof)), Target::Account(account)) = (self.awaiting_code.clone(), self.target.clone()) else {
+            return;
+        };
+        let digits: String = self.code.read(cx).value().chars().filter(char::is_ascii_digit).collect();
+        if digits.len() != 6 {
+            self.phase = Phase::Locked { error: Some("Saisissez le code 2FA à 6 chiffres.".into()) };
+            self.code.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.open_account(account, password, proof, Some(digits), window, cx);
+    }
+
+    /// Back to the password: the one already given is forgotten.
+    fn cancel_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaiting_code = None;
+        self.phase = Phase::Locked { error: None };
+        self.password.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
     /// Mounts Apple's own Touch ID view over the fingerprint and waits for a finger, like the
     /// shipped app: the fingerprint turns red, and a recognised finger opens the vault.
     #[cfg(target_os = "macos")]
@@ -220,16 +318,7 @@ impl UnlockScreen {
         // macOS may hold that read while it asks for an authorisation.
         if !self.touch_ready() {
             self.phase = Phase::Locked {
-                error: Some(match self.target {
-                    Target::Demo(_) => {
-                        "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
-                            .into()
-                    }
-                    Target::Account(_) => {
-                        "Touch ID n'ouvre pas encore vos comptes dans cette version. Saisissez votre mot de passe."
-                            .into()
-                    }
-                }),
+                error: Some(self.touch_refusal().into()),
             };
             cx.notify();
             return;
@@ -306,6 +395,7 @@ impl UnlockScreen {
         #[cfg(target_os = "macos")]
         if window.is_window_active()
             && matches!(self.phase, Phase::Locked { .. })
+            && self.awaiting_code.is_none()
             && self.touch_ready()
         {
             self.start_touch(window, cx);
@@ -327,8 +417,23 @@ impl UnlockScreen {
     fn open_remembered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.phase = Phase::Opening;
         cx.notify();
-        let Target::Demo(path) = self.target.clone() else {
-            return;
+        let path = match self.target.clone() {
+            Target::Demo(path) => path,
+            Target::Account(account) => {
+                let reading = {
+                    let account = account.clone();
+                    cx.background_spawn(async move { accounts::touch_password(&account) })
+                };
+                cx.spawn_in(window, async move |this, cx| {
+                    let read = reading.await;
+                    this.update_in(cx, |this, window, cx| match read {
+                        Ok(password) => this.open_account(account, password, Proof::TouchId, None, window, cx),
+                        Err(message) => this.show_vault(Err(message), window, cx),
+                    })
+                })
+                .detach();
+                return;
+            }
         };
         let opening = cx.background_spawn(async move {
             let password = keychain::read()?;
@@ -374,9 +479,34 @@ impl UnlockScreen {
         }
     }
 
-    /// True once Touch ID can open what this window unlocks.
+    /// True once Touch ID can open what this window unlocks: a password is remembered for it
+    /// and, for an account, the settings of the shipped app allow it now.
     fn touch_ready(&self) -> bool {
-        self.touch_marker().is_some_and(|marker| marker.exists())
+        match &self.target {
+            Target::Demo(_) => self.touch_marker().is_some_and(|marker| marker.exists()),
+            Target::Account(account) => {
+                let policy = accounts::touch_policy(account, self.password_given);
+                policy.allowed && policy.allow_biometrics
+            }
+        }
+    }
+
+    /// Why Touch ID cannot open it now.
+    #[cfg(target_os = "macos")]
+    fn touch_refusal(&self) -> String {
+        const NOTHING_REMEMBERED: &str =
+            "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe.";
+        match &self.target {
+            Target::Demo(_) => NOTHING_REMEMBERED.into(),
+            Target::Account(account) => {
+                let policy = accounts::touch_policy(account, self.password_given);
+                match policy.reason {
+                    Some(reason) => reason,
+                    None if policy.allowed => "Touch ID est désactivé dans Sécurité.".into(),
+                    None => NOTHING_REMEMBERED.into(),
+                }
+            }
+        }
     }
 
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -408,7 +538,7 @@ impl UnlockScreen {
     }
 
     /// `.gate-head`: the dark emblem, the title and the line under it.
-    fn head(&self) -> impl IntoElement {
+    fn head(&self, title: &'static str, subtitle: &'static str) -> impl IntoElement {
         div()
             .w_full()
             .flex()
@@ -452,7 +582,7 @@ impl UnlockScreen {
                     .line_height(px(27.6))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(INK))
-                    .child("LocalVault"),
+                    .child(title),
             )
             .child(
                 div()
@@ -460,8 +590,86 @@ impl UnlockScreen {
                     .text_size(px(13.5))
                     .text_color(rgb(INK_SECONDARY))
                     .text_center()
-                    .child("Votre coffre-fort universel local."),
+                    .child(subtitle),
             )
+    }
+
+    /// `.gate-code-step`: the field for the two-factor code, what went wrong, Annuler and Ouvrir.
+    fn code_step(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.code.focus_handle(cx).is_focused(window);
+        let busy = matches!(self.phase, Phase::Opening);
+        let mut field = div()
+            .w_full()
+            .h(px(44.))
+            .rounded(px(11.))
+            .border_1()
+            .border_color(if focused { rgb(ACCENT).into() } else { rgba_hex(0x000000, 0.16) })
+            .bg(rgb(BG_SURFACE))
+            .flex()
+            .items_center()
+            .px(px(11.))
+            .text_size(px(13.5))
+            .text_color(rgb(INK))
+            .child(Input::new(&self.code).appearance(false).w_full());
+        if focused {
+            field = field.shadow(vec![BoxShadow {
+                color: rgba_hex(ACCENT, 0.2),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+                inset: false,
+            }]);
+        }
+        let button = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .h(px(34.))
+                .rounded(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(text)
+        };
+        let mut step = div().w_full().flex().flex_col().gap(px(14.)).child(field);
+        if let Phase::Locked { error: Some(error) } = &self.phase {
+            step = step.child(
+                div()
+                    .w_full()
+                    .py(px(10.))
+                    .px(px(12.))
+                    .rounded(px(10.))
+                    .bg(rgba_hex(DANGER, 0.1))
+                    .text_color(rgb(DANGER))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(error.clone()),
+            );
+        }
+        step.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(
+                    button("code-cancel", "Annuler")
+                        .px(px(10.))
+                        .text_color(rgb(INK_SECONDARY))
+                        .hover(|style| style.bg(rgba_hex(0x000000, 0.048)))
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_code(window, cx))),
+                )
+                .child(
+                    button("code-open", "Ouvrir")
+                        .px(px(13.))
+                        .opacity(if busy { 0.65 } else { 1. })
+                        .bg(rgb(ACCENT))
+                        .text_color(rgb(0xffffff))
+                        .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                        .on_click(cx.listener(|this, _, window, cx| this.submit_code(window, cx))),
+                ),
+        )
     }
 
     /// `.embedded-touch-panel`: the fingerprint and its caption, above the password.
@@ -589,8 +797,15 @@ impl Render for UnlockScreen {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(self.head());
+            .child(if self.awaiting_code.is_some() {
+                self.head("Nouvel appareil", NEW_DEVICE_INTRO)
+            } else {
+                self.head("LocalVault", "Votre coffre-fort universel local.")
+            });
         match &self.phase {
+            Phase::Locked { .. } | Phase::Opening if self.awaiting_code.is_some() => {
+                card = card.child(self.code_step(window, cx));
+            }
             Phase::Locked { error } => {
                 card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx));
                 if let Some(error) = error {
