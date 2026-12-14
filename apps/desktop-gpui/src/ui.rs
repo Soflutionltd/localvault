@@ -57,6 +57,13 @@ pub mod paths {
     pub const DATABASE: &str = "M12 3c-4.97 0-9 1.57-9 3.5S7.03 10 12 10s9-1.57 9-3.5S16.97 3 12 3ZM3 6.5V12c0 1.93 4.03 3.5 9 3.5s9-1.57 9-3.5V6.5M3 12v5.5C3 19.43 7.03 21 12 21s9-1.57 9-3.5V12";
     pub const WIFI: &str = "M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M12 20h.01M2 8.8a15 15 0 0 1 20 0";
     pub const BANK: &str = "M3 10h18M4 10 12 4l8 6M5 10v8M10 10v8M14 10v8M19 10v8M3 18h18M2 21h20";
+    pub const CLOSE: &str = "M18 6 6 18M6 6l12 12";
+    pub const ARROW_LEFT: &str = "M19 12H5m0 0 6 6m-6-6 6-6";
+    pub const CHECK: &str = "m5 13 4 4L19 7";
+    pub const SHIELD: &str = "M12 3 5 6v6c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z";
+    pub const VAULT: &str = "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm9 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z";
+    pub const QR: &str = "M3 3h6v6H3V3Zm12 0h6v6h-6V3ZM3 15h6v6H3v-6Zm12 0h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-4 4h2v2h-2v-2Zm4 0h2v2h-2v-2Zm-2-2h2v2h-2v-2Z";
+    pub const IMPORT: &str = "M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2";
     pub const LICENSE: &str = "M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12Zm-3 0-1.5 6 4.5-2.5L16.5 21 15 15";
 }
 
@@ -126,6 +133,26 @@ pub fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
         spread_radius: px(0.),
         inset: false,
     }]
+}
+
+fn shadow_layer(y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
+    BoxShadow {
+        color: black(alpha),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    }
+}
+
+/// `--shadow-modal`: a deep shadow and a hairline around the window.
+pub fn modal_shadow() -> Vec<BoxShadow> {
+    vec![shadow_layer(28., 80., 0., 0.26), shadow_layer(0., 0., 1., 0.08)]
+}
+
+/// `--shadow-popover`.
+pub fn popover_shadow() -> Vec<BoxShadow> {
+    vec![shadow_layer(14., 36., 0., 0.14), shadow_layer(1., 4., 0., 0.08)]
 }
 
 /// `.btn-icon`: a 30 px square that only shows a tint under the pointer.

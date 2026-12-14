@@ -15,9 +15,10 @@ use uuid::Uuid;
 use vault_core::{Item, ItemKind, Store, VaultKind, totp_now};
 use zeroize::Zeroizing;
 
+use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent};
 use crate::ui::{
     ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
-    BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
+    BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
     INK_SECONDARY, INK_TERTIARY, SLATE, black, icon, icon_button, paths, rgba_hex, ring, shadow,
     small_button, tracked,
 };
@@ -71,6 +72,12 @@ struct ItemRow {
 
 /// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
 /// entry are read when it is selected.
+/// The window shown over the main screen to add or change an entry.
+enum Modal {
+    Picker(Entity<ItemPicker>),
+    Editor(Entity<ItemEditor>),
+}
+
 pub struct Snapshot {
     store: Store,
     vaults: Vec<VaultRow>,
@@ -96,15 +103,17 @@ impl Snapshot {
                 }
             })
             .collect();
-        let mut items = store.list_all_items().map_err(unreadable)?;
-        items.extend(store.list_archived_items().map_err(unreadable)?);
-        items.extend(store.list_deleted_items().map_err(unreadable)?);
-        Ok(Self {
-            vaults,
-            items: items.into_iter().map(item_row).collect(),
-            store,
-        })
+        Ok(Self { vaults, items: read_items(&store)?, store })
     }
+}
+
+/// Every entry the lists can show: the current ones, the archive and the bin.
+fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
+    let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
+    let mut items = store.list_all_items().map_err(unreadable)?;
+    items.extend(store.list_archived_items().map_err(unreadable)?);
+    items.extend(store.list_deleted_items().map_err(unreadable)?);
+    Ok(items.into_iter().map(item_row).collect())
 }
 
 pub struct MainScreen {
@@ -120,6 +129,8 @@ pub struct MainScreen {
     empty_art: Arc<Image>,
     toast: Option<SharedString>,
     toast_generation: u64,
+    modal: Option<Modal>,
+    _modal: Option<Subscription>,
     _subscription: Subscription,
 }
 
@@ -164,6 +175,8 @@ impl MainScreen {
             )),
             toast: None,
             toast_generation: 0,
+            modal: None,
+            _modal: None,
             _subscription: subscription,
         }
     }
@@ -194,6 +207,152 @@ impl MainScreen {
                 self.detail = None;
                 self.show_toast(format!("Élément illisible : {err}").into(), cx);
             }
+        }
+    }
+
+    // ---- Changes to the vault -------------------------------------------------------------
+
+    /// Reads the lists and the open entry again after a change.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        match read_items(&self.store) {
+            Ok(items) => self.items = items,
+            Err(message) => self.show_toast(message.into(), cx),
+        }
+        self.detail = self.selected.and_then(|id| self.store.get_item_any(id).ok());
+        if self.detail.is_none() {
+            self.selected = None;
+        }
+        cx.notify();
+    }
+
+    fn close_entry(&mut self) {
+        self.selected = None;
+        self.detail = None;
+        self.revealed.clear();
+    }
+
+    fn refused(&mut self, err: vault_core::Error, cx: &mut Context<Self>) {
+        self.show_toast(format!("Action impossible : {err}").into(), cx);
+    }
+
+    fn toggle_favorite(&mut self, id: Uuid, favorite: bool, cx: &mut Context<Self>) {
+        match self.store.set_favorite(id, favorite) {
+            Ok(_) => self.reload(cx),
+            Err(err) => self.refused(err, cx),
+        }
+    }
+
+    fn set_archived(&mut self, id: Uuid, archived: bool, cx: &mut Context<Self>) {
+        match self.store.archive_item(id, archived) {
+            Ok(_) => {
+                if archived {
+                    self.close_entry();
+                    self.show_toast("Élément archivé.".into(), cx);
+                } else {
+                    self.nav = Nav::All;
+                    self.show_toast("Élément désarchivé.".into(), cx);
+                }
+                self.reload(cx);
+            }
+            Err(err) => self.refused(err, cx),
+        }
+    }
+
+    fn move_to_trash(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        match self.store.delete_item(id) {
+            Ok(()) => {
+                self.close_entry();
+                self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
+                self.reload(cx);
+            }
+            Err(err) => self.refused(err, cx),
+        }
+    }
+
+    fn restore(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        match self.store.restore_item(id) {
+            Ok(_) => {
+                self.nav = Nav::All;
+                self.show_toast("Élément restauré.".into(), cx);
+                self.reload(cx);
+            }
+            Err(err) => self.refused(err, cx),
+        }
+    }
+
+    fn purge(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        match self.store.purge_item(id) {
+            Ok(()) => {
+                self.close_entry();
+                self.show_toast("Élément détruit définitivement.".into(), cx);
+                self.reload(cx);
+            }
+            Err(err) => self.refused(err, cx),
+        }
+    }
+
+    // ---- Adding and changing an entry -----------------------------------------------------
+
+    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self._modal = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| ItemPicker::new(window, cx));
+        self._modal = Some(cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
+            match event {
+                PickerEvent::Choose(kind) => this.open_editor(*kind, None, window, cx),
+                PickerEvent::Close => this.close_modal(window, cx),
+            }
+        }));
+        self.modal = Some(Modal::Picker(picker));
+        cx.notify();
+    }
+
+    /// A new entry goes to the personal vault unless another is chosen in the editor; an entry
+    /// that exists stays in its vault.
+    fn open_editor(&mut self, kind: ItemKind, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        let vaults: Vec<EditorVault> = self
+            .vaults
+            .iter()
+            .map(|vault| EditorVault {
+                id: vault.id,
+                name: vault.name.clone(),
+                icon: vault.icon.clone(),
+                personal: vault.personal,
+            })
+            .collect();
+        let Some(home) = self.vaults.iter().find(|vault| vault.personal).or(self.vaults.first()).map(|vault| vault.id) else {
+            self.show_toast("Aucun coffre où enregistrer.".into(), cx);
+            return;
+        };
+        let editor = cx.new(|cx| ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx));
+        self._modal = Some(cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, window, cx| {
+            match event {
+                EditorEvent::Save => this.save_editor(editor.clone(), window, cx),
+                EditorEvent::Back => this.open_picker(window, cx),
+                EditorEvent::Close => this.close_modal(window, cx),
+            }
+        }));
+        self.modal = Some(Modal::Editor(editor));
+        cx.notify();
+    }
+
+    fn save_editor(&mut self, editor: Entity<ItemEditor>, window: &mut Window, cx: &mut Context<Self>) {
+        let request = editor.read(cx).request(cx);
+        match self.store.put_item(request.vault_id, request.draft) {
+            Ok(saved) => {
+                self.close_modal(window, cx);
+                self.selected = Some(saved.id);
+                self.revealed.clear();
+                self.reload(cx);
+                let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
+                self.show_toast(done.into(), cx);
+            }
+            Err(err) => editor.update(cx, |editor, cx| editor.fail(format!("Enregistrement impossible : {err}"), cx)),
         }
     }
 
@@ -632,7 +791,8 @@ impl MainScreen {
                             .text_color(rgb(0xffffff))
                             .hover(|style| style.bg(rgb(ACCENT_HOVER)))
                             .child(icon(paths::PLUS, 14., 0xffffff))
-                            .child("Nouvel élément"),
+                            .child("Nouvel élément")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
                     ),
             )
     }
@@ -868,7 +1028,8 @@ impl MainScreen {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(self.detail_head(item));
+            .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
+            .child(self.detail_head(item, cx));
 
         let mut card = Card::default();
         if !item.username.is_empty() || item.kind == ItemKind::Login {
@@ -959,7 +1120,65 @@ impl MainScreen {
     }
 
     /// `.detail-head`: the large badge, the title, where it lives, then the row of actions.
-    fn detail_head(&self, item: &Item) -> impl IntoElement {
+    /// `.item-status-banner`: what happened to an entry of the bin or of the archive, and the
+    /// two ways out.
+    fn status_banner(&self, item: &Item, cx: &mut Context<Self>) -> Div {
+        let id = item.id;
+        let banner = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .py(px(11.))
+            .px(px(14.))
+            .rounded(px(12.))
+            .border_1()
+            .text_size(px(13.));
+        let actions = div().flex_none().flex().items_center().gap(px(8.));
+        if item.deleted {
+            let days = days_left_in_trash(item.deleted_at);
+            return banner
+                .bg(rgba_hex(DANGER, 0.1))
+                .border_color(rgba_hex(0xff3b30, 0.22))
+                .text_color(rgb(DANGER))
+                .child(div().flex_1().min_w_0().child(format!(
+                    "Dans la corbeille · suppression définitive dans {days} jour{}.",
+                    if days > 1 { "s" } else { "" }
+                )))
+                .child(
+                    actions
+                        .child(
+                            small_button("restore", "Restaurer", ButtonTone::Primary)
+                                .on_click(cx.listener(move |this, _, _, cx| this.restore(id, cx))),
+                        )
+                        .child(
+                            small_button("purge", "Supprimer définitivement", ButtonTone::Danger)
+                                .on_click(cx.listener(move |this, _, _, cx| this.purge(id, cx))),
+                        ),
+                );
+        }
+        banner
+            .bg(rgb(BG_SURFACE_SUBTLE))
+            .border_color(black(BORDER_ALPHA))
+            .text_color(rgb(INK_SECONDARY))
+            .child(div().flex_1().min_w_0().child("Cet élément est archivé et masqué des vues courantes."))
+            .child(
+                actions
+                    .child(
+                        small_button("unarchive", "Désarchiver", ButtonTone::Primary)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_archived(id, false, cx))),
+                    )
+                    .child(
+                        small_button("trash", "Supprimer", ButtonTone::Danger)
+                            .on_click(cx.listener(move |this, _, _, cx| this.move_to_trash(id, cx))),
+                    ),
+            )
+    }
+
+    fn detail_head(&self, item: &Item, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = item.id;
+        let favorite = item.favorite;
+        let kind = item.kind;
         let first_url = item.urls.first().cloned().unwrap_or_default();
         let subtitle = if first_url.is_empty() {
             category(item.kind).label.to_string()
@@ -1016,23 +1235,34 @@ impl MainScreen {
                     .child(item_badge(item.kind, &item.title, &first_url, BadgeSize::Large))
                     .child(identity_text),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(icon_button(
-                        "favorite",
-                        paths::STAR,
-                        16.,
-                        if item.favorite { AMBER } else { INK_SECONDARY },
-                    ))
-                    .child(small_button("edit", "Modifier", ButtonTone::Secondary))
-                    .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary))
-                    .child(small_button("archive", "Archiver", ButtonTone::Secondary))
-                    .child(small_button("delete", "Supprimer", ButtonTone::Danger)),
-            )
+            .when(!item.deleted && !item.archived, |head| {
+                head.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            icon_button("favorite", paths::STAR, 16., if favorite { AMBER } else { INK_SECONDARY })
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(id, !favorite, cx))),
+                        )
+                        .child(small_button("edit", "Modifier", ButtonTone::Secondary).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let existing = this.detail.clone();
+                                this.open_editor(kind, existing, window, cx);
+                            },
+                        )))
+                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary))
+                        .child(
+                            small_button("archive", "Archiver", ButtonTone::Secondary)
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_archived(id, true, cx))),
+                        )
+                        .child(
+                            small_button("delete", "Supprimer", ButtonTone::Danger)
+                                .on_click(cx.listener(move |this, _, _, cx| this.move_to_trash(id, cx))),
+                        ),
+                )
+            })
     }
 
     /// `makeDetailRow()`: a label over its value, and at the right what can be done with it.
@@ -1227,6 +1457,10 @@ impl Render for MainScreen {
                             .child(self.detail_column(window, cx)),
                     ),
             )
+            .when_some(self.modal.as_ref(), |root, modal| match modal {
+                Modal::Picker(picker) => root.child(picker.clone()),
+                Modal::Editor(editor) => root.child(editor.clone()),
+            })
             .when_some(self.toast.clone(), |root, text| {
                 root.child(
                     div()
@@ -1382,39 +1616,57 @@ fn attachments_card(item: &Item) -> Div {
     card
 }
 
-struct Category {
-    label: &'static str,
-    icon: &'static str,
-    gradient: (u32, u32),
+pub(crate) struct Category {
+    pub label: &'static str,
+    pub plural: &'static str,
+    pub icon: &'static str,
+    pub gradient: (u32, u32),
+    /// Shown at once when adding an entry; the others wait behind "Plus de catégories".
+    pub primary: bool,
 }
 
+/// The kinds in the order of the web build's `CATEGORIES`.
+pub(crate) const KINDS: [ItemKind; 11] = [
+    ItemKind::Login,
+    ItemKind::SecureNote,
+    ItemKind::Card,
+    ItemKind::Identity,
+    ItemKind::Api,
+    ItemKind::Ssh,
+    ItemKind::Server,
+    ItemKind::Database,
+    ItemKind::Wifi,
+    ItemKind::Bank,
+    ItemKind::License,
+];
+
 /// `CATEGORIES` and the `.cat-*` gradients.
-fn category(kind: ItemKind) -> Category {
-    let (label, icon, gradient) = match kind {
-        ItemKind::Login => ("Connexion", paths::LOCK, (0x22b8cf, 0x0ca678)),
-        ItemKind::SecureNote => ("Note sécurisée", paths::NOTE, (0xfbbf24, 0xf59e0b)),
-        ItemKind::Card => ("Carte de crédit", paths::CARD, (0x3b82f6, 0x1d4ed8)),
-        ItemKind::Identity => ("Identité", paths::IDENTITY, (0x34d399, 0x10b981)),
-        ItemKind::Api => ("Identifiants de l'API", paths::CODE, (0x38bdf8, 0x0284c7)),
-        ItemKind::Ssh => ("Clé SSH", paths::TERMINAL, (0x64748b, 0x334155)),
-        ItemKind::Server => ("Serveur", paths::SERVER, (0x818cf8, 0x4f46e5)),
-        ItemKind::Database => ("Base de données", paths::DATABASE, (0xa78bfa, 0x7c3aed)),
-        ItemKind::Wifi => ("Routeur Wi-Fi", paths::WIFI, (0x60a5fa, 0x2563eb)),
-        ItemKind::Bank => ("Compte bancaire", paths::BANK, (0x10b981, 0x047857)),
-        ItemKind::License => ("Licence logicielle", paths::LICENSE, (0xfb7185, 0xe11d48)),
+pub(crate) fn category(kind: ItemKind) -> Category {
+    let (label, plural, icon, gradient, primary) = match kind {
+        ItemKind::Login => ("Connexion", "Connexions", paths::LOCK, (0x22b8cf, 0x0ca678), true),
+        ItemKind::SecureNote => ("Note sécurisée", "Notes sécurisées", paths::NOTE, (0xfbbf24, 0xf59e0b), true),
+        ItemKind::Card => ("Carte de crédit", "Cartes de crédit", paths::CARD, (0x3b82f6, 0x1d4ed8), true),
+        ItemKind::Identity => ("Identité", "Identités", paths::IDENTITY, (0x34d399, 0x10b981), true),
+        ItemKind::Api => ("Identifiants de l'API", "Identifiants de l'API", paths::CODE, (0x38bdf8, 0x0284c7), true),
+        ItemKind::Ssh => ("Clé SSH", "Clés SSH", paths::TERMINAL, (0x64748b, 0x334155), true),
+        ItemKind::Server => ("Serveur", "Serveurs", paths::SERVER, (0x818cf8, 0x4f46e5), false),
+        ItemKind::Database => ("Base de données", "Bases de données", paths::DATABASE, (0xa78bfa, 0x7c3aed), false),
+        ItemKind::Wifi => ("Routeur Wi-Fi", "Routeurs Wi-Fi", paths::WIFI, (0x60a5fa, 0x2563eb), false),
+        ItemKind::Bank => ("Compte bancaire", "Comptes bancaires", paths::BANK, (0x10b981, 0x047857), false),
+        ItemKind::License => ("Licence logicielle", "Licences logicielles", paths::LICENSE, (0xfb7185, 0xe11d48), false),
     };
-    Category { label, icon, gradient }
+    Category { label, plural, icon, gradient, primary }
 }
 
 #[derive(Clone, Copy)]
-enum BadgeSize {
+pub(crate) enum BadgeSize {
     Medium,
     Large,
 }
 
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
 /// picture of its category. The web build's catalogue of brand logos is not in this pilot.
-fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
+pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
     let (side, radius, font, glyph) = match size {
         BadgeSize::Medium => (34., 8., 12.5, 17.),
         BadgeSize::Large => (46., 12., 16., 21.),
@@ -1737,6 +1989,150 @@ mod tests {
         cx.dispatch_action(LockVault);
         cx.run_until_parked();
         assert!(locked.get(), "the lock shortcut reaches the screen");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn entries_are_starred_archived_binned_added_and_changed(cx: &mut gpui_kit::TestAppContext) {
+        use super::{MainScreen, Modal, Nav, Snapshot};
+        use crate::editor::{ItemEditor, PickerEvent};
+        use gpui_kit::{AppContext as _, Entity};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use vault_core::ItemKind;
+
+        cx.update(gpui_kit::component::init);
+        let dir = std::env::temp_dir().join(format!("localvault-gpui-edit-{}", std::process::id()));
+        let store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
+        let snapshot = Snapshot::read(store).unwrap();
+        let slot = Rc::new(RefCell::new(None));
+        let slot_for_window = slot.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot, window, cx));
+            *slot_for_window.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen: Entity<MainScreen> = slot.borrow().clone().unwrap();
+        cx.run_until_parked();
+
+        let id_of = |cx: &mut gpui_kit::VisualTestContext, title: &str| {
+            screen.read_with(cx, |screen, _| screen.items.iter().find(|row| row.title == title).unwrap().id)
+        };
+        let shown = |cx: &mut gpui_kit::VisualTestContext, nav: Nav| {
+            screen.update_in(cx, |screen, window, cx| {
+                screen.select_nav(nav, window, cx);
+                screen.visible_items(cx).len()
+            })
+        };
+        let toast = |cx: &mut gpui_kit::VisualTestContext| {
+            screen.read_with(cx, |screen, _| screen.toast.clone().unwrap_or_default().to_string())
+        };
+        let editor = |cx: &mut gpui_kit::VisualTestContext| -> Entity<ItemEditor> {
+            screen.read_with(cx, |screen, _| match &screen.modal {
+                Some(Modal::Editor(editor)) => editor.clone(),
+                _ => panic!("the editor is not open"),
+            })
+        };
+
+        // The star.
+        let mail = id_of(cx, "Messagerie");
+        screen.update(cx, |screen, cx| {
+            screen.select_item(mail, cx);
+            screen.toggle_favorite(mail, true, cx);
+        });
+        assert!(screen.read_with(cx, |screen, _| screen.detail.as_ref().unwrap().favorite));
+        assert_eq!(shown(cx, Nav::Favorites), 3);
+
+        // The archive, there and back.
+        let bank = id_of(cx, "Banque Démo");
+        screen.update(cx, |screen, cx| {
+            screen.select_item(bank, cx);
+            screen.set_archived(bank, true, cx);
+        });
+        assert_eq!(toast(cx), "Élément archivé.");
+        assert!(screen.read_with(cx, |screen, _| screen.detail.is_none()));
+        assert_eq!((shown(cx, Nav::All), shown(cx, Nav::Archived)), (7, 1));
+        screen.update(cx, |screen, cx| screen.set_archived(bank, false, cx));
+        assert_eq!((shown(cx, Nav::Archived), shown(cx, Nav::All)), (0, 8));
+
+        // The bin: back from it, then destroyed for good.
+        screen.update(cx, |screen, cx| screen.move_to_trash(bank, cx));
+        assert_eq!(toast(cx), "Déplacé vers Récemment supprimé.");
+        assert_eq!((shown(cx, Nav::All), shown(cx, Nav::Trash)), (7, 1));
+        screen.update(cx, |screen, cx| screen.restore(bank, cx));
+        assert_eq!(shown(cx, Nav::All), 8);
+        screen.update(cx, |screen, cx| {
+            screen.move_to_trash(bank, cx);
+            screen.purge(bank, cx);
+        });
+        assert_eq!(toast(cx), "Élément détruit définitivement.");
+        assert_eq!((shown(cx, Nav::Trash), shown(cx, Nav::All)), (0, 7));
+
+        // A new login without a site is asked for twice, then saved and opened.
+        screen.update_in(cx, |screen, window, cx| screen.open_editor(ItemKind::Login, None, window, cx));
+        let form = editor(cx);
+        form.update_in(cx, |form, window, cx| {
+            form.type_in("title", "Site d'essai", window, cx);
+            form.type_in("username", "  camille  ", window, cx);
+            form.submit(cx);
+        });
+        cx.run_until_parked();
+        assert!(form.read_with(cx, |form, _| form.shown_error()).unwrap().starts_with("Aucun site web"));
+        assert_eq!(shown(cx, Nav::All), 7);
+        form.update(cx, |form, cx| form.submit(cx));
+        cx.run_until_parked();
+        assert_eq!(toast(cx), "Élément enregistré.");
+        screen.read_with(cx, |screen, _| {
+            assert!(screen.modal.is_none());
+            let saved = screen.detail.as_ref().expect("the new entry is open");
+            assert_eq!((saved.title.as_str(), saved.username.as_str()), ("Site d'essai", "camille"));
+            assert!(saved.urls.is_empty() && saved.totp_uri.is_none());
+        });
+        assert_eq!(shown(cx, Nav::All), 8);
+
+        // Changing it keeps the same entry, in the same vault.
+        let created = id_of(cx, "Site d'essai");
+        screen.update_in(cx, |screen, window, cx| {
+            let existing = screen.detail.clone();
+            screen.open_editor(ItemKind::Login, existing, window, cx);
+        });
+        let form = editor(cx);
+        form.update_in(cx, |form, window, cx| {
+            form.type_in("title", "Site d'essai 2", window, cx);
+            form.type_in("url", " https://essai.exemple.fr ", window, cx);
+            form.submit(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(toast(cx), "Élément mis à jour.");
+        screen.read_with(cx, |screen, _| {
+            let saved = screen.detail.as_ref().unwrap();
+            assert_eq!(saved.id, created);
+            assert_eq!(saved.title, "Site d'essai 2");
+            assert_eq!(saved.urls, ["https://essai.exemple.fr"]);
+        });
+        assert_eq!(shown(cx, Nav::All), 8);
+
+        // "Nouvel élément": the kind is chosen first; a card keeps its fields in their sections.
+        screen.update_in(cx, |screen, window, cx| screen.open_picker(window, cx));
+        let picker = screen.read_with(cx, |screen, _| match &screen.modal {
+            Some(Modal::Picker(picker)) => picker.clone(),
+            _ => panic!("the choice of a kind is not open"),
+        });
+        picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(ItemKind::Card)));
+        cx.run_until_parked();
+        let form = editor(cx);
+        form.update_in(cx, |form, window, cx| {
+            form.type_in("Banque émettrice", "Banque Démo", window, cx);
+            form.submit(cx);
+        });
+        cx.run_until_parked();
+        screen.read_with(cx, |screen, _| {
+            let saved = screen.detail.as_ref().unwrap();
+            assert_eq!((saved.kind, saved.title.as_str()), (ItemKind::Card, "Carte de crédit"));
+            assert_eq!(saved.custom_fields.len(), 1, "empty fields are not stored");
+            let field = &saved.custom_fields[0];
+            assert_eq!((field.name.as_str(), field.value.as_str(), field.section.as_str()), ("Banque émettrice", "Banque Démo", "Coordonnées"));
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 

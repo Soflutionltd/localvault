@@ -1,7 +1,7 @@
 //! Draws the main screen off screen and writes what it looks like to PNG files, so the pilot can
 //! be compared with the web build without anyone looking at a window.
 //!
-//! `cargo run --example snapshot -- <folder>` writes `main-empty.png` and `main-detail.png`.
+//! `cargo run --example snapshot -- <folder>` writes the main screen, the editor and the choice of a kind.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -40,17 +40,57 @@ fn main() {
             cx.new(|cx| Root::new(screen, window, cx))
         })
         .expect("an off-screen window");
-    settle(&mut cx);
-    cx.capture_screenshot(window.into())
-        .expect("a picture of the window")
-        .save(folder.join("main-empty.png"))
-        .expect("main-empty.png");
+    let shoot = |cx: &mut VisualTestAppContext, name: &str| {
+        settle(cx);
+        cx.capture_screenshot(window.into())
+            .expect("a picture of the window")
+            .save(folder.join(name))
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+    };
+    let click = |cx: &mut VisualTestAppContext, x: f32, y: f32| {
+        cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
+        settle(cx);
+    };
+    shoot(&mut cx, "main-empty.png");
 
     // The entry the reference picture of the web build shows: the last of the list.
-    cx.simulate_click(window.into(), point(px(380.), px(568.)), Modifiers::none());
-    settle(&mut cx);
-    cx.capture_screenshot(window.into())
-        .expect("a picture of the window")
-        .save(folder.join("main-detail.png"))
-        .expect("main-detail.png");
+    click(&mut cx, 380., 568.);
+    shoot(&mut cx, "main-detail.png");
+
+    let scroll = |cx: &mut VisualTestAppContext, x: f32, y: f32, down: f32| {
+        cx.simulate_event(
+            window.into(),
+            ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
+                ..Default::default()
+            },
+        );
+        settle(cx);
+    };
+
+    // "Modifier", its end, then its menu of fields.
+    click(&mut cx, 641., 181.);
+    shoot(&mut cx, "editor-edit.png");
+    scroll(&mut cx, 570., 400., 600.);
+    shoot(&mut cx, "editor-edit-end.png");
+    scroll(&mut cx, 570., 400., -600.);
+    click(&mut cx, 400., 577.);
+    shoot(&mut cx, "editor-field-menu.png");
+    click(&mut cx, 833., 72.);
+
+    // "Nouvel élément": the kinds, all of them, then a new card.
+    click(&mut cx, 1053., 25.);
+    shoot(&mut cx, "picker.png");
+    click(&mut cx, 570., 528.);
+    shoot(&mut cx, "picker-more.png");
+    click(&mut cx, 760., 290.);
+    shoot(&mut cx, "editor-new-card.png");
+    click(&mut cx, 833., 72.);
+
+    // An entry of the bin, with the way back.
+    click(&mut cx, 931., 181.);
+    click(&mut cx, 116., 450.);
+    click(&mut cx, 380., 160.);
+    shoot(&mut cx, "trash.png");
 }

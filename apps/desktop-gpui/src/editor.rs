@@ -1,0 +1,1695 @@
+//! The two windows that add or change an entry, copied from the web build's `drawItemModal()`:
+//! the choice of a kind, then the form. Neither touches the vault: the form hands what was
+//! typed to the main screen, which saves it.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use uuid::Uuid;
+use vault_core::{CustomField, Item, ItemDraft, ItemKind, PasswordOptions, generate_password};
+use zeroize::Zeroizing;
+
+use crate::main_screen::{BadgeSize, KINDS, category, item_badge};
+use crate::ui::{
+    ACCENT, ACCENT_HOVER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BORDER_ALPHA, BORDER_STRONG_ALPHA,
+    ButtonTone, DANGER, FONT_MONO, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black, icon,
+    icon_button, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
+};
+
+const SWITCH_ON: u32 = 0x34c759;
+const STRICT_KIND: &str = "strict_host_match";
+const CODES_KIND: &str = "recovery_codes";
+
+/// `.modal-backdrop`: a veil over the main screen that takes every click.
+fn backdrop(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .bg(black(0.36))
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
+/// A text field without frame nor padding: the web build's bare `<input>` inside a row.
+fn bare_input(state: &Entity<InputState>, size: f32, height: f32) -> Input {
+    let input = Input::new(state)
+        .appearance(false)
+        .px_0()
+        .py_0()
+        .text_size(px(size))
+        .text_color(rgb(INK));
+    Styled::h(input, px(height))
+}
+
+/// A text area without frame. The component keeps 10 px at its sides and 8 px above its text,
+/// which the web build's bare `<textarea>` does not have: they are taken back here.
+fn bare_area(state: &Entity<TextareaState>, size: f32) -> Div {
+    div()
+        .mx(px(-10.))
+        .mt(px(-6.))
+        .child(Textarea::new(state).appearance(false).text_size(px(size)).text_color(rgb(INK)))
+}
+
+fn line(value: &str, placeholder: &str, masked: bool, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder.to_string())
+            .masked(masked)
+            .default_value(value.to_string())
+    })
+}
+
+fn kind_badge(kind: ItemKind) -> Div {
+    let meta = category(kind);
+    div()
+        .size(px(34.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.))
+        .bg(linear_gradient(
+            150.,
+            linear_color_stop(rgb(meta.gradient.0), 0.),
+            linear_color_stop(rgb(meta.gradient.1), 1.),
+        ))
+        .child(icon(meta.icon, 17., 0xffffff))
+}
+
+// ---- Choice of a kind ----------------------------------------------------------------------
+
+pub enum PickerEvent {
+    Choose(ItemKind),
+    Close,
+}
+
+/// "Que souhaitez-vous ajouter ?": the kinds of entry, six at first.
+pub struct ItemPicker {
+    search: Entity<InputState>,
+    more: bool,
+    _subscription: Subscription,
+}
+
+impl EventEmitter<PickerEvent> for ItemPicker {}
+
+impl ItemPicker {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = line("", "Rechercher une catégorie…", false, window, cx);
+        let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                if let Some(kind) = this.shown(cx).first() {
+                    cx.emit(PickerEvent::Choose(*kind));
+                }
+            }
+            _ => cx.notify(),
+        });
+        search.update(cx, |state, cx| state.focus(window, cx));
+        Self { search, more: false, _subscription: subscription }
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
+    fn shown(&self, cx: &App) -> Vec<ItemKind> {
+        let query = self.query(cx);
+        KINDS
+            .into_iter()
+            .filter(|kind| {
+                let meta = category(*kind);
+                if query.is_empty() {
+                    return self.more || meta.primary;
+                }
+                meta.label.to_lowercase().contains(&query)
+                    || meta.plural.to_lowercase().contains(&query)
+                    || kind.as_str().contains(&query)
+            })
+            .collect()
+    }
+}
+
+impl Render for ItemPicker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = !self.query(cx).is_empty();
+        let kinds = self.shown(cx);
+        let mut grid = div().p(px(1.)).pt(px(2.)).pb(px(2.)).flex().flex_col().gap(px(10.9));
+        for (row_index, chunk) in kinds.chunks(3).enumerate() {
+            let mut row = div().flex().gap(px(10.9));
+            for (column, kind) in chunk.iter().copied().enumerate() {
+                row = row.child(
+                    div()
+                        .id(("kind", row_index * 3 + column))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(12.))
+                        .p(px(14.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(black(BORDER_STRONG_ALPHA))
+                        .bg(rgb(BG_SURFACE))
+                        .shadow(shadow(1., 3., 0.05))
+                        .hover(|style| style.border_color(rgb(ACCENT)).bg(rgb(0xf3f3f3)))
+                        .child(kind_badge(kind))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(INK))
+                                .child(category(kind).label),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(PickerEvent::Choose(kind)))),
+                );
+            }
+            for _ in chunk.len()..3 {
+                row = row.child(div().flex_1());
+            }
+            grid = grid.child(row);
+        }
+        if kinds.is_empty() {
+            grid = grid.child(
+                div()
+                    .py(px(24.))
+                    .text_center()
+                    .text_size(px(13.))
+                    .text_color(rgb(INK_SECONDARY))
+                    .child("Aucune catégorie trouvée."),
+            );
+        }
+        let mut hidden = div().flex().gap(px(6.)).opacity(0.72);
+        for kind in KINDS.into_iter().filter(|kind| !category(*kind).primary) {
+            hidden = hidden.child(icon(category(kind).icon, 15., INK));
+        }
+        backdrop("picker-backdrop")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close)))
+            .child(
+                div()
+                    .occlude()
+                    .w(px(620.))
+                    .max_h(relative(0.86))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.))
+                    .pt(px(20.))
+                    .px(px(26.))
+                    .pb(px(24.))
+                    .rounded(px(16.))
+                    .bg(rgb(BG_SURFACE))
+                    .shadow(modal_shadow())
+                    .child(
+                        div().flex_none().flex().justify_end().mb(px(-10.)).child(
+                            icon_button("picker-close", paths::CLOSE, 16., INK_SECONDARY)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_center()
+                            .text_size(px(20.))
+                            .line_height(px(29.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(INK))
+                            .child("Que souhaitez-vous ajouter ?"),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(420.))
+                            .h(px(38.))
+                            .mx_auto()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .pl(px(32.))
+                            .pr(px(10.))
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(black(BORDER_STRONG_ALPHA))
+                            .bg(rgb(BG_SURFACE))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(10.))
+                                    .top(px(11.))
+                                    .child(icon(paths::SEARCH, 14., INK_TERTIARY)),
+                            )
+                            .child(bare_input(&self.search, 14., 24.)),
+                    )
+                    .child(
+                        div()
+                            .id("picker-kinds")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(grid),
+                    )
+                    .when(!searching && !self.more, |modal| {
+                        modal.child(
+                            div()
+                                .id("more-kinds")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .py(px(13.))
+                                .px(px(16.))
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(black(BORDER_STRONG_ALPHA))
+                                .bg(rgb(BG_SURFACE))
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(INK))
+                                .hover(|style| style.border_color(rgb(ACCENT)).bg(rgb(0xf3f3f3)))
+                                .child("Plus de catégories")
+                                .child(hidden)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.more = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(px(15.))
+                            .border_t_1()
+                            .border_color(black(BORDER_ALPHA))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .py(px(6.))
+                                    .px(px(12.))
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(ACCENT))
+                                    .child(icon(paths::IMPORT, 15., ACCENT))
+                                    .child("Importer depuis un navigateur ou gestionnaire"),
+                            ),
+                    ),
+            )
+    }
+}
+
+// ---- Form ----------------------------------------------------------------------------------
+
+/// A vault the entry can be saved in.
+pub struct EditorVault {
+    pub id: Uuid,
+    pub name: SharedString,
+    pub icon: Option<Arc<Image>>,
+    pub personal: bool,
+}
+
+pub enum EditorEvent {
+    /// The form is ready: read it with [`ItemEditor::request`].
+    Save,
+    /// Back to the choice of a kind.
+    Back,
+    Close,
+}
+
+/// What the form asks the vault to store.
+pub struct SaveRequest {
+    pub vault_id: Uuid,
+    pub draft: ItemDraft,
+    pub is_edit: bool,
+}
+
+enum FieldValue {
+    Line(Entity<InputState>),
+    /// Recovery codes, one per line; the ones already used stay marked.
+    Codes { area: Entity<TextareaState>, used: HashSet<String> },
+}
+
+struct FieldDraft {
+    key: usize,
+    name: Entity<InputState>,
+    value: FieldValue,
+    kind: String,
+    section: Option<usize>,
+    shown: bool,
+}
+
+/// What a field starts with.
+struct FieldSeed<'a> {
+    name: &'a str,
+    value: &'a str,
+    kind: &'a str,
+    placeholder: &'a str,
+}
+
+struct SectionDraft {
+    key: usize,
+    name: Entity<InputState>,
+}
+
+/// Which "add a field" menu is open: the one of the fields without section, or a section's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuOwner {
+    Root,
+    Section(usize),
+}
+
+pub struct ItemEditor {
+    id: Option<Uuid>,
+    kind: ItemKind,
+    vault_id: Uuid,
+    vaults: Vec<EditorVault>,
+    title: Entity<InputState>,
+    username: Entity<InputState>,
+    password: Entity<InputState>,
+    show_username: bool,
+    show_password: bool,
+    password_shown: bool,
+    urls: Vec<(usize, Entity<InputState>)>,
+    strict: bool,
+    totp: Entity<InputState>,
+    show_totp: bool,
+    fields: Vec<FieldDraft>,
+    sections: Vec<SectionDraft>,
+    created_sections: usize,
+    notes: Entity<TextareaState>,
+    tags: Vec<String>,
+    tag_input: Option<(Entity<InputState>, Subscription)>,
+    favorite: bool,
+    menu: Option<MenuOwner>,
+    vault_menu: bool,
+    error: Option<SharedString>,
+    unfillable_confirmed: bool,
+    next_key: usize,
+    _subscription: Subscription,
+}
+
+impl EventEmitter<EditorEvent> for ItemEditor {}
+
+/// `FIELD_TYPES`: kind, label in the menu, name given to the field, placeholder.
+const FIELD_TYPES: [(&str, &str, &str, &str); 11] = [
+    ("text", "Texte", "Champ texte", "Saisir une valeur"),
+    ("password", "Clé API ou jeton", "Clé API ou jeton", "Collez la clé ou le jeton"),
+    ("url", "URL", "Site web", "https://exemple.fr"),
+    ("email", "E-mail", "E-mail", "nom@exemple.fr"),
+    ("date", "Date", "Date", "JJ / MM / AAAA"),
+    ("totp", "Mot de passe à usage unique", "Code 2FA (TOTP)", "otpauth://totp/…"),
+    (CODES_KIND, "Codes de secours (2FA)", "Codes de secours 2FA", "Collez vos codes de secours (un par ligne)…"),
+    ("password", "Mot de passe", "Mot de passe", "Secret masqué"),
+    ("phone", "Téléphone", "Téléphone", "+33 6 00 00 00 00"),
+    ("security", "Questions de sécurité", "Question de sécurité", "Réponse secrète"),
+    ("section", "Section", "", ""),
+];
+
+/// `defaultFieldsForKind()`: name, value, kind, section, placeholder.
+fn default_fields(kind: ItemKind) -> &'static [(&'static str, &'static str, &'static str, &'static str, &'static str)] {
+    match kind {
+        ItemKind::Card => &[
+            ("Nom du titulaire de la carte", "", "text", "", ""),
+            ("Type", "", "text", "", "Visa, Mastercard, Amex…"),
+            ("Numéro", "", "text", "", "0000 0000 0000 0000"),
+            ("N° de vérification", "", "password", "", "CVV"),
+            ("Date d'expiration", "", "text", "", "MM / AAAA"),
+            ("Valide à partir de", "", "text", "", "MM / AAAA"),
+            ("Banque émettrice", "", "text", "Coordonnées", ""),
+            ("Téléphone (local)", "", "phone", "Coordonnées", ""),
+            ("Code PIN", "", "password", "Détails complémentaires", ""),
+            ("Plafond de crédit", "", "text", "Détails complémentaires", ""),
+        ],
+        ItemKind::Identity => &[
+            ("Identifiant / Pseudo", "", "text", "", ""),
+            ("Prénom", "", "text", "", ""),
+            ("Nom", "", "text", "", ""),
+            ("E-mail", "", "email", "Coordonnées", ""),
+            ("Téléphone", "", "phone", "Coordonnées", ""),
+            ("Adresse", "", "text", "Coordonnées", ""),
+            ("Date de naissance", "", "date", "Identification", ""),
+            ("Organisation", "", "text", "Identification", ""),
+        ],
+        ItemKind::Api => &[
+            ("Identifiant / Client ID", "", "text", "", ""),
+            ("Clé secrète", "", "password", "", ""),
+            ("Jeton / Token", "", "password", "", ""),
+            ("Endpoint / URL", "", "url", "", ""),
+            ("Type", "", "text", "", "Clé API, OAuth, Bearer…"),
+        ],
+        ItemKind::Ssh => &[
+            ("Clé publique", "", "text", "", "ssh-ed25519 AAAA…"),
+            ("Clé privée", "", "password", "", ""),
+            ("Phrase secrète", "", "password", "", ""),
+            ("Empreinte", "", "text", "", "SHA256:…"),
+        ],
+        ItemKind::Server => &[
+            ("Hôte / IP", "", "url", "", ""),
+            ("Port", "22", "text", "", ""),
+            ("Utilisateur", "", "text", "", ""),
+            ("Mot de passe", "", "password", "", ""),
+            ("Console d'administration", "", "url", "Administration", ""),
+        ],
+        ItemKind::Database => &[
+            ("Type", "", "text", "", "PostgreSQL, MySQL, SQLite…"),
+            ("Serveur", "", "text", "", ""),
+            ("Port", "5432", "text", "", ""),
+            ("Base de données", "", "text", "", ""),
+            ("Utilisateur", "", "text", "", ""),
+            ("Mot de passe", "", "password", "", ""),
+        ],
+        ItemKind::Wifi => &[
+            ("Nom du réseau (SSID)", "", "text", "", ""),
+            ("Mot de passe Wi-Fi", "", "password", "", ""),
+            ("Sécurité", "WPA3", "text", "", ""),
+            ("Adresse IP du routeur", "192.168.1.1", "url", "Administration", ""),
+            ("Mot de passe admin", "", "password", "Administration", ""),
+        ],
+        ItemKind::Bank => &[
+            ("Nom de la banque", "", "text", "", ""),
+            ("Titulaire du compte", "", "text", "", ""),
+            ("IBAN", "", "text", "", ""),
+            ("BIC / SWIFT", "", "text", "", ""),
+            ("Code PIN", "", "password", "Sécurité", ""),
+        ],
+        ItemKind::License => &[
+            ("Clé de licence", "", "password", "", ""),
+            ("Version", "", "text", "", ""),
+            ("Titulaire", "", "text", "", ""),
+            ("E-mail enregistré", "", "email", "", ""),
+            ("Site éditeur", "", "url", "", ""),
+        ],
+        ItemKind::Login | ItemKind::SecureNote => &[],
+    }
+}
+
+fn is_secret(kind: &str) -> bool {
+    matches!(kind, "password" | "security")
+}
+
+fn truthy(value: &str) -> bool {
+    matches!(value.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "oui")
+}
+
+impl ItemEditor {
+    pub fn new(
+        kind: ItemKind,
+        existing: Option<&Item>,
+        vaults: Vec<EditorVault>,
+        home: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kind = existing.map_or(kind, |item| item.kind);
+        let title = line(
+            existing.map_or("", |item| item.title.as_str()),
+            &format!("Titre ({})", category(kind).label),
+            false,
+            window,
+            cx,
+        );
+        let username = line(
+            existing.map_or("", |item| item.username.as_str()),
+            "nom@exemple.fr ou identifiant",
+            false,
+            window,
+            cx,
+        );
+        let password = line(existing.map_or("", |item| item.password.as_str()), "Mot de passe", true, window, cx);
+        let totp = line(
+            existing.and_then(|item| item.totp_uri.as_ref()).map_or("", |uri| uri.as_str()),
+            "Collez la clé secrète ou importez une capture QR",
+            false,
+            window,
+            cx,
+        );
+        let notes = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(if kind == ItemKind::SecureNote { 8 } else { 3 })
+                .placeholder("Ajoutez toute remarque sur cet élément ici.")
+                .default_value(existing.map_or(String::new(), |item| item.notes.to_string()))
+        });
+        let subscription = cx.observe(&title, |_, _, cx| cx.notify());
+        let mut editor = Self {
+            id: existing.map(|item| item.id),
+            kind,
+            vault_id: existing.map_or(home, |item| item.vault_id),
+            vaults,
+            show_username: kind == ItemKind::Login || existing.is_some_and(|item| !item.username.is_empty()),
+            show_password: kind == ItemKind::Login || existing.is_some_and(|item| !item.password.is_empty()),
+            show_totp: kind == ItemKind::Login || existing.is_some_and(|item| item.totp_uri.is_some()),
+            title,
+            username,
+            password,
+            password_shown: false,
+            urls: Vec::new(),
+            strict: existing.is_some_and(|item| {
+                item.custom_fields.iter().any(|field| field.kind == STRICT_KIND && truthy(&field.value))
+            }),
+            totp,
+            fields: Vec::new(),
+            sections: Vec::new(),
+            created_sections: 0,
+            notes,
+            tags: existing.map_or(Vec::new(), |item| item.tags.clone()),
+            tag_input: None,
+            favorite: existing.is_some_and(|item| item.favorite),
+            menu: None,
+            vault_menu: false,
+            error: None,
+            unfillable_confirmed: false,
+            next_key: 0,
+            _subscription: subscription,
+        };
+        match existing {
+            Some(item) => {
+                for url in &item.urls {
+                    editor.push_url(url, window, cx);
+                }
+                for field in item.custom_fields.iter().filter(|field| field.kind != STRICT_KIND) {
+                    let kind = if field.kind.is_empty() { "text" } else { field.kind.as_str() };
+                    let seed = FieldSeed { name: &field.name, value: &field.value, kind, placeholder: "" };
+                    let section = editor.section_key(&field.section, window, cx);
+                    editor.push_field(seed, section, window, cx);
+                }
+            }
+            None => {
+                for (name, value, kind, section, placeholder) in default_fields(kind) {
+                    let section = editor.section_key(section, window, cx);
+                    editor.push_field(FieldSeed { name, value, kind, placeholder }, section, window, cx);
+                }
+                editor.title.update(cx, |state, cx| state.focus(window, cx));
+            }
+        }
+        if editor.urls.is_empty() {
+            editor.push_url("", window, cx);
+        }
+        editor
+    }
+
+    fn key(&mut self) -> usize {
+        self.next_key += 1;
+        self.next_key
+    }
+
+    fn push_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.key();
+        self.urls.push((key, line(url, "https://exemple.fr", false, window, cx)));
+    }
+
+    /// The section of that name, created when it does not exist yet.
+    fn section_key(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(found) = self.sections.iter().find(|section| section.name.read(cx).value().as_ref() == name) {
+            return Some(found.key);
+        }
+        let key = self.key();
+        self.sections.push(SectionDraft { key, name: line(name, "Nom de la section", false, window, cx) });
+        Some(key)
+    }
+
+    fn push_field(&mut self, seed: FieldSeed, section: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let FieldSeed { name, value, kind, placeholder } = seed;
+        let key = self.key();
+        let value = if kind == CODES_KIND {
+            let codes = parse_recovery_codes(value);
+            let text = codes.iter().map(|entry| entry.code.as_str()).collect::<Vec<_>>().join("\n");
+            let placeholder = if placeholder.is_empty() { FIELD_TYPES[6].3 } else { placeholder }.to_string();
+            FieldValue::Codes {
+                used: codes.into_iter().filter(|entry| entry.used).map(|entry| entry.code).collect(),
+                area: cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(placeholder).default_value(text)),
+            }
+        } else {
+            let placeholder = if placeholder.is_empty() { "Saisir une valeur" } else { placeholder };
+            FieldValue::Line(line(value, placeholder, is_secret(kind), window, cx))
+        };
+        self.fields.push(FieldDraft {
+            key,
+            name: line(name, "Nom du champ", false, window, cx),
+            value,
+            kind: kind.to_string(),
+            section,
+            shown: false,
+        });
+    }
+
+    /// A choice in the "ajouter un autre champ" menu.
+    fn add_from_menu(&mut self, choice: usize, owner: MenuOwner, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let (kind, _, name, placeholder) = FIELD_TYPES[choice];
+        let section = match owner {
+            MenuOwner::Root => None,
+            MenuOwner::Section(key) => Some(key),
+        };
+        match kind {
+            "totp" => self.show_totp = true,
+            "section" => {
+                self.created_sections += 1;
+                let name = if self.created_sections == 1 {
+                    "Nouvelle section".to_string()
+                } else {
+                    format!("Section {}", self.created_sections)
+                };
+                let key = self.key();
+                self.sections.push(SectionDraft { key, name: line(&name, "Nom de la section", false, window, cx) });
+                let seed = FieldSeed { name: "Champ", value: "", kind: "text", placeholder: "" };
+                self.push_field(seed, Some(key), window, cx);
+            }
+            _ => self.push_field(FieldSeed { name, value: "", kind, placeholder }, section, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn generate_into(state: &Entity<InputState>, window: &mut Window, cx: &mut App) -> Result<(), String> {
+        let options = PasswordOptions { length: 24, digits: true, symbols: true, ..PasswordOptions::default() };
+        let password = Zeroizing::new(generate_password(options).map_err(|err| err.to_string())?);
+        state.update(cx, |state, cx| {
+            state.set_value(password.as_str().to_string(), window, cx);
+            state.set_masked(false, window, cx);
+        });
+        Ok(())
+    }
+
+    fn start_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = line("", "Nouveau tag…", false, window, cx);
+        let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_tag(cx);
+            }
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.tag_input = Some((input, subscription));
+        cx.notify();
+    }
+
+    fn commit_tag(&mut self, cx: &mut Context<Self>) {
+        let Some((input, _subscription)) = self.tag_input.take() else {
+            return;
+        };
+        let tag = input.read(cx).value().trim().to_string();
+        if !tag.is_empty() && !self.tags.contains(&tag) {
+            self.tags.push(tag);
+        }
+        cx.notify();
+    }
+
+    /// "Enregistrer": a login without any site is asked for twice, as it cannot be filled in
+    /// a browser.
+    pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
+        self.commit_tag(cx);
+        let has_site = self.urls.iter().any(|(_, url)| looks_like_a_site(url.read(cx).value().trim()));
+        if self.kind == ItemKind::Login && !has_site && !self.unfillable_confirmed {
+            self.unfillable_confirmed = true;
+            self.error = Some(
+                "Aucun site web renseigné : cet identifiant ne pourra pas être rempli automatiquement. Ajoutez une URL ou cliquez à nouveau sur Enregistrer pour confirmer."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        cx.emit(EditorEvent::Save);
+        cx.notify();
+    }
+
+    pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    /// What was typed, cleaned as the web build does before `put_item`.
+    pub fn request(&self, cx: &App) -> SaveRequest {
+        let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
+        let mut custom_fields = Vec::new();
+        for field in &self.fields {
+            let value = match &field.value {
+                FieldValue::Line(state) => text(state).trim().to_string(),
+                FieldValue::Codes { area, used } => recovery_codes_json(&area.read(cx).value(), used),
+            };
+            if value.is_empty() {
+                continue;
+            }
+            let name = text(&field.name);
+            let section = field
+                .section
+                .and_then(|key| self.sections.iter().find(|section| section.key == key))
+                .map(|section| {
+                    let name = text(&section.name).trim().to_string();
+                    if name.is_empty() { "Section".to_string() } else { name }
+                })
+                .unwrap_or_default();
+            custom_fields.push(CustomField {
+                name: if name.is_empty() { "Champ".to_string() } else { name.trim().to_string() },
+                value: Zeroizing::new(value),
+                kind: field.kind.clone(),
+                section,
+            });
+        }
+        if self.kind == ItemKind::Login && self.strict {
+            custom_fields.push(CustomField {
+                name: "Correspondance stricte du sous-domaine".to_string(),
+                value: Zeroizing::new("true".to_string()),
+                kind: STRICT_KIND.to_string(),
+                section: "Sécurité".to_string(),
+            });
+        }
+        let title = text(&self.title).trim().to_string();
+        let totp = text(&self.totp).trim().to_string();
+        SaveRequest {
+            vault_id: self.vault_id,
+            is_edit: self.id.is_some(),
+            draft: ItemDraft {
+                id: self.id,
+                kind: self.kind,
+                title: if title.is_empty() { category(self.kind).label.to_string() } else { title },
+                urls: self
+                    .urls
+                    .iter()
+                    .map(|(_, url)| text(url).trim().to_string())
+                    .filter(|url| !url.is_empty())
+                    .collect(),
+                username: text(&self.username).trim().to_string(),
+                password: Zeroizing::new(text(&self.password)),
+                totp_uri: if totp.is_empty() { None } else { Some(Zeroizing::new(totp)) },
+                notes: Zeroizing::new(self.notes.read(cx).value().to_string()),
+                custom_fields,
+                tags: self.tags.clone(),
+                favorite: self.favorite,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            },
+        }
+    }
+
+    // ---- Drawing ---------------------------------------------------------------------------
+
+    fn field_name(label: impl Into<SharedString>) -> Div {
+        div()
+            .text_size(px(11.5))
+            .line_height(px(16.7))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(ACCENT))
+            .child(label.into())
+    }
+
+    /// `.editor-field-row`: a click anywhere in it puts the caret in its field.
+    fn row(id: impl Into<ElementId>, state: &Entity<InputState>) -> Stateful<Div> {
+        let state = state.clone();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .py(px(9.))
+            .px(px(14.))
+            .cursor_text()
+            .on_click(move |_, window, cx| state.update(cx, |state, cx| state.focus(window, cx)))
+    }
+
+    fn main_cell() -> Div {
+        div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+    }
+
+    fn actions() -> Div {
+        div().flex_none().flex().items_center().gap(px(4.)).cursor_default()
+    }
+
+    fn remove_button(id: impl Into<ElementId>) -> Stateful<Div> {
+        div()
+            .id(id)
+            .size(px(26.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_default()
+            .opacity(0.78)
+            .hover(|style| style.opacity(1.).bg(rgba_hex(DANGER, 0.1)))
+            .child(icon(paths::MINUS_CIRCLE, 16., DANGER))
+    }
+
+    /// `.switch`: the track and its knob.
+    fn switch(on: bool) -> Div {
+        div()
+            .w(px(38.))
+            .h(px(22.))
+            .flex_none()
+            .relative()
+            .rounded_full()
+            .bg(if on { rgb(SWITCH_ON).into() } else { rgba_hex(0x787880, 0.28) })
+            .child(
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .left(px(if on { 18. } else { 2. }))
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(rgb(0xffffff))
+                    .shadow(shadow(1., 3., 0.24)),
+            )
+    }
+
+    fn switch_text(title: &'static str, description: &'static str) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(INK)).child(title))
+            .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(description))
+    }
+
+    fn card() -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(black(BORDER_ALPHA))
+            .shadow(shadow(1., 3., 0.05))
+    }
+
+    /// The eye and "Générer" at the right of a secret.
+    fn secret_actions(
+        &self,
+        id: usize,
+        state: &Entity<InputState>,
+        shown: bool,
+        on_shown: impl Fn(&mut Self, bool) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let to_generate = state.clone();
+        let to_toggle = state.clone();
+        let after_generate = on_shown.clone();
+        Self::actions()
+            .child(small_button(("generate", id), "Générer", ButtonTone::Ghost).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    match Self::generate_into(&to_generate, window, cx) {
+                        Ok(()) => after_generate(this, true),
+                        Err(message) => this.error = Some(message.into()),
+                    }
+                    cx.notify();
+                },
+            )))
+            .child(
+                icon_button(("eye", id), if shown { paths::EYE_OFF } else { paths::EYE }, 15., INK_SECONDARY).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        to_toggle.update(cx, |state, cx| state.set_masked(shown, window, cx));
+                        on_shown(this, !shown);
+                        cx.notify();
+                    }),
+                ),
+            )
+    }
+
+    fn login_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let login = self.kind == ItemKind::Login;
+        if !login && !self.show_username && !self.show_password && !self.show_totp {
+            return None;
+        }
+        let mut rows = Rows::default();
+        if self.show_username {
+            rows.push(
+                Self::row("username", &self.username).child(
+                    Self::main_cell()
+                        .child(Self::field_name("Identifiant"))
+                        .child(bare_input(&self.username, 14., 24.3)),
+                ),
+            );
+        }
+        if self.show_password {
+            rows.push(
+                Self::row("password", &self.password)
+                    .child(
+                        Self::main_cell()
+                            .child(Self::field_name("Mot de passe"))
+                            .child(bare_input(&self.password, 14., 24.3).font_family(FONT_MONO)),
+                    )
+                    .child(self.secret_actions(
+                        0,
+                        &self.password,
+                        self.password_shown,
+                        |this, shown| this.password_shown = shown,
+                        cx,
+                    )),
+            );
+        }
+        if login {
+            let several = self.urls.len() > 1;
+            for (index, (key, url)) in self.urls.iter().enumerate() {
+                let key = *key;
+                let label = if index == 0 { "Site web".to_string() } else { format!("Site web {}", index + 1) };
+                rows.push(
+                    Self::row(("url", key), url)
+                        .child(Self::main_cell().child(Self::field_name(label)).child(bare_input(url, 14., 24.3)))
+                        .when(several, |row| {
+                            row.child(Self::remove_button(("remove-url", key)).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.urls.retain(|(candidate, _)| *candidate != key);
+                                    cx.notify();
+                                },
+                            )))
+                        }),
+                );
+            }
+            rows.push(
+                div()
+                    .id("add-url")
+                    .py(px(10.5))
+                    .px(px(14.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(ACCENT))
+                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                    .child("+ Ajouter un site web")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.push_url("", window, cx);
+                        cx.notify();
+                    })),
+            );
+            rows.push(
+                div()
+                    .id("strict")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(14.))
+                    .py(px(10.))
+                    .px(px(14.))
+                    .child(Self::switch_text(
+                        "Correspondance stricte sur ce sous-domaine uniquement",
+                        "Ne suggérer cette fiche que sur le sous-domaine exact (utile pour plusieurs outils internes sur un même domaine).",
+                    ))
+                    .child(Self::switch(self.strict))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.strict = !this.strict;
+                        cx.notify();
+                    })),
+            );
+        }
+        if self.show_totp {
+            rows.push(
+                Self::row("totp", &self.totp)
+                    .child(
+                        Self::main_cell()
+                            .child(Self::field_name("Mot de passe à usage unique (2FA)"))
+                            .child(bare_input(&self.totp, 14., 24.3).font_family(FONT_MONO)),
+                    )
+                    .child(
+                        Self::actions()
+                            .child(
+                                div()
+                                    .h(px(29.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(INK_SECONDARY))
+                                    .child(icon(paths::QR, 14., INK_SECONDARY))
+                                    .child("Capture QR"),
+                            )
+                            .child(
+                                div()
+                                    .size(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(paths::IMPORT, 14., INK_SECONDARY)),
+                            ),
+                    ),
+            );
+        }
+        Some(rows.into_card(Self::card()))
+    }
+
+    fn custom_row(&self, field: &FieldDraft, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key = field.key;
+        let name = bare_input(&field.name, 11.5, 16.7).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ACCENT));
+        let remove = Self::remove_button(("remove-field", key)).on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.fields.retain(|field| field.key != key);
+            cx.notify();
+        }));
+        match &field.value {
+            FieldValue::Line(state) => {
+                let secret = is_secret(&field.kind);
+                let value = bare_input(state, 14., 24.3);
+                Self::row(("field", key), state)
+                    .child(Self::main_cell().child(name).child(if secret { value.font_family(FONT_MONO) } else { value }))
+                    .when(secret, |row| {
+                        row.child(self.secret_actions(
+                            key,
+                            state,
+                            field.shown,
+                            move |this, shown| {
+                                if let Some(field) = this.fields.iter_mut().find(|field| field.key == key) {
+                                    field.shown = shown;
+                                }
+                            },
+                            cx,
+                        ))
+                    })
+                    .child(remove)
+            }
+            FieldValue::Codes { area, .. } => div()
+                .id(("field", key))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(9.))
+                .px(px(14.))
+                .child(Self::main_cell().child(name).child(bare_area(area, 14.).font_family(FONT_MONO)))
+                .child(remove),
+        }
+    }
+
+    /// "+ ajouter un autre champ" and, when open, the kinds of field above it.
+    fn add_field(&self, owner: MenuOwner, standalone: bool, cx: &mut Context<Self>) -> Div {
+        let id = match owner {
+            MenuOwner::Root => 0,
+            MenuOwner::Section(key) => key,
+        };
+        let button = div()
+            .id(("add-field", id))
+            .flex()
+            .items_center()
+            .justify_between()
+            .py(px(10.5))
+            .px(px(14.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(ACCENT))
+            .hover(|style| style.bg(black(HOVER_ALPHA)))
+            .when(standalone, |button| {
+                button
+                    .rounded(px(12.))
+                    .bg(rgb(BG_SURFACE))
+                    .border_1()
+                    .border_color(black(BORDER_ALPHA))
+                    .shadow(shadow(1., 3., 0.05))
+            })
+            .when(!standalone, |button| button.border_t_1().border_color(black(BORDER_ALPHA)).rounded_b(px(11.)))
+            .child("+ ajouter un autre champ")
+            .child(icon(paths::CHEVRON_DOWN, 14., ACCENT))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.vault_menu = false;
+                this.menu = if this.menu == Some(owner) { None } else { Some(owner) };
+                cx.notify();
+            }));
+        let wrap = div().relative().child(button);
+        if self.menu != Some(owner) {
+            return wrap;
+        }
+        let mut menu = div()
+            .id(("field-menu", id))
+            .occlude()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(46.))
+            .max_h(px(290.))
+            .overflow_y_scroll()
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(black(BORDER_ALPHA))
+            .shadow(popover_shadow());
+        for (choice, (kind, label, _, _)) in FIELD_TYPES.iter().enumerate() {
+            let section = *kind == "section";
+            if section {
+                menu = menu.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA)));
+            }
+            menu = menu.child(
+                div()
+                    .id(("field-type", choice))
+                    .group("field-type")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .py(px(7.))
+                    .px(px(11.))
+                    .rounded(px(8.))
+                    .text_size(px(13.5))
+                    .text_color(rgb(INK))
+                    .hover(|style| style.bg(rgb(ACCENT)).text_color(rgb(0xffffff)))
+                    .child(*label)
+                    .when(section, |option| {
+                        option.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(INK_SECONDARY))
+                                .group_hover("field-type", |style| style.text_color(rgba_hex(0xffffff, 0.85)))
+                                .child("Regrouper plusieurs champs"),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.add_from_menu(choice, owner, window, cx))),
+            );
+        }
+        wrap.child(deferred(menu).with_priority(1))
+    }
+
+    fn tags_row(&self, cx: &mut Context<Self>) -> Div {
+        let mut row = div().flex().flex_wrap().items_center().gap(px(7.));
+        for (index, tag) in self.tags.iter().enumerate() {
+            let removed = tag.clone();
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .py(px(4.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(rgba_hex(ACCENT, 0.13))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(ACCENT))
+                    .child(tag.clone())
+                    .child(
+                        div()
+                            .id(("remove-tag", index))
+                            .size(px(12.))
+                            .child(icon(paths::CLOSE, 12., ACCENT))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tags.retain(|tag| *tag != removed);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        match &self.tag_input {
+            Some((input, _)) => row.child(
+                div()
+                    .w(px(148.))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(ACCENT))
+                    .bg(rgb(BG_SURFACE))
+                    .child(bare_input(input, 12.5, 20.)),
+            ),
+            None => row.child(
+                div()
+                    .id("add-tag")
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(black(BORDER_STRONG_ALPHA))
+                    .bg(rgb(BG_SURFACE))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(ACCENT))
+                    .hover(|style| style.bg(rgb(0xf3f3f3)))
+                    .child("+ Ajouter un tag")
+                    .on_click(cx.listener(|this, _, window, cx| this.start_tag(window, cx))),
+            ),
+        }
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let is_edit = self.id.is_some();
+        let chosen = self.vaults.iter().find(|vault| vault.id == self.vault_id);
+        let mut button = div()
+            .id("vault-picker")
+            .h(px(34.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .rounded(px(9.))
+            .border_1()
+            .border_color(black(BORDER_STRONG_ALPHA))
+            .bg(rgb(BG_SURFACE_SUBTLE))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(INK));
+        if let Some(vault) = chosen {
+            button = button
+                .when_some(vault.icon.clone(), |button, picture| button.child(img(picture).size(px(16.)).flex_none()))
+                .child(vault.name.clone());
+        }
+        if !is_edit {
+            button = button
+                .child(icon(paths::CHEVRON_DOWN, 13., INK))
+                .hover(|style| style.bg(rgb(0xeaeaef)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    this.vault_menu = !this.vault_menu;
+                    cx.notify();
+                }));
+        }
+        let mut picker = div().relative().child(button);
+        if self.vault_menu && !is_edit {
+            let mut popover = div()
+                .occlude()
+                .absolute()
+                .right_0()
+                .bottom(px(42.))
+                .w(px(256.))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .rounded(px(13.))
+                .bg(rgb(BG_SURFACE))
+                .border_1()
+                .border_color(black(BORDER_ALPHA))
+                .shadow(popover_shadow())
+                .child(
+                    div()
+                        .pt(px(4.))
+                        .px(px(9.))
+                        .pb(px(6.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(INK_TERTIARY))
+                        .child(tracked("COFFRES", 0.55)),
+                );
+            for (index, vault) in self.vaults.iter().enumerate() {
+                let id = vault.id;
+                popover = popover.child(
+                    div()
+                        .id(("vault", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .py(px(8.))
+                        .px(px(9.))
+                        .rounded(px(8.))
+                        .text_size(px(13.5))
+                        .text_color(rgb(INK))
+                        .hover(|style| style.bg(black(HOVER_ALPHA)))
+                        .child(icon(if vault.personal { paths::SHIELD } else { paths::VAULT }, 15., INK))
+                        .child(div().flex_1().min_w_0().truncate().child(vault.name.clone()))
+                        .when(id == self.vault_id, |option| option.child(icon(paths::CHECK, 15., ACCENT)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.vault_id = id;
+                            this.vault_menu = false;
+                            cx.notify();
+                        })),
+                );
+            }
+            picker = picker.child(deferred(popover).with_priority(1));
+        }
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(10.))
+            .py(px(12.))
+            .px(px(18.))
+            .rounded_b(px(16.))
+            .border_t_1()
+            .border_color(black(BORDER_ALPHA))
+            .bg(rgb(BG_SURFACE))
+            .child(picker)
+            .child(
+                div()
+                    .id("save")
+                    .h(px(34.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(10.))
+                    .bg(rgb(ACCENT))
+                    .shadow(shadow(1., 2., 0.12))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0xffffff))
+                    .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                    .child("Enregistrer")
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+            )
+    }
+}
+
+#[cfg(test)]
+impl ItemEditor {
+    /// Types in the title, the identifier, the first site, or the field of that name.
+    pub(crate) fn type_in(&mut self, what: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let state = match what {
+            "title" => self.title.clone(),
+            "username" => self.username.clone(),
+            "url" => self.urls[0].1.clone(),
+            name => self
+                .fields
+                .iter()
+                .find_map(|field| match &field.value {
+                    FieldValue::Line(state) if field.name.read(cx).value().as_ref() == name => Some(state.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no field named {name}")),
+        };
+        state.update(cx, |state, cx| state.set_value(text.to_string(), window, cx));
+    }
+
+    pub(crate) fn shown_error(&self) -> Option<SharedString> {
+        self.error.clone()
+    }
+}
+
+/// The rows of a card: each one after the first is ruled off from the one above.
+#[derive(Default)]
+struct Rows(Vec<AnyElement>);
+
+impl Rows {
+    fn push<E: Styled + IntoElement>(&mut self, row: E) {
+        let row = if self.0.is_empty() { row } else { row.border_t_1().border_color(black(BORDER_ALPHA)) };
+        self.0.push(row.into_any_element());
+    }
+
+    fn into_card(self, card: Div) -> Div {
+        card.children(self.0)
+    }
+}
+
+impl Render for ItemEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_edit = self.id.is_some();
+        let title = self.title.read(cx).value().to_string();
+        let first_url = self.urls.first().map(|(_, url)| url.read(cx).value().trim().to_string()).unwrap_or_default();
+
+        let mut body = div().flex().flex_col().gap(px(14.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(item_badge(self.kind, &title, &first_url, BadgeSize::Large))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(44.))
+                        .px(px(14.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(black(BORDER_STRONG_ALPHA))
+                        .bg(rgb(BG_SURFACE))
+                        .child(bare_input(&self.title, 17., 26.).font_weight(FontWeight::SEMIBOLD)),
+                ),
+        );
+        if let Some(card) = self.login_card(cx) {
+            body = body.child(card);
+        }
+
+        let root: Vec<&FieldDraft> = self.fields.iter().filter(|field| field.section.is_none()).collect();
+        if root.is_empty() {
+            body = body.child(self.add_field(MenuOwner::Root, true, cx));
+        } else {
+            let mut rows = Rows::default();
+            for field in root {
+                rows.push(self.custom_row(field, cx));
+            }
+            body = body.child(rows.into_card(Self::card()).child(self.add_field(MenuOwner::Root, false, cx)));
+        }
+        for section in &self.sections {
+            let key = section.key;
+            let mut rows = Rows::default();
+            for field in self.fields.iter().filter(|field| field.section == Some(key)) {
+                rows.push(self.custom_row(field, cx));
+            }
+            body = body.child(
+                rows.into_card(
+                    Self::card().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .py(px(9.))
+                            .px(px(14.))
+                            .rounded_t(px(11.))
+                            .bg(rgb(BG_SURFACE_SUBTLE))
+                            .border_b_1()
+                            .border_color(black(BORDER_ALPHA))
+                            .child(div().flex_1().min_w_0().child(
+                                bare_input(&section.name, 13., 20.).font_weight(FontWeight::BOLD),
+                            ))
+                            .child(Self::remove_button(("remove-section", key)).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.fields.retain(|field| field.section != Some(key));
+                                    this.sections.retain(|section| section.key != key);
+                                    cx.notify();
+                                },
+                            ))),
+                    ),
+                )
+                .child(self.add_field(MenuOwner::Section(key), false, cx)),
+            );
+        }
+
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .py(px(11.))
+                    .px(px(14.))
+                    .rounded(px(12.))
+                    .bg(rgb(BG_SURFACE))
+                    .border_1()
+                    .border_color(black(BORDER_ALPHA))
+                    .child(Self::field_name("Remarques"))
+                    .child(bare_area(&self.notes, 13.5)),
+            )
+            .child(self.tags_row(cx))
+            .child(
+                div()
+                    .id("favorite")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(14.))
+                    .py(px(11.))
+                    .px(px(13.))
+                    .rounded(px(11.))
+                    .bg(rgb(BG_SURFACE_SUBTLE))
+                    .child(Self::switch_text("Favori", "Épingler cet élément dans Favoris"))
+                    .child(Self::switch(self.favorite))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.favorite = !this.favorite;
+                        cx.notify();
+                    })),
+            )
+            .when_some(self.error.clone(), |body, message| {
+                body.child(
+                    div()
+                        .py(px(10.))
+                        .px(px(12.))
+                        .rounded(px(10.))
+                        .bg(rgba_hex(DANGER, 0.1))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(DANGER))
+                        .child(message),
+                )
+            });
+
+        let back = if is_edit {
+            div().size(px(30.)).flex_none().into_any_element()
+        } else {
+            icon_button("editor-back", paths::ARROW_LEFT, 16., INK_SECONDARY)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Back)))
+                .into_any_element()
+        };
+        backdrop("editor-backdrop").child(
+            div()
+                .occlude()
+                .w(px(600.))
+                .max_h(relative(0.88))
+                .flex()
+                .flex_col()
+                .rounded(px(16.))
+                .bg(rgb(BG_SURFACE))
+                .shadow(modal_shadow())
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(55.))
+                        .px(px(22.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded_t(px(16.))
+                        .border_b_1()
+                        .border_color(black(BORDER_ALPHA))
+                        .child(back)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_center()
+                                .text_size(px(15.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(INK))
+                                .child(if is_edit { "Modifier l'élément" } else { "Nouvel élément" }),
+                        )
+                        .child(
+                            icon_button("editor-close", paths::CLOSE, 16., INK_SECONDARY)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("editor-body")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .bg(rgb(BG_DETAIL))
+                        .py(px(18.))
+                        .pl(px(22.))
+                        .pr(px(37.))
+                        .child(body),
+                )
+                .child(self.footer(cx)),
+        )
+    }
+}
+
+// ---- Rules without drawing -----------------------------------------------------------------
+
+/// `/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+/i`: a host with at least one dot.
+fn looks_like_a_site(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let host = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).unwrap_or(&lower);
+    let label = |text: &str| text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').count();
+    let first = label(host);
+    first > 0 && host[first..].strip_prefix('.').is_some_and(|rest| label(rest) > 0)
+}
+
+struct RecoveryCode {
+    code: String,
+    used: bool,
+}
+
+fn unique_codes(entries: impl IntoIterator<Item = RecoveryCode>) -> Vec<RecoveryCode> {
+    let mut seen = HashSet::new();
+    entries
+        .into_iter()
+        .map(|entry| RecoveryCode { code: entry.code.trim().to_string(), used: entry.used })
+        .filter(|entry| !entry.code.is_empty() && seen.insert(entry.code.clone()))
+        .collect()
+}
+
+/// `parseDesktopRecoveryCodes()`: the stored list, or what was pasted, one code per entry.
+fn parse_recovery_codes(raw: &str) -> Vec<RecoveryCode> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.starts_with('[')
+        && let Ok(serde_json::Value::Array(entries)) = serde_json::from_str(text)
+    {
+        return unique_codes(entries.into_iter().map(|entry| match entry {
+            serde_json::Value::String(code) => RecoveryCode { code, used: false },
+            other => RecoveryCode {
+                code: other.get("code").and_then(|code| code.as_str()).unwrap_or_default().to_string(),
+                used: other.get("used").and_then(|used| used.as_bool()).unwrap_or(false),
+            },
+        }));
+    }
+    let alphanumeric = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric());
+    let mut codes = Vec::new();
+    for piece in text.split(['\r', '\n', ',', ';', '\t']) {
+        let piece = piece.trim();
+        // A list marker ("1.", "-", "•") goes, when at least four letters or digits follow.
+        let characters: Vec<char> = piece.chars().collect();
+        let marker = characters
+            .iter()
+            .take_while(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '.' | ')' | '-' | '•' | '*'))
+            .count();
+        let skipped = (1..=marker)
+            .rev()
+            .find(|cut| characters.len() >= cut + 4 && characters[*cut..cut + 4].iter().all(char::is_ascii_alphanumeric))
+            .unwrap_or(0);
+        let cleaned: String = characters[skipped..].iter().collect();
+        let cleaned = cleaned.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        // Two to four groups of three to six, such as "abcd-efgh": one code written in groups.
+        let groups: Vec<&str> = cleaned.split(|c: char| c.is_whitespace() || c == '-').collect();
+        let grouped = (2..=4).contains(&groups.len())
+            && groups.iter().all(|group| alphanumeric(group) && (3..=6).contains(&group.len()));
+        if grouped {
+            codes.push(cleaned.to_string());
+        } else {
+            codes.extend(
+                cleaned
+                    .split_whitespace()
+                    .filter(|part| (4..=64).contains(&part.encode_utf16().count()))
+                    .map(str::to_string),
+            );
+        }
+    }
+    unique_codes(codes.into_iter().map(|code| RecoveryCode { code, used: false }))
+}
+
+/// What is stored for recovery codes: `[{"code":…,"used":…}]`, or nothing when there is none.
+fn recovery_codes_json(text: &str, used: &HashSet<String>) -> String {
+    let codes = parse_recovery_codes(text);
+    if codes.is_empty() {
+        return String::new();
+    }
+    let entries: Vec<serde_json::Value> = codes
+        .into_iter()
+        .map(|entry| serde_json::json!({ "code": entry.code.clone(), "used": used.contains(&entry.code) }))
+        .collect();
+    serde_json::Value::Array(entries).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{looks_like_a_site, parse_recovery_codes, recovery_codes_json};
+
+    #[test]
+    fn a_site_needs_a_host_with_a_dot() {
+        assert!(looks_like_a_site("https://boulangerie.exemple.fr/compte"));
+        assert!(looks_like_a_site("Exemple.FR"));
+        assert!(!looks_like_a_site("localhost"));
+        assert!(!looks_like_a_site("https://intranet"));
+        assert!(!looks_like_a_site(""));
+    }
+
+    #[test]
+    fn recovery_codes_are_read_from_a_paste_and_from_what_was_stored() {
+        let pasted: Vec<String> =
+            parse_recovery_codes("1. abcd-efgh\n2) ijkl mnop\n• qrstuvwx, qrstuvwx; yz").into_iter().map(|entry| entry.code).collect();
+        assert_eq!(pasted, ["abcd-efgh", "ijkl mnop", "qrstuvwx"]);
+
+        let used = HashSet::from(["ijkl mnop".to_string()]);
+        let stored = recovery_codes_json("abcd-efgh\nijkl mnop", &used);
+        assert_eq!(stored, r#"[{"code":"abcd-efgh","used":false},{"code":"ijkl mnop","used":true}]"#);
+        let read = parse_recovery_codes(&stored);
+        assert_eq!(read.len(), 2);
+        assert!(!read[0].used && read[1].used);
+        assert_eq!(recovery_codes_json("  \n", &used), "");
+    }
+}
