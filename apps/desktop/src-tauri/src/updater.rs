@@ -179,6 +179,63 @@ pub fn start_background_checks(app: AppHandle) {
         .ok();
 }
 
+/// The accounts open now open again in the new version, so the browser extension keeps working.
+fn hand_over_open_accounts(app: &AppHandle) {
+    use tauri::Manager;
+    if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
+        crate::account_link::hand_over_for_update(&state);
+    }
+}
+
+/// How long LocalVault must go unused before a downloaded update installs on its own.
+const IDLE_INSTALL_AFTER: Duration = Duration::from_secs(5 * 60);
+const IDLE_INSTALL_CHECK_EVERY: Duration = Duration::from_secs(30);
+
+/// With automatic updates on, installs a downloaded update once LocalVault has gone unused for
+/// a few minutes and its window is not in front: the app restarts with its accounts still open.
+pub fn start_idle_install(app: AppHandle) {
+    if cfg!(feature = "app-store") {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("localvault-idle-update".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(IDLE_INSTALL_CHECK_EVERY);
+                if !settings::Settings::load().auto_update || !idle_enough(&app) {
+                    continue;
+                }
+                let ready = tauri::async_runtime::block_on(async {
+                    staged_store().lock().await.as_ref().is_some_and(|staged| staged.info.ready)
+                });
+                if !ready {
+                    continue;
+                }
+                let handle = app.clone();
+                // Restarts the app when it succeeds; a failure is retried at the next check.
+                let _ = tauri::async_runtime::block_on(install_update(handle));
+            }
+        })
+        .ok();
+}
+
+fn idle_enough(app: &AppHandle) -> bool {
+    use tauri::Manager;
+    let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() else {
+        return false;
+    };
+    let unused = state
+        .last_activity
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .elapsed()
+        >= IDLE_INSTALL_AFTER;
+    let in_front = app
+        .get_webview_window("main")
+        .is_some_and(|window| window.is_focused().unwrap_or(false));
+    unused && !in_front
+}
+
 /// Creates a local encrypted backup snapshot of all vault databases and settings,
 /// installs the pre-downloaded signed bundle (or downloads it on demand), and restarts the app.
 #[tauri::command]
@@ -202,8 +259,10 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         );
         // Saved first: on Windows the installer takes over and exits inside install().
         crate::remember_window_for_relaunch(&app);
+        hand_over_open_accounts(&app);
         if let Err(err) = staged.update.install(&staged.bytes) {
             crate::forget_window_for_relaunch();
+            crate::account_link::drop_hand_over();
             return Err(err.to_string());
         }
         crate::allow_explicit_exit();
@@ -219,6 +278,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let mut downloaded: u64 = 0;
 
     crate::remember_window_for_relaunch(&app);
+    hand_over_open_accounts(&app);
     let installed = update
         .download_and_install(
             move |chunk_len, content_len| {
@@ -236,6 +296,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         .await;
     if let Err(err) = installed {
         crate::forget_window_for_relaunch();
+        crate::account_link::drop_hand_over();
         return Err(err.to_string());
     }
 

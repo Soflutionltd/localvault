@@ -16,6 +16,13 @@ use crate::{AppState, bind_account_store, resolve_account_path, ui, with_account
 
 static LINK_SECRET: Mutex<Option<Zeroizing<[u8; 32]>>> = Mutex::new(None);
 
+/// The accounts are being opened again by the new version, right after an update restart.
+static RESUMING: AtomicBool = AtomicBool::new(false);
+
+/// Keychain entry holding the link secret across an update restart, and for how long it counts.
+const RESUME_ENTRY: &str = "update-resume";
+const RESUME_TTL_SECS: u64 = 180;
+
 /// Accounts being opened right now by another account's unlock, for the activity log.
 static OPENING_LINKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -179,15 +186,21 @@ pub(crate) fn will_open_others() {
     OPENING_OTHERS.store(true, Ordering::SeqCst);
 }
 
+/// The opening announced by [`will_open_others`] did not happen, or is over.
+pub(crate) fn done_opening_others() {
+    OPENING_OTHERS.store(false, Ordering::SeqCst);
+}
+
 /// Returns whether any account was opened.
 pub(crate) async fn open_others(state: &AppState) -> bool {
     OPENING_OTHERS.store(true, Ordering::SeqCst);
-    let opened_any = open_others_now(state).await;
+    let opened_any = open_others_now(state, None).await;
     OPENING_OTHERS.store(false, Ordering::SeqCst);
     opened_any
 }
 
-async fn open_others_now(state: &AppState) -> bool {
+/// `only`: open these accounts and no other (the ones open before an update restart).
+async fn open_others_now(state: &AppState, only: Option<&[String]>) -> bool {
     let Some(secret) = current_secret() else {
         return false;
     };
@@ -201,6 +214,7 @@ async fn open_others_now(state: &AppState) -> bool {
         .iter()
         .map(|account| account.id.clone())
         .filter(|id| !unlocked.contains(id))
+        .filter(|id| only.is_none_or(|ids| ids.contains(id)))
         .collect();
     for account_id in accounts {
         let Some(path) = file_for("password", &account_id) else {
@@ -254,6 +268,90 @@ async fn open_others_now(state: &AppState) -> bool {
     opened_any
 }
 
+/// This account is being opened again after an update restart, for the activity log.
+pub(crate) fn is_resuming() -> bool {
+    RESUMING.load(Ordering::SeqCst)
+}
+
+/// Before an update restarts the app: keeps the link secret and the open accounts in the system
+/// keychain for a few minutes, so the new version opens them again and the browser extension
+/// stays usable. Nothing is kept when no account is open, or where no keychain is available
+/// (the app then starts locked, as before).
+pub(crate) fn hand_over_for_update(state: &AppState) {
+    let open = crate::ordered_unlocked_account_ids(state);
+    let Some(secret) = current_secret() else {
+        return;
+    };
+    if open.is_empty() || !crate::agent_open::keychain::AVAILABLE || !state.persist_settings {
+        return;
+    }
+    let expires = crate::now_epoch_secs() + RESUME_TTL_SECS;
+    let entry = Zeroizing::new(format!(
+        "v1:{expires}:{}:{}",
+        hex::encode(secret.as_ref()),
+        open.join(",")
+    ));
+    let _ = crate::agent_open::keychain::set(RESUME_ENTRY, &entry);
+}
+
+/// The update did not restart the app after all: nothing stays in the keychain.
+pub(crate) fn drop_hand_over() {
+    crate::agent_open::keychain::delete(RESUME_ENTRY);
+}
+
+/// Reads the secret an update left in the keychain, erasing it at once: it is used once, and
+/// only within a few minutes of the restart.
+fn take_hand_over() -> Option<(Zeroizing<[u8; 32]>, Vec<String>)> {
+    let entry = crate::agent_open::keychain::get(RESUME_ENTRY).ok()?;
+    crate::agent_open::keychain::delete(RESUME_ENTRY);
+    parse_hand_over(&entry, crate::now_epoch_secs())
+}
+
+fn parse_hand_over(entry: &str, now: u64) -> Option<(Zeroizing<[u8; 32]>, Vec<String>)> {
+    let mut parts = entry.splitn(4, ':');
+    if parts.next()? != "v1" {
+        return None;
+    }
+    let expires: u64 = parts.next()?.parse().ok()?;
+    if now > expires || expires > now + RESUME_TTL_SECS {
+        return None;
+    }
+    let bytes = Zeroizing::new(hex::decode(parts.next()?).ok()?);
+    let mut secret = Zeroizing::new([0u8; 32]);
+    if bytes.len() != secret.len() {
+        return None;
+    }
+    secret.copy_from_slice(&bytes);
+    let accounts: Vec<String> = parts
+        .next()?
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    Some((secret, accounts))
+}
+
+/// At launch after an update: opens again the accounts that were open before the restart.
+/// Returns whether any account was opened.
+pub(crate) async fn resume_after_update(state: &AppState) -> bool {
+    if !crate::agent_open::keychain::AVAILABLE || !state.persist_settings {
+        return false;
+    }
+    let Some((secret, accounts)) = take_hand_over() else {
+        return false;
+    };
+    *LINK_SECRET.lock().unwrap_or_else(|err| err.into_inner()) = Some(secret);
+    OPENING_OTHERS.store(true, Ordering::SeqCst);
+    RESUMING.store(true, Ordering::SeqCst);
+    let opened_any = open_others_now(state, Some(&accounts)).await;
+    RESUMING.store(false, Ordering::SeqCst);
+    OPENING_OTHERS.store(false, Ordering::SeqCst);
+    if !opened_any {
+        forget_secret();
+    }
+    opened_any
+}
+
 /// Every account is locked: the link secret leaves memory.
 pub(crate) fn forget_secret() {
     *LINK_SECRET.lock().unwrap_or_else(|err| err.into_inner()) = None;
@@ -265,5 +363,23 @@ pub(crate) fn forget_account(account_id: &str) {
         if let Some(path) = file_for(kind, account_id) {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_hand_over_counts_once_and_only_for_a_few_minutes() {
+        let secret = hex::encode([7u8; 32]);
+        let entry = format!("v1:1000:{secret}:acc-1,acc-2");
+        let (read, accounts) = parse_hand_over(&entry, 900).expect("fresh hand over");
+        assert_eq!(*read, [7u8; 32]);
+        assert_eq!(accounts, vec!["acc-1".to_string(), "acc-2".to_string()]);
+        assert!(parse_hand_over(&entry, 1001).is_none(), "expired");
+        assert!(parse_hand_over(&entry, 1000 - RESUME_TTL_SECS - 1).is_none(), "too far ahead");
+        assert!(parse_hand_over(&format!("v2:1000:{secret}:acc-1"), 900).is_none());
+        assert!(parse_hand_over("v1:1000:abcd:acc-1", 900).is_none(), "short secret");
     }
 }

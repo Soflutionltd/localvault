@@ -295,6 +295,7 @@ pub fn run() {
             #[cfg(feature = "app-store")]
             macos_autofill_bridge::system::restore_folder_access();
             updater::start_background_checks(app.handle().clone());
+            updater::start_idle_install(app.handle().clone());
             otpauth_link::listen(app.handle());
             invitation_file::receive_args(app.handle(), &std::env::args().collect::<Vec<_>>());
             // The extension installed from the Chrome Web Store connects without any setup: the
@@ -329,6 +330,19 @@ pub fn run() {
                 .app_handle
                 .lock()
                 .unwrap_or_else(|err| err.into_inner()) = Some(ipc_handle.clone());
+            // Right after an update restart: the accounts open before it open again, and the
+            // browser extension waits for them instead of finding LocalVault locked.
+            {
+                let resume_state = ipc_state.clone();
+                let resume_handle = ipc_handle.clone();
+                account_link::will_open_others();
+                tauri::async_runtime::spawn(async move {
+                    if account_link::resume_after_update(&resume_state).await {
+                        let _ = resume_handle.emit("vault-changed", ());
+                    }
+                    account_link::done_opening_others();
+                });
+            }
             let server = ipc_state.server.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = server
@@ -6702,6 +6716,8 @@ async fn bind_account_store(
         }
         let method = if via_master_password {
             "Mot de passe"
+        } else if account_link::is_resuming() {
+            "Rouvert après une mise à jour de LocalVault"
         } else if account_link::is_opening_linked(account_id) {
             "Ouvert avec un autre compte de cet appareil"
         } else {

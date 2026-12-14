@@ -15,7 +15,7 @@ use vault_core::{AgentVaultKeys, AgentVaultReader};
 use crate::settings::AgentOpenVault;
 
 #[cfg(target_os = "macos")]
-mod keychain {
+pub(crate) mod keychain {
     use security_framework::passwords::{
         PasswordOptions, delete_generic_password, generic_password, set_generic_password,
     };
@@ -23,14 +23,14 @@ mod keychain {
 
     const SERVICE: &str = "com.localvault.desktop";
 
-    pub(super) const AVAILABLE: bool = true;
+    pub(crate) const AVAILABLE: bool = true;
 
-    pub(super) fn set(account: &str, secret: &str) -> Result<(), String> {
+    pub(crate) fn set(account: &str, secret: &str) -> Result<(), String> {
         let _ = delete_generic_password(SERVICE, account);
         set_generic_password(SERVICE, account, secret.as_bytes()).map_err(|err| err.to_string())
     }
 
-    pub(super) fn get(account: &str) -> Result<Zeroizing<String>, String> {
+    pub(crate) fn get(account: &str) -> Result<Zeroizing<String>, String> {
         let bytes = Zeroizing::new(
             generic_password(PasswordOptions::new_generic_password(SERVICE, account))
                 .map_err(|err| err.to_string())?,
@@ -40,34 +40,34 @@ mod keychain {
             .map_err(|_| "clé illisible dans le Trousseau".to_string())
     }
 
-    pub(super) fn delete(account: &str) {
+    pub(crate) fn delete(account: &str) {
         let _ = delete_generic_password(SERVICE, account);
     }
 }
 
 #[cfg(target_os = "windows")]
-mod keychain {
+pub(crate) mod keychain {
     use keyring::Entry;
     use zeroize::Zeroizing;
 
     const SERVICE: &str = "com.localvault.desktop";
 
-    pub(super) const AVAILABLE: bool = true;
+    pub(crate) const AVAILABLE: bool = true;
 
-    pub(super) fn set(account: &str, secret: &str) -> Result<(), String> {
+    pub(crate) fn set(account: &str, secret: &str) -> Result<(), String> {
         Entry::new(SERVICE, account)
             .and_then(|entry| entry.set_password(secret))
             .map_err(|err| err.to_string())
     }
 
-    pub(super) fn get(account: &str) -> Result<Zeroizing<String>, String> {
+    pub(crate) fn get(account: &str) -> Result<Zeroizing<String>, String> {
         Entry::new(SERVICE, account)
             .and_then(|entry| entry.get_password())
             .map(Zeroizing::new)
             .map_err(|err| err.to_string())
     }
 
-    pub(super) fn delete(account: &str) {
+    pub(crate) fn delete(account: &str) {
         if let Ok(entry) = Entry::new(SERVICE, account) {
             let _ = entry.delete_credential();
         }
@@ -75,20 +75,20 @@ mod keychain {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod keychain {
+pub(crate) mod keychain {
     use zeroize::Zeroizing;
 
-    pub(super) const AVAILABLE: bool = false;
+    pub(crate) const AVAILABLE: bool = false;
 
-    pub(super) fn set(_account: &str, _secret: &str) -> Result<(), String> {
+    pub(crate) fn set(_account: &str, _secret: &str) -> Result<(), String> {
         Err("pas encore disponible sur ce système".into())
     }
 
-    pub(super) fn get(_account: &str) -> Result<Zeroizing<String>, String> {
+    pub(crate) fn get(_account: &str) -> Result<Zeroizing<String>, String> {
         Err("pas encore disponible sur ce système".into())
     }
 
-    pub(super) fn delete(_account: &str) {}
+    pub(crate) fn delete(_account: &str) {}
 }
 
 /// An agent read served while the app was locked, waiting for the next unlock to be logged.
