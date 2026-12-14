@@ -99,6 +99,8 @@ fn kind_badge(kind: ItemKind) -> Img {
 
 pub enum PickerEvent {
     Choose(ItemKind),
+    /// "Importer depuis un navigateur ou gestionnaire".
+    Import,
     Close,
 }
 
@@ -307,11 +309,18 @@ impl Render for ItemPicker {
                             .justify_center()
                             .child(
                                 div()
+                                    .id("picker-import")
                                     .flex()
                                     .items_center()
                                     .gap(px(7.))
                                     .py(px(6.))
                                     .px(px(12.))
+                                    .rounded(px(8.))
+                                    .hover(|style| style.bg(rgba_hex(ACCENT, 0.08)))
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(PickerEvent::Import);
+                                    }))
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(ACCENT))

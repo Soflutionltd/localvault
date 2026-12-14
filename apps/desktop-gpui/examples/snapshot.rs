@@ -125,7 +125,7 @@ fn main() {
     // list of choices unfolded. Nothing is changed: the pictures only read.
     click(&mut cx, 700., 400.);
     click(&mut cx, 116., 69.);
-    click(&mut cx, 63., 423.);
+    click(&mut cx, 63., 460.);
     shoot(&mut cx, "settings.png");
     click(&mut cx, 120., 179.);
     click(&mut cx, 880., 352.);
@@ -185,4 +185,271 @@ fn main() {
     cx.simulate_click(second.into(), point(px(116.), px(193.)), Modifiers::none());
     settle(&mut cx);
     cx.capture_screenshot(second.into()).expect("a picture of the window").save(folder.join("watchtower-flawed.png")).expect("watchtower-flawed.png");
+
+    sharing::shots(&mut cx, &folder);
+}
+
+/// The vaults' windows, the sharing pages and the import, on a backend that answers by heart
+/// with fictitious people: no account is opened and nothing is sent.
+mod sharing {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use gpui_kit::component::Root;
+    use gpui_kit::*;
+    use localvault_gpui::center::MenuEntry;
+    use localvault_gpui::demo;
+    use localvault_gpui::import_page::ImportPage;
+    use localvault_gpui::main_screen::{MainScreen, Snapshot};
+    use localvault_gpui::share_data::Backend;
+    use localvault_gpui::sharing_page::{Mode, SharingPage, Tab};
+    use serde_json::{Value, json};
+    use vault_desktop_engine::Command;
+
+    use super::settle;
+
+    /// A square of dots that looks like a QR code and says nothing.
+    fn dots() -> String {
+        let mut svg = String::from(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>"##);
+        for row in 0..29u32 {
+            for column in 0..29u32 {
+                let corner = !(7..=21).contains(&row) && column < 7 || row < 7 && column > 21;
+                let framed = corner && (row % 22 == 0 || row % 22 == 6 || column % 22 == 0 || column % 22 == 6 || (2..5).contains(&(row % 22)) && (2..5).contains(&(column % 22)));
+                if framed || !corner && (row * 31 + column * 17 + row * column) % 7 < 3 {
+                    svg.push_str(&format!(r##"<rect x="{column}" y="{row}" width="1" height="1" fill="#000"/>"##));
+                }
+            }
+        }
+        svg.push_str("</svg>");
+        svg
+    }
+
+    fn backend(vaults: Value, shared: String, asking: Arc<AtomicBool>) -> Backend {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock").as_secs() as i64;
+        Arc::new(move |command| {
+            Ok(match command {
+                Command::Status => json!({
+                    "unlocked": true,
+                    "biometric_supported": true,
+                    "biometric_short_label": "Touch ID",
+                    "accounts": [{ "id": "primary", "name": "Camille Martin", "email": "camille@exemple.fr", "has_totp_guard": true }],
+                    "settings": { "active_account_id": "primary", "mcp_enabled": false, "agent_open_vaults": [] },
+                }),
+                Command::ListVaults => vaults.clone(),
+                Command::ListMembers { .. } => json!({ "protected": true, "can_manage": true, "members": [
+                    { "ed25519": "a1", "role": "admin", "label": "Camille Martin", "me": true },
+                    { "ed25519": "a2", "role": "admin", "label": "MacBook de Camille", "own": true },
+                    { "ed25519": "b1", "role": "manager", "label": "Dominique Petit", "full_access": true },
+                    { "ed25519": "c1", "role": "editor", "label": "Claude Bernard" },
+                    { "ed25519": "d1", "role": "readonly", "label": "Sacha Moreau" },
+                ]}),
+                Command::ListEmailInvitations => json!({ "invitations": [
+                    { "token": "t1", "vault_id": shared, "email": "alex@exemple.fr", "role": "editor", "expires_unix": now + 6 * 86_400,
+                      "requested": { "device_name": "iPhone d'Alex", "requested_unix": now, "code": "481 205" } },
+                    { "token": "t2", "vault_id": shared, "email": "lou@exemple.fr", "role": "readonly", "expires_unix": now + 3 * 86_400, "requested": null },
+                ]}),
+                Command::ListVaultTransfers => json!([{
+                    "account_id": "primary", "transfer_id": "x1", "vault_id": shared, "vault_name": "Restaurant",
+                    "from_label": "Camille Martin", "to_label": "Dominique Petit", "offered_at": now * 1000, "due_at": (now + 86_400) * 1000,
+                    "state": "offered", "direction": "outgoing",
+                }]),
+                Command::JoinedInvitations => json!({ "invitations": [
+                    { "vault_id": "j1", "vault_name": "Association", "inviter_label": "Sacha Moreau", "joined_unix": now, "code": "730 114" },
+                ]}),
+                Command::PendingInvitationFile if asking.load(Ordering::Relaxed) => json!({
+                    "vault_name": "Association", "inviter_label": "Sacha Moreau", "inviter_device_name": "Mac de Sacha",
+                    "email": "camille@exemple.fr", "role": "editor", "expires_unix": now + 5 * 86_400,
+                }),
+                Command::PendingInvitationFile => Value::Null,
+                Command::IdentityCard { .. } => json!({ "payload": "localvault-card:exemple-de-carte-sans-secret-9f2c41d07ab35e68", "svg": dots() }),
+                Command::QrSvg { .. } => json!({ "svg": dots() }),
+                Command::ScanDownloadsImports { .. } => json!({ "candidates": [{
+                    "path": "/Users/camille/Downloads/Chrome Passwords.csv", "name": "Chrome Passwords.csv", "modified_ms": now * 1000,
+                    "total_items": 42, "with_totp": 3, "passkeys_count": 0, "source_label": "Google Chrome",
+                }]}),
+                Command::PreviewCsv { .. } => json!({
+                    "source_label": "Google Chrome", "total_items": 42, "with_totp": 3, "favorites_count": 2,
+                    "sample_titles": ["Boulangerie en ligne", "Mairie", "Vidéo à la demande", "Banque"],
+                }),
+                Command::Preview1Pux { .. } => json!({
+                    "account_name": "Camille Martin", "total_items": 120, "attachments_count": 4, "skipped_trashed": 2,
+                    "attachments_skipped": ["facture.pdf"],
+                    "vaults": [
+                        { "name": "Private", "vault_type": "P", "active_count": 80, "archived_count": 2 },
+                        { "name": "Restaurant", "vault_type": "U", "active_count": 26, "archived_count": 0 },
+                        { "name": "Association", "vault_type": "U", "active_count": 12, "archived_count": 0 },
+                    ],
+                }),
+                Command::PreviewCxf { .. } => json!({ "exporter": "Apple Mots de passe", "passkeys_count": 5, "total_items": 9 }),
+                Command::ImportCsvFile { .. } => json!({
+                    "source_label": "Google Chrome", "imported": 30, "items_updated": 4, "items_skipped": 8, "with_totp": 3, "source_deleted": true,
+                }),
+                _ => json!({}),
+            })
+        })
+    }
+
+    /// One page alone in a window of its own, as tall as the page is long.
+    fn alone<V: Render>(cx: &mut VisualTestAppContext, height: f32, build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> (WindowHandle<Root>, Entity<V>) {
+        let slot = Rc::new(RefCell::new(None));
+        let (slot_for_window, mut build) = (slot.clone(), Some(build));
+        let window = cx
+            .open_offscreen_window(size(px(1140.), px(height)), move |window, cx| {
+                let build = build.take().expect("one window");
+                let page = cx.new(|cx| build(window, cx));
+                *slot_for_window.borrow_mut() = Some(page.clone());
+                cx.new(|cx| Root::new(page, window, cx))
+            })
+            .expect("an off-screen window");
+        let page = slot.borrow().clone().expect("the page of the window");
+        (window, page)
+    }
+
+    fn shoot(cx: &mut VisualTestAppContext, window: WindowHandle<Root>, folder: &Path, name: &str) {
+        settle(cx);
+        cx.capture_screenshot(window.into()).expect("a picture of the window").save(folder.join(name)).unwrap_or_else(|err| panic!("{name}: {err}"));
+    }
+
+    pub fn shots(cx: &mut VisualTestAppContext, folder: &Path) {
+        let store = demo::open_demo_vault(&folder.join("sharing-vault").join("vault.db"), "snapshot").expect("the third demo vault");
+        let known = store.list_vaults().expect("the vaults");
+        let shared = known.iter().find(|vault| vault.name == "Restaurant").expect("the shared vault of the demo").id;
+        let vaults = Value::Array(
+            known
+                .iter()
+                .map(|vault| {
+                    let personal = vault.kind == vault_core::VaultKind::Personal;
+                    json!({
+                        "id": vault.id.to_string(), "name": vault.name, "icon": "", "kind": if personal { "personal" } else { "shared" },
+                        "description": if vault.id == shared { "Les comptes de la salle et de la cuisine." } else { "" },
+                        "role": "admin", "can_manage": true, "shared": vault.id == shared, "account_id": "primary", "account_name": "Camille Martin",
+                        "access": { "desktop": true, "mobile": true, "browser": false, "cli": true, "agents": "read" },
+                    })
+                })
+                .collect(),
+        );
+        let asking = Arc::new(AtomicBool::new(false));
+        let backend = backend(vaults, shared.to_string(), asking.clone());
+
+        // Over the main screen: the line that creates a vault, the menu of a vault, its
+        // deletion, its renaming, then the two questions invitations ask by themselves.
+        let mut snapshot = Some(Snapshot::read(store).expect("the vault's lists"));
+        let (main, screen) = alone(cx, 760., move |window, cx| MainScreen::new(snapshot.take().expect("one window"), window, cx));
+        let center = cx.update_window(main.into(), |_, _, cx| screen.read(cx).center().clone()).expect("the window");
+        let for_center = backend.clone();
+        center.update(cx, |center, _| center.use_backend(for_center));
+        let click = |cx: &mut VisualTestAppContext, x: f32, y: f32| {
+            cx.simulate_click(main.into(), point(px(x), px(y)), Modifiers::none());
+            settle(cx);
+        };
+        click(cx, 198., 239.);
+        cx.simulate_input(main.into(), "Association");
+        shoot(cx, main, folder, "vault-new.png");
+        click(cx, 198., 239.);
+        cx.simulate_event(main.into(), MouseDownEvent { button: MouseButton::Right, position: point(px(90.), px(349.)), modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
+        shoot(cx, main, folder, "vault-menu.png");
+        let choose = |cx: &mut VisualTestAppContext, entry: MenuEntry| {
+            cx.update_window(main.into(), |_, window, cx| center.update(cx, |center, cx| center.choose(entry, window, cx))).expect("the window");
+        };
+        choose(cx, MenuEntry::Delete);
+        shoot(cx, main, folder, "vault-delete.png");
+        cx.simulate_keystrokes(main.into(), "escape");
+        cx.simulate_event(main.into(), MouseDownEvent { button: MouseButton::Right, position: point(px(90.), px(349.)), modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
+        settle(cx);
+        choose(cx, MenuEntry::Edit);
+        shoot(cx, main, folder, "vault-edit.png");
+        cx.simulate_keystrokes(main.into(), "escape");
+        settle(cx);
+        // The two other ways in: the last line of "Nouvel élément", and the menu of the account.
+        click(cx, 1053., 25.);
+        click(cx, 570., 602.);
+        shoot(cx, main, folder, "import-over-main.png");
+        cx.simulate_keystrokes(main.into(), "escape");
+        settle(cx);
+        click(cx, 116., 69.);
+        click(cx, 74., 338.);
+        shoot(cx, main, folder, "organisation-over-main.png");
+        cx.simulate_keystrokes(main.into(), "escape");
+        settle(cx);
+        asking.store(true, Ordering::Relaxed);
+        let look = |cx: &mut VisualTestAppContext| {
+            cx.update_window(main.into(), |_, window, cx| center.update(cx, |center, cx| center.look_for_invitations(window, cx))).expect("the window");
+        };
+        look(cx);
+        shoot(cx, main, folder, "invitation-join.png");
+        cx.simulate_keystrokes(main.into(), "escape");
+        asking.store(false, Ordering::Relaxed);
+        settle(cx);
+        look(cx);
+        shoot(cx, main, folder, "invitation-let-in.png");
+
+        // The page of a vault on its three tabs, then the proof asked before an invitation leaves.
+        let page = |cx: &mut VisualTestAppContext, height: f32, mode: Mode| {
+            let (backend, vault) = (backend.clone(), shared.to_string());
+            alone(cx, height, move |window, cx| SharingPage::new(Some(backend), mode, vault, window, cx))
+        };
+        let (people, people_page) = page(cx, 1000., Mode::Vault(Tab::People));
+        shoot(cx, people, folder, "vault-people.png");
+        cx.simulate_click(people.into(), point(px(678.), px(499.)), Modifiers::none());
+        shoot(cx, people, folder, "vault-roles.png");
+        cx.simulate_click(people.into(), point(px(678.), px(499.)), Modifiers::none());
+        let (integrations, _) = page(cx, 760., Mode::Vault(Tab::Integrations));
+        shoot(cx, integrations, folder, "vault-integrations.png");
+        let (apps, _) = page(cx, 760., Mode::Vault(Tab::Apps));
+        shoot(cx, apps, folder, "vault-apps.png");
+
+        let down = |cx: &mut VisualTestAppContext, window: WindowHandle<Root>| {
+            cx.simulate_event(
+                window.into(),
+                ScrollEvent { position: point(px(570.), px(500.)), delta: ScrollDelta::Pixels(point(px(0.), px(-900.))), ..Default::default() },
+            );
+        };
+        down(cx, people);
+        shoot(cx, people, folder, "vault-people-end.png");
+        cx.update_window(people.into(), |_, window, cx| {
+            people_page.update(cx, |page, cx| {
+                page.type_email("alex@exemple.fr", window, cx);
+                page.invite_by_email(window, cx);
+            })
+        })
+        .expect("the window");
+        shoot(cx, people, folder, "proof.png");
+
+        // "Partage de coffre" with one's card shown, and "Organisation", each down to its end.
+        let (share, _) = page(cx, 1000., Mode::Share);
+        settle(cx);
+        cx.simulate_click(share.into(), point(px(328.), px(367.)), Modifiers::none());
+        shoot(cx, share, folder, "share.png");
+        down(cx, share);
+        shoot(cx, share, folder, "share-end.png");
+        let (organisation, _) = page(cx, 1000., Mode::Organisation);
+        shoot(cx, organisation, folder, "organisation.png");
+        down(cx, organisation);
+        shoot(cx, organisation, folder, "organisation-end.png");
+
+        // The import: the export found in Downloads, what a file holds, the report, then the
+        // two other kinds of file.
+        let import = |cx: &mut VisualTestAppContext, height: f32| {
+            let backend = backend.clone();
+            alone(cx, height, move |window, cx| ImportPage::new(Some(backend), None, window, cx))
+        };
+        let read = |cx: &mut VisualTestAppContext, window: WindowHandle<Root>, page: &Entity<ImportPage>, path: &str| {
+            cx.update_window(window.into(), |_, window, cx| page.update(cx, |page, cx| page.use_file(path.to_string(), window, cx))).expect("the window");
+        };
+        let (csv, csv_page) = import(cx, 900.);
+        shoot(cx, csv, folder, "import.png");
+        read(cx, csv, &csv_page, "/Users/camille/Downloads/Chrome Passwords.csv");
+        shoot(cx, csv, folder, "import-csv.png");
+        cx.update_window(csv.into(), |_, window, cx| csv_page.update(cx, |page, cx| page.import_file(window, cx))).expect("the window");
+        shoot(cx, csv, folder, "import-report.png");
+        let (pux, pux_page) = import(cx, 900.);
+        read(cx, pux, &pux_page, "/Users/camille/Downloads/Camille.1pux");
+        shoot(cx, pux, folder, "import-1pux.png");
+        let (cxf, cxf_page) = import(cx, 900.);
+        read(cx, cxf, &cxf_page, "/Users/camille/Downloads/passkeys.cxf");
+        shoot(cx, cxf, folder, "import-cxf.png");
+    }
 }

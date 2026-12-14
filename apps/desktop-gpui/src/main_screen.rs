@@ -24,6 +24,10 @@ use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
 use crate::devices_page::{DevicesEvent, DevicesPage};
 use crate::engine::Engine;
 use crate::settings_page::{OpenAccount, SettingsEvent, SettingsPage};
+use crate::center::{Center, CenterEvent};
+use crate::share_data::backend_of;
+use crate::share_ui::SHARE_ICON;
+use crate::sharing_page::Tab;
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
 use crate::settings::Settings;
 use crate::vault::Vault;
@@ -567,6 +571,9 @@ pub struct MainScreen {
     /// The devices and the accounts, each shown over the whole screen while it is open.
     devices: Option<(Entity<DevicesPage>, Subscription)>,
     accounts: Option<(Entity<AccountsPage>, Subscription)>,
+    /// The vaults' own windows, sharing and import, shown over the screen while they are open.
+    center: Entity<Center>,
+    _center: Subscription,
     _modal: Option<Subscription>,
     category: Option<ItemKind>,
     sort: SortMode,
@@ -619,6 +626,14 @@ impl MainScreen {
             })
             .detach();
         }
+        let center = cx.new(|cx| Center::new(snapshot.engine.clone().map(backend_of), window, cx));
+        let center_events = cx.subscribe_in(&center, window, |this, _, event: &CenterEvent, window, cx| match event {
+            CenterEvent::Changed => this.saved(cx),
+            CenterEvent::Toast(text) => this.show_toast(text.clone(), cx),
+            CenterEvent::ShowVault(vault) => this.select_nav(Nav::Vault(*vault), window, cx),
+            CenterEvent::ShowAll => this.select_nav(Nav::All, window, cx),
+            CenterEvent::Closed => window.focus(&this.focus, cx),
+        });
         Self {
             vault: snapshot.vault,
             vaults: snapshot.vaults,
@@ -650,6 +665,8 @@ impl MainScreen {
             account_id: snapshot.account_id,
             devices: None,
             accounts: None,
+            center,
+            _center: center_events,
             _modal: None,
             category: None,
             sort: SortMode::UpdatedDesc,
@@ -660,6 +677,11 @@ impl MainScreen {
             all_accounts: true,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The vaults' windows, sharing and import of this screen.
+    pub fn center(&self) -> &Entity<Center> {
+        &self.center
     }
 
     /// A click in the sidebar: it ends the search, and a vault, the archive or the bin also
@@ -975,6 +997,11 @@ impl MainScreen {
             match event {
                 PickerEvent::Choose(kind) => this.open_editor(*kind, None, window, cx),
                 PickerEvent::Close => this.close_modal(window, cx),
+                PickerEvent::Import => {
+                    this.close_modal(window, cx);
+                    let shown = if let Nav::Vault(vault) = &this.nav { Some(*vault) } else { None };
+                    this.center.update(cx, |center, cx| center.open_import(shown, window, cx));
+                }
             }
         }));
         self.modal = Some(Modal::Picker(picker));
@@ -1371,7 +1398,10 @@ impl MainScreen {
                 .items_center()
                 .justify_between()
                 .child(section_heading("COFFRES"))
-                .child(icon_button("add-vault", paths::PLUS, 14., INK_SECONDARY)),
+                .child(
+                    icon_button("add-vault", paths::PLUS, 14., INK_SECONDARY)
+                        .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
+                ),
         );
         for vault in &self.vaults {
             let leading = match &vault.icon {
@@ -1391,14 +1421,30 @@ impl MainScreen {
             }
             // The web build keeps 26 px at the right of every vault but Personal for the
             // "share" button that appears under the pointer.
+            let (id, line) = (vault.id, SharedString::from(format!("vault-line-{}", vault.id)));
             vaults = vaults.child(
                 div()
+                    .group(line.clone())
                     .flex()
                     .items_center()
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.center.update(cx, |center, cx| center.open_vault_menu(id, event.position, window, cx));
+                    }))
                     .child(row.flex_1().min_w_0())
-                    .when(!vault.personal, |line| line.child(div().w(px(26.)).flex_none())),
+                    .when(!vault.personal, |row| {
+                        row.child(
+                            icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., INK_SECONDARY)
+                                .size(px(26.))
+                                .invisible()
+                                .group_hover(line, |style| style.visible())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.center.update(cx, |center, cx| center.open_vault_page(id, Tab::People, window, cx));
+                                })),
+                        )
+                    }),
             );
         }
+        vaults = vaults.children(self.center.read(cx).new_vault_form());
 
         // The tags in use, folded away until asked for; the section is empty without any.
         let known_tags = self.tags();
@@ -2363,6 +2409,10 @@ impl MainScreen {
             .child(separator())
             .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
             .child(entry("menu-collection", "Créer une collection…", "").on_click(close()))
+            .child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
+                this.close_popover(cx);
+                this.center.update(cx, |center, cx| center.open_organisation(window, cx));
+            })))
             .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(accounts(Start::List)))
             .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(cx.listener(|this, _, window, cx| this.open_devices(window, cx))))
             .child(separator())
@@ -2956,6 +3006,7 @@ impl Render for MainScreen {
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
+            .child(self.center.clone())
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
             })
@@ -3296,7 +3347,7 @@ const DEFAULT_VAULT_ICONS: [&str; 28] = [
 
 /// `vaultIconNode()`: the chosen picture, else the shield for Personal, else one drawn from the
 /// vault's id so it stays the same on every launch. A photo chosen as icon is not in this pilot.
-fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
+pub(crate) fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
     let load = |slug: &str| {
         VAULT_ICONS
             .get_file(format!("{slug}.webp"))

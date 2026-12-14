@@ -3,14 +3,20 @@
 
 pub mod accounts;
 pub mod accounts_page;
+pub mod center;
 pub mod demo;
 pub mod devices_page;
 pub mod editor;
 pub mod engine;
+pub mod import_page;
 pub mod main_screen;
 pub mod ui;
 pub mod settings_page;
+pub mod share_data;
+pub mod share_ui;
+pub mod sharing_page;
 pub mod vault;
+pub mod vault_dialogs;
 /// The backend's own modules: one identity for this computer, one `settings.json`, one rule for
 /// when Touch ID may open an account, one check of passwords against known leaks.
 pub use vault_desktop_engine::{device, settings, unlock_policy, watchtower};
