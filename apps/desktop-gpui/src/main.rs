@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use macos_embedded_touch::{TouchOutcome, ViewRect};
 
@@ -94,6 +95,8 @@ enum Target {
 }
 
 /// `showNewDeviceCodePrompt()`: what the card says while it asks for the two-factor code.
+const AWAITING_CODE_TTL: Duration = Duration::from_secs(120);
+
 const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
 
 struct UnlockScreen {
@@ -102,7 +105,11 @@ struct UnlockScreen {
     code: Entity<InputState>,
     /// Set while that code is asked for: the password already given and how it was proved, kept
     /// to try the opening again with the code.
-    awaiting_code: Option<(Zeroizing<String>, Proof)>,
+    awaiting_code: Option<(Zeroizing<String>, Proof, Instant)>,
+    /// Kept while an account is open here: no other window opens it meanwhile.
+    hold: Option<accounts::Hold>,
+    /// The last gesture in the window, for the lock after a time without any.
+    last_activity: Rc<Cell<Instant>>,
     /// True once the password opened the account in this run: a setting lets Touch ID work only
     /// after that.
     password_given: bool,
@@ -148,6 +155,15 @@ impl UnlockScreen {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update_in(cx, |this, window, cx| this.watch(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
             // After the first paint, once the fingerprint has a place on screen.
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(150))
@@ -159,6 +175,8 @@ impl UnlockScreen {
             password,
             code,
             awaiting_code: None,
+            hold: None,
+            last_activity: Rc::new(Cell::new(Instant::now())),
             password_given: false,
             revealed: false,
             phase: Phase::Locked { error: None },
@@ -254,7 +272,9 @@ impl UnlockScreen {
                     this.ask_code(password, proof, Some(message), window, cx);
                 }
                 Err(OpenError::Refused(message)) => this.show_vault(Err(message), window, cx),
-                Ok(store) => {
+                Ok((store, hold)) => {
+                    this.hold = Some(hold);
+                    this.last_activity.set(Instant::now());
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
                     this.show_vault(Ok(store), window, cx);
@@ -273,7 +293,8 @@ impl UnlockScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.awaiting_code = Some((password, proof));
+        let since = self.awaiting_code.as_ref().map_or_else(Instant::now, |(_, _, since)| *since);
+        self.awaiting_code = Some((password, proof, since));
         self.phase = Phase::Locked { error: problem.map(SharedString::from) };
         self.code.update(cx, |state, cx| {
             state.set_value("", window, cx);
@@ -286,9 +307,16 @@ impl UnlockScreen {
         if matches!(self.phase, Phase::Opening | Phase::Open(_)) {
             return;
         }
-        let (Some((password, proof)), Target::Account(account)) = (self.awaiting_code.clone(), self.target.clone()) else {
+        let (Some((password, proof, since)), Target::Account(account)) = (self.awaiting_code.clone(), self.target.clone())
+        else {
             return;
         };
+        // `TOUCH_AWAITING_CODE_TTL`: a password is not kept waiting for its code for long.
+        if since.elapsed() > AWAITING_CODE_TTL {
+            self.cancel_code(window, cx);
+            self.phase = Phase::Locked { error: Some("Délai dépassé : saisissez à nouveau votre mot de passe.".into()) };
+            return;
+        }
         let digits: String = self.code.read(cx).value().chars().filter(char::is_ascii_digit).collect();
         if digits.len() != 6 {
             self.phase = Phase::Locked { error: Some("Saisissez le code 2FA à 6 chiffres.".into()) };
@@ -301,6 +329,10 @@ impl UnlockScreen {
 
     /// Back to the password: the one already given is forgotten.
     fn cancel_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An opening on its way finishes first: it either opens the account or comes back here.
+        if matches!(self.phase, Phase::Opening) {
+            return;
+        }
         self.awaiting_code = None;
         self.phase = Phase::Locked { error: None };
         self.password.update(cx, |state, cx| state.focus(window, cx));
@@ -420,6 +452,11 @@ impl UnlockScreen {
         let path = match self.target.clone() {
             Target::Demo(path) => path,
             Target::Account(account) => {
+                // Nothing is read from the Keychain for an account the shipped app holds.
+                if accounts::shipped_app_running() {
+                    let refusal = "LocalVault est ouvert : quittez-le pour ouvrir ce compte ici.".to_string();
+                    return self.show_vault(Err(refusal), window, cx);
+                }
                 let reading = {
                     let account = account.clone();
                     cx.background_spawn(async move { accounts::touch_password(&account) })
@@ -509,10 +546,29 @@ impl UnlockScreen {
         }
     }
 
+    /// Every two seconds while an account is open: it closes here as soon as the shipped app
+    /// starts (two programs never write one vault), and after the time without a gesture that
+    /// the settings give.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open(_)) || !matches!(self.target, Target::Account(_)) {
+            return;
+        }
+        if accounts::shipped_app_running() {
+            self.lock_saying(Some("LocalVault vient de s'ouvrir : ce compte a été refermé ici."), window, cx);
+        } else if accounts::auto_lock_after().is_some_and(|limit| self.last_activity.get().elapsed() >= limit) {
+            self.lock_saying(None, window, cx);
+        }
+    }
+
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.lock_saying(None, window, cx);
+    }
+
+    fn lock_saying(&mut self, reason: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping the main screen closes the vault and forgets its keys.
         self._main = None;
-        self.phase = Phase::Locked { error: None };
+        self.hold = None;
+        self.phase = Phase::Locked { error: reason.map(SharedString::from) };
         self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -656,6 +712,7 @@ impl UnlockScreen {
                 .child(
                     button("code-cancel", "Annuler")
                         .px(px(10.))
+                        .opacity(if busy { 0.65 } else { 1. })
                         .text_color(rgb(INK_SECONDARY))
                         .hover(|style| style.bg(rgba_hex(0x000000, 0.048)))
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_code(window, cx))),
@@ -826,7 +883,16 @@ impl Render for UnlockScreen {
             Phase::Opening => {
                 card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx));
             }
-            Phase::Open(screen) => return screen.clone().into_any_element(),
+            Phase::Open(screen) => {
+                let (moved, pressed, typed) = (self.last_activity.clone(), self.last_activity.clone(), self.last_activity.clone());
+                return div()
+                    .size_full()
+                    .on_mouse_move(move |_, _, _| moved.set(Instant::now()))
+                    .capture_any_mouse_down(move |_, _, _| pressed.set(Instant::now()))
+                    .capture_key_down(move |_, _, _| typed.set(Instant::now()))
+                    .child(screen.clone())
+                    .into_any_element();
+            }
         }
         div()
             .size_full()

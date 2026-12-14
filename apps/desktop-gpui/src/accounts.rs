@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::device::{device_name, this_device_id};
 use crate::unlock_policy::{DeviceUnlockPolicy, evaluate_device_unlock};
-use crate::settings::{PRIMARY_ACCOUNT_ID, Settings, primary_db_path};
+use crate::settings::{PRIMARY_ACCOUNT_ID, Settings, primary_db_path, settings_path};
 
 /// One account of this computer: its own vault file, unlocked with its own password.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,12 +93,70 @@ fn text(err: vault_core::Error) -> String {
 /// Opens an account the way the shipped app does: the vault learns which app and which computer
 /// hold it, a computer it never saw gives the two-factor code first, the bin drops what is older
 /// than 30 days, the opening is written in the activity log.
-pub fn open(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<Store, OpenError> {
-    if shipped_app_running() {
-        return Err(OpenError::Refused("LocalVault est ouvert : quittez-le pour ouvrir ce compte ici.".into()));
-    }
-    open_unheld(account, password, proof, totp_code)
+pub fn open(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<(Store, Hold), OpenError> {
+    let hold = hold(account)?;
+    let store = open_unheld(account, password, proof, totp_code)?;
+    Ok((store, hold))
 }
+
+/// Proof that this window alone holds an account: kept for as long as the account stays open
+/// here, it makes a second Rust window refuse the same account.
+pub struct Hold {
+    _lock: std::fs::File,
+}
+
+/// Takes the account for this window, or says who has it: the shipped app, or another window.
+fn hold(account: &Account) -> Result<Hold, String> {
+    if shipped_app_running() {
+        return Err("LocalVault est ouvert : quittez-le pour ouvrir ce compte ici.".into());
+    }
+    let path = account.db_path.with_file_name("rust-window.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|err| format!("Verrou du compte illisible : {err}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Hold { _lock: file }),
+        Err(std::fs::TryLockError::WouldBlock) => Err("Ce compte est déjà ouvert dans une autre fenêtre.".into()),
+        Err(std::fs::TryLockError::Error(err)) => Err(format!("Verrou du compte illisible : {err}")),
+    }
+}
+
+/// Minutes without a gesture after which an open account locks itself; `None` when the settings
+/// say never.
+pub fn auto_lock_after() -> Option<Duration> {
+    let minutes = Settings::load().auto_lock_minutes;
+    (minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60)))
+}
+
+/// Writes the moment of the last opening by password into the settings, touching that one value
+/// only: a setting this version does not know stays as the shipped app wrote it.
+fn stamp_password_opening() -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    let path = settings_path();
+    let text = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
+    let mut settings: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+    let fields = settings.as_object_mut().ok_or("réglages illisibles")?;
+    fields.insert("last_master_unlock_epoch".into(), now_epoch_secs().into());
+    let text = serde_json::to_string_pretty(&settings).map_err(|err| err.to_string())?;
+    let tmp_path = path.with_extension("json.rust-window.tmp");
+    {
+        use std::io::Write as _;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(true).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&tmp_path).map_err(|err| err.to_string())?;
+        file.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
+        file.sync_all().map_err(|err| err.to_string())?;
+    }
+    std::fs::rename(&tmp_path, &path).map_err(|err| err.to_string())
+}
+
 
 /// The opening itself, once nothing else holds the vault.
 fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<Store, OpenError> {
@@ -141,10 +199,12 @@ fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Optio
     };
     store.record_activity("unlock", "Coffre déverrouillé", method, None, None).map_err(text)?;
     if proof == Proof::Password {
-        // The periodic check of the password counts from here, as in the shipped app.
-        let mut settings = Settings::load();
-        settings.last_master_unlock_epoch = now_epoch_secs();
-        settings.save()?;
+        // The periodic check of the password counts from here, as in the shipped app. The account
+        // is open and its log says so: settings that cannot be written leave that check to come
+        // sooner, which is the safe side, so the opening stands.
+        if let Err(err) = stamp_password_opening() {
+            eprintln!("[localvault] last password opening not written: {err}");
+        }
     }
     Ok(store)
 }
