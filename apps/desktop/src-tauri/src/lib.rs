@@ -5160,6 +5160,12 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         &current_settings.browser_allowed_vault_ids,
         requested_vault_ids,
     );
+    // Vaults their managers closed to browser extensions or to AI agents never reach them.
+    let admitted = vaults_admitted_to_client(state, is_mcp);
+    let vault_ids = Some(match vault_ids {
+        Some(chosen) => chosen.intersection(&admitted).copied().collect(),
+        None => admitted,
+    });
 
     if mcp_tools::is_agent_command(cmd) {
         if !is_mcp {
@@ -6219,6 +6225,7 @@ async fn bind_account_store(
     ensure_personal: bool,
     totp_code: Option<&str>,
 ) -> Result<Value, String> {
+    store.set_app(vault_core::AppKind::Desktop);
     store
         .set_device_id(&this_device_id()?)
         .map_err(|err| err.to_string())?;
@@ -7403,6 +7410,27 @@ fn encode_uri_component(input: &str) -> String {
         }
     }
     out
+}
+
+/// The unlocked vaults a browser extension, or an AI agent when `is_mcp`, may reach.
+fn vaults_admitted_to_client(state: &AppState, is_mcp: bool) -> HashSet<Uuid> {
+    let mut admitted = HashSet::new();
+    for acc_id in ordered_unlocked_account_ids(state) {
+        let _ = with_account_store(state, &acc_id, |store| {
+            for vault in store.list_vaults().map_err(|err| err.to_string())? {
+                let open = if is_mcp {
+                    mcp_tools::agents_may_read(store, vault.id)
+                } else {
+                    vault.access.browser
+                };
+                if open {
+                    admitted.insert(vault.id);
+                }
+            }
+            Ok(())
+        });
+    }
+    admitted
 }
 
 fn effective_browser_vault_ids(

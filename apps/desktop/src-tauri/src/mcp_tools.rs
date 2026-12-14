@@ -135,6 +135,16 @@ fn vault_name(store: &Store, vault_id: Uuid) -> String {
 }
 
 fn require_writable(store: &Store, vault_id: Uuid) -> Result<(), String> {
+    match ui(store.agent_access(vault_id))? {
+        vault_core::AgentAccess::Write => {}
+        vault_core::AgentAccess::Read => {
+            return Err(format!(
+                "un administrateur a mis le coffre « {} » en lecture seule pour les agents IA",
+                vault_name(store, vault_id)
+            ));
+        }
+        vault_core::AgentAccess::None => return Err(closed_to_agents(store, vault_id)),
+    }
     let role = ui(store.vault_role(vault_id))?;
     if role.can_write() {
         Ok(())
@@ -146,7 +156,24 @@ fn require_writable(store: &Store, vault_id: Uuid) -> Result<(), String> {
     }
 }
 
+/// Whether AI agents may see the vault at all.
+pub(crate) fn agents_may_read(store: &Store, vault_id: Uuid) -> bool {
+    store
+        .agent_access(vault_id)
+        .is_ok_and(|access| access != vault_core::AgentAccess::None)
+}
+
+fn closed_to_agents(store: &Store, vault_id: Uuid) -> String {
+    format!(
+        "un administrateur a fermé le coffre « {} » aux agents IA",
+        vault_name(store, vault_id)
+    )
+}
+
 fn require_readable_secrets(store: &Store, vault_id: Uuid) -> Result<(), String> {
+    if !agents_may_read(store, vault_id) {
+        return Err(closed_to_agents(store, vault_id));
+    }
     let role = ui(store.vault_role(vault_id))?;
     if role.can_reveal_secret() {
         Ok(())
@@ -766,9 +793,10 @@ fn password_health(state: &AppState) -> Result<Value, String> {
             Ok(all
                 .into_iter()
                 .filter(|item| {
-                    store
-                        .vault_role(item.vault_id)
-                        .is_ok_and(|role| role.can_reveal_secret())
+                    agents_may_read(store, item.vault_id)
+                        && store
+                            .vault_role(item.vault_id)
+                            .is_ok_and(|role| role.can_reveal_secret())
                 })
                 .collect::<Vec<_>>())
         })?);

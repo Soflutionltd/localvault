@@ -312,7 +312,7 @@ impl VaultSession {
                 message: err.to_string(),
             })?;
         }
-        let store = if file.exists() {
+        let mut store = if file.exists() {
             Store::open(&file, &password)?
         } else {
             Store::create(&file, &password, params)?
@@ -320,6 +320,7 @@ impl VaultSession {
         let peer_db = file.with_file_name("peers.db");
         let mut options = NodeOptions::new(device_name, peer_db);
         options.auto_sync = false;
+        store.set_app(vault_core::AppKind::Mobile);
         let node = runtime.block_on(Node::bind(store, options))?;
         Ok(Arc::new(Self { runtime, node }))
     }

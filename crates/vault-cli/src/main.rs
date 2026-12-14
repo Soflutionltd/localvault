@@ -347,6 +347,7 @@ fn run() -> vault_core::Result<()> {
 /// two-factor code this computer has never been shown: the app asks for it once.
 fn open_store(path: &std::path::Path, password: Option<String>) -> vault_core::Result<Store> {
     let mut store = Store::open(path, &master(password)?)?;
+    store.set_app(vault_core::AppKind::Cli);
     let device_id = machine_uid::get().map_err(|err| {
         vault_core::Error::Message(format!("identifiant de cet ordinateur illisible : {err}"))
     })?;

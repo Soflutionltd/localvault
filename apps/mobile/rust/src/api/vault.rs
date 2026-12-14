@@ -635,7 +635,7 @@ pub fn create_secondary_account(
     let mut options = NodeOptions::new(device_name, peers_path);
     options.auto_sync = true;
     options.mode = SyncMode::Relay;
-    let node = match rt.block_on(Node::bind(store, options)) {
+    let node = match rt.block_on(Node::bind(opened_as_mobile(store), options)) {
         Ok(n) => n,
         Err(err) => {
             let _ = std::fs::remove_dir_all(&acc_dir);
@@ -755,7 +755,7 @@ pub fn join_secondary_account(
     let mut options = NodeOptions::new(device_name, peers_path);
     options.auto_sync = false;
     options.mode = SyncMode::Relay;
-    let node = match rt.block_on(Node::bind(store, options)) {
+    let node = match rt.block_on(Node::bind(opened_as_mobile(store), options)) {
         Ok(n) => n,
         Err(err) => {
             let _ = std::fs::remove_dir_all(&acc_dir);
@@ -848,7 +848,7 @@ pub fn unlock_secondary_account(
     options.auto_sync = true;
     options.mode = SyncMode::Relay;
     let node = rt
-        .block_on(Node::bind(store, options))
+        .block_on(Node::bind(opened_as_mobile(store), options))
         .map_err(|err| err.to_string())?;
 
     let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -1056,7 +1056,7 @@ pub fn link_device_from_qr(
     // so it cannot contend with the initial full-vault transfer.
     options.auto_sync = false;
     options.mode = SyncMode::Relay;
-    let node = match runtime.block_on(Node::bind(store, options)) {
+    let node = match runtime.block_on(Node::bind(opened_as_mobile(store), options)) {
         Ok(node) => node,
         Err(err) => {
             cleanup(&db_path, &peers_path, &endpoint_key_path);
@@ -1169,7 +1169,7 @@ fn activate_session(
     options.auto_sync = true;
     options.mode = SyncMode::Relay;
     let node = runtime
-        .block_on(Node::bind(store, options))
+        .block_on(Node::bind(opened_as_mobile(store), options))
         .map_err(|err| err.to_string())?;
 
     let previous = {
@@ -3066,6 +3066,12 @@ fn normalize_domain(raw: &str) -> Option<String> {
         return None;
     }
     Some(host)
+}
+
+/// Vaults their managers closed to phones stay locked in this app.
+fn opened_as_mobile(mut store: Store) -> Store {
+    store.set_app(vault_core::AppKind::Mobile);
+    store
 }
 
 fn with_store<T>(run: impl FnOnce(&Store, &Path) -> Result<T, String>) -> Result<T, String> {
