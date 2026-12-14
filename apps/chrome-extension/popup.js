@@ -18,7 +18,6 @@ let statusState = {
   browserAutofillOnly: false,
   browserLocked: false,
   browserPendingAuth: false,
-  lockedAccountsPreview: [],
 };
 let unlockBusy = false;
 let unlockBusyLabel = "";
@@ -901,7 +900,6 @@ async function loadState(preloadedSession = null) {
     browserAutofillOnly: Boolean(status && status.browser_autofill_only),
     browserLocked: Boolean(status && status.browser_locked),
     browserPendingAuth: Boolean(status && status.browser_pending_auth),
-    lockedAccountsPreview: Array.isArray(status && status.accounts) ? status.accounts : [],
   };
   if (statusState.unlocked) {
     unlockError = "";
@@ -3176,26 +3174,6 @@ function renderOffline(container) {
     });
     card.append(downloadBtn);
   } else {
-    if (Array.isArray(statusState.lockedAccountsPreview) && statusState.lockedAccountsPreview.length) {
-      const avatars = el("div", "", "unlock-accounts");
-      for (const acc of statusState.lockedAccountsPreview.slice(0, 6)) {
-        const label = String(acc?.name || "Compte");
-        const initials = label
-          .split(/\s+/)
-          .filter(Boolean)
-          .slice(0, 2)
-          .map((w) => w[0]?.toUpperCase() || "")
-          .join("") || "LV";
-        const tile = el("div", initials, "unlock-account-tile");
-        tile.title = label;
-        if (acc?.color && /^#[0-9a-f]{3,8}$/i.test(String(acc.color))) {
-          tile.style.background = String(acc.color);
-        }
-        avatars.append(tile);
-      }
-      card.append(avatars);
-    }
-
     card.classList.add("unlock-card");
     const waitingForApp = unlockBusy && unlockBusyLabel === "app";
     const waitingForTouch = unlockBusy && unlockBusyLabel === "touch";
