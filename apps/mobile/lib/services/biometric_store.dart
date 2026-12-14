@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
@@ -181,19 +182,35 @@ class BiometricStore {
   }
 
   static const _deviceIdKey = 'localvault_device_id_v1';
+  static String? _deviceId;
 
   /// A random identifier for this phone, kept in its keychain for this device only: a vault
   /// copied to another phone does not find it, and the account's 2FA code is asked there.
+  ///
+  /// It is written once and never replaced: a keychain that cannot be read for now (phone
+  /// locked, app started in the background after an update) throws, so the phone is not taken
+  /// for a new one and asked the 2FA code again.
   static Future<String> deviceIdentifier() async {
+    final cached = _deviceId;
+    if (cached != null) return cached;
     final existing = await _storage.read(key: _deviceIdKey);
-    if (existing != null && existing.length >= 32) return existing;
+    if (existing != null && existing.length >= 32) return _deviceId = existing;
+    final keychainReady = !Platform.isIOS || await _storage.isCupertinoProtectedDataAvailable() != false;
+    if (!keychainReady || await _storage.containsKey(key: _deviceIdKey)) {
+      throw StateError("Identifiant d'appareil illisible pour le moment : déverrouillez le téléphone puis réessayez.");
+    }
     final random = Random.secure();
     final fresh = List<int>.generate(32, (_) => random.nextInt(256))
         .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
         .join();
-    await _writeSafely(_deviceIdKey, fresh);
-    return fresh;
+    // A plain write: `_writeSafely` deletes before it retries, which would erase an identifier
+    // that exists but could not be read.
+    await _storage.write(key: _deviceIdKey, value: fresh);
+    return _deviceId = fresh;
   }
+
+  @visibleForTesting
+  static void forgetDeviceIdentifierForTest() => _deviceId = null;
 
   static String deviceDisplayName() {
     if (Platform.isIOS) return 'iPhone LocalVault';

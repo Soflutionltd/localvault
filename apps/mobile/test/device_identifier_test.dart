@@ -1,0 +1,70 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/services/biometric_store.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+  const key = 'localvault_device_id_v1';
+  final kept = <String, String>{};
+  final calls = <String>[];
+  Object? Function(MethodCall call)? override;
+
+  setUp(() {
+    kept.clear();
+    calls.clear();
+    override = null;
+    BiometricStore.forgetDeviceIdentifierForTest();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      final forced = override?.call(call);
+      if (forced != null) return forced == #absent ? null : forced;
+      final arguments = (call.arguments as Map).cast<String, Object?>();
+      switch (call.method) {
+        case 'read':
+          return kept[arguments['key']];
+        case 'containsKey':
+          return kept.containsKey(arguments['key']);
+        case 'write':
+          kept[arguments['key']! as String] = arguments['value']! as String;
+          return null;
+        case 'delete':
+          kept.remove(arguments['key']);
+          return null;
+      }
+      return null;
+    });
+  });
+
+  test('a phone gets one identifier, written once and read back afterwards', () async {
+    final first = await BiometricStore.deviceIdentifier();
+    expect(first.length, 64);
+    BiometricStore.forgetDeviceIdentifierForTest();
+    expect(await BiometricStore.deviceIdentifier(), first);
+    expect(calls.where((method) => method == 'write').length, 1);
+  });
+
+  test('a keychain that cannot be read leaves the identifier alone', () async {
+    kept[key] = 'a' * 64;
+    override = (call) => call.method == 'read' ? throw PlatformException(code: '-25308') : null;
+    await expectLater(BiometricStore.deviceIdentifier(), throwsA(isA<PlatformException>()));
+    expect(kept[key], 'a' * 64);
+    expect(calls, isNot(contains('write')));
+    expect(calls, isNot(contains('delete')));
+  });
+
+  test('an identifier that exists but reads as absent is never replaced', () async {
+    kept[key] = 'b' * 64;
+    override = (call) => call.method == 'read' ? #absent : null;
+    await expectLater(BiometricStore.deviceIdentifier(), throwsStateError);
+    expect(kept[key], 'b' * 64);
+    expect(calls, isNot(contains('write')));
+    expect(calls, isNot(contains('delete')));
+  });
+
+  test('a first write that fails deletes nothing', () async {
+    override = (call) => call.method == 'write' ? throw PlatformException(code: '-25299') : null;
+    await expectLater(BiometricStore.deviceIdentifier(), throwsA(isA<PlatformException>()));
+    expect(calls, isNot(contains('delete')));
+  });
+}
