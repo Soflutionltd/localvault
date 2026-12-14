@@ -7661,3 +7661,28 @@ textarea.input {
   flex-direction: column;
   gap: 14px;
 }
+
+.share-links-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.share-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.share-link-qr {
+  padding: 8px;
+  margin: 4px 0;
+}
+
+.share-link-qr svg {
+  width: 132px;
+  height: 132px;
+}

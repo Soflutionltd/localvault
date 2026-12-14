@@ -6615,6 +6615,12 @@ const CHROME_WEB_STORE_URL = "https://chromewebstore.google.com/detail/localvaul
 
 /** The LocalVault page of the Lobby Suite site, with every download. */
 const LOCALVAULT_DOWNLOAD_PAGE = "https://lobby.antoinep-templates.workers.dev/apps/localvault";
+/** The phone apps' store pages; `live` turns true once the store has published the app. */
+const LOCALVAULT_IPHONE_APP = { url: "https://apps.apple.com/app/id6846352307", live: false };
+const LOCALVAULT_ANDROID_APP = {
+  url: "https://play.google.com/store/apps/details?id=com.soflution.localvault",
+  live: false,
+};
 
 /**
  * The invitation email, in French on a French system and in English elsewhere.
@@ -6707,9 +6713,7 @@ function appInvitationEmailText(inviter) {
  */
 async function drawPeopleSettings(pane, status, vaults) {
   const accounts = Array.isArray(status?.accounts) ? status.accounts : [];
-  const manageable = vaults.filter(
-    (vault) => vault.kind !== "personal" && ["admin", "owner", "manager"].includes(vault.role),
-  );
+  const manageable = vaults.filter((vault) => vault.kind !== "personal" && vault.can_manage);
   const showAccount = new Set(vaults.map((vault) => vault.account_id || "primary")).size > 1;
   /** @param {any} vault */
   const vaultLabel = (vault) =>
@@ -6946,7 +6950,57 @@ async function drawPeopleSettings(pane, status, vaults) {
     }
   };
 
-  pane.append(inviteGrp, el("div", "", "sec-divider"), peopleGrp);
+  const shareGrp = el("div", "", "setting-group");
+  shareGrp.append(
+    el("h3", "Partager LocalVault"),
+    el("p", "Le lien ou le QR code de chaque version, à envoyer ou à faire scanner.", "section-desc"),
+  );
+  const shareGrid = el("div", "", "share-links-grid");
+  const shareLinks = [
+    { title: "Ordinateur", detail: "Mac, Windows et Linux", url: LOCALVAULT_DOWNLOAD_PAGE, live: true, soon: "" },
+    { title: "Extension Chrome", detail: "Chrome, Brave et Edge", url: CHROME_WEB_STORE_URL, live: true, soon: "" },
+    { title: "iPhone", detail: "App Store", ...LOCALVAULT_IPHONE_APP, soon: "En cours de validation par Apple." },
+    { title: "Android", detail: "Google Play", ...LOCALVAULT_ANDROID_APP, soon: "En cours de publication sur Google Play." },
+  ];
+  for (const link of shareLinks) {
+    const card = el("div", "", "share-link-card");
+    card.append(el("strong", link.title), el("span", link.detail, "member-role"));
+    if (!link.live) {
+      card.append(el("p", link.soon || "Bientôt disponible.", "section-desc"));
+      shareGrid.append(card);
+      continue;
+    }
+    const qr = el("div", "", "qr-box share-link-qr");
+    api({ cmd: "qr_svg", payload: link.url })
+      .then((/** @type {any} */ res) => {
+        if (qr.isConnected && res?.svg) qr.innerHTML = res.svg;
+      })
+      .catch(() => qr.remove());
+    const actions = el("div", "", "actions-row");
+    const copy = el("button", "Copier le lien", "btn btn-secondary btn-sm");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      await api({ cmd: "copy", text: link.url });
+      showToast(`Lien « ${link.title} » copié.`);
+    });
+    const open = el("button", "Ouvrir", "btn btn-ghost btn-sm");
+    open.type = "button";
+    open.addEventListener("click", () => {
+      api({ cmd: "open_external_url", url: link.url }).catch((err) => showToast(errorMessage(err)));
+    });
+    actions.append(copy, open);
+    card.append(qr, actions);
+    shareGrid.append(card);
+  }
+  shareGrp.append(shareGrid);
+
+  pane.append(
+    inviteGrp,
+    el("div", "", "sec-divider"),
+    peopleGrp,
+    el("div", "", "sec-divider"),
+    shareGrp,
+  );
   await drawPeople();
 }
 
