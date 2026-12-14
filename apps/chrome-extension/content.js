@@ -2481,7 +2481,20 @@ function isForeignFrame(rulesText = "") {
     activeSaveBannerKey = key;
 
     sendRuntimeMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
-      const allMatches = matchRes && Array.isArray(matchRes.matches) ? matchRes.matches : [];
+      // Locked (the extension or LocalVault), not connected, or accounts still opening: what is
+      // saved cannot be seen, so nothing is offered rather than a login that may already exist.
+      if (
+        !matchRes ||
+        !Array.isArray(matchRes.matches) ||
+        matchRes.locked ||
+        matchRes.browser_locked ||
+        matchRes.accounts_opening === true ||
+        (Array.isArray(matchRes.locked_accounts) && matchRes.locked_accounts.length > 0)
+      ) {
+        activeSaveBannerKey = "";
+        return;
+      }
+      const allMatches = matchRes.matches;
 
       sendRuntimeMessage({ cmd: "vaults" }, (vaultRes) => {
         const rawVaults = vaultRes && Array.isArray(vaultRes.vaults) ? vaultRes.vaults : [];
