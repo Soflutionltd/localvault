@@ -12,6 +12,30 @@ mod imp {
         fn lv_autofill_free(pointer: *mut c_char);
         fn lv_autofill_clear_pending();
         fn lv_autofill_open_settings() -> i32;
+        fn lv_autofill_is_enabled() -> i32;
+        fn lv_autofill_request_enable() -> i32;
+    }
+
+    /// `Some(true)` when LocalVault is an active AutoFill provider, `None` without an answer.
+    pub fn is_enabled() -> Option<bool> {
+        // SAFETY: no arguments; the bridge only reads the AutoFill state from macOS.
+        match unsafe { lv_autofill_is_enabled() } {
+            1 => Some(true),
+            0 => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Shows macOS's own prompt to turn LocalVault on (macOS 15+). Blocks until the person
+    /// answers. `Ok(None)` before macOS 15, where only System Settings can do it.
+    pub fn request_enable() -> Result<Option<bool>, String> {
+        // SAFETY: no arguments; the bridge only asks macOS to show its prompt.
+        match unsafe { lv_autofill_request_enable() } {
+            1 => Ok(Some(true)),
+            0 => Ok(Some(false)),
+            2 => Ok(None),
+            _ => Err("macOS n'a pas répondu à la demande d'activation.".into()),
+        }
     }
 
     pub fn sync(payload_json: &str) -> Result<(), String> {
@@ -69,9 +93,17 @@ mod imp {
     pub fn open_settings() -> Result<(), String> {
         Err(UNAVAILABLE.into())
     }
+
+    pub fn is_enabled() -> Option<bool> {
+        None
+    }
+
+    pub fn request_enable() -> Result<Option<bool>, String> {
+        Err(UNAVAILABLE.into())
+    }
 }
 
-pub use imp::{clear_pending, open_settings, peek_pending, sync};
+pub use imp::{clear_pending, is_enabled, open_settings, peek_pending, request_enable, sync};
 
 /// System services through Apple's APIs (ServiceManagement, NSWorkspace, IOKit, security-scoped
 /// bookmarks), usable inside the App Sandbox of the Mac App Store edition.

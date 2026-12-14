@@ -1383,6 +1383,8 @@ enum Command {
         overwrite_target: bool,
     },
     OpenMacosAutofillSettings,
+    MacosAutofillState,
+    EnableMacosAutofill,
     SyncMacosAutofill,
     PickAttachment {
         item_id: String,
@@ -3402,6 +3404,27 @@ async fn api(
         Command::OpenMacosAutofillSettings => {
             macos::open_macos_autofill_settings()?;
             Ok(json!({ "opened": true }))
+        }
+        Command::MacosAutofillState => {
+            let enabled = tokio::task::spawn_blocking(macos::macos_autofill_enabled)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(json!({
+                "available": macos::macos_autofill_available(),
+                "enabled": enabled,
+            }))
+        }
+        Command::EnableMacosAutofill => {
+            let outcome = tokio::task::spawn_blocking(macos::enable_macos_autofill)
+                .await
+                .map_err(|err| err.to_string())??;
+            if outcome == Some(true) {
+                sync_macos_autofill_from_sessions(&state);
+            }
+            Ok(json!({
+                "enabled": outcome,
+                "opened_settings": outcome.is_none(),
+            }))
         }
         Command::SyncMacosAutofill => {
             let count = sync_macos_autofill_from_sessions(&state);

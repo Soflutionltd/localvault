@@ -790,6 +790,95 @@ const NEW_DEVICE_NEEDS_TOTP = "Nouvel appareil : saisissez le code 2FA du compte
 /** @type {(() => void) | null} */
 let closeVaultContextMenu = null;
 
+const AUTOFILL_CARD_DISMISSED_KEY = "lv_autofill_card_dismissed";
+/** Last answer from macOS on whether LocalVault fills passwords system-wide. */
+let macosAutofillState = { enabled: /** @type {boolean | null} */ (null), checkedAt: 0, busy: false };
+
+/** Asks macOS again (at most every 30 s) and redraws when the answer changed. */
+function refreshMacosAutofillState() {
+  if (macosAutofillState.busy || Date.now() - macosAutofillState.checkedAt < 30_000) return;
+  macosAutofillState.busy = true;
+  api({ cmd: "macos_autofill_state" })
+    .then((/** @type {any} */ res) => {
+      const enabled = typeof res?.enabled === "boolean" ? res.enabled : null;
+      const changed = enabled !== macosAutofillState.enabled;
+      macosAutofillState.enabled = enabled;
+      macosAutofillState.checkedAt = Date.now();
+      if (changed) draw().catch(() => {});
+    })
+    .catch(() => {
+      macosAutofillState.checkedAt = Date.now();
+    })
+    .finally(() => {
+      macosAutofillState.busy = false;
+    });
+}
+
+window.addEventListener("focus", () => {
+  macosAutofillState.checkedAt = 0;
+  if (currentStatus?.unlocked && currentStatus?.macos_autofill_available) refreshMacosAutofillState();
+});
+
+/**
+ * Sidebar card offering to turn on system-wide AutoFill, shown only while macOS reports it off.
+ * @param {any} status
+ * @returns {HTMLElement | null}
+ */
+function buildAutofillActivationCard(status) {
+  if (!status?.macos_autofill_available) return null;
+  refreshMacosAutofillState();
+  if (macosAutofillState.enabled !== false) return null;
+  try {
+    if (localStorage.getItem(AUTOFILL_CARD_DISMISSED_KEY) === "1") return null;
+  } catch {
+    // storage unavailable: keep showing the card
+  }
+  const card = el("div", "", "autofill-card");
+  const head = el("div", "", "autofill-card-head");
+  head.append(el("strong", "Remplissez vos mots de passe partout sur ce Mac"));
+  const closeBtn = el("button", "", "autofill-card-close");
+  closeBtn.type = "button";
+  closeBtn.title = "Masquer";
+  closeBtn.setAttribute("aria-label", "Masquer");
+  closeBtn.append(icon(ICONS.close, 12));
+  closeBtn.addEventListener("click", () => {
+    try {
+      localStorage.setItem(AUTOFILL_CARD_DISMISSED_KEY, "1");
+    } catch {
+      // storage unavailable: the card only hides until the next redraw
+    }
+    card.remove();
+  });
+  head.append(closeBtn);
+  const enableBtn = el("button", "Activer", "btn btn-primary btn-sm");
+  enableBtn.type = "button";
+  enableBtn.addEventListener("click", async () => {
+    enableBtn.disabled = true;
+    try {
+      const res = await api({ cmd: "enable_macos_autofill" });
+      if (res?.opened_settings) {
+        showToast("Dans Réglages Système, activez LocalVault puis revenez ici.");
+      } else if (res?.enabled) {
+        showToast("Remplissage automatique activé.");
+      } else {
+        showToast("Remplissage automatique non activé.");
+      }
+      macosAutofillState.checkedAt = 0;
+      refreshMacosAutofillState();
+    } catch (error) {
+      showToast(errorMessage(error));
+    } finally {
+      enableBtn.disabled = false;
+    }
+  });
+  card.append(
+    head,
+    el("p", "Safari, Chrome et les apps du Mac proposeront vos identifiants, codes 2FA et clés d'accès.", "autofill-card-text"),
+    enableBtn,
+  );
+  return card;
+}
+
 /**
  * The app's own right-click menu on a vault of the sidebar: share it, or delete it.
  * @param {MouseEvent} event
@@ -3663,6 +3752,8 @@ async function drawShell(status, gen = drawGeneration) {
   sidebarHeader.append(accountBtn);
 
   const sidebarScroll = el("div", "", "sidebar-scroll");
+  const autofillCard = buildAutofillActivationCard(status);
+  if (autofillCard) sidebarScroll.append(autofillCard);
   sidebarScroll.append(smartSection, vaultSection);
   if (sortedTags.length) sidebarScroll.append(tagsSection);
   sidebarScroll.append(archiveTrashSection);

@@ -209,6 +209,31 @@ pub fn clear_pending_macos_passkeys() {
     }
 }
 
+/// `Some(true)` when this LocalVault is turned on as a macOS AutoFill provider; `None` when it
+/// does not ship the extension or macOS did not answer.
+pub fn macos_autofill_enabled() -> Option<bool> {
+    if !macos_autofill_available() {
+        return None;
+    }
+    macos_autofill_bridge::is_enabled()
+}
+
+/// Turns LocalVault on as an AutoFill provider: macOS 15 shows its own prompt, older versions
+/// get System Settings opened at the right page. `Ok(Some(on))` after the prompt, `Ok(None)`
+/// when System Settings was opened instead. Blocks until the person answers.
+pub fn enable_macos_autofill() -> Result<Option<bool>, String> {
+    if !macos_autofill_available() {
+        return Err("Extension AutoFill macOS non disponible dans cette installation.".to_string());
+    }
+    match macos_autofill_bridge::request_enable()? {
+        Some(on) => Ok(Some(on)),
+        None => {
+            macos_autofill_bridge::open_settings()?;
+            Ok(None)
+        }
+    }
+}
+
 pub fn open_macos_autofill_settings() -> Result<(), String> {
     if !macos_autofill_available() {
         return Err("Extension AutoFill macOS non disponible dans cette installation.".to_string());
