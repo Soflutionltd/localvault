@@ -145,6 +145,10 @@ impl PeerDb {
         .map_err(|err| Error::Db(err.to_string()))?;
         let _ = conn.execute("ALTER TABLE trusted ADD COLUMN addrs_json TEXT", []);
         let _ = conn.execute("ALTER TABLE trusted ADD COLUMN endpoint_signature TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE sent_invitations ADD COLUMN full_access INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self { conn })
     }
 
@@ -785,13 +789,14 @@ impl PeerDb {
         role: &str,
         email: &str,
         expires_unix: u64,
+        full_access: bool,
     ) -> Result<()> {
         let expires = i64::try_from(expires_unix).map_err(|_| Error::Clock)?;
         self.conn
             .execute(
-                "INSERT INTO sent_invitations (token, vault_id, role, email, expires_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![token, vault_id, role, email, expires],
+                "INSERT INTO sent_invitations (token, vault_id, role, email, expires_unix, full_access)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![token, vault_id, role, email, expires, full_access],
             )
             .map_err(|err| Error::Db(err.to_string()))?;
         Ok(())
@@ -856,7 +861,7 @@ impl PeerDb {
             .prepare(
                 "SELECT token, vault_id, role, email, expires_unix, state, req_endpoint_id,
                         req_device_name, req_x25519, req_ed25519, req_addrs_json, req_signature,
-                        req_unix
+                        req_unix, full_access
                  FROM sent_invitations ORDER BY expires_unix DESC",
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -876,6 +881,7 @@ impl PeerDb {
                     req_addrs_json: row.get(10)?,
                     req_signature: row.get(11)?,
                     req_unix: row.get::<_, Option<i64>>(12)?.and_then(|v| u64::try_from(v).ok()),
+                    full_access: row.get(13)?,
                 })
             })
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -969,6 +975,8 @@ pub(crate) struct SentInvitationRow {
     pub req_addrs_json: Option<String>,
     pub req_signature: Option<String>,
     pub req_unix: Option<u64>,
+    /// Once let in, the person receives every shared vault of the inviter.
+    pub full_access: bool,
 }
 
 pub(crate) struct JoinedInvitationRow {

@@ -654,10 +654,11 @@ fn the_owner_is_untouchable_and_administrators_manage_only_the_roles_below() {
     assert!(bob.can_manage(vault).unwrap());
     let erin_id = erin.identity().unwrap();
 
-    // Only an owner names another owner (a co-owner) or an administrator.
+    // Nobody names an owner; only the owner names an administrator.
+    assert!(alice.invite(vault, &erin_id, Role::Admin).is_err());
     assert!(bob.invite(vault, &erin_id, Role::Admin).is_err());
     assert!(bob.invite(vault, &erin_id, Role::Manager).is_err());
-    assert!(bob.set_member_role(vault, &carol_id.ed25519, Role::Admin).is_err());
+    assert!(alice.set_member_role(vault, &bob_id.ed25519, Role::Admin).is_err());
 
     // The administrator cannot touch the owner.
     assert!(bob.revoke(vault, &alice_id.ed25519).is_err());
@@ -952,35 +953,50 @@ fn an_unlocked_account_derives_the_same_link_key_every_time_and_only_it_opens_it
 }
 
 #[test]
-fn a_co_owner_has_every_right_and_neither_owner_removes_the_other() {
+fn a_person_with_full_access_administers_every_shared_vault_now_and_later() {
     let (_a, mut alice) = fresh("alice.db");
     let (_b, mut bob) = fresh("bob.db");
-    let (_c, mut carol) = fresh("carol.db");
-    let (_d, dave) = fresh("dave.db");
-    let vault = alice.create_vault("Société", VaultKind::Shared).unwrap();
-    alice.put_item(vault, secret_login()).unwrap();
-    let alice_id = alice.identity().unwrap();
+    let (_c, carol) = fresh("carol.db");
+    let personal = alice.ensure_personal_vault().unwrap();
+    let carol_id = carol.identity().unwrap();
 
-    // Alice names Bob co-owner: he reads, names an administrator and a member himself.
-    let bob_id = share(&mut alice, vault, &mut bob, Role::Admin);
-    sync(&mut alice, &mut bob);
-    assert!(bob.can_manage(vault).unwrap());
-    assert_eq!(bob.list_items(vault).unwrap().len(), 1);
-    let carol_id = share(&mut bob, vault, &mut carol, Role::Manager);
-    sync(&mut alice, &mut bob);
-    sync(&mut bob, &mut carol);
-    assert_eq!(role_in(&alice, vault, &carol_id.ed25519), Some((Role::Manager, false)));
+    // With no shared vault there is nothing to administer.
+    assert!(alice.grant_full_access(&carol_id, "carol@example.com").is_err());
+    assert!(!alice.has_full_access(&carol_id.ed25519).unwrap());
 
-    // An administrator never names an owner.
-    let dave_id = dave.identity().unwrap();
-    assert!(carol.invite(vault, &dave_id, Role::Admin).is_err());
+    let hotel = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    let bar = alice.create_vault("Bar", VaultKind::Shared).unwrap();
+    // Bob only reads the hotel: full access makes him an administrator there too.
+    let bob_id = share(&mut alice, hotel, &mut bob, Role::ReadOnly);
+    assert_eq!(alice.grant_full_access(&bob_id, "bob@example.com").unwrap(), 2);
+    assert!(alice.has_full_access(&bob_id.ed25519).unwrap());
+    assert_eq!(role_in(&alice, hotel, &bob_id.ed25519), Some((Role::Manager, false)));
+    assert_eq!(role_in(&alice, bar, &bob_id.ed25519), Some((Role::Manager, false)));
+    // Never the Personal vault.
+    assert_eq!(role_in(&alice, personal, &bob_id.ed25519), None);
 
-    // Neither owner removes or demotes the other; each may still leave on his own.
-    assert!(alice.revoke(vault, &bob_id.ed25519).is_err());
-    assert!(bob.revoke(vault, &alice_id.ed25519).is_err());
-    assert!(alice.set_member_role(vault, &bob_id.ed25519, Role::Editor).is_err());
-    assert!(carol.revoke(vault, &bob_id.ed25519).is_err());
-    bob.revoke(vault, &bob_id.ed25519).unwrap();
+    // A vault made later is his at once, and he opens it after a sync.
+    let spa = alice.create_vault("Spa", VaultKind::Shared).unwrap();
+    alice.put_item(spa, secret_login()).unwrap();
+    assert_eq!(role_in(&alice, spa, &bob_id.ed25519), Some((Role::Manager, false)));
     sync(&mut alice, &mut bob);
-    assert_eq!(role_in(&alice, vault, &bob_id.ed25519), Some((Role::Admin, true)));
+    assert!(bob.can_manage(spa).unwrap());
+    assert_eq!(bob.list_items(spa).unwrap().len(), 1);
+    assert!(bob.can_manage(bar).unwrap());
+
+    // Lowered in one vault, he keeps the others but no longer receives the new ones.
+    alice.set_member_role(bar, &bob_id.ed25519, Role::Editor).unwrap();
+    assert!(!alice.has_full_access(&bob_id.ed25519).unwrap());
+    let cave = alice.create_vault("Cave", VaultKind::Shared).unwrap();
+    assert_eq!(role_in(&alice, cave, &bob_id.ed25519), None);
+    assert_eq!(role_in(&alice, spa, &bob_id.ed25519), Some((Role::Manager, false)));
+
+    // Given again, then removed from one vault: the removal is not undone by the next vault.
+    alice.grant_full_access(&bob_id, "bob@example.com").unwrap();
+    assert_eq!(role_in(&alice, cave, &bob_id.ed25519), Some((Role::Manager, false)));
+    alice.revoke(cave, &bob_id.ed25519).unwrap();
+    assert!(!alice.has_full_access(&bob_id.ed25519).unwrap());
+    let roof = alice.create_vault("Toit", VaultKind::Shared).unwrap();
+    assert_eq!(role_in(&alice, roof, &bob_id.ed25519), None);
+    assert_eq!(role_in(&alice, cave, &bob_id.ed25519), Some((Role::Manager, true)));
 }
