@@ -167,6 +167,12 @@ impl Engine {
         }
     }
 
+    /// Waits until the accounts being closed are closed. Blocks: call it off the window's
+    /// thread and off the runtime.
+    pub fn wait_closed(&self) {
+        drop(self.closing.blocking_lock());
+    }
+
     /// Runs one command of the shipped interface and waits for its answer. Blocks: call it off
     /// the window's thread. The settings are read again first, since this window writes them too.
     pub fn run(&self, command: Command) -> Result<Value, String> {

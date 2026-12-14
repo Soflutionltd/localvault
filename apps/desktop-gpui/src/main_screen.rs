@@ -3153,7 +3153,7 @@ fn monogram_letters(label: &str) -> String {
 }
 
 /// The web build's `initials()` for the account avatar.
-fn initials(name: &str) -> String {
+pub(crate) fn initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     if words.len() >= 2 {
         return words[..2]
