@@ -1,6 +1,6 @@
 [package]
 name = "vault-desktop"
-version = "0.1.12"
+version = "0.1.13"
 description = "Application macOS LocalVault"
 edition.workspace = true
 license-file.workspace = true
