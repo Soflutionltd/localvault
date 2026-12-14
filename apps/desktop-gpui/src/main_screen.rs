@@ -74,16 +74,23 @@ impl SortMode {
         !matches!(self, Self::TitleAsc | Self::TitleDesc | Self::FavoritesFirst)
     }
 
-    /// `compareDesktopItems()`. An entry keeps no date of creation: as in the web build, the
-    /// date of its last change stands for it.
+    /// `itemTimestampForSort()`: the date this order reads, also the one of its month headers.
+    fn date(self, row: &ItemRow) -> u64 {
+        match self {
+            Self::CreatedDesc | Self::CreatedAsc => row.created_at,
+            _ => row.updated_at,
+        }
+    }
+
+    /// `compareDesktopItems()`.
     fn compare(self, a: &ItemRow, b: &ItemRow) -> std::cmp::Ordering {
         let by_title = fold(&a.title).cmp(&fold(&b.title));
         match self {
             Self::TitleAsc => by_title,
             Self::TitleDesc => by_title.reverse(),
             Self::FavoritesFirst => b.favorite.cmp(&a.favorite).then(by_title),
-            Self::UpdatedDesc | Self::CreatedDesc => b.updated_at.cmp(&a.updated_at).then(by_title),
-            Self::UpdatedAsc | Self::CreatedAsc => a.updated_at.cmp(&b.updated_at).then(by_title),
+            Self::UpdatedDesc | Self::CreatedDesc => self.date(b).cmp(&self.date(a)).then(by_title),
+            Self::UpdatedAsc | Self::CreatedAsc => self.date(a).cmp(&self.date(b)).then(by_title),
         }
     }
 }
@@ -120,6 +127,8 @@ struct ItemRow {
     deleted: bool,
     deleted_at: Option<u64>,
     updated_at: u64,
+    /// When the entry was first written; the date of its last change when the vault does not say.
+    created_at: u64,
     has_totp: bool,
 }
 
@@ -166,7 +175,14 @@ fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
     let mut items = store.list_all_items().map_err(unreadable)?;
     items.extend(store.list_archived_items().map_err(unreadable)?);
     items.extend(store.list_deleted_items().map_err(unreadable)?);
-    Ok(items.into_iter().map(item_row).collect())
+    let created = store.item_created_timestamps().map_err(unreadable)?;
+    Ok(items
+        .into_iter()
+        .map(|item| {
+            let created_at = created.get(&item.id).copied().filter(|at| *at > 0);
+            item_row(item, created_at)
+        })
+        .collect())
 }
 
 pub struct MainScreen {
@@ -264,6 +280,26 @@ impl MainScreen {
             self.revealed.clear();
         }
         self.nav = nav;
+        cx.notify();
+    }
+
+    /// A tag of the open entry: the list shows the entries that carry it; the entry stays open
+    /// and the search stays as it is.
+    fn show_tag(&mut self, tag: SharedString, cx: &mut Context<Self>) {
+        self.nav = if self.tags().iter().any(|(known, _)| *known == tag) { Nav::Tag(tag) } else { Nav::All };
+        self.popover = None;
+        cx.notify();
+    }
+
+    /// A choice in the menu of the account: the open entry closes and the view of a vault or of
+    /// a tag goes back to everything; the search stays.
+    fn choose_account(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.all_accounts = all;
+        self.popover = None;
+        self.close_entry();
+        if matches!(self.nav, Nav::Vault(_) | Nav::Tag(_)) {
+            self.nav = Nav::All;
+        }
         cx.notify();
     }
 
@@ -452,6 +488,7 @@ impl MainScreen {
     }
 
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
         let picker = cx.new(|cx| ItemPicker::new(window, cx));
         self._modal = Some(cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             match event {
@@ -466,6 +503,7 @@ impl MainScreen {
     /// A new entry goes to the personal vault unless another is chosen in the editor; an entry
     /// that exists stays in its vault.
     fn open_editor(&mut self, kind: ItemKind, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
         let vaults: Vec<EditorVault> = self
             .vaults
             .iter()
@@ -942,7 +980,10 @@ impl MainScreen {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.close_popover(cx);
+                        cx.stop_propagation();
+                    }))
                     .child(
                         div()
                             .id("bell")
@@ -1117,10 +1158,16 @@ impl MainScreen {
                 .border_b_1()
                 .border_color(black(BORDER_ALPHA))
                 .bg(rgb(BG_SURFACE_SUBTLE))
-                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_filter(window, cx)))
+                .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                    if this.popover.is_some() {
+                        this.close_popover(cx);
+                    } else {
+                        this.close_filter(window, cx);
+                    }
+                }))
                 .child(icon(paths::SEARCH, 13., INK))
                 .child(div().flex_1().min_w_0().child(bare_input(&self.filter, 12.5, 20.1)))
-                .when(!filter.is_empty(), |row| {
+                .when(!self.filter.read(cx).value().is_empty(), |row| {
                     row.child(
                         div()
                             .id("filter-clear")
@@ -1193,7 +1240,7 @@ impl MainScreen {
         let mut last_month = None;
         for row in rows {
             if !searching && self.sort.groups_by_month() {
-                let month = month_bucket(row.updated_at);
+                let month = month_bucket(self.sort.date(row));
                 if last_month.as_ref() != Some(&month) {
                     list = list.child(
                         div()
@@ -1322,15 +1369,7 @@ impl MainScreen {
                     )
                 })
         };
-        let choose = |all: bool| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
-                this.all_accounts = all;
-                if !all {
-                    this.select_nav(Nav::All, window, cx);
-                }
-                this.close_popover(cx);
-            })
-        };
+        let choose = |all: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.choose_account(all, cx));
         let close = || cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.close_popover(cx));
         div()
             .id("account-menu")
@@ -1571,11 +1610,14 @@ impl MainScreen {
         if !item.attachments.is_empty() || !item.deleted {
             inner = inner.child(attachments_card(item));
         }
-        if !item.tags.is_empty() {
+        if !item.tags.is_empty() && !item.deleted {
             let mut tags = div().flex().flex_wrap().gap(px(6.)).py(px(2.));
-            for tag in &item.tags {
+            for (index, tag) in item.tags.iter().enumerate() {
+                let chosen = SharedString::from(tag.clone());
                 tags = tags.child(
                     div()
+                        .id(("detail-tag", index))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_tag(chosen.clone(), cx)))
                         .py(px(4.))
                         .px(px(10.))
                         .rounded_full()
@@ -2291,7 +2333,7 @@ fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
     load(slug)
 }
 
-fn item_row(item: Item) -> ItemRow {
+fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let first_url = item.urls.first().cloned().unwrap_or_default();
     let search_text = fold(&format!(
         "{} {} {} {}",
@@ -2318,6 +2360,7 @@ fn item_row(item: Item) -> ItemRow {
         deleted: item.deleted,
         deleted_at: item.deleted_at,
         updated_at: item.updated.ts,
+        created_at: created_at.unwrap_or(item.updated.ts),
     }
 }
 
@@ -2778,11 +2821,47 @@ mod tests {
         screen.read_with(cx, |screen, cx| assert!(!screen.filter_open && screen.filter_query(cx).is_empty()));
         assert_eq!(titles(cx).len(), 8);
 
-        // Escape closes the menu that is open.
+        // Escape closes the menu that is open, and a window opened over the screen closes it too.
         screen.update(cx, |screen, cx| screen.toggle_popover(Popover::Account, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("escape");
         assert!(screen.read_with(cx, |screen, _| screen.popover.is_none()));
+        screen.update_in(cx, |screen, window, cx| {
+            screen.toggle_popover(Popover::Sort, cx);
+            screen.open_picker(window, cx);
+            assert!(screen.popover.is_none());
+            screen.close_modal(window, cx);
+        });
+
+        // An entry changed after the others stays where it was created in the order by creation.
+        let oldest = screen.read_with(cx, |screen, _| {
+            screen.items.iter().filter(|row| !row.deleted && !row.archived).min_by_key(|row| row.created_at).unwrap().id
+        });
+        screen.update(cx, |screen, cx| {
+            screen.toggle_favorite(oldest, true, cx);
+            screen.choose_sort(SortMode::CreatedAsc, cx);
+        });
+        screen.read_with(cx, |screen, cx| {
+            let created = screen.visible_items(cx);
+            assert_eq!(created[0].id, oldest);
+            assert!(created[0].updated_at > created[0].created_at);
+            assert!(created.windows(2).all(|pair| pair[0].created_at <= pair[1].created_at));
+        });
+        screen.update(cx, |screen, cx| screen.choose_sort(SortMode::UpdatedDesc, cx));
+        assert_eq!(screen.read_with(cx, |screen, cx| screen.visible_items(cx)[0].id), oldest);
+        screen.update(cx, |screen, cx| screen.toggle_favorite(oldest, false, cx));
+
+        // A tag of the open entry shows its list and keeps the entry open; the menu of the
+        // account closes it and leaves the view of a tag.
+        let tagged_entry = screen.read_with(cx, |screen, _| screen.items.iter().find(|row| row.tags.iter().any(|tag| tag == "perso")).unwrap().id);
+        screen.update(cx, |screen, cx| {
+            screen.select_item(tagged_entry, cx);
+            screen.show_tag("perso".into(), cx);
+            assert!(screen.nav == Nav::Tag("perso".into()) && screen.selected == Some(tagged_entry));
+            screen.choose_account(false, cx);
+            assert!(screen.nav == Nav::All && screen.selected.is_none() && !screen.all_accounts);
+            screen.choose_account(true, cx);
+        });
 
         // A tag shows its entries; when the last one goes to the bin, the list is everything again.
         let tags = screen.read_with(cx, |screen, _| screen.tags());
