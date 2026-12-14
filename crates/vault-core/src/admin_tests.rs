@@ -812,3 +812,81 @@ fn an_administrator_can_neither_lock_the_owner_out_nor_change_the_key() {
     sync(&mut alice, &mut bob);
     assert_eq!(role_in(&alice, vault, &bob_id.ed25519), Some((Role::Manager, true)));
 }
+
+#[test]
+fn two_owner_devices_seeing_the_same_removal_renew_the_key_once() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_p, mut phone) = fresh("phone.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Mission", VaultKind::Shared).unwrap();
+    mac.enroll_own_device(&phone.identity().unwrap()).unwrap();
+    mac.put_item(vault, secret_login()).unwrap();
+    sync(&mut mac, &mut phone);
+    share(&mut mac, vault, &mut bob, Role::Manager);
+    let carol_id = share(&mut mac, vault, &mut carol, Role::Editor);
+    sync(&mut mac, &mut bob);
+    sync(&mut mac, &mut phone);
+    sync(&mut phone, &mut bob);
+
+    bob.revoke(vault, &carol_id.ed25519).unwrap();
+    push(&bob, vault, &mut mac);
+    push(&bob, vault, &mut phone);
+    mac.put_item(vault, secret_login()).unwrap();
+    phone.put_item(vault, secret_login()).unwrap();
+    for _ in 0..2 {
+        sync(&mut mac, &mut phone);
+        sync(&mut mac, &mut bob);
+        sync(&mut phone, &mut bob);
+    }
+    for device in [&mac, &phone, &bob] {
+        assert_eq!(device.list_all_items().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn a_copied_encryption_key_never_makes_the_owner_renew_again_and_again() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    alice.put_item(vault, secret_login()).unwrap();
+    let alice_id = alice.identity().unwrap();
+    share(&mut alice, vault, &mut bob, Role::Manager);
+    sync(&mut alice, &mut bob);
+    let fake = IdentityPublic {
+        x25519: alice_id.x25519,
+        ed25519: [9; 32],
+    };
+    assert!(bob.invite(vault, &fake, Role::Editor).is_err());
+
+    let before = alice.export_ops_since(&[vault], &[]).unwrap();
+    let version = |bundle: &SyncBundle| bundle.vaults.iter().find(|v| v.id == vault).unwrap().key_version;
+    let start = version(&before);
+    for _ in 0..3 {
+        alice.apply_remote_ops(&SyncBundle::default()).unwrap();
+    }
+    assert_eq!(version(&alice.export_ops_since(&[vault], &[]).unwrap()), start);
+}
+
+#[test]
+fn someone_invited_just_before_a_renewal_still_gets_the_key() {
+    let (_a, mut alice) = fresh("alice.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    let (_d, mut dave) = fresh("dave.db");
+    let vault = alice.create_vault("Hôtel", VaultKind::Shared).unwrap();
+    alice.put_item(vault, secret_login()).unwrap();
+    share(&mut alice, vault, &mut bob, Role::Manager);
+    let carol_id = share(&mut alice, vault, &mut carol, Role::Editor);
+    sync(&mut alice, &mut bob);
+
+    alice.revoke(vault, &carol_id.ed25519).unwrap();
+    share(&mut bob, vault, &mut dave, Role::ReadOnly);
+    for _ in 0..3 {
+        sync(&mut alice, &mut bob);
+        sync(&mut alice, &mut dave);
+        sync(&mut bob, &mut dave);
+    }
+    assert_eq!(dave.list_all_items().unwrap().len(), 1);
+}

@@ -1451,6 +1451,24 @@ impl Store {
         self.invite_unchecked(vault_id, member, role)
     }
 
+    /// Whether this device may invite someone into the vault with this role, checked before
+    /// an invitation file is made (the invitation itself runs `invite` once accepted).
+    pub fn check_invite(&self, vault_id: uuid::Uuid, role: Role) -> Result<()> {
+        self.require_manager(vault_id)?;
+        if self.vault_record(vault_id)?.kind == VaultKind::Personal {
+            return Err(Error::Message(
+                "le coffre Personnel ne peut pas être partagé".into(),
+            ));
+        }
+        let protected = self.is_protected(vault_id)?;
+        if role == Role::Owner && protected {
+            return Err(Error::Message(
+                "dans un coffre protégé, invitez un administrateur ou un rôle limité".into(),
+            ));
+        }
+        self.require_rank(vault_id, None, role)
+    }
+
     fn invite_unchecked(
         &mut self,
         vault_id: uuid::Uuid,
@@ -1464,6 +1482,13 @@ impl Store {
         let existing = self.member_record(vault_id, &member.ed25519)?;
         if existing.as_ref().is_some_and(|record| !record.removed) {
             return Err(Error::AlreadyMember);
+        }
+        if self
+            .all_members(vault_id)?
+            .iter()
+            .any(|other| other.x25519 == member.x25519 && other.ed25519 != member.ed25519)
+        {
+            return Err(Error::Message("carte d'identité déjà utilisée dans ce coffre".into()));
         }
         let version = self.vault_version(vault_id)?;
         let dek = self.copy_dek(vault_id, version)?;
@@ -1869,18 +1894,58 @@ impl Store {
         Ok(protected)
     }
 
-    /// On the owner's devices: renews the key of a vault from which an administrator removed
-    /// someone who still holds the current key.
+    /// On the owner's devices, after a sync: hands the current key to members who have none
+    /// (someone an administrator invited just before a renewal), and renews the key of a vault
+    /// from which an administrator removed someone who still holds it. Only one of the owner's
+    /// devices renews (the one with the smallest key), so two of them never pick two different
+    /// keys for the same version.
     fn renew_keys_after_removals(&mut self) -> Result<()> {
+        let me = self.actor()?;
         for vault in self.member_vaults()? {
             if vault.role != Role::Admin {
                 continue;
             }
             let version = self.vault_version(vault.id)?;
+            let Ok(dek) = self.copy_dek(vault.id, version) else {
+                continue;
+            };
+            let unwrapped: Vec<[u8; 32]> = {
+                let mut stmt = self.conn.prepare(
+                    "SELECT m.x25519_pub FROM members m
+                     WHERE m.vault_id = ?1 AND m.removed = 0 AND NOT EXISTS (
+                       SELECT 1 FROM wrapped_keys w WHERE w.vault_id = m.vault_id
+                         AND w.key_version = ?2 AND w.member_x25519 = m.x25519_pub)",
+                )?;
+                let rows = stmt.query_map(params![vault.id.as_bytes().as_slice(), version], |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })?;
+                let mut keys = Vec::new();
+                for row in rows {
+                    keys.push(as_array::<32>(row?)?);
+                }
+                keys
+            };
+            if !unwrapped.is_empty() {
+                let mut wraps = Vec::new();
+                for x25519 in unwrapped {
+                    wraps.push(self.sign_wrap(vault.id, version, x25519, &dek)?);
+                }
+                let tx = self.conn.transaction()?;
+                for wrap in &wraps {
+                    insert_wrap(&tx, wrap)?;
+                }
+                tx.commit()?;
+            }
+            let renewer = db_admins(&self.conn, vault.id)?.into_iter().min();
+            if renewer != Some(me) {
+                continue;
+            }
             let stale: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM wrapped_keys w JOIN members m
                    ON m.vault_id = w.vault_id AND m.x25519_pub = w.member_x25519
-                 WHERE w.vault_id = ?1 AND w.key_version = ?2 AND m.removed = 1",
+                 WHERE w.vault_id = ?1 AND w.key_version = ?2 AND m.removed = 1
+                   AND NOT EXISTS (SELECT 1 FROM members a WHERE a.vault_id = w.vault_id
+                     AND a.x25519_pub = w.member_x25519 AND a.removed = 0)",
                 params![vault.id.as_bytes().as_slice(), version],
                 |row| row.get(0),
             )?;
@@ -4023,7 +4088,7 @@ impl Store {
                 {
                     continue;
                 }
-                if stale_reactivation(&tx, bundle, member)? {
+                if stale_reactivation(&tx, bundle, member)? || x25519_taken(&tx, member)? {
                     continue;
                 }
                 insert_member(&tx, member)?;
@@ -5695,6 +5760,21 @@ fn vault_managers(
         managers.insert(*vault_id, keys);
     }
     Ok(managers)
+}
+
+/// Two members never share an encryption key: keys are handed out per encryption key, so a
+/// copied one would let a removal look like someone else's.
+fn x25519_taken(tx: &Transaction<'_>, member: &MemberRecord) -> Result<bool> {
+    let taken: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM members WHERE vault_id = ?1 AND x25519_pub = ?2 AND ed25519_pub != ?3",
+        params![
+            member.vault_id.as_bytes().as_slice(),
+            member.x25519.as_slice(),
+            member.ed25519.as_slice()
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(taken > 0)
 }
 
 /// An administrator only hands the current key to a newcomer with a limited role: it never
