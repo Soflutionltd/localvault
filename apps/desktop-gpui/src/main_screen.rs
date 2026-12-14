@@ -17,6 +17,7 @@ use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, lis
 use zeroize::Zeroizing;
 
 mod attachments;
+mod entry_views;
 
 use crate::engine::Engine;
 use crate::settings_page::{SettingsEvent, SettingsPage};
@@ -538,6 +539,10 @@ pub struct MainScreen {
     modal: Option<Modal>,
     /// A text file of an entry, read over the screen.
     attachment_preview: Option<attachments::AttachmentPreview>,
+    /// A secret shown in large type over the screen.
+    large_type: Option<entry_views::LargeType>,
+    /// The QR code of the Wi-Fi entry that is shown.
+    wifi_qr: entry_views::WifiQr,
     engine: Option<Engine>,
     /// The settings, shown over the whole screen while they are open.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -614,6 +619,8 @@ impl MainScreen {
             toast: None,
             toast_generation: 0,
             attachment_preview: None,
+            large_type: None,
+            wifi_qr: entry_views::WifiQr::Hidden,
             modal: None,
             engine: snapshot.engine,
             settings: None,
@@ -800,6 +807,7 @@ impl MainScreen {
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
+                self.refresh_wifi_qr(cx);
                 cx.notify();
             }
             Err(err) => {
@@ -846,6 +854,7 @@ impl MainScreen {
             self.nav = Nav::All;
         }
         self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
+        self.refresh_wifi_qr(cx);
         if self.detail.is_none() {
             self.selected = None;
         }
@@ -2439,6 +2448,11 @@ impl MainScreen {
             );
             inner = inner.child(notes.build());
         }
+        if !item.deleted
+            && let Some(card) = self.wifi_qr_card(item, cx)
+        {
+            inner = inner.child(card);
+        }
         if !item.attachments.is_empty() || !item.deleted {
             inner = inner.child(self.attachments_card(item, cx));
         }
@@ -2654,12 +2668,13 @@ impl MainScreen {
         }
         if masked {
             if kind == RowKind::Password {
-                actions = actions.child(icon_button(
-                    (ElementId::from(key.clone()), "large"),
-                    paths::LARGE_TYPE,
-                    15.,
-                    INK_SECONDARY,
-                ));
+                let large_label = label.clone();
+                let large_text = Zeroizing::new(value.to_string());
+                actions = actions.child(
+                    icon_button((ElementId::from(key.clone()), "large"), paths::LARGE_TYPE, 15., INK_SECONDARY).on_click(
+                        cx.listener(move |this, _, _, cx| this.open_large_type(large_label.clone(), large_text.clone(), cx)),
+                    ),
+                );
             }
             let toggle_key = key.clone();
             actions = actions.child(
@@ -2787,7 +2802,7 @@ impl Render for MainScreen {
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
+                if event.keystroke.key == "escape" && !this.close_large_type(cx) {
                     this.close_popover(cx);
                 }
             }))
@@ -2826,6 +2841,7 @@ impl Render for MainScreen {
                 Modal::Editor(editor) => root.child(editor.clone()),
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
             })
