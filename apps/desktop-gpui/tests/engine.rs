@@ -16,6 +16,14 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     // Nothing else runs in this process yet: the variable is set before any thread reads it.
     unsafe { std::env::set_var("HOME", &home) };
 
+    // No relay and no announce on the local network: the test stays on this computer.
+    std::fs::create_dir_all(home.join(".localvault")).unwrap();
+    std::fs::write(
+        home.join(".localvault").join("settings.json"),
+        r#"{"remote_relay_sync": false, "labs_lan_auto_sync": false}"#,
+    )
+    .unwrap();
+
     let engine = Engine::start("0.0.0-test").unwrap();
     let before = engine.run(Command::Status).unwrap();
     assert_eq!(before["unlocked"], false);
@@ -46,5 +54,6 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     }
     assert!(locked);
     drop(vault);
-    std::fs::remove_dir_all(home).unwrap();
+    // The node closes in the background and may still hold a file: the next run clears the folder.
+    let _ = std::fs::remove_dir_all(home);
 }
