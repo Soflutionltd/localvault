@@ -3,6 +3,7 @@
 
 pub mod accounts;
 pub mod demo;
+pub mod devices_page;
 pub mod editor;
 pub mod engine;
 pub mod main_screen;
