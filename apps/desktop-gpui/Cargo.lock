@@ -5807,6 +5807,7 @@ name = "localvault-gpui"
 version = "0.0.1"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "chrono",
  "getrandom 0.3.4",
  "gpui-kit",
@@ -5814,12 +5815,15 @@ dependencies = [
  "include_dir",
  "machine-uid",
  "macos-embedded-touch",
+ "minisign-verify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
+ "reqwest 0.13.5",
  "security-framework",
+ "semver",
  "serde",
  "serde_json",
  "tokio",
@@ -6148,6 +6152,12 @@ dependencies = [
  "mime",
  "unicase",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

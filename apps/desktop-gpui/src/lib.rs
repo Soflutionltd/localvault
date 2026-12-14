@@ -11,6 +11,7 @@ pub mod engine;
 pub mod import_page;
 pub mod main_screen;
 pub mod ui;
+pub mod updater;
 pub mod settings_page;
 pub mod share_data;
 pub mod share_ui;
