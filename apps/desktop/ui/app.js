@@ -11119,6 +11119,36 @@ async function drawVaultPage(inner, vaults) {
     }
     if (managerNote) card.append(managerNote);
     body.append(card);
+    if (!isPersonal && access.agents !== "none") {
+      const lockedCard = el("div", "", "section-card");
+      const openNow = (currentSettings?.agent_open_vaults || []).some(
+        (/** @type {{ vault_id: string }} */ entry) => entry.vault_id === vault.id,
+      );
+      const sw = createSwitchRow(
+        "Lisible par les agents même quand LocalVault est verrouillé",
+        "Sur cet ordinateur seulement. Les agents peuvent lire ce coffre (identifiants, mots de passe, codes 2FA) sans que vous le déverrouilliez ; vos autres coffres restent fermés. Pour modifier, il faut toujours déverrouiller. Chaque lecture est inscrite dans l'activité. Réservez-le aux comptes que vos agents doivent utiliser.",
+        openNow,
+      );
+      sw.input.addEventListener("change", async () => {
+        sw.input.disabled = true;
+        try {
+          await api({ cmd: "set_agent_open_vault", vault_id: vault.id, open: sw.input.checked });
+          applyVisualSettings(await api({ cmd: "get_settings" }));
+          showToast(
+            sw.input.checked
+              ? `« ${vault.name} » reste lisible par les agents quand LocalVault est verrouillé.`
+              : `« ${vault.name} » se ferme aux agents avec le reste de LocalVault.`,
+          );
+        } catch (error) {
+          sw.input.checked = !sw.input.checked;
+          showToast(errorMessage(error));
+        } finally {
+          sw.input.disabled = false;
+        }
+      });
+      lockedCard.append(sw.row);
+      body.append(lockedCard);
+    }
   } else {
     const card = el("div", "", "section-card");
     card.append(

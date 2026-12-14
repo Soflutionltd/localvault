@@ -1,3 +1,4 @@
+mod agent_open;
 mod default_manager;
 mod emergency_kit_pdf;
 mod favicons;
@@ -96,6 +97,10 @@ struct AppState {
     tfa_overlay: Mutex<Option<HashMap<String, String>>>,
     pending_failed_unlocks: Mutex<HashMap<String, Vec<(u64, String)>>>,
     browser_unlocks: Mutex<HashMap<String, BrowserUnlock>>,
+    /// Keys of the vaults open to agents while locked, for an app that saves nothing (tests).
+    agent_keys_memory: Mutex<HashMap<String, Zeroizing<String>>>,
+    /// Agent reads served while locked, logged at the next unlock.
+    locked_agent_reads: Mutex<Vec<agent_open::LockedAgentRead>>,
 }
 
 /// A browser extension asked the desktop app to unlock an account for it. The person approves
@@ -215,6 +220,8 @@ pub fn run() {
         tfa_overlay: Mutex::new(watchtower::load_tfa_overlay()),
         pending_failed_unlocks: Mutex::new(HashMap::new()),
         browser_unlocks: Mutex::new(HashMap::new()),
+        agent_keys_memory: Mutex::new(HashMap::new()),
+        locked_agent_reads: Mutex::new(Vec::new()),
     });
     let ipc_state = state.clone();
     let lock_state = state.clone();
@@ -1314,6 +1321,10 @@ enum Command {
     },
     LinkedCopies {
         item_id: String,
+    },
+    SetAgentOpenVault {
+        vault_id: String,
+        open: bool,
     },
     UseLinkedVersion {
         item_id: String,
@@ -3134,6 +3145,9 @@ async fn api(
                     .collect();
                 Ok(json!({ "linked": item.link_id.is_some(), "copies": copies }))
             })
+        }
+        Command::SetAgentOpenVault { vault_id, open } => {
+            agent_open::set_open(&state, parse_uuid(&vault_id)?, open)
         }
         Command::UseLinkedVersion { item_id } => {
             let id = parse_uuid(&item_id)?;
@@ -5398,6 +5412,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
     }
 
     if cmd == "lock" {
+        agent_open::refresh_unlocked(state);
         state
             .keep_awake
             .lock()
@@ -5467,6 +5482,18 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 "browser_autofill_only": force_autofill_only,
                 "browser_show_badge": current_settings.browser_show_badge,
             }));
+        }
+        if is_mcp && agent_open::serves(state, cmd) {
+            return Ok(match agent_open::handle_locked(state, cmd, &request) {
+                Ok(mut value) => {
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("id".into(), id);
+                        object.entry("ok").or_insert(json!(true));
+                    }
+                    value
+                }
+                Err(err) => json!({ "id": id, "ok": false, "unlocked": false, "error": err }),
+            });
         }
         return Ok(
             json!({ "id": id, "ok": false, "unlocked": false, "error": "coffre verrouillé" }),
@@ -6723,6 +6750,7 @@ async fn bind_account_store(
     touch(state);
     refresh_app_menu(state);
     sync_macos_autofill_from_sessions(state);
+    agent_open::after_unlock(state, account_id);
     Ok(status(state))
 }
 
@@ -6839,6 +6867,7 @@ fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
 async fn lock_account(state: &AppState, account_id: Option<&str>) {
     match account_id.filter(|s| !s.is_empty()) {
         Some(acc_id) => {
+            agent_open::refresh_account(state, acc_id);
             let taken = state
                 .sessions
                 .lock()
@@ -6867,6 +6896,7 @@ async fn lock_account(state: &AppState, account_id: Option<&str>) {
             }
         }
         None => {
+            agent_open::refresh_unlocked(state);
             account_link::forget_secret();
             state
                 .breached_counts
@@ -9473,6 +9503,8 @@ mod tests {
             tfa_overlay: Mutex::new(None),
             pending_failed_unlocks: Mutex::new(HashMap::new()),
             browser_unlocks: Mutex::new(HashMap::new()),
+            agent_keys_memory: Mutex::new(HashMap::new()),
+            locked_agent_reads: Mutex::new(Vec::new()),
         }
     }
 
@@ -9984,6 +10016,95 @@ mod tests {
         }
 
         lock_account(&state, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agents_read_a_vault_left_open_to_them_while_the_app_is_locked() {
+        let dir = std::env::temp_dir().join(format!("lv-agent-open-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+        let mut store = Store::create(&db, "master-pass-1234", &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let agents = store.create_vault("Agents", VaultKind::Shared).unwrap();
+        let draft = |title: &str, url: &str, password: &str| ItemDraft {
+            id: None,
+            kind: ItemKind::Login,
+            title: title.into(),
+            urls: vec![url.into()],
+            username: "admin@example.com".into(),
+            password: Zeroizing::new(password.into()),
+            totp_uri: None,
+            notes: Zeroizing::new(String::new()),
+            custom_fields: Vec::new(),
+            tags: Vec::new(),
+            favorite: false,
+            attachments: Vec::new(),
+            passkeys: Vec::new(),
+        };
+        let shared = store
+            .put_item(agents, draft("Site admin", "https://admin.example.com", "agent-secret"))
+            .unwrap();
+        let private = store
+            .put_item(personal, draft("Banque", "https://bank.example.com", "private"))
+            .unwrap();
+        let mut opts = NodeOptions::new("mac-test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let settings = Settings {
+            mcp_enabled: true,
+            accounts: vec![AccountRecord {
+                id: PRIMARY_ACCOUNT_ID.into(),
+                name: "Compte".into(),
+                email: "owner@example.com".into(),
+                color: "blue".into(),
+                db_path: db.display().to_string(),
+                sync_folder_path: String::new(),
+            }],
+            ..Settings::default()
+        };
+        let state = test_state(settings);
+        state
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(PRIMARY_ACCOUNT_ID.into(), Session { node, path: db.clone() });
+
+        assert!(agent_open::set_open(&state, personal, true).is_err());
+        agent_open::set_open(&state, agents, true).unwrap();
+        lock_account(&state, None).await;
+
+        let found = handle_ipc(
+            &state,
+            json!({ "id": 1, "client": "mcp", "cmd": "search", "query": "admin.example.com" }),
+        )
+        .unwrap();
+        let items = found["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], shared.id.to_string());
+        let revealed = handle_ipc(
+            &state,
+            json!({ "id": 2, "client": "mcp", "cmd": "reveal", "item_id": shared.id.to_string() }),
+        )
+        .unwrap();
+        assert_eq!(revealed["password"], "agent-secret");
+        let refused = handle_ipc(
+            &state,
+            json!({ "id": 3, "client": "mcp", "cmd": "reveal", "item_id": private.id.to_string() }),
+        )
+        .unwrap();
+        assert_eq!(refused["ok"], false);
+        let browser = handle_ipc(&state, json!({ "id": 4, "cmd": "list_items" })).unwrap();
+        assert_eq!(browser["error"], "coffre verrouillé");
+        assert_eq!(state.locked_agent_reads.lock().unwrap().len(), 1);
+
+        agent_open::set_open(&state, agents, false).unwrap();
+        let closed = handle_ipc(
+            &state,
+            json!({ "id": 5, "client": "mcp", "cmd": "list_items" }),
+        )
+        .unwrap();
+        assert_eq!(closed["error"], "coffre verrouillé");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

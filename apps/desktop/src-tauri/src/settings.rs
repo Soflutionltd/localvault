@@ -160,6 +160,14 @@ pub struct VaultCollection {
     pub include_new_vaults: bool,
 }
 
+/// A vault AI agents may read while LocalVault is locked; its keys wait in the system keychain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOpenVault {
+    pub account_id: String,
+    pub vault_id: String,
+    pub vault_name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -258,6 +266,8 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub show_developer: bool,
     pub mcp_enabled: bool,
+    /// Vaults AI agents may still read once the app is locked.
+    pub agent_open_vaults: Vec<AgentOpenVault>,
     /// Sensitive agent actions (permanent deletion, moving items between vaults, reading attachments) wait for
     /// Touch ID / Windows Hello. Changed only in the app's settings: the MCP bridge has no command for it.
     #[serde(default = "default_true")]
@@ -343,6 +353,7 @@ impl Default for Settings {
             browser_show_badge: true,
             show_developer: true,
             mcp_enabled: false,
+            agent_open_vaults: Vec::new(),
             mcp_confirm_sensitive: true,
             labs_qr_2fa_detect: true,
             labs_recovery_codes_detect: true,
