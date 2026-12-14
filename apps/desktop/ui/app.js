@@ -3747,7 +3747,7 @@ async function drawShell(status, gen = drawGeneration) {
    * @param {string} tone
    * @param {boolean} isActive
    * @param {number | null} count
-   * @param {() => void} onClick
+   * @param {(event: MouseEvent) => void} onClick
    */
   function makeNavItem(label, icPath, tone, isActive, count, onClick) {
     const btn = el("button", "", "nav-item");
@@ -3785,6 +3785,24 @@ async function drawShell(status, gen = drawGeneration) {
         navSection = "favorites";
         appliedSearchQuery = "";
         activeView = "item";
+        draw().catch(() => {});
+      },
+    ),
+    makeNavItem(
+      "Watchtower",
+      ICONS.shield,
+      "tone-mint",
+      watchtowerOpen,
+      Number(cachedSecurityPayload?.report?.counts?.total || 0) || null,
+      (event) => {
+        // The click that opens the panel must not reach the document, which closes it.
+        event.stopPropagation();
+        watchtowerOpen = !watchtowerOpen;
+        accountMenuOpen = false;
+        presetMenuOpen = false;
+        if (watchtowerOpen && watchtowerTab === "journal") {
+          void loadActivityLogForScope(activeAccount?.id || "");
+        }
         draw().catch(() => {});
       },
     ),
