@@ -21,6 +21,10 @@ import {
   formatRelativeFrench,
 } from "./components/organisms/watchtower-drawer.js";
 
+// On macOS the window has no title bar and the traffic lights sit over the page: the layout
+// leaves them room. Windows and Linux keep their native title bar.
+if (navigator.userAgent.includes("Macintosh")) document.documentElement.classList.add("mac-overlay");
+
 const BRAND_ELIGIBLE_KINDS = new Set([
   "login",
   "password",
@@ -6597,7 +6601,7 @@ async function checkInvitationRequests() {
     const vaultName = vault?.name || "un coffre";
     const proof = await askMemberChange({
       title: `Quelqu'un a ouvert l'invitation envoyée à ${invite.email}`,
-      detail: `Elle a été ouverte ${invite.requested.device_name ? `sur l'appareil « ${invite.requested.device_name} »` : "sur un appareil inconnu"}, pour rejoindre « ${vaultName} » avec le rôle ${invitationRoleLabel(invite.role)}. Un e-mail peut être transféré : avant d'accepter, demandez à ${invite.email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être ${invite.requested.code}. S'il est différent, fermez cette fenêtre et refusez la demande dans la page du coffre, rubrique Invitations envoyées.`,
+      detail: `Elle a été ouverte ${invite.requested.device_name ? `sur l'appareil « ${invite.requested.device_name} »` : "sur un appareil inconnu"}, ${invite.full_access ? "pour administrer tous vos coffres partagés, y compris ceux que vous créerez ensuite (là où elle avait un rôle plus bas ou avait été retirée, elle devient administratrice)" : `pour rejoindre « ${vaultName} » avec le rôle ${invitationRoleLabel(invite.role)}`}. Un e-mail peut être transféré : avant d'accepter, demandez à ${invite.email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être ${invite.requested.code}. S'il est différent, fermez cette fenêtre et refusez la demande dans la page du coffre, rubrique Invitations envoyées.`,
       accountId: vault?.account_id,
       needsTotp: true,
       keepOnRedraw: true,
@@ -11168,8 +11172,8 @@ async function drawShareView(inner, vaults, embedded = false) {
         el(
           "span",
           invite.requested
-            ? `${invitationRoleLabel(invite.role)} · ${invite.requested.device_name ? `ouverte sur « ${invite.requested.device_name} »` : "ouverte"} · code ${invite.requested.code}`
-            : `${invitationRoleLabel(invite.role)} · en attente, valable jusqu'au ${until}`,
+            ? `${invite.full_access ? "Administrateur de tous les coffres partagés" : invitationRoleLabel(invite.role)} · ${invite.requested.device_name ? `ouverte sur « ${invite.requested.device_name} »` : "ouverte"} · code ${invite.requested.code}`
+            : `${invite.full_access ? "Administrateur de tous les coffres partagés" : invitationRoleLabel(invite.role)} · en attente, valable jusqu'au ${until}`,
           "member-role",
         ),
       );
@@ -11180,10 +11184,12 @@ async function drawShareView(inner, vaults, embedded = false) {
         letIn.addEventListener("click", async () => {
           await changeMembers(
             `Laisser entrer ${invite.email}`,
-            `Un e-mail peut être transféré : avant d'accepter, demandez à ${invite.email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être ${invite.requested.code}. Si c'est bien le cas, cette personne rejoindra « ${vault.name} » avec le rôle ${invitationRoleLabel(invite.role)}.`,
+            `Un e-mail peut être transféré : avant d'accepter, demandez à ${invite.email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être ${invite.requested.code}. Si c'est bien le cas, cette personne ${invite.full_access ? "administrera tous vos coffres partagés, y compris ceux que vous créerez ensuite" : `rejoindra « ${vault.name} » avec le rôle ${invitationRoleLabel(invite.role)}`}.`,
             (proof) =>
               api({ cmd: "accept_email_invitation", vault_id: vault.id, token: invite.token, ...proof }),
-            `${invite.email} a maintenant accès à « ${vault.name} ».`,
+            invite.full_access
+              ? `${invite.email} administre maintenant tous vos coffres partagés.`
+              : `${invite.email} a maintenant accès à « ${vault.name} ».`,
           );
         });
         row.append(letIn);

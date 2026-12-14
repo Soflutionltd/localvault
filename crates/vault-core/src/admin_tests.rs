@@ -991,6 +991,19 @@ fn a_person_with_full_access_administers_every_shared_vault_now_and_later() {
     assert_eq!(role_in(&alice, cave, &bob_id.ed25519), None);
     assert_eq!(role_in(&alice, spa, &bob_id.ed25519), Some((Role::Manager, false)));
 
+    // A name that is not an email is refused before anything is kept.
+    assert!(alice.grant_full_access(&bob_id, "Bob").is_err());
+    assert!(!alice.has_full_access(&bob_id.ed25519).unwrap());
+
+    // Given again, he leaves a vault by himself: once Alice learns it, the next vault is not his.
+    alice.grant_full_access(&bob_id, "bob@example.com").unwrap();
+    sync(&mut alice, &mut bob);
+    bob.revoke(bar, &bob_id.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    assert!(!alice.has_full_access(&bob_id.ed25519).unwrap());
+    let attic = alice.create_vault("Grenier", VaultKind::Shared).unwrap();
+    assert_eq!(role_in(&alice, attic, &bob_id.ed25519), None);
+
     // Given again, then removed from one vault: the removal is not undone by the next vault.
     alice.grant_full_access(&bob_id, "bob@example.com").unwrap();
     assert_eq!(role_in(&alice, cave, &bob_id.ed25519), Some((Role::Manager, false)));
