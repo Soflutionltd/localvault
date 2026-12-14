@@ -914,9 +914,12 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       const list = response && Array.isArray(response.matches) ? response.matches : [];
-      suggestionsError = Array.isArray(response?.matches)
-        ? ""
-        : String(response?.error || "").trim() || "LocalVault n'a pas répondu. Réessayez dans un instant.";
+      const lockedAccounts = Array.isArray(response?.locked_accounts) ? response.locked_accounts : [];
+      suggestionsError = !Array.isArray(response?.matches)
+        ? String(response?.error || "").trim() || "LocalVault n'a pas répondu. Réessayez dans un instant."
+        : list.length === 0 && lockedAccounts.length > 0
+          ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
+          : "";
       const totpOnly =
         currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
       const effectiveList = totpOnly.length > 0 ? totpOnly : list;
@@ -1768,23 +1771,12 @@ function isForeignFrame(rulesText = "") {
     footer.style.cssText = [
       "display:flex",
       "align-items:center",
-      "justify-content:space-between",
+      "justify-content:flex-end",
       "padding:6px 10px",
       `border-top:1px solid ${border}`,
       `background:${subtleBg}`,
       "flex:0 0 auto",
     ].join(";");
-
-    const footLeft = document.createElement("div");
-    footLeft.style.cssText = "display:flex;align-items:center;gap:6px;";
-    const footIcon = document.createElement("img");
-    footIcon.src = ICON_URL;
-    footIcon.alt = "";
-    footIcon.style.cssText = "width:14px;height:14px;border-radius:3px;display:block;";
-    const footLabel = document.createElement("span");
-    footLabel.textContent = "LocalVault";
-    footLabel.style.cssText = `font-size:11px;font-weight:600;color:${sub};`;
-    footLeft.append(footIcon, footLabel);
 
     const toolsBtn = document.createElement("button");
     toolsBtn.type = "button";
@@ -1809,7 +1801,8 @@ function isForeignFrame(rulesText = "") {
       paintPopup();
     });
 
-    footer.append(footLeft, toolsBtn);
+    // The header already names LocalVault: the footer only holds the tools.
+    footer.append(toolsBtn);
     popup.append(footer);
 
     popupShadow.replaceChildren(popup);
