@@ -16,6 +16,8 @@ use vault_core::security::SecurityAuditReport;
 use vault_core::{Item, ItemKind, Store, VaultKind, audit_items, lookup_passkey_support, totp_now};
 use zeroize::Zeroizing;
 
+use crate::engine::Engine;
+use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
 use crate::settings::Settings;
 use crate::vault::Vault;
@@ -28,7 +30,7 @@ use crate::ui::{
 
 static VAULT_ICONS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../desktop/ui/icons/fluent");
 
-actions!(localvault, [LockVault]);
+actions!(localvault, [LockVault, OpenSettings]);
 
 /// The pilot shows one account; the shipped app reads its name from the settings.
 /// The name shown for the pilot's demo vault, which belongs to no account.
@@ -442,9 +444,17 @@ pub struct Snapshot {
     items: Vec<ItemRow>,
     audit: Audit,
     account_name: SharedString,
+    engine: Option<Engine>,
 }
 
 impl Snapshot {
+    /// The same vault, with the backend its settings are saved through.
+    pub fn with_engine(mut self, engine: Engine) -> Self {
+        self.engine = Some(engine);
+        self
+    }
+
+
     /// The same vault, shown under the name of the account it belongs to.
     pub fn named(mut self, account_name: &str) -> Self {
         self.account_name = SharedString::from(account_name.to_string());
@@ -461,7 +471,7 @@ impl Snapshot {
             let store = vault.store();
             (read_vaults(&store)?, read_items(&store)?, read_audit(&store, &HashMap::new(), !Settings::load().hibp_breach_check_enabled)?)
         };
-        Ok(Self { vaults, items, audit, vault, account_name: DEMO_ACCOUNT_NAME.into() })
+        Ok(Self { vaults, items, audit, vault, account_name: DEMO_ACCOUNT_NAME.into(), engine: None })
     }
 }
 
@@ -520,6 +530,9 @@ pub struct MainScreen {
     toast: Option<SharedString>,
     toast_generation: u64,
     modal: Option<Modal>,
+    engine: Option<Engine>,
+    /// The settings, shown over the whole screen while they are open.
+    settings: Option<(Entity<SettingsPage>, Subscription)>,
     _modal: Option<Subscription>,
     category: Option<ItemKind>,
     sort: SortMode,
@@ -593,6 +606,8 @@ impl MainScreen {
             toast: None,
             toast_generation: 0,
             modal: None,
+            engine: snapshot.engine,
+            settings: None,
             _modal: None,
             category: None,
             sort: SortMode::UpdatedDesc,
@@ -1001,6 +1016,37 @@ impl MainScreen {
         .detach();
     }
 
+    /// Opens the settings over the screen; they close by their own back button.
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.popover = None;
+        if self.settings.is_none() {
+            let vaults = self.vaults.iter().map(|vault| (vault.id.to_string(), vault.name.clone())).collect();
+            let page = cx.new(|_| SettingsPage::new(self.engine.clone(), vaults));
+            let watch = cx.subscribe(&page, |this, _, event, cx| match event {
+                SettingsEvent::Close => {
+                    this.settings = None;
+                    cx.notify();
+                }
+                SettingsEvent::Saved => this.settings_saved(cx),
+            });
+            self.settings = Some((page, watch));
+        }
+        cx.notify();
+    }
+
+    /// Follows the one setting this screen keeps in memory: the search of known leaks.
+    fn settings_saved(&mut self, cx: &mut Context<Self>) {
+        let enabled = Settings::load().hibp_breach_check_enabled;
+        if enabled && self.leaks == Leaks::Off {
+            self.leaks = Leaks::Ready;
+        } else if !enabled && self.leaks != Leaks::Off {
+            self.leaks = Leaks::Off;
+            self.breached.clear();
+            self.reload(cx);
+        }
+        cx.notify();
+    }
+
     fn show_toast(&mut self, text: SharedString, cx: &mut Context<Self>) {
         self.toast = Some(text);
         self.toast_generation += 1;
@@ -1344,7 +1390,10 @@ impl MainScreen {
                             .text_color(rgb(INK_TERTIARY))
                             .child("Actif jusqu'au verrouillage"),
                     )
-                    .child(icon_button("settings", paths::SETTINGS, 15., INK_SECONDARY)),
+                    .child(
+                        icon_button("settings", paths::SETTINGS, 15., INK_SECONDARY)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    ),
             )
     }
 
@@ -2194,7 +2243,7 @@ impl MainScreen {
             .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(close()))
             .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(close()))
             .child(separator())
-            .child(entry("menu-settings", "Réglages…", "⌘,").on_click(close()))
+            .child(entry("menu-settings", "Réglages…", "⌘,").on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))))
             .child(entry("menu-lock", "Verrouiller", "⇧⌘L").on_click(cx.listener(|this, _, _, cx| {
                 this.close_popover(cx);
                 cx.emit(MainEvent::Lock);
@@ -2727,6 +2776,7 @@ impl Render for MainScreen {
             .flex()
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &LockVault, _, cx| cx.emit(MainEvent::Lock)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -2767,6 +2817,9 @@ impl Render for MainScreen {
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
+            })
+            .when_some(self.settings.as_ref(), |root, (page, _)| {
+                root.child(div().absolute().inset_0().child(page.clone()))
             })
             .when_some(self.toast.clone(), |root, text| {
                 root.child(
@@ -3317,6 +3370,13 @@ mod tests {
         cx.dispatch_action(LockVault);
         cx.run_until_parked();
         assert!(locked.get(), "the lock shortcut reaches the screen");
+        // The settings shortcut opens them over the screen; their back button closes them.
+        cx.dispatch_action(super::OpenSettings);
+        cx.run_until_parked();
+        let page = screen.read_with(cx, |screen, _| screen.settings.as_ref().map(|(page, _)| page.clone())).expect("the settings open");
+        page.update(cx, |_, cx| cx.emit(crate::settings_page::SettingsEvent::Close));
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.settings.is_none()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -109,7 +109,8 @@ impl Host for WindowHost {
     }
 }
 
-/// The backend and what it asks of the window.
+/// The backend and what it asks of the window. Its copies all drive the same backend.
+#[derive(Clone)]
 pub struct Engine {
     state: Arc<AppState>,
     host: Arc<dyn Host>,

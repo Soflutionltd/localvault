@@ -5,6 +5,7 @@
 use localvault_gpui::accounts::Account;
 use localvault_gpui::demo::open_demo_vault;
 use localvault_gpui::engine::Engine;
+use localvault_gpui::settings_page::changed;
 use localvault_gpui::vault::Vault;
 use vault_desktop_engine::Command;
 
@@ -27,6 +28,18 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     let engine = Engine::start("0.0.0-test").unwrap();
     let before = engine.run(Command::Status).unwrap();
     assert_eq!(before["unlocked"], false);
+
+    // One setting changed the way the settings page does it: read, change, save. The file of
+    // the temporary home holds it, and the settings left alone keep their value.
+    let read = engine.run(Command::GetSettings).unwrap();
+    assert_eq!(read["auto_lock_minutes"], 0);
+    let next = changed(read, "auto_lock_minutes", serde_json::json!(5)).unwrap();
+    engine.run(Command::SaveSettings { settings: next }).unwrap();
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join(".localvault").join("settings.json")).unwrap()).unwrap();
+    assert_eq!(on_disk["auto_lock_minutes"], 5);
+    assert_eq!(on_disk["remote_relay_sync"], false);
+    assert_eq!(engine.run(Command::GetSettings).unwrap()["auto_lock_minutes"], 5);
 
     let account = Account { id: "essai".into(), name: "Essai".into(), db_path: home.join("essai").join("vault.db") };
     let store = open_demo_vault(&account.db_path, "correct horse").unwrap();

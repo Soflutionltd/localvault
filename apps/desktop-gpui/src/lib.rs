@@ -3,19 +3,12 @@
 
 pub mod accounts;
 pub mod demo;
-/// The same file as the shipped app: one identity for this computer, whichever window opens a vault.
-#[path = "../../../crates/vault-desktop-engine/src/device.rs"]
-pub mod device;
 pub mod editor;
 pub mod engine;
 pub mod main_screen;
 pub mod ui;
-/// The same file as the shipped app: both read and write one `settings.json`.
-#[path = "../../../crates/vault-desktop-engine/src/settings.rs"]
-pub mod settings;
-/// The same file as the shipped app: one rule for when Touch ID may open an account.
-#[path = "../../../crates/vault-desktop-engine/src/unlock_policy.rs"]
-pub mod unlock_policy;
+pub mod settings_page;
 pub mod vault;
-/// The check of passwords against known leaks, as the shipped app runs it.
-pub use vault_desktop_engine::watchtower;
+/// The backend's own modules: one identity for this computer, one `settings.json`, one rule for
+/// when Touch ID may open an account, one check of passwords against known leaks.
+pub use vault_desktop_engine::{device, settings, unlock_policy, watchtower};

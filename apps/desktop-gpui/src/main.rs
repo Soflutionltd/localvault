@@ -25,7 +25,7 @@ use localvault_gpui::accounts::{self, Account, OpenError, Proof};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::engine::{Engine, Request};
 use vault_desktop_engine::host::PathChosen;
-use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, Snapshot};
+use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, OpenSettings, Snapshot};
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
     ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, DANGER, FONT_SANS, INK,
@@ -308,16 +308,9 @@ impl UnlockScreen {
         .detach();
     }
 
-    /// Hands an opened account to the backend, started the first time, and begins serving what
-    /// the backend asks of the window.
-    fn hand_to_engine(
-        &mut self,
-        account: &Account,
-        vault: &Vault,
-        with_password: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    /// Starts the backend the first time a vault opens, and begins serving what it asks of the
+    /// window. The settings are saved through it, whichever vault is shown.
+    fn start_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.engine.is_none() {
             let engine = Engine::start(env!("CARGO_PKG_VERSION"))?;
             let requests = engine.requests();
@@ -331,6 +324,19 @@ impl UnlockScreen {
             .detach();
             self.engine = Some(engine);
         }
+        Ok(())
+    }
+
+    /// Hands an opened account to the backend.
+    fn hand_to_engine(
+        &mut self,
+        account: &Account,
+        vault: &Vault,
+        with_password: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.start_engine(window, cx)?;
         let engine = self.engine.as_ref().ok_or("moteur non démarré")?;
         engine.adopt(&account.id, vault, &account.db_path, with_password)
     }
@@ -537,10 +543,15 @@ impl UnlockScreen {
     /// Shows the main screen over an opened vault, or the reason it did not open.
     fn show_vault(&mut self, opened: Result<Vault, String>, window: &mut Window, cx: &mut Context<Self>) {
         let built = opened
+            .and_then(|vault| self.start_engine(window, cx).map(|()| vault))
             .and_then(Snapshot::of)
             .map(|snapshot| match &self.target {
                 Target::Account(account) => snapshot.named(&account.name),
                 Target::Demo(_) => snapshot,
+            })
+            .map(|snapshot| match self.engine.clone() {
+                Some(engine) => snapshot.with_engine(engine),
+                None => snapshot,
             })
             .map(|snapshot| cx.new(|cx| MainScreen::new(snapshot, window, cx)));
         match built {
@@ -1053,7 +1064,7 @@ fn main() {
     };
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
-        cx.bind_keys([KeyBinding::new("cmd-shift-l", LockVault, None)]);
+        cx.bind_keys([KeyBinding::new("cmd-shift-l", LockVault, None), KeyBinding::new("cmd-,", OpenSettings, None)]);
         // Same window as apps/desktop/src-tauri/tauri.conf.json: 1140 x 760, at least 900 wide,
         // its own title bar under the traffic lights.
         let bounds = Bounds::centered(None, size(px(1140.), px(760.)), cx);

@@ -121,6 +121,17 @@ fn main() {
     click(&mut cx, 957., 25.);
     shoot(&mut cx, "menu-help.png");
 
+    // The settings, from the menu of the account: the first pane, then the security one with a
+    // list of choices unfolded. Nothing is changed: the pictures only read.
+    click(&mut cx, 700., 400.);
+    click(&mut cx, 116., 69.);
+    click(&mut cx, 63., 423.);
+    shoot(&mut cx, "settings.png");
+    click(&mut cx, 120., 143.);
+    click(&mut cx, 880., 259.);
+    shoot(&mut cx, "settings-security.png");
+    click(&mut cx, 60., 63.);
+
     // The same page on a vault with things to fix: a shared password, a weak one, an http site.
     let flawed = folder.join("flawed-vault").join("vault.db");
     let mut store = demo::open_demo_vault(&flawed, "snapshot").expect("the second demo vault");
