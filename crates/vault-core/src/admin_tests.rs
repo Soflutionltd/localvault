@@ -890,3 +890,50 @@ fn someone_invited_just_before_a_renewal_still_gets_the_key() {
     }
     assert_eq!(dave.list_all_items().unwrap().len(), 1);
 }
+
+#[test]
+fn another_owner_device_renews_the_key_an_hour_after_the_first_one_went_missing() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_p, mut phone) = fresh("phone.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Mission", VaultKind::Shared).unwrap();
+    mac.enroll_own_device(&phone.identity().unwrap()).unwrap();
+    mac.put_item(vault, secret_login()).unwrap();
+    sync(&mut mac, &mut phone);
+    share(&mut mac, vault, &mut bob, Role::Manager);
+    let carol_id = share(&mut mac, vault, &mut carol, Role::Editor);
+    sync(&mut mac, &mut bob);
+    sync(&mut mac, &mut phone);
+    sync(&mut phone, &mut bob);
+    // Whichever owner device would renew first is the one that went missing.
+    let (lost, mut relay) = if mac.identity().unwrap().ed25519 < phone.identity().unwrap().ed25519 {
+        (mac, phone)
+    } else {
+        (phone, mac)
+    };
+    drop(lost);
+    let version = |store: &Store| {
+        store
+            .export_ops_since(&[vault], &[])
+            .unwrap()
+            .vaults
+            .iter()
+            .find(|v| v.id == vault)
+            .unwrap()
+            .key_version
+    };
+    let start = version(&relay);
+    let t0 = 1_900_000_000_000u64;
+    relay.set_time_ms(t0);
+    bob.revoke(vault, &carol_id.ed25519).unwrap();
+    push(&bob, vault, &mut relay);
+    assert_eq!(version(&relay), start, "the relay first waits for the missing device");
+    relay.set_time_ms(t0 + 30 * 60 * 1000);
+    relay.apply_remote_ops(&SyncBundle::default()).unwrap();
+    assert_eq!(version(&relay), start);
+    relay.set_time_ms(t0 + 61 * 60 * 1000);
+    relay.apply_remote_ops(&SyncBundle::default()).unwrap();
+    assert!(version(&relay) > start, "after an hour the relay renews the key");
+}

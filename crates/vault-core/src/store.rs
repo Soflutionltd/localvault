@@ -1936,10 +1936,6 @@ impl Store {
                 }
                 tx.commit()?;
             }
-            let renewer = db_admins(&self.conn, vault.id)?.into_iter().min();
-            if renewer != Some(me) {
-                continue;
-            }
             let stale: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM wrapped_keys w JOIN members m
                    ON m.vault_id = w.vault_id AND m.x25519_pub = w.member_x25519
@@ -1949,8 +1945,50 @@ impl Store {
                 params![vault.id.as_bytes().as_slice(), version],
                 |row| row.get(0),
             )?;
-            if stale > 0 {
+            ensure_renewal_watch(&self.conn)?;
+            if stale == 0 {
+                self.conn.execute(
+                    "DELETE FROM key_renewal_watch WHERE vault_id = ?1",
+                    params![vault.id.as_bytes().as_slice()],
+                )?;
+                continue;
+            }
+            // The owner device with the smallest key renews at once; each other one waits one
+            // more hour than the previous, so a lost device never leaves the key unrenewed and
+            // two devices never pick two keys for the same version at the same moment.
+            let mut admins: Vec<[u8; 32]> = db_admins(&self.conn, vault.id)?.into_iter().collect();
+            admins.sort();
+            let rank = admins.iter().position(|admin| *admin == me).unwrap_or(admins.len()) as u64;
+            let now = self.now();
+            let first_seen: u64 = match self
+                .conn
+                .query_row(
+                    "SELECT first_seen_ms FROM key_renewal_watch WHERE vault_id = ?1 AND key_version = ?2",
+                    params![vault.id.as_bytes().as_slice(), version],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                Some(seen) => u64::try_from(seen).unwrap_or(now),
+                None => {
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO key_renewal_watch (vault_id, key_version, first_seen_ms)
+                         VALUES (?1, ?2, ?3)",
+                        params![
+                            vault.id.as_bytes().as_slice(),
+                            version,
+                            i64::try_from(now).unwrap_or(i64::MAX)
+                        ],
+                    )?;
+                    now
+                }
+            };
+            if now.saturating_sub(first_seen) >= rank.saturating_mul(KEY_RENEWAL_RELAY_MS) {
                 self.remove_and_rotate(vault.id, &[], None, None)?;
+                self.conn.execute(
+                    "DELETE FROM key_renewal_watch WHERE vault_id = ?1",
+                    params![vault.id.as_bytes().as_slice()],
+                )?;
             }
         }
         Ok(())
@@ -6041,6 +6079,21 @@ fn ensure_recovery_slot(conn: &Connection) -> Result<()> {
 const ACCOUNT_GUARD_CONTEXT: &[u8] = b"localvault-account-guard-secret-v1";
 /// How far ahead of this device's clock a two-factor change may be dated.
 const ACCOUNT_GUARD_CLOCK_SKEW_MS: u64 = 10 * 60 * 1000;
+
+/// How long each owner device waits for the previous one to renew a vault key before doing it.
+const KEY_RENEWAL_RELAY_MS: u64 = 60 * 60 * 1000;
+
+/// When this device first saw that a vault key must be renewed (someone removed still holds it).
+fn ensure_renewal_watch(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS key_renewal_watch (
+            vault_id BLOB PRIMARY KEY,
+            key_version INTEGER NOT NULL,
+            first_seen_ms INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
 
 fn ensure_own_devices(conn: &Connection) -> Result<()> {
     conn.execute_batch(
