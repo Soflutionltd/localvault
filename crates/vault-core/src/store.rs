@@ -1786,6 +1786,8 @@ impl Store {
             {
                 let mut record = details;
                 record.signer_ed25519 = me;
+                // Later than the record it replaces, so it wins here and on every device.
+                record.updated_at = record.updated_at.saturating_add(1);
                 record.signature = self.sign_bytes(&vault_details_message(&record))?;
                 details_records.push(record);
             }
@@ -2181,7 +2183,7 @@ impl Store {
         let description = description.trim();
         if !vault_details_valid(name, icon, description) {
             return Err(Error::Message(
-                "nom, icône ou description du coffre invalide".into(),
+                "nom, icône ou description du coffre non valides".into(),
             ));
         }
         ensure_vault_details(&self.conn)?;
@@ -3847,10 +3849,15 @@ impl Store {
             let Some(trust) = trusted.get(&details.vault_id) else {
                 continue;
             };
-            if !trust.admits(&details.signer_ed25519).unwrap_or(false) {
+            if !trust.admits(&details.signer_ed25519).unwrap_or(false)
+                || load_vault(&tx, details.vault_id)?.is_none()
+            {
                 continue;
             }
-            insert_vault_details(&tx, details)?;
+            // Counted as a change so the other connected devices receive it right away.
+            if insert_vault_details(&tx, details)? {
+                report.applied_ops += 1;
+            }
         }
         for record in &bundle.transfers {
             verify(
@@ -5020,8 +5027,9 @@ fn insert_label(tx: &Transaction<'_>, label: &MemberLabel) -> Result<()> {
 
 /// Keeps the most recent details of a vault; on the same instant, the larger signer key wins on
 /// every device alike.
-fn insert_vault_details(tx: &Transaction<'_>, details: &VaultDetailsRecord) -> Result<()> {
-    tx.execute(
+/// Returns whether the stored details changed.
+fn insert_vault_details(tx: &Transaction<'_>, details: &VaultDetailsRecord) -> Result<bool> {
+    let changed = tx.execute(
         "INSERT INTO vault_details (vault_id, name, icon, description, updated_at, signer_ed25519, signature)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(vault_id) DO UPDATE SET
@@ -5044,7 +5052,7 @@ fn insert_vault_details(tx: &Transaction<'_>, details: &VaultDetailsRecord) -> R
             details.signature.as_slice(),
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 fn vault_details_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VaultDetailsRecord> {

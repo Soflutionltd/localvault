@@ -615,3 +615,24 @@ fn a_vault_co_member_never_counts_as_one_of_my_devices() {
     let other_code = crate::totp::totp_for_base32_at(&other, t0 + 30).unwrap();
     assert!(alice.enable_account_totp("correct-horse", &other, &other_code).is_err());
 }
+
+#[test]
+fn an_administrator_re_signs_details_an_owner_set_before_protection() {
+    let (_m, mut mac) = fresh("mac.db");
+    let (_b, mut bob) = fresh("bob.db");
+    let (_c, mut carol) = fresh("carol.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Ancien", VaultKind::Shared).unwrap();
+    mac.testing_unprotect(vault).unwrap();
+    share(&mut mac, vault, &mut bob, Role::Owner);
+    bob.set_vault_details(vault, "Renamed by Bob", "fluent:key", "").unwrap();
+    sync(&mut mac, &mut bob);
+    assert_eq!(mac.protect_created_vaults().unwrap(), 1);
+
+    // Someone joining after the protection still sees Bob's name, now signed by the administrator.
+    share(&mut mac, vault, &mut carol, Role::Editor);
+    sync(&mut mac, &mut carol);
+    let seen = carol.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
+    assert_eq!(seen.name, "Renamed by Bob");
+    assert_eq!(seen.icon, "fluent:key");
+}
