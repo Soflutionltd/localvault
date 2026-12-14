@@ -330,52 +330,17 @@ impl UnlockScreen {
         cx.notify();
     }
 
-    /// The small blue lock and the name beside the traffic lights. No band and no line under it:
-    /// it floats on the lock screen's background, so the window reads as one surface.
+    /// The strip under the traffic lights: empty, so the window is one surface, and it drags the
+    /// window as the title bar it replaces did.
     fn titlebar(&self) -> impl IntoElement {
         div()
             .id("titlebar")
-            // Drags the window, as the title bar it replaces did.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .absolute()
             .top_0()
             .left_0()
             .right_0()
             .h(px(36.))
-            .flex()
-            .items_center()
-            .pl(px(78.))
-            .pr(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .size(px(19.))
-                            .rounded(px(5.))
-                            .bg(rgb(ACCENT))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .shadow(vec![BoxShadow {
-                                color: rgba_hex(0x1a6dff, 0.25),
-                                offset: point(px(0.), px(1.)),
-                                blur_radius: px(2.),
-                                spread_radius: px(0.),
-                                inset: false,
-                            }])
-                            .child(icon(LOCK, 12., 2.3, 0xffffff)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
-                            .child("LocalVault"),
-                    ),
-            )
     }
 
     /// `.gate-head`: the dark emblem, the title and the line under it.
@@ -666,6 +631,13 @@ impl Render for UnlockScreen {
             .text_size(px(14.))
             .line_height(relative(1.45))
             .relative()
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                eprintln!(
+                    "[touch] mouse down at {:?}, window active={}",
+                    event.position,
+                    window.is_window_active()
+                )
+            })
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(INK))
             .child(
@@ -753,7 +725,15 @@ mod tests {
         use gpui_kit::*;
         cx.update(gpui_kit::component::init);
         let path = std::env::temp_dir().join("localvault-gpui-click-test").join("vault.db");
-        let (screen, cx) = cx.add_window_view(|window, cx| UnlockScreen::new(path, window, cx));
+        // Wrapped in the same Root as the real window, whose layers sit above the screen.
+        let screen_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot_for_window = screen_slot.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| UnlockScreen::new(path, window, cx));
+            *slot_for_window.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = screen_slot.borrow().clone().unwrap();
         cx.run_until_parked();
         let slot = screen.read_with(cx, |screen, _| screen.touch_slot.get());
         eprintln!("slot measured: {slot:?}");
