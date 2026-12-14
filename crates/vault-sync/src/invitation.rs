@@ -85,15 +85,21 @@ pub struct JoinedInvitation {
     pub code: String,
 }
 
-/// A short code that names a device's identity, for two people to compare out loud: six digits
-/// derived from its signing key.
-pub fn verification_code(ed25519: &[u8; 32]) -> String {
+/// A code that names the device asking to join, for two people to compare out loud: twelve
+/// digits derived from its keys and its network identity, long enough that nobody can make
+/// another device with the same code.
+pub fn verification_code(ed25519: &[u8; 32], x25519: &[u8; 32], endpoint_id: &str) -> String {
     let digest = Sha256::new()
-        .chain_update(b"localvault-invitation-code-v1")
+        .chain_update(b"localvault-invitation-code-v2")
         .chain_update(ed25519)
+        .chain_update(x25519)
+        .chain_update(endpoint_id.as_bytes())
         .finalize();
-    let number = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
-    format!("{:03} {:03}", number / 1000, number % 1000)
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    let number = u64::from_be_bytes(bytes) % 1_000_000_000_000;
+    let digits = format!("{number:012}");
+    format!("{} {} {} {}", &digits[0..3], &digits[3..6], &digits[6..9], &digits[9..12])
 }
 
 fn invitation_message(file: &InvitationFile) -> Vec<u8> {
@@ -244,12 +250,16 @@ impl Node {
                     role,
                     device_name: row.req_device_name.clone().unwrap_or_default(),
                     requested_unix: row.req_unix.unwrap_or(0),
-                    code: row
-                        .req_ed25519
-                        .clone()
-                        .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
-                        .map(|key| verification_code(&key))
-                        .unwrap_or_default(),
+                    code: match (
+                        row.req_ed25519.clone().and_then(|raw| <[u8; 32]>::try_from(raw).ok()),
+                        row.req_x25519.clone().and_then(|raw| <[u8; 32]>::try_from(raw).ok()),
+                        row.req_endpoint_id.as_deref(),
+                    ) {
+                        (Some(ed25519), Some(x25519), Some(endpoint)) => {
+                            verification_code(&ed25519, &x25519, endpoint)
+                        }
+                        _ => String::new(),
+                    },
                 })
             } else {
                 None
@@ -282,6 +292,9 @@ impl Node {
         let vault_id = parse_vault(&row.vault_id)?;
         let role = parse_role(&row.role)?;
         let endpoint_id = row.req_endpoint_id.ok_or(Error::Protocol)?;
+        if row.req_signature.is_none() {
+            return Err(Error::Protocol);
+        }
         let device_name = row.req_device_name.unwrap_or_default();
         let x25519: [u8; 32] = row
             .req_x25519
@@ -403,7 +416,8 @@ impl Node {
             .into_iter()
             .map(|vault| vault.id)
             .collect();
-        let code = verification_code(&lock_store(&self.inner).identity()?.ed25519);
+        let me = lock_store(&self.inner).identity()?;
+        let code = verification_code(&me.ed25519, &me.x25519, &self.endpoint_id());
         let now = unix_now()?;
         let mut list = Vec::new();
         let rows = lock_peers(&self.inner).joined_invitations()?;
@@ -431,9 +445,19 @@ impl Node {
 
     /// Gives up an invitation this device opened: it stops asking the inviter to be let in.
     pub fn cancel_joined_invitation(&self, vault_id: Uuid) -> Result<()> {
+        // Let in meanwhile: the inviter's device now syncs this vault, keep it.
+        let arrived = lock_store(&self.inner)
+            .member_vaults()?
+            .iter()
+            .any(|vault| vault.id == vault_id);
         let rows = lock_peers(&self.inner).joined_invitations()?;
         for row in rows {
-            if parse_vault(&row.vault_id)? == vault_id {
+            if parse_vault(&row.vault_id)? != vault_id {
+                continue;
+            }
+            if arrived {
+                lock_peers(&self.inner).delete_joined_invitation(&row.token)?;
+            } else {
                 self.forget_joined_invitation(&row)?;
             }
         }

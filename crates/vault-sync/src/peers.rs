@@ -295,6 +295,18 @@ impl PeerDb {
         Ok(())
     }
 
+    /// A pairing code of this device is still valid: a new device of the user may connect.
+    pub(crate) fn pairing_open(&self, now: u64) -> Result<bool> {
+        let now = i64::try_from(now).map_err(|_| Error::Clock)?;
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM issued_tokens WHERE expires_unix >= ?1)",
+                params![now],
+                |row| row.get(0),
+            )
+            .map_err(|err| Error::Db(err.to_string()))
+    }
+
     pub(crate) fn take_live_token(&self, token: &str, now: u64) -> Result<bool> {
         let expires: Option<i64> = self
             .conn

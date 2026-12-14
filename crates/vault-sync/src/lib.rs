@@ -965,7 +965,14 @@ fn make_hello(inner: &Inner, remote: &EndpointId) -> Hello {
         let remote_id = remote.to_string();
         let token = peers.present_token(&remote_id).ok().flatten();
         // Someone still waiting to be let in tells the inviter nothing about its other devices.
-        let awaiting_approval = token.as_ref().is_some_and(|token| token.starts_with("inv-"));
+        // Nor does a device tell one it does not know (someone who opened an invitation file, a
+        // stranger), unless it is pairing a new device of its own right now.
+        let pairing_open = unix_now()
+            .ok()
+            .and_then(|now| peers.pairing_open(now).ok())
+            .unwrap_or(false);
+        let awaiting_approval = token.as_ref().is_some_and(|token| token.starts_with("inv-"))
+            || (!pairing_open && peers.get(&remote_id).ok().flatten().is_none());
         let gossip = peers
             .list_peers()
             .ok()
@@ -1039,7 +1046,13 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
     // Someone who opened one of our invitation files: the inviter is asked to accept them. Until
     // then an unknown device gets nothing.
     let is_invitation = |token: &&String| token.starts_with(invitation::INVITATION_TOKEN_PREFIX);
-    let invitation_token = hello.pairing_token.as_ref().filter(is_invitation);
+    // A request to join must prove that its encryption key belongs to its signing key, which
+    // the verification code the inviter compares is derived from.
+    let invitation_token = hello
+        .pairing_token
+        .as_ref()
+        .filter(is_invitation)
+        .filter(|_| verified_sig.is_some());
     let pairing_token = hello.pairing_token.as_ref().filter(|token| !is_invitation(token));
     let invitation_recorded = match invitation_token {
         Some(token) => lock_peers(inner).record_invitation_request(

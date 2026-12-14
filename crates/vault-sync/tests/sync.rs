@@ -800,13 +800,16 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     assert_eq!(request.device_name, "Bob");
     // Both sides show the same code, to compare before letting Bob in.
     assert_eq!(request.code, bob.joined_invitations().unwrap()[0].code);
-    assert_eq!(request.code.len(), 7);
+    assert_eq!(request.code.len(), 15);
 
     alice.accept_invitation(&request.token).unwrap();
     bob.sync_with(alice.endpoint_addr()).await.unwrap();
     assert_eq!(titles(&bob, vault_id), vec!["Portail".to_string()]);
     assert!(bob.joined_invitations().unwrap().is_empty());
     assert!(alice.sent_invitations().unwrap().is_empty());
+    // A late "give up" once let in keeps the inviter's device: Bob still syncs with Alice.
+    bob.cancel_joined_invitation(vault_id).unwrap();
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
 
     // The same file opened elsewhere later lets nobody else in.
     carol.join_invitation(&file).unwrap();

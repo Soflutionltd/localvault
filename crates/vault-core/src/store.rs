@@ -1896,9 +1896,9 @@ impl Store {
 
     /// On the owner's devices, after a sync: hands the current key to members who have none
     /// (someone an administrator invited just before a renewal), and renews the key of a vault
-    /// from which an administrator removed someone who still holds it. Only one of the owner's
-    /// devices renews (the one with the smallest key), so two of them never pick two different
-    /// keys for the same version.
+    /// from which an administrator removed someone who still holds it. The owner device with the
+    /// smallest key renews at once, the next one an hour later if it has not, and so on, so a
+    /// lost device never blocks the renewal and two devices rarely pick two keys for one version.
     fn renew_keys_after_removals(&mut self) -> Result<()> {
         let me = self.actor()?;
         for vault in self.member_vaults()? {
