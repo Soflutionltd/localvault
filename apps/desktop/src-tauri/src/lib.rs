@@ -7163,6 +7163,7 @@ fn vaults_json_for(
     account_name: &str,
     account_color: &str,
 ) -> Result<Vec<Value>, String> {
+    let shared = ui(store.vaults_shared_with_others())?;
     store
         .list_vaults()
         .map_err(|err| err.to_string())?
@@ -7174,7 +7175,7 @@ fn vaults_json_for(
                 "kind": vault.kind.as_str(),
                 "role": vault.role.as_str(),
                 "can_manage": ui(store.can_manage(vault.id))?,
-                "shared": ui(store.shared_with_others(vault.id))?,
+                "shared": shared.contains(&vault.id),
                 "account_id": account_id,
                 "account_name": account_name,
                 "account_color": account_color,

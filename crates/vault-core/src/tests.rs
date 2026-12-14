@@ -75,12 +75,31 @@ fn a_new_vault_is_shared_only_once_someone_else_joins() {
     let (_alice_dir, mut alice) = fresh("alice.db");
     let (_bob_dir, bob) = fresh("bob.db");
     let vault = alice.create_vault("Restaurant", VaultKind::Shared).unwrap();
-    assert!(!alice.shared_with_others(vault).unwrap());
+    assert!(!alice.vaults_shared_with_others().unwrap().contains(&vault));
     let bob_id = bob.identity().unwrap();
     alice.invite(vault, &bob_id, Role::Editor).unwrap();
-    assert!(alice.shared_with_others(vault).unwrap());
+    assert!(alice.vaults_shared_with_others().unwrap().contains(&vault));
     alice.revoke(vault, &bob_id.ed25519).unwrap();
-    assert!(!alice.shared_with_others(vault).unwrap());
+    assert!(!alice.vaults_shared_with_others().unwrap().contains(&vault));
+}
+
+#[test]
+fn a_device_added_through_another_one_does_not_make_a_vault_shared() {
+    let (_mac_dir, mut mac) = fresh("mac.db");
+    let (_phone_dir, phone) = fresh("phone.db");
+    let (_pad_dir, mut pad) = fresh("pad.db");
+    mac.ensure_personal_vault().unwrap();
+    let vault = mac.create_vault("Restaurant", VaultKind::Shared).unwrap();
+    let phone_id = phone.identity().unwrap();
+    let pad_id = pad.identity().unwrap();
+    mac.mark_own_device(&phone_id, false).unwrap();
+    mac.enroll_own_device(&phone_id).unwrap();
+    mac.mark_own_device(&pad_id, false).unwrap();
+    mac.enroll_own_device(&pad_id).unwrap();
+    assert!(!mac.vaults_shared_with_others().unwrap().contains(&vault));
+    sync(&mut mac, &mut pad);
+    assert!(pad.list_vaults().unwrap().iter().any(|v| v.id == vault));
+    assert!(!pad.vaults_shared_with_others().unwrap().contains(&vault));
 }
 
 #[test]

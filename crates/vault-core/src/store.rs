@@ -2086,15 +2086,35 @@ impl Store {
             .collect())
     }
 
-    /// True when someone other than this person (this device and their own devices) is an
-    /// active member: the vault is shared, not just shareable.
-    pub fn shared_with_others(&self, vault_id: uuid::Uuid) -> Result<bool> {
-        self.require_known_vault(vault_id)?;
-        let own = self.own_devices()?;
-        Ok(self
-            .all_members(vault_id)?
-            .iter()
-            .any(|member| !member.removed && !own.contains(&member.ed25519)))
+    /// The vaults someone other than this person is an active member of: shared, not just
+    /// shareable. This person's devices are the ones paired with this device and every member of
+    /// the Personal vault, which is never shared, so a device paired through another one counts.
+    pub fn vaults_shared_with_others(&self) -> Result<HashSet<uuid::Uuid>> {
+        let mut own = self.own_devices()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT m.ed25519_pub FROM members m JOIN vaults v ON v.id = m.vault_id
+             WHERE v.kind = ?1 AND m.removed = 0",
+        )?;
+        let rows = stmt.query_map(params![VaultKind::Personal.as_str()], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        for row in rows {
+            own.insert(as_array::<32>(row?)?);
+        }
+        let mut shared = HashSet::new();
+        for vault in self.list_vaults()? {
+            if vault.kind == VaultKind::Personal {
+                continue;
+            }
+            let others = self
+                .all_members(vault.id)?
+                .iter()
+                .any(|member| !member.removed && !own.contains(&member.ed25519));
+            if others {
+                shared.insert(vault.id);
+            }
+        }
+        Ok(shared)
     }
 
     pub fn set_member_label(
