@@ -169,24 +169,31 @@ menu_actions! {
 
 /// The shortcuts of the shipped menu: Cmd on a Mac, Ctrl elsewhere.
 pub fn key_bindings() -> Vec<KeyBinding> {
+    // Static GPUI bindings require an explicit modifier. Only dynamic bindings resolve "secondary".
+    macro_rules! shortcut {
+        ($keys:literal, $action:expr) => {{
+            let keys = if cfg!(target_os = "macos") { concat!("cmd-", $keys) } else { concat!("ctrl-", $keys) };
+            KeyBinding::new(keys, $action, None)
+        }};
+    }
     vec![
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-shift-l", LockVault, None),
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-n", NewItem, None),
-        KeyBinding::new("secondary-shift-n", NewVault, None),
-        KeyBinding::new("secondary-shift-i", Import, None),
-        KeyBinding::new("secondary-w", CloseWindow, None),
-        KeyBinding::new("secondary-shift-c", CopyPassword, None),
-        KeyBinding::new("secondary-shift-o", CopyTotp, None),
-        KeyBinding::new("secondary-shift-u", CopyUsername, None),
-        KeyBinding::new("secondary-f", FocusSearch, None),
-        KeyBinding::new("secondary-e", EditItem, None),
-        KeyBinding::new("secondary-d", ToggleFavorite, None),
-        KeyBinding::new("secondary-=", ZoomIn, None),
-        KeyBinding::new("secondary--", ZoomOut, None),
-        KeyBinding::new("secondary-0", ZoomReset, None),
-        KeyBinding::new("secondary-/", Shortcuts, None),
+        shortcut!(",", OpenSettings),
+        shortcut!("shift-l", LockVault),
+        shortcut!("q", Quit),
+        shortcut!("n", NewItem),
+        shortcut!("shift-n", NewVault),
+        shortcut!("shift-i", Import),
+        shortcut!("w", CloseWindow),
+        shortcut!("shift-c", CopyPassword),
+        shortcut!("shift-o", CopyTotp),
+        shortcut!("shift-u", CopyUsername),
+        shortcut!("f", FocusSearch),
+        shortcut!("e", EditItem),
+        shortcut!("d", ToggleFavorite),
+        shortcut!("=", ZoomIn),
+        shortcut!("-", ZoomOut),
+        shortcut!("0", ZoomReset),
+        shortcut!("/", Shortcuts),
     ]
 }
 
@@ -280,7 +287,7 @@ pub fn menus(accounts: &[MenuAccount]) -> Vec<Menu> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Menu, MenuAccount, MenuCommand, MenuItem, NEW_KINDS, ZoomStep, key_bindings, menus};
 
     fn names(menu: &Menu) -> Vec<String> {
         menu.items
@@ -320,10 +327,16 @@ mod tests {
 
     #[test]
     fn the_shortcuts_of_the_shipped_app_are_bound() {
-        let bound: Vec<String> = key_bindings().iter().map(|binding| binding.keystrokes().iter().map(|key| key.unparse()).collect()).collect();
+        let mac = cfg!(target_os = "macos");
+        let bound = key_bindings();
         assert_eq!(bound.len(), 17);
         // ⌘F and ⌘N of `app.js`.
-        assert!(bound.iter().any(|keys| keys.ends_with("-f")));
-        assert!(bound.iter().any(|keys| keys.ends_with("-n") && !keys.contains("shift")));
+        for letter in ["f", "n"] {
+            assert!(bound.iter().any(|binding| {
+                let [key] = binding.keystrokes() else { return false };
+                let modifiers = key.modifiers();
+                key.key() == letter && modifiers.platform == mac && modifiers.control != mac && !modifiers.shift && !modifiers.alt
+            }));
+        }
     }
 }

@@ -310,7 +310,7 @@ impl MainScreen {
                 .collect();
             let sub = if sub.is_empty() { "Sans identifiant".to_string() } else { sub.join(" · ") };
             list = list.child(
-                option(("otp-link-entry", row.id.as_u128() as usize))
+                option(("otp-link-entry", row.id.as_u128() as usize).into())
                     .child(item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Compact))
                     .child(meta(title.into(), sub.into()))
                     .on_click(cx.listener(move |this, _, window, cx| this.otp_link_to_entry(id, window, cx))),
@@ -365,7 +365,7 @@ impl MainScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ItemKind, ItemRow, Uuid, otp_candidates};
 
     fn row(title: &str, url: &str, kind: ItemKind) -> ItemRow {
         ItemRow {
