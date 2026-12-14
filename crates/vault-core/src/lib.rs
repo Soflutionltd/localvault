@@ -7,6 +7,7 @@ mod import_csv;
 mod import_cxf;
 mod import_gauth;
 mod kdf;
+mod listing;
 mod model;
 mod passkey;
 mod password;
@@ -55,6 +56,7 @@ pub use import_gauth::{
     MoveTotpReport, normalize_single_totp_qr, parse_google_auth_qr,
 };
 pub use kdf::KdfParams;
+pub use listing::{CardNetwork, ListLine, card_network, card_number, field_value, list_line, masked_card_number};
 pub use model::{
     AUTOFILL_RULE_KIND, ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item,
     ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SSO_PROVIDER_KIND,
