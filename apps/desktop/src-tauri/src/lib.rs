@@ -4203,7 +4203,7 @@ async fn api(
                     require_totp: true,
                 },
                 if all_vaults {
-                    "inviter un administrateur de tous vos coffres"
+                    "inviter un administrateur de tous vos coffres partagés"
                 } else {
                     "inviter une personne dans un coffre"
                 },
@@ -4279,6 +4279,11 @@ async fn api(
         } => {
             let vid = parse_uuid(&vault_id)?;
             require_invitation_of_vault(&state, vid, &token)?;
+            let all_vaults = node_for_vault(&state, vid)?
+                .sent_invitations()
+                .map_err(|err| err.to_string())?
+                .iter()
+                .any(|invite| invite.token == token && invite.full_access);
             confirm_member_change(
                 &state,
                 vid,
@@ -4287,7 +4292,11 @@ async fn api(
                     current_password: current_password.as_deref(),
                     require_totp: true,
                 },
-                "laisser entrer une personne dans un coffre",
+                if all_vaults {
+                    "nommer un administrateur de tous vos coffres partagés"
+                } else {
+                    "laisser entrer une personne dans un coffre"
+                },
             )
             .await?;
             node_for_vault(&state, vid)?

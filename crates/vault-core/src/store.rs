@@ -287,7 +287,7 @@ impl Store {
         store.observe_own_history()?;
         store.refresh_deks()?;
         store.protect_created_vaults()?;
-        store.extend_full_access()?;
+        store.reconcile_full_access();
         Ok(store)
     }
 
@@ -1159,7 +1159,7 @@ impl Store {
         store.observe_own_history()?;
         store.refresh_deks()?;
         store.protect_created_vaults()?;
-        store.extend_full_access()?;
+        store.reconcile_full_access();
         Ok(store)
     }
 
@@ -1233,7 +1233,7 @@ impl Store {
         tx.commit()?;
         self.cache_dek(id, version, dek);
         if kind != VaultKind::Personal {
-            self.extend_full_access()?;
+            self.reconcile_full_access();
         }
         Ok(id)
     }
@@ -1788,6 +1788,10 @@ impl Store {
         if self.own_devices()?.contains(&member.ed25519) {
             return Err(Error::Message("cet appareil est déjà le vôtre".into()));
         }
+        let Some(label) = crate::model::member_email(label) else {
+            return Err(Error::Message("adresse email invalide".into()));
+        };
+        let label = label.as_str();
         let vaults = self.full_access_vaults()?;
         if vaults.is_empty() {
             return Err(no_vault_to_administer());
@@ -1816,6 +1820,40 @@ impl Store {
             }
         }
         Ok(given + self.extend_full_access()?)
+    }
+
+    /// Keeps full access in step with the vaults, after an opening, a sync or a new vault. It
+    /// never stands in the way of those: what cannot be done now (a vault whose key has not
+    /// arrived yet, for instance) is done at the next opening or sync.
+    fn reconcile_full_access(&mut self) {
+        let _ = self.prune_full_access();
+        let _ = self.extend_full_access();
+    }
+
+    /// Ends the full access of a person who left one of the owned vaults, was removed from it
+    /// or had their role lowered there, from this device or from another one.
+    fn prune_full_access(&mut self) -> Result<()> {
+        ensure_full_access(&self.conn)?;
+        let listed: Vec<[u8; 32]> = {
+            let mut stmt = self.conn.prepare("SELECT ed25519 FROM full_access")?;
+            let rows = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+            let mut keys = Vec::new();
+            for row in rows {
+                keys.push(as_array::<32>(row?)?);
+            }
+            keys
+        };
+        if listed.is_empty() {
+            return Ok(());
+        }
+        for vault_id in self.full_access_vaults()? {
+            for member in self.all_members(vault_id)? {
+                if listed.contains(&member.ed25519) && (member.removed || member.role != Role::Manager) {
+                    self.withdraw_full_access(&member.ed25519)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stops giving this person the vaults made from now on. They keep those they have.
@@ -1854,8 +1892,9 @@ impl Store {
 
     /// Adds the people with full access, as administrators, to each shared vault this device
     /// owns where they have never been: a vault just created here, or one made on another of
-    /// the owner's devices and just received. A vault they were removed from is left alone.
-    /// Does nothing while the store is locked.
+    /// the owner's devices and just received. A vault they were removed from is left alone,
+    /// and so is one that cannot take them now (its key has not arrived yet): the next call
+    /// tries again. Does nothing while the store is locked.
     pub fn extend_full_access(&mut self) -> Result<usize> {
         if self.unlocked.is_none() {
             return Ok(0);
@@ -1898,9 +1937,11 @@ impl Store {
                 {
                     continue;
                 }
-                self.invite(vault_id, person, Role::Manager)?;
-                self.set_member_label(vault_id, &person.ed25519, label)?;
-                added += 1;
+                if self.invite(vault_id, person, Role::Manager).is_ok() {
+                    // The name is a comfort: the person is in even if it cannot be written.
+                    let _ = self.set_member_label(vault_id, &person.ed25519, label);
+                    added += 1;
+                }
             }
         }
         Ok(added)
@@ -4576,7 +4617,7 @@ impl Store {
         self.refresh_deks()?;
         self.reanchor_admin_records()?;
         self.renew_keys_after_removals()?;
-        self.extend_full_access()?;
+        self.reconcile_full_access();
         Ok(report)
     }
 
