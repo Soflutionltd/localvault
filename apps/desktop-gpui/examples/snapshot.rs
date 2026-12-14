@@ -151,6 +151,11 @@ fn main() {
             )
             .expect("an entry to fix");
     }
+    // Twelve earlier days of score, so the picture shows how it moved.
+    let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock").as_secs() / 86_400;
+    for (back, score) in [(12, 58), (11, 58), (9, 61), (8, 66), (6, 66), (5, 70), (3, 74), (2, 74), (1, 78)] {
+        store.record_security_score(today - back, score).expect("an earlier score");
+    }
     let mut snapshot = Some(Snapshot::read(store).expect("the vault's lists"));
     let second = cx
         .open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {

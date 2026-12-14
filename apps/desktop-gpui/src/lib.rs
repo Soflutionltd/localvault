@@ -16,3 +16,6 @@ pub mod settings;
 #[path = "../../../crates/vault-desktop-engine/src/unlock_policy.rs"]
 pub mod unlock_policy;
 pub mod vault;
+/// The same file as the shipped app: the check of passwords against known leaks.
+#[path = "../../../crates/vault-desktop-engine/src/watchtower.rs"]
+pub mod watchtower;

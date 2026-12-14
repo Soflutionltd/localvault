@@ -22,7 +22,7 @@ enum Inner {
 
 /// The sync node runs on Tokio; the window runs on its own executor. One runtime serves every
 /// account opened by this process.
-fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
