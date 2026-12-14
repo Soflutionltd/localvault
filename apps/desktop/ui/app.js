@@ -6902,8 +6902,9 @@ async function drawPeopleSettings(pane, status, vaults) {
     };
     for (const { vault, members } of memberLists) {
       for (const member of members) {
-        if (member.me || member.removed) continue;
-        addPlace(member.label || "Autre appareil", vault, invitationRoleLabel(member.role));
+        // Your own devices (this one and the others of your account) are not other people.
+        if (member.me || member.own || member.removed) continue;
+        addPlace(member.label || "Personne sans nom", vault, invitationRoleLabel(member.role));
       }
     }
     for (const invite of invitations) {
