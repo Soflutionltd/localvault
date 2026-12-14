@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 mod attachments;
 mod entry_views;
 mod passkeys;
+mod system;
 
 use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
 use crate::devices_page::{DevicesEvent, DevicesPage};
@@ -583,6 +584,10 @@ pub struct MainScreen {
     tags_open: bool,
     /// "Tous les comptes" or the one account of the pilot: with one account both show the same.
     all_accounts: bool,
+    /// The density of the list and the zoom the settings ask for.
+    look: crate::look::Look,
+    /// The window that adds a two-factor link handed over by the system.
+    otp_link: Option<system::OtpLinkModal>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -675,6 +680,8 @@ impl MainScreen {
             popover: None,
             tags_open: false,
             all_accounts: true,
+            look: crate::look::Look::saved(),
+            otp_link: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1188,6 +1195,7 @@ impl MainScreen {
 
     /// Follows the one setting this screen keeps in memory: the search of known leaks.
     fn settings_saved(&mut self, cx: &mut Context<Self>) {
+        self.look = crate::look::Look::saved();
         let enabled = Settings::load().hibp_breach_check_enabled;
         if enabled && self.leaks == Leaks::Off {
             self.leaks = Leaks::Ready;
@@ -2463,10 +2471,10 @@ impl MainScreen {
         let id = row.id;
         div()
             .id(("item", row.id.as_u128() as usize))
-            .h(px(56.))
+            .h(px(self.look.row_height()))
             .flex_none()
             .px(px(10.))
-            .gap(px(11.))
+            .gap(px(self.look.row_gap()))
             .rounded(px(9.))
             .flex()
             .items_center()
@@ -2478,8 +2486,8 @@ impl MainScreen {
                 }
             })
             .child(match row.card_network {
-                Some(network) => card_network_badge(network, BadgeSize::Medium),
-                None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Medium),
+                Some(network) => card_network_badge(network, BadgeSize::of_row(self.look)),
+                None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::of_row(self.look)),
             })
             .child(
                 div()
@@ -2971,7 +2979,7 @@ impl Render for MainScreen {
                 }
             }))
             .font_family(FONT_SANS)
-            .text_size(px(14.))
+            .text_size(px(self.look.base_text()))
             .line_height(relative(1.45))
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(INK))
@@ -3006,6 +3014,7 @@ impl Render for MainScreen {
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.otp_link_layer(cx), |root, layer| root.child(layer))
             .child(self.center.clone())
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
@@ -3208,14 +3217,24 @@ pub(crate) fn category(kind: ItemKind) -> Category {
 
 #[derive(Clone, Copy)]
 pub(crate) enum BadgeSize {
+    /// `--avatar-size` of a compact list.
+    Compact,
     Medium,
     Large,
+}
+
+impl BadgeSize {
+    /// The badge of a line of the list, at the density the settings ask for.
+    fn of_row(look: crate::look::Look) -> Self {
+        if look.compact { Self::Compact } else { Self::Medium }
+    }
 }
 
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
 /// picture of its category. The web build's catalogue of brand logos is not in this pilot.
 pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
+        BadgeSize::Compact => (28., 8., 12.5),
         BadgeSize::Medium => (34., 8., 12.5),
         BadgeSize::Large => (46., 12., 16.),
     };
@@ -3241,6 +3260,7 @@ pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: Bad
 /// network's name on its colour, or its two discs. The same marks as the other apps draw.
 pub(crate) fn card_network_badge(network: CardNetwork, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
+        BadgeSize::Compact => (28., 9., 9.),
         BadgeSize::Medium => (34., 9., 9.),
         BadgeSize::Large => (46., 12., 12.),
     };
