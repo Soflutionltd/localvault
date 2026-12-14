@@ -7367,6 +7367,10 @@ async function drawItemView(inner, vaults, vaultMap) {
         const delVault = el("button", "Supprimer ce coffre", "btn btn-danger");
         delVault.type = "button";
         delVault.addEventListener("click", async () => {
+          const ok = window.confirm(
+            `Supprimer définitivement le coffre « ${activeVault.name} » et tous ses éléments ? Ils ne pourront pas être récupérés.`,
+          );
+          if (!ok) return;
           try {
             await api({ cmd: "delete_vault", vault_id: activeVault.id });
             selectedVault = vaults.find((v) => v.kind === "personal")?.id || "";
