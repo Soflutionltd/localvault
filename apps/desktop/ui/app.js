@@ -6628,15 +6628,16 @@ const LOCALVAULT_ANDROID_APP = {
 /**
  * The invitation email, in French on a French system and in English elsewhere.
  * @param {string} vaultName @param {string} inviter @param {string} fileName
+ * @param {boolean} [allVaults] the person administers every shared vault of the inviter
  */
-function invitationEmailText(vaultName, inviter, fileName) {
+function invitationEmailText(vaultName, inviter, fileName, allVaults = false) {
   if (String(navigator.language || "").toLowerCase().startsWith("fr")) {
     return {
       subject: `${inviter} vous invite sur LocalVault`,
       body: [
         "Bonjour,",
         "",
-        `Je vous invite à utiliser LocalVault pour sécuriser vos mots de passe. C'est un gestionnaire de mots de passe gratuit qui garde tout sur vos propres appareils, sans serveur. Je partage avec vous le coffre « ${vaultName} ».`,
+        `Je vous invite à utiliser LocalVault pour sécuriser vos mots de passe. C'est un gestionnaire de mots de passe gratuit qui garde tout sur vos propres appareils, sans serveur. ${allVaults ? "Je vous nomme administrateur de tous mes coffres partagés." : `Je partage avec vous le coffre « ${vaultName} ».`}`,
         "",
         `1. Téléchargez l'application (Windows, Mac ou Linux) : ${LOCALVAULT_DOWNLOAD_PAGE}`,
         `2. Une fois LocalVault installé, double-cliquez sur le fichier joint « ${fileName} » : l'application s'ouvre sur l'invitation.`,
@@ -6654,7 +6655,7 @@ function invitationEmailText(vaultName, inviter, fileName) {
     body: [
       "Hello,",
       "",
-      `I'd like you to use LocalVault to keep your passwords safe. It's a free password manager that keeps everything on your own devices, with no server. I'm sharing the “${vaultName}” vault with you.`,
+      `I'd like you to use LocalVault to keep your passwords safe. It's a free password manager that keeps everything on your own devices, with no server. ${allVaults ? "I'm making you an administrator of all my shared vaults." : `I'm sharing the “${vaultName}” vault with you.`}`,
       "",
       `1. Download the app (Windows, Mac or Linux): ${LOCALVAULT_DOWNLOAD_PAGE}`,
       `2. Once LocalVault is installed, double-click the attached file “${fileName}”: the app opens on the invitation.`,
@@ -6732,7 +6733,7 @@ async function drawPeopleSettings(pane, status, vaults) {
     el("h3", "Inviter une personne"),
     el(
       "p",
-      "Invitez-la sur un coffre pour partager ses entrées, ou seulement sur l'application : vous partagerez des coffres plus tard, depuis cette page ou celle du coffre.",
+      "Invitez-la sur un coffre pour partager ses entrées, ou seulement sur l'application : vous partagerez des coffres plus tard, depuis cette page ou celle du coffre. Un administrateur de tous les coffres reçoit d'un coup tous vos coffres partagés, et ceux que vous créerez ensuite. Le coffre Personnel n'est jamais partagé.",
       "section-desc",
     ),
   );
@@ -6755,6 +6756,20 @@ async function drawPeopleSettings(pane, status, vaults) {
     option.textContent = vaultLabel(vault);
     target.append(option);
   }
+  // One choice per account that owns shared vaults: the person administers them all.
+  const ALL_VAULTS = "all:";
+  /** @param {string} accountId */
+  const ownedIn = (accountId) =>
+    manageable.filter((vault) => vault.role === "admin" && (vault.account_id || "primary") === accountId);
+  for (const accountId of new Set(manageable.filter((vault) => vault.role === "admin").map((vault) => vault.account_id || "primary"))) {
+    const option = document.createElement("option");
+    option.value = `${ALL_VAULTS}${accountId}`;
+    const accountName = ownedIn(accountId)[0].account_name || "Compte";
+    option.textContent = showAccount
+      ? `Tous les coffres partagés (${accountName}), comme administrateur`
+      : "Tous les coffres partagés, comme administrateur";
+    target.append(option);
+  }
   if (manageable.length) target.value = manageable[0].id;
 
   let chosenRole = "editor";
@@ -6763,6 +6778,16 @@ async function drawPeopleSettings(pane, status, vaults) {
   let roleBtns = [];
   const drawRoles = () => {
     roleSeg.replaceChildren();
+    if (target.value.startsWith(ALL_VAULTS)) {
+      // Every vault at once is an administrator's access: there is no role to pick.
+      roleSeg.hidden = false;
+      const only = el("button", "Administrateur");
+      only.type = "button";
+      only.classList.add("active");
+      roleSeg.append(only);
+      roleBtns = [];
+      return;
+    }
     const vault = manageable.find((candidate) => candidate.id === target.value);
     roleSeg.hidden = !vault;
     if (!vault) return;
@@ -6801,7 +6826,11 @@ async function drawPeopleSettings(pane, status, vaults) {
       email.focus();
       return;
     }
-    const vault = manageable.find((candidate) => candidate.id === target.value);
+    const allVaults = target.value.startsWith(ALL_VAULTS);
+    // An invitation file names one vault: the first one stands for them all.
+    const vault = allVaults
+      ? ownedIn(target.value.slice(ALL_VAULTS.length))[0]
+      : manageable.find((candidate) => candidate.id === target.value);
     const inviter = emailOf(vault ? vault.account_id : currentSettings?.active_account_id);
     if (!inviter) {
       inviteErr.textContent = "Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.";
@@ -6818,18 +6847,19 @@ async function drawPeopleSettings(pane, status, vaults) {
       }
       const proof = await askMemberChange({
         title: "Inviter par e-mail",
-        detail: `Un message à ${address} s'ouvrira dans votre messagerie, avec l'invitation à « ${vault.name} » en pièce jointe (valable 7 jours). Rien ne part sans vous, et la personne n'entre qu'après votre accord.`,
+        detail: `Un message à ${address} s'ouvrira dans votre messagerie, avec l'invitation à ${allVaults ? "tous vos coffres partagés, comme administrateur," : `« ${vault.name} »`} en pièce jointe (valable 7 jours). Rien ne part sans vous, et la personne n'entre qu'après votre accord.`,
         accountId: vault.account_id,
         needsTotp: true,
       });
       if (!proof) return;
       // The app puts the attached file's real name in place of {file}.
-      const text = invitationEmailText(vault.name, inviter, "{file}");
+      const text = invitationEmailText(vault.name, inviter, "{file}", allVaults);
       const result = await api({
         cmd: "create_email_invitation",
         vault_id: vault.id,
         email: address,
-        role: chosenRole,
+        role: allVaults ? "manager" : chosenRole,
+        all_vaults: allVaults,
         subject: text.subject,
         body: text.body,
         ...proof,
@@ -6889,7 +6919,7 @@ async function drawPeopleSettings(pane, status, vaults) {
     ]);
     peopleList.replaceChildren();
     // One row per person, with every vault they share and each invitation still waiting.
-    /** @type {Map<string, {name: string, places: Array<{vault: any, text: string}>}>} */
+    /** @type {Map<string, {name: string, places: Array<{vault: any, text: string}>, everywhere: Array<{vault_id: string, ed25519: string}>}>} */
     const people = new Map();
     /**
      * @param {string} name
@@ -6898,15 +6928,17 @@ async function drawPeopleSettings(pane, status, vaults) {
      */
     const addPlace = (name, vault, text) => {
       const key = name.toLowerCase();
-      const person = people.get(key) || { name, places: [] };
+      const person = people.get(key) || { name, places: [], everywhere: [] };
       person.places.push({ vault, text });
       people.set(key, person);
+      return person;
     };
     for (const { vault, members } of memberLists) {
       for (const member of members) {
         // Your own devices (this one and the others of your account) are not other people.
         if (member.me || member.own || member.removed) continue;
-        addPlace(member.label || "Personne sans nom", vault, invitationRoleLabel(member.role));
+        const person = addPlace(member.label || "Personne sans nom", vault, invitationRoleLabel(member.role));
+        if (member.full_access) person.everywhere.push({ vault_id: vault.id, ed25519: member.ed25519 });
       }
     }
     for (const invite of invitations) {
@@ -6919,7 +6951,9 @@ async function drawPeopleSettings(pane, status, vaults) {
       addPlace(
         invite.email,
         vault,
-        `${invitationRoleLabel(invite.role)}, invitation en attente jusqu'au ${until}`,
+        invite.full_access
+          ? `Administrateur de tous les coffres partagés, invitation en attente jusqu'au ${until}`
+          : `${invitationRoleLabel(invite.role)}, invitation en attente jusqu'au ${until}`,
       );
     }
     const count = people.size;
@@ -6935,6 +6969,30 @@ async function drawPeopleSettings(pane, status, vaults) {
         ),
       );
       const actions = el("div", "", "actions-row");
+      if (person.everywhere.length) {
+        info.append(
+          el("span", "Administre tous vos coffres partagés, y compris les prochains.", "member-role"),
+        );
+        const stop = el("button", "Retirer l'accès à tout", "btn btn-ghost btn-sm");
+        stop.type = "button";
+        stop.title = "La personne garde ses coffres actuels, mais ne reçoit plus les prochains.";
+        stop.addEventListener("click", async () => {
+          try {
+            // The list is kept per device key: each key of the person is withdrawn once.
+            const seen = new Set();
+            for (const entry of person.everywhere) {
+              if (seen.has(entry.ed25519)) continue;
+              seen.add(entry.ed25519);
+              await api({ cmd: "withdraw_full_access", vault_id: entry.vault_id, ed25519: entry.ed25519 });
+            }
+            showToast(`${person.name} garde ses coffres actuels, sans recevoir les prochains.`);
+            await drawPeople();
+          } catch (error) {
+            showToast(errorMessage(error));
+          }
+        });
+        actions.append(stop);
+      }
       for (const vault of new Set(person.places.map((place) => place.vault))) {
         const open = el("button", vault.name, "btn btn-secondary btn-sm");
         open.type = "button";

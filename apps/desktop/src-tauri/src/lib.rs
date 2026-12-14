@@ -1554,10 +1554,17 @@ enum Command {
         role: String,
         subject: String,
         body: String,
+        /// The person administers every shared vault of the owner, `vault_id` being one.
+        #[serde(default)]
+        all_vaults: bool,
         #[serde(default)]
         totp_code: Option<String>,
         #[serde(default)]
         current_password: Option<String>,
+    },
+    WithdrawFullAccess {
+        vault_id: String,
+        ed25519: String,
     },
     ListEmailInvitations,
     AcceptEmailInvitation {
@@ -4180,6 +4187,7 @@ async fn api(
             role,
             subject,
             body,
+            all_vaults,
             totp_code,
             current_password,
         } => {
@@ -4194,14 +4202,21 @@ async fn api(
                     current_password: current_password.as_deref(),
                     require_totp: true,
                 },
-                "inviter une personne dans un coffre",
+                if all_vaults {
+                    "inviter un administrateur de tous vos coffres"
+                } else {
+                    "inviter une personne dans un coffre"
+                },
             )
             .await?;
             let inviter = account_email_for_vault(&state, vid)?;
             let node = node_for_vault(&state, vid)?;
-            let contents = node
-                .create_invitation(vid, &email, role, &inviter)
-                .map_err(|err| err.to_string())?;
+            let contents = if all_vaults {
+                node.create_full_access_invitation(vid, &email, &inviter)
+            } else {
+                node.create_invitation(vid, &email, role, &inviter)
+            }
+            .map_err(|err| err.to_string())?;
             let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
             let path = invitation_file::write_outgoing(&file.vault_name, &file.token, &contents)?;
             let handle = state
@@ -4227,6 +4242,14 @@ async fn api(
                 "file_name": file_name,
             }))
         }
+        Command::WithdrawFullAccess { vault_id, ed25519 } => {
+            let vid = parse_uuid(&vault_id)?;
+            let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
+            let node = node_for_vault(&state, vid)?;
+            let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+            ui(store.withdraw_full_access(&key))?;
+            Ok(json!({ "ok": true }))
+        }
         Command::ListEmailInvitations => {
             let mut list = Vec::new();
             for node in all_unlocked_nodes(&state) {
@@ -4237,6 +4260,7 @@ async fn api(
                         "email": sent.email,
                         "role": sent.role.as_str(),
                         "expires_unix": sent.expires_unix,
+                        "full_access": sent.full_access,
                         "requested": sent.requested.map(|request| json!({
                             "device_name": request.device_name,
                             "requested_unix": request.requested_unix,
@@ -4288,14 +4312,20 @@ async fn api(
                     .iter()
                     .map(|member| ui(store.is_own_device(&member.ed25519)))
                     .collect::<Result<_, _>>()?;
+                let full_access: Vec<bool> = members
+                    .iter()
+                    .map(|member| ui(store.has_full_access(&member.ed25519)))
+                    .collect::<Result<_, _>>()?;
                 Ok(json!({
                     "protected": ui(store.is_protected(vid))?,
                     "can_manage": ui(store.can_manage(vid))?,
                     "members": members
                         .into_iter()
                         .zip(own)
-                        .map(|(member, own)| json!({
+                        .zip(full_access)
+                        .map(|((member, own), full_access)| json!({
                             "own": own,
+                            "full_access": full_access,
                             "ed25519": encode_public_key(&member.ed25519),
                             "role": member.role.as_str(),
                             "label": member.label,

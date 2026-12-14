@@ -824,6 +824,58 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     carol.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_full_access_invitation_hands_over_every_shared_vault_and_the_next_ones() {
+    let alice_dir = tempfile::tempdir().unwrap();
+    let bob_dir = tempfile::tempdir().unwrap();
+    let alice = bind_node(alice_dir.path(), "alice.db", "Alice").await;
+    let bob = bind_node(bob_dir.path(), "bob.db", "Bob").await;
+    let (personal, family, shop) = {
+        let mut guard = alice.store().lock().unwrap();
+        let personal = guard.ensure_personal_vault().unwrap();
+        let family = guard.create_vault("Famille", VaultKind::Shared).unwrap();
+        let shop = guard.create_vault("Boutique", VaultKind::Shared).unwrap();
+        guard
+            .put_item(shop, login("Caisse", "https://caisse.example", "secret"))
+            .unwrap();
+        (personal, family, shop)
+    };
+    // The Personal vault is never the way in.
+    assert!(
+        alice
+            .create_full_access_invitation(personal, "bob@example.com", "alice@example.com")
+            .is_err()
+    );
+    let file = alice
+        .create_full_access_invitation(family, "bob@example.com", "alice@example.com")
+        .unwrap();
+    let sent = alice.sent_invitations().unwrap();
+    assert!(sent[0].full_access);
+    assert_eq!(sent[0].role, Role::Manager);
+
+    bob.join_invitation(&file).unwrap();
+    assert!(bob.sync_with(alice.endpoint_addr()).await.is_err());
+    let token = alice.sent_invitations().unwrap()[0].token.clone();
+    alice.accept_invitation(&token).unwrap();
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
+    assert!(knows_vault(&bob, family));
+    assert_eq!(titles(&bob, shop), vec!["Caisse".to_string()]);
+    assert!(!knows_vault(&bob, personal));
+    assert!(bob.store().lock().unwrap().can_manage(shop).unwrap());
+
+    // A vault Alice makes afterwards reaches Bob with no new invitation.
+    let later = alice
+        .store()
+        .lock()
+        .unwrap()
+        .create_vault("Atelier", VaultKind::Shared)
+        .unwrap();
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
+    assert!(knows_vault(&bob, later));
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 fn knows_vault(node: &Node, vault_id: uuid::Uuid) -> bool {
     node.store()
         .lock()

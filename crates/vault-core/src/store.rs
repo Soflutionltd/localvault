@@ -287,6 +287,7 @@ impl Store {
         store.observe_own_history()?;
         store.refresh_deks()?;
         store.protect_created_vaults()?;
+        store.extend_full_access()?;
         Ok(store)
     }
 
@@ -1158,6 +1159,7 @@ impl Store {
         store.observe_own_history()?;
         store.refresh_deks()?;
         store.protect_created_vaults()?;
+        store.extend_full_access()?;
         Ok(store)
     }
 
@@ -1230,6 +1232,9 @@ impl Store {
         insert_wrap(&tx, &wrapped)?;
         tx.commit()?;
         self.cache_dek(id, version, dek);
+        if kind != VaultKind::Personal {
+            self.extend_full_access()?;
+        }
         Ok(id)
     }
 
@@ -1598,7 +1603,9 @@ impl Store {
             tx.commit()?;
             return Ok(());
         }
-        self.remove_and_rotate(vault_id, &[*member_ed25519], None, None)
+        self.remove_and_rotate(vault_id, &[*member_ed25519], None, None)?;
+        // Taken out of one vault, the person no longer has them all.
+        self.withdraw_full_access(member_ed25519)
     }
 
     /// Removes members and rotates the vault key so they cannot read later changes. `promoted`
@@ -1766,7 +1773,137 @@ impl Store {
         let tx = self.conn.transaction()?;
         insert_member(&tx, &record)?;
         tx.commit()?;
+        if role != Role::Manager {
+            // Lowered in one vault, the person no longer administers them all.
+            self.withdraw_full_access(member_ed25519)?;
+        }
         Ok(())
+    }
+
+    /// Gives a person every shared vault this device owns, as an administrator: those that
+    /// exist now, and each one created or received later (`extend_full_access`). Where the
+    /// person already has a limited role, or was removed, they become an administrator. The
+    /// Personal vault is never part of it. The list stays on this device.
+    pub fn grant_full_access(&mut self, member: &IdentityPublic, label: &str) -> Result<usize> {
+        if self.own_devices()?.contains(&member.ed25519) {
+            return Err(Error::Message("cet appareil est déjà le vôtre".into()));
+        }
+        let vaults = self.full_access_vaults()?;
+        if vaults.is_empty() {
+            return Err(no_vault_to_administer());
+        }
+        ensure_full_access(&self.conn)?;
+        self.conn.execute(
+            "INSERT INTO full_access (ed25519, x25519, label) VALUES (?1, ?2, ?3)
+             ON CONFLICT(ed25519) DO UPDATE SET x25519 = excluded.x25519, label = excluded.label",
+            params![member.ed25519.as_slice(), member.x25519.as_slice(), label.trim()],
+        )?;
+        let mut given = 0usize;
+        for vault_id in vaults {
+            match self.member_record(vault_id, &member.ed25519)? {
+                Some(record) if !record.removed => {
+                    if record.role.is_limited() {
+                        self.set_member_role(vault_id, &member.ed25519, Role::Manager)?;
+                        given += 1;
+                    }
+                }
+                Some(_) => {
+                    self.invite(vault_id, member, Role::Manager)?;
+                    self.set_member_label(vault_id, &member.ed25519, label)?;
+                    given += 1;
+                }
+                None => {}
+            }
+        }
+        Ok(given + self.extend_full_access()?)
+    }
+
+    /// Stops giving this person the vaults made from now on. They keep those they have.
+    pub fn withdraw_full_access(&mut self, member_ed25519: &[u8; 32]) -> Result<()> {
+        ensure_full_access(&self.conn)?;
+        self.conn.execute(
+            "DELETE FROM full_access WHERE ed25519 = ?1",
+            params![member_ed25519.as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether this device gives this person every shared vault it owns.
+    pub fn has_full_access(&self, member_ed25519: &[u8; 32]) -> Result<bool> {
+        ensure_full_access(&self.conn)?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM full_access WHERE ed25519 = ?1",
+                params![member_ed25519.as_slice()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The shared vaults this device owns: the ones a person with full access administers.
+    pub fn full_access_vaults(&self) -> Result<Vec<uuid::Uuid>> {
+        Ok(self
+            .member_vaults()?
+            .into_iter()
+            .filter(|vault| vault.kind != VaultKind::Personal && vault.role == Role::Admin)
+            .map(|vault| vault.id)
+            .collect())
+    }
+
+    /// Adds the people with full access, as administrators, to each shared vault this device
+    /// owns where they have never been: a vault just created here, or one made on another of
+    /// the owner's devices and just received. A vault they were removed from is left alone.
+    /// Does nothing while the store is locked.
+    pub fn extend_full_access(&mut self) -> Result<usize> {
+        if self.unlocked.is_none() {
+            return Ok(0);
+        }
+        ensure_full_access(&self.conn)?;
+        let people: Vec<(IdentityPublic, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT ed25519, x25519, label FROM full_access")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut people = Vec::new();
+            for row in rows {
+                let (ed25519, x25519, label) = row?;
+                people.push((
+                    IdentityPublic {
+                        ed25519: as_array::<32>(ed25519)?,
+                        x25519: as_array::<32>(x25519)?,
+                    },
+                    label,
+                ));
+            }
+            people
+        };
+        if people.is_empty() {
+            return Ok(0);
+        }
+        let mut added = 0usize;
+        for vault_id in self.full_access_vaults()? {
+            let members = self.all_members(vault_id)?;
+            for (person, label) in &people {
+                if members
+                    .iter()
+                    .any(|member| member.ed25519 == person.ed25519 || member.x25519 == person.x25519)
+                {
+                    continue;
+                }
+                self.invite(vault_id, person, Role::Manager)?;
+                self.set_member_label(vault_id, &person.ed25519, label)?;
+                added += 1;
+            }
+        }
+        Ok(added)
     }
 
     /// True when the vault has a principal administrator: only administrators then sign its
@@ -4439,6 +4576,7 @@ impl Store {
         self.refresh_deks()?;
         self.reanchor_admin_records()?;
         self.renew_keys_after_removals()?;
+        self.extend_full_access()?;
         Ok(report)
     }
 
@@ -6244,6 +6382,25 @@ fn ensure_renewal_watch(conn: &Connection) -> Result<()> {
             vault_id BLOB PRIMARY KEY,
             key_version INTEGER NOT NULL,
             first_seen_ms INTEGER NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+fn no_vault_to_administer() -> Error {
+    Error::Message(
+        "Créez d'abord un coffre partagé : un administrateur reçoit tous vos coffres partagés, jamais le coffre Personnel."
+            .into(),
+    )
+}
+
+/// The people this device gives every shared vault it owns. Kept on this device only.
+fn ensure_full_access(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS full_access (
+            ed25519 BLOB PRIMARY KEY,
+            x25519 BLOB NOT NULL,
+            label TEXT NOT NULL
         );",
     )?;
     Ok(())

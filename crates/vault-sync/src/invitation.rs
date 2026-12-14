@@ -70,6 +70,8 @@ pub struct SentInvitation {
     pub email: String,
     pub role: Role,
     pub expires_unix: u64,
+    /// Once let in, the person administers every shared vault of the inviter.
+    pub full_access: bool,
     /// Someone opened it and waits for an answer.
     pub requested: Option<InvitationRequest>,
 }
@@ -187,6 +189,34 @@ impl Node {
         role: Role,
         inviter_label: &str,
     ) -> Result<String> {
+        self.make_invitation(vault_id, email, role, inviter_label, false)
+    }
+
+    /// Makes an invitation file for `email` to administer every shared vault this device
+    /// owns, those made later included. The file names `vault_id`, one of them; the others
+    /// are handed over when this device's owner accepts.
+    pub fn create_full_access_invitation(
+        &self,
+        vault_id: Uuid,
+        email: &str,
+        inviter_label: &str,
+    ) -> Result<String> {
+        if !lock_store(&self.inner).full_access_vaults()?.contains(&vault_id) {
+            return Err(Error::Core(vault_core::Error::Message(
+                "Seul le propriétaire d'un coffre partagé donne accès à tous ses coffres.".into(),
+            )));
+        }
+        self.make_invitation(vault_id, email, Role::Manager, inviter_label, true)
+    }
+
+    fn make_invitation(
+        &self,
+        vault_id: Uuid,
+        email: &str,
+        role: Role,
+        inviter_label: &str,
+        full_access: bool,
+    ) -> Result<String> {
         let email = member_email(email).ok_or_else(|| {
             Error::Core(vault_core::Error::Message("Adresse e-mail invalide.".into()))
         })?;
@@ -229,6 +259,7 @@ impl Node {
             role.as_str(),
             &email,
             expires,
+            full_access,
         )?;
         serde_json::to_string_pretty(&file).map_err(|_| Error::Protocol)
     }
@@ -270,6 +301,7 @@ impl Node {
                 email: row.email,
                 role,
                 expires_unix: row.expires_unix,
+                full_access: row.full_access,
                 requested,
             });
         }
@@ -321,6 +353,9 @@ impl Node {
                 Err(err) => return Err(err.into()),
             }
             store.set_member_label(vault_id, &ed25519, &row.email)?;
+            if row.full_access {
+                store.grant_full_access(&IdentityPublic { x25519, ed25519 }, &row.email)?;
+            }
         }
         {
             let peers = lock_peers(&self.inner);
