@@ -153,10 +153,15 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* No title bar: the window is one surface and the traffic lights sit over the sidebar. This
-   strip, as wide as the sidebar, is what the window is dragged by there; the top bar of the
-   content drags it too. */
+/* macOS only (`mac-overlay`): no title bar, the window is one surface and the traffic lights sit
+   over the sidebar. This strip, as wide as the sidebar, is what the window is dragged by there;
+   the top bar of the content drags it too. Windows and Linux keep their native title bar. */
 .window-drag {
+  display: none;
+}
+
+.mac-overlay .window-drag {
+  display: block;
   position: fixed;
   top: 0;
   left: 0;
@@ -165,7 +170,7 @@ body {
   z-index: 90;
 }
 
-body:has(.app-shell.sidebar-collapsed) .window-drag {
+.mac-overlay body:has(.app-shell.sidebar-collapsed) .window-drag {
   width: 78px;
 }
 
@@ -647,8 +652,12 @@ textarea.input {
 
 .sidebar-header {
   flex-shrink: 0;
-  /* The traffic lights sit in the first 36 px. */
-  padding: 40px 10px 8px;
+  padding: 12px 10px 8px;
+}
+
+/* The traffic lights sit in the first 36 px. */
+.mac-overlay .sidebar-header {
+  padding-top: 40px;
 }
 
 .sidebar-scroll {
@@ -2474,7 +2483,7 @@ textarea.input {
   font-size: 14px;
 }
 
-/* The settings fill the window under the title bar, above the app and below its dialogs. */
+/* The settings fill the window over the whole window, above the app and below its dialogs. */
 .settings-page {
   position: fixed;
   top: 0;
@@ -2486,8 +2495,8 @@ textarea.input {
   background: var(--bg-surface);
 }
 
-.settings-page .settings-sidebar {
-  /* The traffic lights sit in the first 36 px. */
+/* The traffic lights sit in the first 36 px. */
+.mac-overlay .settings-page .settings-sidebar {
   padding-top: 42px;
 }
 
@@ -5642,7 +5651,7 @@ textarea.input {
 }
 
 /* Without the sidebar the traffic lights sit over the top bar. */
-.app-shell.sidebar-collapsed .topbar {
+.mac-overlay .app-shell.sidebar-collapsed .topbar {
   padding-left: 86px;
 }
 
