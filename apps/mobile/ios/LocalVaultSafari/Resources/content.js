@@ -318,6 +318,12 @@ function isForeignFrame() {
 
   function placePopup(field) {
     const rect = field.getBoundingClientRect();
+    // A page that draws its form again leaves the old field detached or hidden: its box is then
+    // empty and the menu would sit in the page's top-left corner.
+    if (!field.isConnected || (rect.width === 0 && rect.height === 0)) {
+      closePopup();
+      return;
+    }
     const width = Math.max(276, Math.min(350, rect.width));
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
     const belowSpace = window.innerHeight - rect.bottom;

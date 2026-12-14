@@ -1192,6 +1192,12 @@ function isForeignFrame(rulesText = "") {
 
   function placePopup(field) {
     const rect = field.getBoundingClientRect();
+    // A page that draws its form again (sign-out, account switch) leaves the old field detached
+    // or hidden: its box is then empty and the menu would sit in the page's top-left corner.
+    if (!field.isConnected || (rect.width === 0 && rect.height === 0)) {
+      closePopup();
+      return;
+    }
     const maxViewportW = Math.max(280, window.innerWidth - 16);
     const width = Math.min(maxViewportW, Math.max(360, Math.min(440, Math.max(rect.width, 380))));
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
