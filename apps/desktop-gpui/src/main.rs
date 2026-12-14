@@ -5,10 +5,15 @@
 
 use std::path::{Path, PathBuf};
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
+
+use macos_embedded_touch::{TouchOutcome, ViewRect};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Root;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use vault_core::{KdfParams, Store};
 use zeroize::Zeroizing;
@@ -46,6 +51,55 @@ fn rgba_hex(color: u32, alpha: f32) -> Hsla {
     value
 }
 
+/// The demo vault's password for Touch ID, kept in the login Keychain like the shipped app does,
+/// under a service of its own so it never meets the real accounts.
+#[cfg(target_os = "macos")]
+mod keychain {
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
+    use zeroize::Zeroizing;
+
+    const SERVICE: &str = "com.localvault.gpui-pilot";
+    const ACCOUNT: &str = "demo-master-password";
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+    pub fn store(password: &str) -> Result<(), String> {
+        let _ = delete_generic_password(SERVICE, ACCOUNT);
+        set_generic_password(SERVICE, ACCOUNT, password.as_bytes()).map_err(|err| err.to_string())
+    }
+
+    pub fn read() -> Result<Zeroizing<String>, String> {
+        let mut bytes = match get_generic_password(SERVICE, ACCOUNT) {
+            Ok(bytes) => bytes,
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
+                return Err(
+                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
+                        .into(),
+                );
+            }
+            Err(err) => return Err(format!("Impossible de lire le Trousseau : {err}")),
+        };
+        let text = String::from_utf8(bytes.clone()).map_err(|_| "Mot de passe Touch ID illisible.".to_string());
+        zeroize::Zeroize::zeroize(&mut bytes);
+        text.map(Zeroizing::new)
+    }
+}
+
+/// The NSWindow behind a GPUI window, as `macos_embedded_touch` expects it.
+#[cfg(target_os = "macos")]
+fn ns_window_ptr(window: &Window) -> Option<*mut std::ffi::c_void> {
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: GPUI hands out the live NSView of this window, and this runs on the main thread.
+    let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let ns_window = view.window()?;
+    Some(objc2::rc::Retained::as_ptr(&ns_window) as *mut std::ffi::c_void)
+}
+
 /// What the unlock screen shows once the vault is open.
 struct OpenedVault {
     vault_names: Vec<String>,
@@ -65,6 +119,11 @@ struct UnlockScreen {
     phase: Phase,
     vault_path: PathBuf,
     background: Arc<Image>,
+    /// Where the fingerprint sits in the window, measured at each paint: the native Touch ID view
+    /// is laid exactly over it.
+    touch_slot: Rc<Cell<Bounds<Pixels>>>,
+    /// True while the native Touch ID view is mounted and waiting for a finger (it shows red).
+    touch_active: bool,
     _subscription: Subscription,
 }
 
@@ -87,6 +146,8 @@ impl UnlockScreen {
                 ImageFormat::Png,
                 include_bytes!("../assets/gate-background.png").to_vec(),
             )),
+            touch_slot: Rc::new(Cell::new(Bounds::default())),
+            touch_active: false,
             _subscription: subscription,
         }
     }
@@ -117,9 +178,17 @@ impl UnlockScreen {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.phase = Phase::Opening;
         cx.notify();
+        self.stop_touch();
         let path = self.vault_path.clone();
-        // Deriving the key takes about a second: it runs off the interface thread.
-        let opening = cx.background_spawn(async move { open_demo_vault(&path, &password) });
+        // Deriving the key takes about a second: it runs off the interface thread. Once it opens,
+        // the password is remembered for Touch ID, as the shipped app does on this screen.
+        let opening = cx.background_spawn(async move {
+            let opened: OpenedVault = open_demo_vault(&path, &password)?;
+            #[cfg(target_os = "macos")]
+            keychain::store(&password)
+                .map_err(|err| format!("Touch ID n'a pas pu être enregistré : {err}"))?;
+            Ok::<_, String>(opened)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
             this.update_in(cx, |this, window, cx| {
@@ -131,6 +200,112 @@ impl UnlockScreen {
                             error: Some(message.into()),
                         }
                     }
+                };
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Mounts Apple's own Touch ID view over the fingerprint and waits for a finger, like the
+    /// shipped app: the fingerprint turns red, and a recognised finger opens the vault.
+    #[cfg(target_os = "macos")]
+    fn start_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.touch_active || !matches!(self.phase, Phase::Locked { .. }) {
+            return;
+        }
+        if let Err(message) = keychain::read() {
+            self.phase = Phase::Locked { error: Some(message.into()) };
+            cx.notify();
+            return;
+        }
+        let Some(ns_window) = ns_window_ptr(window) else {
+            return;
+        };
+        let slot = self.touch_slot.get();
+        let rect = ViewRect {
+            x: f64::from(f32::from(slot.origin.x)),
+            y: f64::from(f32::from(slot.origin.y)),
+            width: f64::from(f32::from(slot.size.width)),
+            height: f64::from(f32::from(slot.size.height)),
+        };
+        let generation = macos_embedded_touch::next_generation();
+        if !macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect) {
+            self.phase = Phase::Locked {
+                error: Some("Touch ID indisponible sur ce Mac.".into()),
+            };
+            cx.notify();
+            return;
+        }
+        self.touch_active = true;
+        self.phase = Phase::Locked { error: None };
+        cx.notify();
+        let (sender, receiver) = async_channel::bounded::<TouchOutcome>(1);
+        cx.spawn_in(window, async move |this, cx| {
+            // One layout pass first, so Touch ID starts listening without a second click.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(40))
+                .await;
+            this.update_in(cx, |_, window, _| {
+                if let Some(ns_window) = ns_window_ptr(window) {
+                    macos_embedded_touch::evaluate_on_main_thread(
+                        ns_window,
+                        generation,
+                        "déverrouiller LocalVault",
+                        move |_, outcome| {
+                            let _ = sender.try_send(outcome);
+                        },
+                    );
+                }
+            })?;
+            let outcome = receiver.recv().await.ok();
+            this.update_in(cx, |this, window, cx| {
+                if macos_embedded_touch::current_generation() != generation {
+                    return;
+                }
+                this.stop_touch();
+                match outcome {
+                    Some(TouchOutcome::Success) => match keychain::read() {
+                        Ok(password) => this.open_with(password, window, cx),
+                        Err(message) => this.phase = Phase::Locked { error: Some(message.into()) },
+                    },
+                    Some(TouchOutcome::Failed { canceled: true, .. }) | None => {}
+                    Some(TouchOutcome::Failed { message, .. }) => {
+                        this.phase = Phase::Locked { error: Some(message.into()) };
+                    }
+                    Some(TouchOutcome::Unavailable) => {
+                        this.phase = Phase::Locked {
+                            error: Some("Touch ID indisponible sur ce Mac.".into()),
+                        };
+                    }
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    fn stop_touch(&mut self) {
+        if self.touch_active {
+            self.touch_active = false;
+            macos_embedded_touch::next_generation();
+            macos_embedded_touch::unmount_on_main_thread(None);
+        }
+    }
+
+    /// Opens the vault with a password that came from the Keychain after Touch ID.
+    #[cfg(target_os = "macos")]
+    fn open_with(&mut self, password: zeroize::Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.phase = Phase::Opening;
+        cx.notify();
+        let path = self.vault_path.clone();
+        let opening = cx.background_spawn(async move { open_demo_vault(&path, &password) });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = opening.await;
+            this.update(cx, |this, cx| {
+                this.phase = match outcome {
+                    Ok(opened) => Phase::Open(opened),
+                    Err(message) => Phase::Locked { error: Some(message.into()) },
                 };
                 cx.notify();
             })
@@ -247,6 +422,7 @@ impl UnlockScreen {
 
     /// `.embedded-touch-panel`: the fingerprint and its caption, above the password.
     fn touch_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let slot = self.touch_slot.clone();
         div()
             .w_full()
             .flex()
@@ -263,8 +439,18 @@ impl UnlockScreen {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(TOUCH, 26., 1.9, INK))
+                    .relative()
+                    .child(
+                        canvas(move |bounds, _, _| slot.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
+                    .when(!self.touch_active, |slot| slot.child(icon(TOUCH, 26., 1.9, INK)))
                     .on_click(cx.listener(|this, _, window, cx| {
+                        #[cfg(target_os = "macos")]
+                        this.start_touch(window, cx);
+                        #[cfg(not(target_os = "macos"))]
                         this.password.update(cx, |state, cx| state.focus(window, cx));
                     })),
             )
