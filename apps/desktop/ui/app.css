@@ -7346,3 +7346,32 @@ textarea.input {
 }
 
 
+
+/* Right-click menu on a sidebar vault */
+.vault-context-menu {
+  top: auto;
+  left: auto;
+  width: 230px;
+  z-index: 80;
+}
+
+.menu-entry-danger {
+  color: var(--danger, #dc2626);
+}
+
+.menu-entry-danger:hover {
+  background: var(--danger, #dc2626);
+  color: #ffffff;
+}
+
+.vault-context-note {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--ink-tertiary);
+}
+
+.nav-item,
+.nav-heading {
+  -webkit-user-select: none;
+  user-select: none;
+}

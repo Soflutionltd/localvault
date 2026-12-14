@@ -2086,6 +2086,17 @@ impl Store {
             .collect())
     }
 
+    /// True when someone other than this person (this device and their own devices) is an
+    /// active member: the vault is shared, not just shareable.
+    pub fn shared_with_others(&self, vault_id: uuid::Uuid) -> Result<bool> {
+        self.require_known_vault(vault_id)?;
+        let own = self.own_devices()?;
+        Ok(self
+            .all_members(vault_id)?
+            .iter()
+            .any(|member| !member.removed && !own.contains(&member.ed25519)))
+    }
+
     pub fn set_member_label(
         &mut self,
         vault_id: uuid::Uuid,

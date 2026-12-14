@@ -71,6 +71,19 @@ fn rejects_wrong_password_and_tampered_payload() {
 }
 
 #[test]
+fn a_new_vault_is_shared_only_once_someone_else_joins() {
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, bob) = fresh("bob.db");
+    let vault = alice.create_vault("Restaurant", VaultKind::Shared).unwrap();
+    assert!(!alice.shared_with_others(vault).unwrap());
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    assert!(alice.shared_with_others(vault).unwrap());
+    alice.revoke(vault, &bob_id.ed25519).unwrap();
+    assert!(!alice.shared_with_others(vault).unwrap());
+}
+
+#[test]
 fn share_then_revoke_hides_new_items() {
     let (_alice_dir, mut alice) = fresh("alice.db");
     let (_bob_dir, mut bob) = fresh("bob.db");

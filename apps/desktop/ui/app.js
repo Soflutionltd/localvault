@@ -787,6 +787,116 @@ async function api(command) {
 /** Refusal sent when a vault is opened on a computer that has never been shown the 2FA code. */
 const NEW_DEVICE_NEEDS_TOTP = "Nouvel appareil : saisissez le code 2FA du compte pour l'ouvrir ici.";
 
+/** @type {(() => void) | null} */
+let closeVaultContextMenu = null;
+
+/**
+ * The app's own right-click menu on a vault of the sidebar: share it, or delete it.
+ * @param {MouseEvent} event
+ * @param {any} vault
+ */
+function openVaultContextMenu(event, vault) {
+  closeVaultContextMenu?.();
+  const isPersonal = vault.kind === "personal";
+  const menu = el("div", "", "account-menu vault-context-menu");
+  menu.setAttribute("role", "menu");
+  /** @param {string} label @param {() => void} onPick @param {string} [extra] */
+  const entry = (label, onPick, extra = "") => {
+    const btn = el("button", label, `menu-entry ${extra}`.trim());
+    btn.type = "button";
+    btn.setAttribute("role", "menuitem");
+    btn.addEventListener("click", () => {
+      close();
+      onPick();
+    });
+    menu.append(btn);
+    return btn;
+  };
+  entry("Ouvrir", () => {
+    navSection = "vault";
+    selectedVault = vault.id;
+    selectedItem = "";
+    activeView = "item";
+    draw().catch(() => {});
+  });
+  if (isPersonal) {
+    const note = el("div", "Le coffre Personnel ne se partage pas.", "vault-context-note");
+    menu.append(el("div", "", "menu-sep"), note);
+  } else {
+    entry(vault.shared ? "Gérer le partage…" : "Partager…", () => {
+      selectedVault = vault.id;
+      shareVaultId = vault.id;
+      activeView = "share";
+      draw().catch(() => {});
+    });
+    if (vault.can_manage) {
+      menu.append(el("div", "", "menu-sep"));
+      entry(
+        "Supprimer le coffre…",
+        async () => {
+          const ok = window.confirm(
+            `Supprimer définitivement le coffre « ${vault.name} » et tous ses éléments ? Ils ne pourront pas être récupérés.`,
+          );
+          if (!ok) return;
+          try {
+            await api({ cmd: "delete_vault", vault_id: vault.id });
+            if (selectedVault === vault.id) {
+              selectedVault = "";
+              navSection = "all";
+              selectedItem = "";
+            }
+            showToast("Coffre supprimé.");
+            await draw();
+          } catch (error) {
+            showToast(errorMessage(error));
+          }
+        },
+        "menu-entry-danger",
+      );
+    }
+  }
+  document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  const left = Math.min(event.clientX, window.innerWidth - rect.width - 8);
+  const top = Math.min(event.clientY, window.innerHeight - rect.height - 8);
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${Math.max(8, top)}px`;
+  /** @param {Event} ev */
+  const onOutside = (ev) => {
+    if (ev.target instanceof Node && menu.contains(ev.target)) return;
+    close();
+  };
+  /** @param {KeyboardEvent} ev */
+  const onKey = (ev) => {
+    if (ev.key === "Escape") close();
+  };
+  function close() {
+    menu.remove();
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("contextmenu", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("blur", close);
+    window.removeEventListener("resize", close);
+    if (closeVaultContextMenu === close) closeVaultContextMenu = null;
+  }
+  document.addEventListener("pointerdown", onOutside, true);
+  document.addEventListener("contextmenu", onOutside, true);
+  document.addEventListener("keydown", onKey, true);
+  window.addEventListener("blur", close);
+  window.addEventListener("resize", close);
+  closeVaultContextMenu = close;
+  menu.querySelector("button")?.focus();
+}
+
+/**
+ * "Personnel", "Partagé" (someone else has access) or "Privé" (shareable, no one invited yet).
+ * @param {any} vault
+ */
+function vaultKindLabel(vault) {
+  if (vault?.kind === "personal") return "Personnel";
+  return vault?.shared ? "Partagé" : "Privé";
+}
+
 /** Puts the lock screen's unlock form back in place of the new-device code step. */
 function restoreGateAfterCode() {
   const gateScreen = document.querySelector(".gate-screen");
@@ -3321,8 +3431,8 @@ async function drawShell(status, gen = drawGeneration) {
   vaultHead.append(el("span", currentCol ? `Coffres · ${currentCol.name}` : "Coffres"));
   const addVaultBtn = el("button", "", "btn-icon");
   addVaultBtn.type = "button";
-  addVaultBtn.title = "Nouveau coffre partagé";
-  addVaultBtn.setAttribute("aria-label", "Nouveau coffre partagé");
+  addVaultBtn.title = "Nouveau coffre";
+  addVaultBtn.setAttribute("aria-label", "Nouveau coffre");
   addVaultBtn.append(icon(ICONS.plus, 14));
   addVaultBtn.addEventListener("click", () => {
     showNewVault = !showNewVault;
@@ -3348,14 +3458,20 @@ async function drawShell(status, gen = drawGeneration) {
     const ic = el("span", "", `nav-item-icon ${isPersonal ? "tone-slate" : "tone-indigo"}`);
     ic.append(icon(isPersonal ? ICONS.shield : ICONS.vault, 15));
     btn.append(ic, el("span", vault.name, "nav-item-label"));
-    if (!isPersonal) {
+    if (vault.shared) {
       const sharedMark = el("span", "", "nav-shared-mark");
       sharedMark.title = "Coffre partagé";
       sharedMark.append(icon(ICONS.users, 13));
       btn.append(sharedMark);
-    } else {
+    } else if (isPersonal) {
       btn.title = "Coffre Personnel (privé, non partageable)";
+    } else {
+      btn.title = "Coffre privé : clic droit pour le partager";
     }
+    btn.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      openVaultContextMenu(event, vault);
+    });
     btn.addEventListener("click", () => {
       navSection = "vault";
       selectedVault = vault.id;
@@ -3401,7 +3517,7 @@ async function drawShell(status, gen = drawGeneration) {
     const row = el("div", "", "vault-create-row");
     const input = document.createElement("input");
     input.className = "input";
-    input.placeholder = "Nom du coffre partagé…";
+    input.placeholder = "Nom du coffre…";
     const ok = el("button", "Créer", "btn btn-primary btn-sm");
     ok.type = "submit";
     form.addEventListener("submit", async (event) => {
@@ -3418,7 +3534,7 @@ async function drawShell(status, gen = drawGeneration) {
       navSection = "vault";
       showNewVault = false;
       activeView = "item";
-      showToast("Coffre partagé créé. Cliquez sur l'icône de partage pour inviter un proche.");
+      showToast("Coffre créé. Clic droit sur son nom pour le partager.");
       await draw();
     });
     row.append(input, ok);
@@ -6093,10 +6209,8 @@ function drawCopyToVaultsModal(item, vaults) {
         el(
           "span",
           multiAccounts
-            ? `${v.account_name || "Compte"} · ${v.kind === "personal" ? "Personnel" : "Partagé"}`
-            : v.kind === "personal"
-              ? "Coffre Personnel"
-              : "Coffre partagé",
+            ? `${v.account_name || "Compte"} · ${vaultKindLabel(v)}`
+            : `Coffre ${vaultKindLabel(v).toLowerCase()}`,
           "sec-note",
         ),
       );
@@ -7233,7 +7347,12 @@ async function drawItemView(inner, vaults, vaultMap) {
     } else if (activeVault && activeVault.kind === "shared") {
       empty.append(
         el("h3", activeVault.name),
-        el("p", "Coffre partagé chiffré de bout en bout."),
+        el(
+          "p",
+          activeVault.shared
+            ? "Coffre partagé chiffré de bout en bout."
+            : "Coffre privé, chiffré sur vos appareils. Partagez-le quand vous voulez.",
+        ),
       );
       const actions = el("div", "", "actions-row");
       const shareBtn = el("button", "Partager ce coffre", "btn btn-secondary");
@@ -13449,7 +13568,7 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
         el("strong", v.name),
         el(
           "span",
-          `${v.account_name || "LocalVault"} · ${v.kind === "personal" ? "Personnel" : "Partagé"}`,
+          `${v.account_name || "LocalVault"} · ${vaultKindLabel(v)}`,
           "sec-note",
         ),
       );

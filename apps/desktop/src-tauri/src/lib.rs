@@ -7174,6 +7174,7 @@ fn vaults_json_for(
                 "kind": vault.kind.as_str(),
                 "role": vault.role.as_str(),
                 "can_manage": ui(store.can_manage(vault.id))?,
+                "shared": ui(store.shared_with_others(vault.id))?,
                 "account_id": account_id,
                 "account_name": account_name,
                 "account_color": account_color,
