@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 mod attachments;
 mod entry_views;
+mod passkeys;
 
 use crate::engine::Engine;
 use crate::settings_page::{SettingsEvent, SettingsPage};
@@ -543,6 +544,8 @@ pub struct MainScreen {
     large_type: Option<entry_views::LargeType>,
     /// The QR code of the Wi-Fi entry that is shown.
     wifi_qr: entry_views::WifiQr,
+    /// The passkey the person asked to remove, until they confirm or cancel.
+    passkey_to_remove: Option<String>,
     engine: Option<Engine>,
     /// The settings, shown over the whole screen while they are open.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
@@ -621,6 +624,7 @@ impl MainScreen {
             attachment_preview: None,
             large_type: None,
             wifi_qr: entry_views::WifiQr::Hidden,
+            passkey_to_remove: None,
             modal: None,
             engine: snapshot.engine,
             settings: None,
@@ -802,6 +806,7 @@ impl MainScreen {
 
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.revealed.clear();
+        self.passkey_to_remove = None;
         let outcome = self.vault.store().get_item_any(id);
         match outcome {
             Ok(item) => {
@@ -2386,6 +2391,9 @@ impl MainScreen {
         let mut card = Card::default();
         if !item.username.is_empty() || item.kind == ItemKind::Login {
             card.push(self.value_row("username", "Nom d'utilisateur", &item.username, RowKind::Plain, cx));
+        }
+        for (index, passkey) in item.passkeys.iter().enumerate() {
+            card.push(self.passkey_row(item, index, passkey, cx));
         }
         if !item.password.is_empty() {
             card.push(self.value_row("password", "Mot de passe", &item.password, RowKind::Password, cx));

@@ -52,6 +52,7 @@ pub mod paths {
     pub const CODE: &str = "M8 9 4 12l4 3M16 9l4 3-4 3M13.5 6 10.5 18";
     pub const WIFI: &str = "M5 12.6a10 10 0 0 1 14 0M8.5 16.1a5 5 0 0 1 7 0M12 20h.01M2 8.8a15 15 0 0 1 20 0";
     pub const CLOSE: &str = "M18 6 6 18M6 6l12 12";
+    pub const TRASH: &str = "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0-1 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 6";
     pub const ARROW_LEFT: &str = "M19 12H5m0 0 6 6m-6-6 6-6";
     pub const TAG: &str = "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8ZM7 7h.01";
     pub const CHECK: &str = "m5 13 4 4L19 7";
@@ -117,6 +118,17 @@ pub fn icon(path: &str, size: f32, color: u32) -> Img {
     svg_image(
         format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="{drawn}" height="{drawn}" viewBox="0 0 24 24" fill="none" stroke="#{color:06x}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"##
+        ),
+        size,
+    )
+}
+
+/// `createPasskeyGlyphSvg()`: a person with a key, filled.
+pub fn passkey_glyph(size: f32, color: u32) -> Img {
+    let drawn = size * SVG_SCALE;
+    svg_image(
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="{drawn}" height="{drawn}" viewBox="0 0 24 24" fill="#{color:06x}"><circle cx="9" cy="7.5" r="3.6"/><path d="M2.75 18.8c0-3.25 2.75-5.55 6.25-5.55 1.55 0 2.95.44 4.02 1.2a4.6 4.6 0 0 0-1.15 4.35H2.75Z"/><path d="M17.2 11.4a3.3 3.3 0 1 0 2.02 5.9l1.03 1.03a.85.85 0 0 0 1.2 0l.75-.75a.85.85 0 0 0 0-1.2l-.38-.38.35-.35a.85.85 0 0 0 0-1.2l-.72-.72a3.3 3.3 0 0 0-4.25-2.33Zm.1 4.4a1.2 1.2 0 1 1 0-2.4 1.2 1.2 0 0 1 0 2.4Z"/></svg>"##
         ),
         size,
     )
