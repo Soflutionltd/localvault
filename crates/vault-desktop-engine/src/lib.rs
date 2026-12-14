@@ -101,7 +101,45 @@ pub struct AppState {
     locked_agent_reads: Mutex<Vec<agent_open::LockedAgentRead>>,
 }
 
+/// Keeps an opened account as the one commands run on; one it replaces stops syncing.
+async fn keep_session(state: &AppState, account_id: &str, node: Node, path: &Path, via_master_password: bool) {
+    let previous = state
+        .sessions
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(
+            account_id.to_string(),
+            Session {
+                node,
+                path: path.to_path_buf(),
+            },
+        );
+    if let Some(old) = previous {
+        old.node.shutdown().await;
+    }
+    if via_master_password {
+        state
+            .master_unlocked_this_run
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(account_id.to_string());
+    }
+}
+
 impl AppState {
+    /// Takes in an account the shell opened by itself: commands then run on it, until
+    /// [`lock_account`]. Nothing is written to the settings: the shell that checked the password
+    /// keeps its own record of it.
+    pub async fn adopt_session(&self, account_id: &str, node: Node, path: &Path, via_master_password: bool) {
+        keep_session(self, account_id, node, path, via_master_password).await;
+        touch(self);
+    }
+
+    /// Reads the settings again from disk, after the shell changed them by itself.
+    pub fn reload_settings(&self) {
+        *self.settings.lock().unwrap_or_else(|err| err.into_inner()) = Settings::load().normalized();
+    }
+
     /// The state of an app that just started: no account open yet. `trusted` holds the keys of
     /// the native hosts allowed to talk to it, `settings` the settings read from disk,
     /// `app_version` the version of the application shown to the interface.
@@ -5990,26 +6028,8 @@ async fn bind_account_store(
             }
         });
     }
-    let previous = state
-        .sessions
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(
-            account_id.to_string(),
-            Session {
-                node,
-                path: path.to_path_buf(),
-            },
-        );
-    if let Some(old) = previous {
-        old.node.shutdown().await;
-    }
+    keep_session(state, account_id, node, path, via_master_password).await;
     if via_master_password {
-        state
-            .master_unlocked_this_run
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .insert(account_id.to_string());
         let now = now_epoch_secs();
         let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
         current.last_master_unlock_epoch = now;
