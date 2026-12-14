@@ -111,7 +111,11 @@ pub fn card_number(item: &Item) -> Option<&str> {
     field_value(
         item,
         &["numéro", "numero", "number", "ccnum", "card number"],
-        &["vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin"],
+        // Other numbers a card entry may carry are not the number of the card.
+        &[
+            "vérification", "verification", "cvv", "cvc", "téléphone", "phone", "pin", "compte", "account", "client",
+            "customer", "iban", "issue", "contrat",
+        ],
     )
 }
 
@@ -151,8 +155,15 @@ pub fn list_line(item: &Item) -> ListLine {
             ListLine { subtitle: masked_card_number(number).unwrap_or_default(), card_network: card_network(number) }
         }
         ItemKind::Identity => {
-            let part = |names: &[&str]| field_value(item, names, &["utilisateur", "user", "organisation"]).unwrap_or_default();
-            let name = format!("{} {}", part(&["prénom", "prenom", "first name"]), part(&["nom", "last name"]));
+            let first = field_value(item, &["prénom", "prenom", "first name"], &["deuxième", "second", "middle"]).unwrap_or_default();
+            // "prénom" contains "nom": a first name is never read as the family name.
+            let last = field_value(
+                item,
+                &["nom", "nom de famille", "last name", "family name"],
+                &["prénom", "prenom", "first", "utilisateur", "user", "organisation", "titulaire", "pseudo"],
+            )
+            .unwrap_or_default();
+            let name = format!("{first} {last}");
             let name = name.trim();
             ListLine { subtitle: if name.is_empty() { fallback() } else { name.to_string() }, card_network: None }
         }
@@ -241,6 +252,10 @@ mod tests {
         assert_eq!(line.subtitle, "4111 **** 1111");
         assert_eq!(line.card_network, Some(CardNetwork::Visa));
 
+        // Another number of the entry is never shown as the card's.
+        let other_number = item(ItemKind::Card, &[("Numéro", ""), ("Numéro de compte", "30004 00123 00012345678")]);
+        assert_eq!(list_line(&other_number), ListLine::default());
+
         // A card with no number yet says nothing rather than something false.
         assert_eq!(list_line(&item(ItemKind::Card, &[("N° de vérification", "123456789012")])), ListLine::default());
     }
@@ -266,6 +281,12 @@ mod tests {
             &[("Identifiant / Pseudo", "cam"), ("Prénom", "Camille"), ("Nom", "Martin"), ("Organisation", "Boulangerie")],
         );
         assert_eq!(list_line(&identity).subtitle, "Camille Martin");
+
+        // A first name alone stays alone, and the family name is found under its longer label.
+        let first_only = item(ItemKind::Identity, &[("Prénom", "Camille"), ("Nom", "")]);
+        assert_eq!(list_line(&first_only).subtitle, "Camille");
+        let long_label = item(ItemKind::Identity, &[("Prénom", "Camille"), ("Deuxième prénom", "Lou"), ("Nom de famille", "Martin")]);
+        assert_eq!(list_line(&long_label).subtitle, "Camille Martin");
 
         let mut login = item(ItemKind::Login, &[]);
         login.urls = vec!["https://exemple.fr".into()];
