@@ -2680,19 +2680,21 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
-        let (existing_archived, existing_attachments, existing_passkeys, existing_link) =
+        let (existing_archived, existing_attachments, existing_passkeys, existing_link, previous) =
             if let Some(existing) = self.find_item_row(id)? {
                 if existing.vault_id != vault_id {
                     return Err(Error::Message("entrée rattachée à un autre coffre".into()));
                 }
-                let prev = self.decrypt_row(&existing)?;
                 if existing.deleted {
-                    (false, Vec::new(), Vec::new(), prev.link_id)
+                    let link = self.decrypt_row(&existing).ok().and_then(|prev| prev.link_id);
+                    (false, Vec::new(), Vec::new(), link, None)
                 } else {
-                    (prev.archived, prev.attachments, prev.passkeys, prev.link_id)
+                    let prev = self.decrypt_row(&existing)?;
+                    let link = prev.link_id;
+                    (prev.archived, prev.attachments.clone(), prev.passkeys.clone(), link, Some(prev))
                 }
             } else {
-                (false, Vec::new(), Vec::new(), None)
+                (false, Vec::new(), Vec::new(), None, None)
             };
         let attachments = if draft.attachments.is_empty() {
             existing_attachments
@@ -2747,27 +2749,39 @@ impl Store {
             link_id: existing_link,
         };
         self.commit_item(&item, ts, counter)?;
-        self.update_linked_copies(&item)?;
+        if item.link_id.is_some()
+            && let Some(previous) = previous.as_ref()
+            && !previous.same_linked_content(&item)
+        {
+            self.update_linked_copies(&item, Some(previous));
+        }
         Ok(item)
     }
 
     /// Writes the linked parts of `source` into its other copies that this device may write to.
-    /// Only edits made here travel this way: a change that arrives from another person through
-    /// sync stays in its own vault until someone here chooses it (see [`Store::use_linked_version`]).
-    fn update_linked_copies(&mut self, source: &Item) -> Result<usize> {
+    /// With `in_step_with`, only the copies that still matched that earlier version follow: a copy
+    /// someone else changed keeps its version until a person here chooses one
+    /// (see [`Store::use_linked_version`]), and is never overwritten by an unrelated edit. A copy
+    /// that cannot be written is skipped; the entry itself is already saved.
+    fn update_linked_copies(&mut self, source: &Item, in_step_with: Option<&Item>) -> usize {
+        let Ok(copies) = self.linked_copies(source.id) else {
+            return 0;
+        };
         let mut updated = 0;
-        for mut copy in self.linked_copies(source.id)? {
-            if copy.same_linked_content(source) || !self.role_of(copy.vault_id)?.can_write() {
-                continue;
-            }
-            if self.require_open(copy.vault_id).is_err() {
+        for mut copy in copies {
+            if copy.same_linked_content(source)
+                || in_step_with.is_some_and(|earlier| !copy.same_linked_content(earlier))
+                || !self.role_of(copy.vault_id).is_ok_and(|role| role.can_write())
+                || self.require_open(copy.vault_id).is_err()
+            {
                 continue;
             }
             copy.take_linked_content(source);
-            self.commit_updated_item(copy)?;
-            updated += 1;
+            if self.commit_updated_item(copy).is_ok() {
+                updated += 1;
+            }
         }
-        Ok(updated)
+        updated
     }
 
     /// The other live copies of an entry, in the vaults this device can open.
@@ -2852,7 +2866,10 @@ impl Store {
     /// Makes `item_id` the version every copy uses: its linked parts are written into the others.
     pub fn use_linked_version(&mut self, item_id: uuid::Uuid) -> Result<usize> {
         let source = self.get_item(item_id)?;
-        self.update_linked_copies(&source)
+        if !self.role_of(source.vault_id)?.can_reveal_secret() {
+            return Err(Error::AccessDenied);
+        }
+        Ok(self.update_linked_copies(&source, None))
     }
 
     /// Stops this copy following the others; they keep their own link.
@@ -4637,6 +4654,7 @@ impl Store {
     }
 
     pub(crate) fn commit_updated_item(&mut self, mut item: Item) -> Result<Item> {
+        item.key_version = self.vault_version(item.vault_id)?;
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);

@@ -2759,6 +2759,17 @@ fn someone_elses_edit_to_a_linked_copy_waits_until_it_is_chosen() {
     let others = alice.linked_copies(original.id).unwrap();
     assert!(!others[0].same_linked_content(&alice.get_item(original.id).unwrap()));
 
+    // Alice's own edit of her copy leaves Bob's version alone, and so does an edit of Bob's copy.
+    let mut mine = login("Box", "https://box.example", "alice-2");
+    mine.id = Some(original.id);
+    alice.put_item(personal, mine).unwrap();
+    assert_eq!(alice.get_item(copy.id).unwrap().password.as_str(), "bob");
+    let mut theirs = login("Box", "https://box.example", "bob");
+    theirs.id = Some(copy.id);
+    theirs.notes = Zeroizing::new("note".into());
+    alice.put_item(family, theirs).unwrap();
+    assert_eq!(alice.get_item(original.id).unwrap().password.as_str(), "alice-2");
+
     assert_eq!(alice.use_linked_version(copy.id).unwrap(), 1);
     assert_eq!(alice.get_item(original.id).unwrap().password.as_str(), "bob");
 
