@@ -143,7 +143,7 @@ pub fn parse_invitation(text: &str) -> Result<InvitationFile> {
         || !file.token.starts_with(INVITATION_TOKEN_PREFIX)
         || file.inviter_endpoint_id.is_empty()
         || Uuid::parse_str(&file.vault_id).is_err()
-        || Role::parse(&file.role).is_none()
+        || Role::parse(&file.role).is_none_or(|role| role == Role::Admin)
     {
         return Err(bad_file());
     }

@@ -654,10 +654,11 @@ fn the_owner_is_untouchable_and_administrators_manage_only_the_roles_below() {
     assert!(bob.can_manage(vault).unwrap());
     let erin_id = erin.identity().unwrap();
 
-    // Only an owner names another owner (a co-owner) or an administrator.
+    // Nobody names an owner; only the owner names an administrator.
+    assert!(alice.invite(vault, &erin_id, Role::Admin).is_err());
     assert!(bob.invite(vault, &erin_id, Role::Admin).is_err());
     assert!(bob.invite(vault, &erin_id, Role::Manager).is_err());
-    assert!(bob.set_member_role(vault, &carol_id.ed25519, Role::Admin).is_err());
+    assert!(alice.set_member_role(vault, &bob_id.ed25519, Role::Admin).is_err());
 
     // The administrator cannot touch the owner.
     assert!(bob.revoke(vault, &alice_id.ed25519).is_err());
@@ -949,38 +950,4 @@ fn an_unlocked_account_derives_the_same_link_key_every_time_and_only_it_opens_it
     assert_eq!(crate::open_local(&key, b"context", &sealed).unwrap(), secret.to_vec());
     assert!(crate::open_local(&key, b"other", &sealed).is_err());
     assert!(crate::open_local(&bob.account_link_key().unwrap(), b"context", &sealed).is_err());
-}
-
-#[test]
-fn a_co_owner_has_every_right_and_neither_owner_removes_the_other() {
-    let (_a, mut alice) = fresh("alice.db");
-    let (_b, mut bob) = fresh("bob.db");
-    let (_c, mut carol) = fresh("carol.db");
-    let (_d, dave) = fresh("dave.db");
-    let vault = alice.create_vault("Société", VaultKind::Shared).unwrap();
-    alice.put_item(vault, secret_login()).unwrap();
-    let alice_id = alice.identity().unwrap();
-
-    // Alice names Bob co-owner: he reads, names an administrator and a member himself.
-    let bob_id = share(&mut alice, vault, &mut bob, Role::Admin);
-    sync(&mut alice, &mut bob);
-    assert!(bob.can_manage(vault).unwrap());
-    assert_eq!(bob.list_items(vault).unwrap().len(), 1);
-    let carol_id = share(&mut bob, vault, &mut carol, Role::Manager);
-    sync(&mut alice, &mut bob);
-    sync(&mut bob, &mut carol);
-    assert_eq!(role_in(&alice, vault, &carol_id.ed25519), Some((Role::Manager, false)));
-
-    // An administrator never names an owner.
-    let dave_id = dave.identity().unwrap();
-    assert!(carol.invite(vault, &dave_id, Role::Admin).is_err());
-
-    // Neither owner removes or demotes the other; each may still leave on his own.
-    assert!(alice.revoke(vault, &bob_id.ed25519).is_err());
-    assert!(bob.revoke(vault, &alice_id.ed25519).is_err());
-    assert!(alice.set_member_role(vault, &bob_id.ed25519, Role::Editor).is_err());
-    assert!(carol.revoke(vault, &bob_id.ed25519).is_err());
-    bob.revoke(vault, &bob_id.ed25519).unwrap();
-    sync(&mut alice, &mut bob);
-    assert_eq!(role_in(&alice, vault, &bob_id.ed25519), Some((Role::Admin, true)));
 }

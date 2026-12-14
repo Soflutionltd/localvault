@@ -6766,19 +6766,9 @@ async function drawPeopleSettings(pane, status, vaults) {
     const vault = manageable.find((candidate) => candidate.id === target.value);
     roleSeg.hidden = !vault;
     if (!vault) return;
-    // Only an owner names another owner (every right, and neither removes the other) or, in a
-    // protected vault, an administrator.
-    const top =
-      vault.role === "admin"
-        ? [
-            { role: "admin", text: "Propriétaire" },
-            { role: "manager", text: "Administrateur" },
-          ]
-        : vault.role === "owner"
-          ? [{ role: "owner", text: "Propriétaire" }]
-          : [];
+    // A vault has one owner. The highest role it gives is administrator, in a protected vault.
     roleBtns = [
-      ...top,
+      ...(vault.role === "admin" ? [{ role: "manager", text: "Administrateur" }] : []),
       { role: "editor", text: "Édition" },
       { role: "readonly", text: "Lecture seule" },
       { role: "autofill", text: "Remplissage seul" },
@@ -10859,17 +10849,13 @@ async function drawShareView(inner, vaults, embedded = false) {
     roBtn.type = "button";
     const afBtn = el("button", "Remplissage seul");
     afBtn.type = "button";
-    const owBtn = el("button", access.protected ? "Administrateur" : "Propriétaire");
+    const owBtn = el("button", "Administrateur");
     owBtn.type = "button";
-    // Only the owner names an administrator; an administrator invites the roles below its own.
-    const mayNameAdmin = !access.protected || targetVault?.role === "admin";
-    // In a protected vault the owner may also name a co-owner, with every right of its own.
-    const coOwnerBtn = el("button", "Propriétaire");
-    coOwnerBtn.type = "button";
-    const mayNameCoOwner = access.protected && targetVault?.role === "admin";
+    // A vault has one owner. Only the owner of a protected vault names an administrator; an
+    // administrator invites the roles below its own.
+    const mayNameAdmin = access.protected && targetVault?.role === "admin";
     const roleBtns = [
-      ...(mayNameCoOwner ? [{ btn: coOwnerBtn, role: "admin" }] : []),
-      ...(mayNameAdmin ? [{ btn: owBtn, role: access.protected ? "manager" : "owner" }] : []),
+      ...(mayNameAdmin ? [{ btn: owBtn, role: "manager" }] : []),
       { btn: edBtn, role: "editor" },
       { btn: roBtn, role: "readonly" },
       { btn: afBtn, role: "autofill" },
@@ -11216,10 +11202,11 @@ async function drawShareView(inner, vaults, embedded = false) {
       return;
     }
     const isOwner = vault.role === "admin";
+    // No second owner is named, in an older unprotected vault either.
     const roleChoices = !access.protected
-      ? ["owner", "editor", "readonly", "autofill"]
+      ? ["editor", "readonly", "autofill"]
       : isOwner
-        ? ["admin", "manager", "editor", "readonly", "autofill"]
+        ? ["manager", "editor", "readonly", "autofill"]
         : ["editor", "readonly", "autofill"];
     const limited = (/** @type {string} */ role) => ["editor", "readonly", "autofill"].includes(role);
     for (const member of visible) {
@@ -11230,8 +11217,7 @@ async function drawShareView(inner, vaults, embedded = false) {
       row.append(info);
       // The owner is untouchable: only its own lost devices can be removed, by the owner.
       if (access.can_manage && !member.me && access.protected && member.role === "admin") {
-        // Only your own lost devices: a co-owner is never removed by the other owner.
-        if (isOwner && member.own) {
+        if (isOwner) {
           const dropBtn = el("button", "Retirer cet appareil", "btn btn-danger btn-sm");
           dropBtn.type = "button";
           dropBtn.addEventListener("click", async () => {

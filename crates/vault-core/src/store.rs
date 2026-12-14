@@ -1461,11 +1461,6 @@ impl Store {
             ));
         }
         let protected = self.is_protected(vault_id)?;
-        if role == Role::Admin && !protected {
-            return Err(Error::Message(
-                "seul un coffre protégé a un propriétaire".into(),
-            ));
-        }
         if role == Role::Owner && protected {
             return Err(Error::Message(
                 "dans un coffre protégé, invitez un administrateur ou un rôle limité".into(),
@@ -1568,18 +1563,6 @@ impl Store {
     }
 
     pub fn revoke(&mut self, vault_id: uuid::Uuid, member_ed25519: &[u8; 32]) -> Result<()> {
-        let own_device = self.is_own_device(member_ed25519)?;
-        self.revoke_member(vault_id, member_ed25519, own_device)
-    }
-
-    /// `own_device`: the member is one of this person's devices, checked before a removal from
-    /// several vaults starts (removing it from the Personal vault first would hide it).
-    fn revoke_member(
-        &mut self,
-        vault_id: uuid::Uuid,
-        member_ed25519: &[u8; 32],
-        own_device: bool,
-    ) -> Result<()> {
         self.require_manager(vault_id)?;
         let member = self
             .member_record(vault_id, member_ed25519)?
@@ -1594,13 +1577,9 @@ impl Store {
         if member.role == Role::Admin && self.admin_count(vault_id)? <= 1 {
             return Err(last_admin());
         }
-        // An owner's devices are that owner: only the owner removes one of them (a lost device),
-        // or leaves. Co-owners never remove each other.
-        if member.role == Role::Admin {
-            let mine = own_device || *member_ed25519 == self.actor()?;
-            if self.role_of(vault_id)? != Role::Admin || !mine {
-                return Err(owner_untouchable());
-            }
+        // The owner's devices are the owner: only the owner removes one of them (a lost device).
+        if member.role == Role::Admin && self.role_of(vault_id)? != Role::Admin {
+            return Err(owner_untouchable());
         }
         if self.is_protected(vault_id)? && self.role_of(vault_id)? == Role::Manager {
             let leaving = *member_ed25519 == self.actor()?;
@@ -1719,7 +1698,6 @@ impl Store {
         if *member_ed25519 == actor {
             return Err(Error::LastOwner);
         }
-        let own_device = self.is_own_device(member_ed25519)?;
         let vaults = self.member_vaults()?;
         let mut revoked = 0usize;
         for vault in vaults {
@@ -1732,14 +1710,14 @@ impl Store {
             if member.removed {
                 continue;
             }
-            self.revoke_member(vault.id, member_ed25519, own_device)?;
+            self.revoke(vault.id, member_ed25519)?;
             revoked += 1;
         }
         Ok(revoked)
     }
 
-    /// Changes a member's role. Administrators and co-owners can only be named in a protected
-    /// vault, and an owner's role never changes once given.
+    /// Changes a member's role. Administrators can only be named in a protected vault, and the
+    /// last administrator or owner keeps its role.
     pub fn set_member_role(
         &mut self,
         vault_id: uuid::Uuid,
@@ -1826,9 +1804,9 @@ impl Store {
         Ok(())
     }
 
-    /// Everyone manages only the roles below their own: only an owner names another owner (a
-    /// co-owner, whom no owner then removes or demotes) or an administrator, and an administrator
-    /// only handles the limited roles.
+    /// Everyone manages only the roles below their own: nobody names an owner (the owner only
+    /// changes by a transfer), only the owner names or changes an administrator, and an
+    /// administrator only handles the limited roles.
     fn require_rank(&self, vault_id: uuid::Uuid, current: Option<Role>, role: Role) -> Result<()> {
         if !self.is_protected(vault_id)? {
             if role == Role::Manager {
@@ -1838,10 +1816,9 @@ impl Store {
             }
             return Ok(());
         }
-        // A co-owner has every right of the owner: only an owner names one.
-        if role == Role::Admin && self.role_of(vault_id)? != Role::Admin {
+        if role == Role::Admin {
             return Err(Error::Message(
-                "seul un propriétaire nomme un autre propriétaire".into(),
+                "le propriétaire ne se nomme pas : transférez le coffre à un administrateur".into(),
             ));
         }
         if self.role_of(vault_id)? == Role::Manager
@@ -6068,7 +6045,7 @@ fn last_admin() -> Error {
 
 fn owner_untouchable() -> Error {
     Error::Message(
-        "un propriétaire ne se retire ni ne change de rôle : lui seul peut quitter le coffre".into(),
+        "le propriétaire ne se retire ni ne change de rôle : seul un transfert le remplace".into(),
     )
 }
 
