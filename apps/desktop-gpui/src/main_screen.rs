@@ -2595,7 +2595,7 @@ impl MainScreen {
             card.push(self.value_row("password", "Mot de passe", &item.password, RowKind::Password, cx));
         }
         if let Some(uri) = &item.totp_uri {
-            card.push(self.totp_row(uri, cx));
+            card.push(self.totp_row(item.id, uri, cx));
         }
         for (index, url) in item.urls.iter().filter(|url| !url.is_empty()).enumerate() {
             let label = if index == 0 { "Site web".to_string() } else { format!("Site web {}", index + 1) };
@@ -2925,8 +2925,26 @@ impl MainScreen {
             .child(actions)
     }
 
+    // A code may roll over between rendering and clicking. Resolve the same entry again.
+    fn current_totp(&mut self, id: Uuid, cx: &mut Context<Self>) -> Option<Zeroizing<String>> {
+        let item = self.detail.as_ref().filter(|item| item.id == id)?;
+        match totp_now(item.totp_uri.as_ref()?) {
+            Ok(code) => Some(Zeroizing::new(code.code)),
+            Err(err) => {
+                self.show_toast(format!("Code indisponible : {err}").into(), cx);
+                None
+            }
+        }
+    }
+
+    fn enlarge_totp(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(code) = self.current_totp(id, cx) {
+            self.open_large_type("Mot de passe à usage unique".into(), Zeroizing::new(format_totp(&code)), cx);
+        }
+    }
+
     /// `.totp-row`: the current code, the seconds it has left, and the copy button.
-    fn totp_row(&self, uri: &str, cx: &mut Context<Self>) -> Div {
+    fn totp_row(&self, id: Uuid, uri: &str, cx: &mut Context<Self>) -> Div {
         let copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(row_label("Mot de passe à usage unique"));
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
         let copy = match totp_now(uri) {
@@ -2940,13 +2958,17 @@ impl MainScreen {
                 } else {
                     0x34c759
                 };
-                let copied = Zeroizing::new(code.code.clone());
                 actions = actions
-                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY))
+                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY)
+                        .on_click(cx.listener(move |this, _, _, cx| this.enlarge_totp(id, cx))))
                     .child(small_button("totp-move", "Déplacer", ButtonTone::Secondary))
                     .child(
                         small_button("totp-copy", "Copier", ButtonTone::Secondary).on_click(
-                            cx.listener(move |this, _, _, cx| this.copy("Code 2FA", copied.clone(), cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(code) = this.current_totp(id, cx) {
+                                    this.copy("Code 2FA", code, cx);
+                                }
+                            }),
                         ),
                     );
                 copy.child(
@@ -3593,11 +3615,23 @@ mod tests {
             assert!(detail.totp_uri.is_some());
             assert!(!detail.password.is_empty());
         });
+        screen.update(cx, |screen, cx| {
+            screen.enlarge_totp(bakery, cx);
+            assert!(screen.large_type.is_some());
+            assert!(screen.close_large_type(cx));
+            assert!(screen.current_totp(bakery, cx).unwrap().chars().all(|digit| digit.is_ascii_digit()));
+        });
         // Opening a vault closes the entry that was shown; "all" and the favourites keep it.
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Favorites, window, cx));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_some()));
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Vault(restaurant), window, cx));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_none() && screen.selected.is_none()));
+
+        screen.update(cx, |screen, cx| {
+            screen.enlarge_totp(bakery, cx);
+            assert!(screen.large_type.is_none());
+            assert!(screen.current_totp(bakery, cx).is_none());
+        });
 
         let locked = Rc::new(Cell::new(false));
         let locked_by_event = locked.clone();
