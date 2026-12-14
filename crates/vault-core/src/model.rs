@@ -37,7 +37,8 @@ pub enum Role {
     Editor,
     ReadOnly,
     Autofill,
-    /// Principal administrator: an owner that only another administrator can remove or demote.
+    /// Owner of a protected vault: never removed nor demoted by anyone else, co-owners included; it
+    /// leaves on its own or removes its own lost devices.
     /// A vault with an active administrator is protected: only administrators sign its keys and
     /// memberships. Kept last so older builds, which cannot enforce that rule, refuse to sync it.
     Admin,

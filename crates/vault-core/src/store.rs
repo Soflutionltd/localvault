@@ -1461,6 +1461,11 @@ impl Store {
             ));
         }
         let protected = self.is_protected(vault_id)?;
+        if role == Role::Admin && !protected {
+            return Err(Error::Message(
+                "seul un coffre protégé a un propriétaire".into(),
+            ));
+        }
         if role == Role::Owner && protected {
             return Err(Error::Message(
                 "dans un coffre protégé, invitez un administrateur ou un rôle limité".into(),
@@ -1733,8 +1738,8 @@ impl Store {
         Ok(revoked)
     }
 
-    /// Changes a member's role. Administrators can only be named in a protected vault, and the
-    /// last administrator or owner keeps its role.
+    /// Changes a member's role. Administrators and co-owners can only be named in a protected
+    /// vault, and an owner's role never changes once given.
     pub fn set_member_role(
         &mut self,
         vault_id: uuid::Uuid,
@@ -1821,9 +1826,9 @@ impl Store {
         Ok(())
     }
 
-    /// Everyone manages only the roles below their own: nobody names an owner (the owner only
-    /// changes by a transfer), only the owner names or changes an administrator, and an
-    /// administrator only handles the limited roles.
+    /// Everyone manages only the roles below their own: only an owner names another owner (a
+    /// co-owner, whom no owner then removes or demotes) or an administrator, and an administrator
+    /// only handles the limited roles.
     fn require_rank(&self, vault_id: uuid::Uuid, current: Option<Role>, role: Role) -> Result<()> {
         if !self.is_protected(vault_id)? {
             if role == Role::Manager {
