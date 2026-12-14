@@ -11216,7 +11216,7 @@ async function drawShareView(inner, vaults, embedded = false) {
     const roleChoices = !access.protected
       ? ["owner", "editor", "readonly", "autofill"]
       : isOwner
-        ? ["manager", "editor", "readonly", "autofill"]
+        ? ["admin", "manager", "editor", "readonly", "autofill"]
         : ["editor", "readonly", "autofill"];
     const limited = (/** @type {string} */ role) => ["editor", "readonly", "autofill"].includes(role);
     for (const member of visible) {
