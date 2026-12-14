@@ -59,6 +59,7 @@ pub mod paths {
     pub const BANK: &str = "M3 10h18M4 10 12 4l8 6M5 10v8M10 10v8M14 10v8M19 10v8M3 18h18M2 21h20";
     pub const CLOSE: &str = "M18 6 6 18M6 6l12 12";
     pub const ARROW_LEFT: &str = "M19 12H5m0 0 6 6m-6-6 6-6";
+    pub const TAG: &str = "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L2 12V2h10l8.6 8.6a2 2 0 0 1 0 2.8ZM7 7h.01";
     pub const CHECK: &str = "m5 13 4 4L19 7";
     pub const SHIELD: &str = "M12 3 5 6v6c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Z";
     pub const VAULT: &str = "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm9 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z";
@@ -156,6 +157,11 @@ pub fn popover_shadow() -> Vec<BoxShadow> {
 }
 
 /// `.btn-icon`: a 30 px square that only shows a tint under the pointer.
+/// `.col-popover`: the shadow of the menus of the list.
+pub fn column_popover_shadow() -> Vec<BoxShadow> {
+    vec![shadow_layer(12., 32., 0., 0.16), shadow_layer(2., 6., 0., 0.08)]
+}
+
 pub fn icon_button(id: impl Into<ElementId>, path: &str, icon_size: f32, color: u32) -> Stateful<Div> {
     div()
         .id(id)

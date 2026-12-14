@@ -1,13 +1,13 @@
 //! The main screen once the vault is open: the sidebar, the list of entries and the detail of the
 //! selected one. Every size and colour is copied from the web build's `drawApp()` and `app.css`.
-//! This first step reads the vault and copies values; it writes nothing to it.
+//! It reads and writes the demo vault only.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{Datelike, Local, TimeZone};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use include_dir::{Dir, include_dir};
@@ -15,12 +15,12 @@ use uuid::Uuid;
 use vault_core::{Item, ItemKind, Store, VaultKind, totp_now};
 use zeroize::Zeroizing;
 
-use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent};
+use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
 use crate::ui::{
     ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
     BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
-    INK_SECONDARY, INK_TERTIARY, SLATE, black, icon, icon_button, paths, rgba_hex, ring, shadow,
-    small_button, tracked,
+    INK_SECONDARY, INK_TERTIARY, SLATE, black, column_popover_shadow, icon, icon_button, paths,
+    popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
 };
 
 static VAULT_ICONS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../desktop/ui/icons/fluent");
@@ -37,13 +37,63 @@ pub enum MainEvent {
     Lock,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Nav {
     All,
     Favorites,
     Vault(Uuid),
+    Tag(SharedString),
     Archived,
     Trash,
+}
+
+/// `SORT_MODES`: the order of the list. The two by date put a month above each group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SortMode {
+    UpdatedDesc,
+    UpdatedAsc,
+    CreatedDesc,
+    CreatedAsc,
+    TitleAsc,
+    TitleDesc,
+    FavoritesFirst,
+}
+
+const SORT_MODES: [(SortMode, &str); 7] = [
+    (SortMode::UpdatedDesc, "Date de modification (récent → ancien)"),
+    (SortMode::UpdatedAsc, "Date de modification (ancien → récent)"),
+    (SortMode::CreatedDesc, "Date de création (récent → ancien)"),
+    (SortMode::CreatedAsc, "Date de création (ancien → récent)"),
+    (SortMode::TitleAsc, "Titre (A → Z)"),
+    (SortMode::TitleDesc, "Titre (Z → A)"),
+    (SortMode::FavoritesFirst, "Favoris en premier"),
+];
+
+impl SortMode {
+    fn groups_by_month(self) -> bool {
+        !matches!(self, Self::TitleAsc | Self::TitleDesc | Self::FavoritesFirst)
+    }
+
+    /// `compareDesktopItems()`. An entry keeps no date of creation: as in the web build, the
+    /// date of its last change stands for it.
+    fn compare(self, a: &ItemRow, b: &ItemRow) -> std::cmp::Ordering {
+        let by_title = fold(&a.title).cmp(&fold(&b.title));
+        match self {
+            Self::TitleAsc => by_title,
+            Self::TitleDesc => by_title.reverse(),
+            Self::FavoritesFirst => b.favorite.cmp(&a.favorite).then(by_title),
+            Self::UpdatedDesc | Self::CreatedDesc => b.updated_at.cmp(&a.updated_at).then(by_title),
+            Self::UpdatedAsc | Self::CreatedAsc => a.updated_at.cmp(&b.updated_at).then(by_title),
+        }
+    }
+}
+
+/// The menu open over the screen, one at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Popover {
+    Categories,
+    Sort,
+    Account,
 }
 
 struct VaultRow {
@@ -62,6 +112,9 @@ struct ItemRow {
     username: String,
     first_url: String,
     search_text: String,
+    /// What the filter of the list reads: title, identifier, sites and tags, in lower case.
+    filter_text: String,
+    tags: Vec<String>,
     favorite: bool,
     archived: bool,
     deleted: bool,
@@ -131,7 +184,15 @@ pub struct MainScreen {
     toast_generation: u64,
     modal: Option<Modal>,
     _modal: Option<Subscription>,
-    _subscription: Subscription,
+    category: Option<ItemKind>,
+    sort: SortMode,
+    filter: Entity<InputState>,
+    filter_open: bool,
+    popover: Option<Popover>,
+    tags_open: bool,
+    /// "Tous les comptes" or the one account of the pilot: with one account both show the same.
+    all_accounts: bool,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<MainEvent> for MainScreen {}
@@ -141,7 +202,11 @@ impl MainScreen {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("Rechercher dans {ACCOUNT_NAME}"))
         });
-        let subscription = cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify());
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
+        let subscriptions = [
+            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
+        ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // The one-time codes and their countdown move every second.
@@ -177,21 +242,101 @@ impl MainScreen {
             toast_generation: 0,
             modal: None,
             _modal: None,
-            _subscription: subscription,
+            category: None,
+            sort: SortMode::UpdatedDesc,
+            filter,
+            filter_open: false,
+            popover: None,
+            tags_open: false,
+            all_accounts: true,
+            _subscriptions: subscriptions,
         }
     }
 
     /// A click in the sidebar: it ends the search, and a vault, the archive or the bin also
     /// close the entry that was open, as the web build does.
     fn select_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
-        self.nav = nav;
+        self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
-        if matches!(nav, Nav::Vault(_) | Nav::Archived | Nav::Trash) {
+        if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash) {
             self.selected = None;
             self.detail = None;
             self.revealed.clear();
         }
+        self.nav = nav;
         cx.notify();
+    }
+
+    fn toggle_popover(&mut self, popover: Popover, cx: &mut Context<Self>) {
+        self.popover = if self.popover == Some(popover) { None } else { Some(popover) };
+        cx.notify();
+    }
+
+    fn close_popover(&mut self, cx: &mut Context<Self>) {
+        if self.popover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn choose_category(&mut self, category: Option<ItemKind>, cx: &mut Context<Self>) {
+        self.category = category;
+        self.popover = None;
+        cx.notify();
+    }
+
+    fn choose_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
+        self.sort = sort;
+        self.popover = None;
+        cx.notify();
+    }
+
+    /// The button of the filter: it opens the field, and closing it forgets what was typed.
+    fn toggle_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        if self.filter_open {
+            self.close_filter(window, cx);
+        } else {
+            self.filter_open = true;
+            self.filter.update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_open = false;
+        self.filter.update(cx, |state, cx| state.set_value("", window, cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn empty_trash(&mut self, cx: &mut Context<Self>) {
+        match self.store.empty_trash() {
+            Ok(_) => {
+                self.close_entry();
+                self.show_toast("Corbeille vidée définitivement.".into(), cx);
+                self.reload(cx);
+            }
+            Err(err) => self.refused(err, cx),
+        }
+    }
+
+    /// The tags of the entries in use, in alphabetical order, with how many entries carry each.
+    fn tags(&self) -> Vec<(SharedString, usize)> {
+        let mut counts = std::collections::BTreeMap::<(String, &str), usize>::new();
+        for item in self.items.iter().filter(|item| !item.archived && !item.deleted) {
+            for tag in &item.tags {
+                *counts.entry((fold(tag), tag.as_str())).or_default() += 1;
+            }
+        }
+        counts.into_iter().map(|((_, tag), count)| (tag.to_string().into(), count)).collect()
     }
 
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -217,6 +362,12 @@ impl MainScreen {
         match read_items(&self.store) {
             Ok(items) => self.items = items,
             Err(message) => self.show_toast(message.into(), cx),
+        }
+        // A tag no entry carries any more leaves the sidebar: the list goes back to everything.
+        if let Nav::Tag(tag) = &self.nav
+            && !self.tags().iter().any(|(known, _)| known == tag)
+        {
+            self.nav = Nav::All;
         }
         self.detail = self.selected.and_then(|id| self.store.get_item_any(id).ok());
         if self.detail.is_none() {
@@ -407,39 +558,52 @@ impl MainScreen {
         .detach();
     }
 
-    /// The entries of the current view, in the order of the list (most recently changed first).
-    fn visible_items(&self, cx: &App) -> Vec<&ItemRow> {
+    /// The entries of the current view before the category and the filter of the list: what
+    /// the menu of categories counts.
+    fn scope_items(&self, cx: &App) -> Vec<&ItemRow> {
         let query = fold(self.search.read(cx).value().as_ref());
-        let mut rows: Vec<&ItemRow> = self
-            .items
+        // A search looks through every vault, except from the archive and from the bin, where
+        // it stays in that list.
+        let scope = match &self.nav {
+            Nav::Archived | Nav::Trash => &self.nav,
+            _ if !query.is_empty() => &Nav::All,
+            other => other,
+        };
+        self.items
             .iter()
             .filter(|item| {
                 if !query.is_empty() && !item.search_text.contains(&query) {
                     return false;
                 }
-                // A search looks through every vault, except from the archive and from the bin,
-                // where it stays in that list.
-                let scope = match self.nav {
-                    Nav::Archived | Nav::Trash => self.nav,
-                    _ if !query.is_empty() => Nav::All,
-                    other => other,
-                };
+                let live = !item.archived && !item.deleted;
                 match scope {
-                    Nav::All => !item.archived && !item.deleted,
-                    Nav::Favorites => item.favorite && !item.archived && !item.deleted,
-                    Nav::Vault(vault) => {
-                        item.vault_id == vault && !item.archived && !item.deleted
-                    }
+                    Nav::All => live,
+                    Nav::Favorites => item.favorite && live,
+                    Nav::Vault(vault) => item.vault_id == *vault && live,
+                    Nav::Tag(tag) => live && item.tags.iter().any(|own| own.as_str() == tag.as_ref()),
                     Nav::Archived => item.archived && !item.deleted,
                     Nav::Trash => item.deleted,
                 }
             })
-            .collect();
-        rows.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
-                .then_with(|| fold(&a.title).cmp(&fold(&b.title)))
+            .collect()
+    }
+
+    fn filter_query(&self, cx: &App) -> String {
+        self.filter.read(cx).value().trim().to_lowercase()
+    }
+
+    /// The entries of the list, in its order: the chosen one, or the most recent first for the
+    /// results of a search.
+    fn visible_items(&self, cx: &App) -> Vec<&ItemRow> {
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let filter = self.filter_query(cx);
+        let mut rows = self.scope_items(cx);
+        rows.retain(|item| {
+            self.category.is_none_or(|kind| item.kind == kind)
+                && (filter.is_empty() || item.filter_text.contains(&filter))
         });
+        let sort = if searching { SortMode::UpdatedDesc } else { self.sort };
+        rows.sort_by(|a, b| sort.compare(a, b));
         rows
     }
 
@@ -482,7 +646,7 @@ impl MainScreen {
             })
             .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(leading))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_nav(nav, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_nav(nav.clone(), window, cx)))
     }
 
     fn nav_count(count: usize) -> Div {
@@ -497,6 +661,8 @@ impl MainScreen {
         let is = |nav: Nav| !searching && self.nav == nav;
         let all = self.count(|_| true);
         let favorites = self.count(|item| item.favorite);
+        let archived = self.items.iter().filter(|item| item.archived && !item.deleted).count();
+        let deleted = self.items.iter().filter(|item| item.deleted).count();
 
         let account = div()
             .id("account")
@@ -507,30 +673,16 @@ impl MainScreen {
             .items_center()
             .justify_between()
             .hover(|style| style.bg(black(HOVER_ALPHA)))
+            .when(self.popover == Some(Popover::Account), |trigger| trigger.bg(black(HOVER_ALPHA)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Account, cx)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(9.))
                     .min_w_0()
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .flex_none()
-                            .rounded(px(8.))
-                            .bg(linear_gradient(
-                                155.,
-                                linear_color_stop(rgb(0x2563eb), 0.),
-                                linear_color_stop(rgb(0x3b82f6), 1.),
-                            ))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xffffff))
-                            .child(tracked(&initials(ACCOUNT_NAME), 0.22)),
-                    )
+                    .child(account_avatar())
                     .child(
                         div()
                             .min_w_0()
@@ -607,16 +759,43 @@ impl MainScreen {
             );
         }
 
-        let tags = div()
-            .id("tags-toggle")
-            .pt(px(2.))
-            .pb(px(4.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .child(icon(paths::CHEVRON_RIGHT, 12., INK_TERTIARY))
-            .child(section_heading("TAGS"));
+        // The tags in use, folded away until asked for; the section is empty without any.
+        let known_tags = self.tags();
+        let mut tags = div().flex().flex_col().gap(px(2.));
+        if !known_tags.is_empty() {
+            tags = tags.child(
+                div()
+                    .id("tags-toggle")
+                    .pt(px(2.))
+                    .pb(px(4.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icon(if self.tags_open { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 12., INK_TERTIARY))
+                    .child(section_heading("TAGS"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tags_open = !this.tags_open;
+                        cx.notify();
+                    })),
+            );
+            if self.tags_open {
+                for (index, (tag, count)) in known_tags.into_iter().enumerate() {
+                    let nav = Nav::Tag(tag.clone());
+                    tags = tags.child(
+                        self.nav_item(
+                            ("tag", index),
+                            icon(paths::TAG, 15., SLATE).into_any_element(),
+                            tag,
+                            is(nav.clone()),
+                            nav,
+                            cx,
+                        )
+                        .child(Self::nav_count(count)),
+                    );
+                }
+            }
+        }
 
         let bottom = div()
             .mt(px(6.))
@@ -633,7 +812,7 @@ impl MainScreen {
                 is(Nav::Archived),
                 Nav::Archived,
                 cx,
-            ))
+            ).when(archived > 0, |row| row.child(Self::nav_count(archived))))
             .child(self.nav_item(
                 "nav-trash",
                 icon(paths::MINUS_CIRCLE, 15., SLATE).into_any_element(),
@@ -641,7 +820,7 @@ impl MainScreen {
                 is(Nav::Trash),
                 Nav::Trash,
                 cx,
-            ));
+            ).when(deleted > 0, |row| row.child(Self::nav_count(deleted))));
 
         div()
             .w(px(232.))
@@ -717,7 +896,10 @@ impl MainScreen {
             .pl(px(22.))
             .text_size(px(13.))
             .text_color(rgb(INK))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.close_popover(cx);
+                cx.stop_propagation();
+            }))
             .child(
                 div()
                     .absolute()
@@ -801,15 +983,19 @@ impl MainScreen {
 
     fn items_column(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.visible_items(cx);
-        let bar = div()
-            .h(px(47.))
-            .flex_none()
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(black(BORDER_ALPHA))
+        let scope = self.scope_items(cx);
+        let filter = self.filter_query(cx);
+        let filtering = self.filter_open || !filter.is_empty();
+        let (trigger_icon, trigger_label) = match self.category {
+            None => (paths::GRID, "Toutes les catégories"),
+            Some(kind) => {
+                let meta = category(kind);
+                (meta.icon, meta.plural)
+            }
+        };
+        let categories = div()
+            .relative()
+            .min_w_0()
             .child(
                 div()
                     .id("categories")
@@ -823,28 +1009,155 @@ impl MainScreen {
                     .child(
                         div()
                             .size(px(20.))
+                            .flex_none()
                             .rounded(px(6.))
                             .bg(rgb(BG_SURFACE_SUBTLE))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(paths::GRID, 13., INK)),
+                            .child(icon(trigger_icon, 13., INK)),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Toutes les catégories"),
+                            .child(trigger_label),
                     )
-                    .child(icon(paths::CHEVRON_DOWN, 13., INK)),
+                    .child(icon(paths::CHEVRON_DOWN, 13., INK))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Categories, cx))),
             )
+            .when(self.popover == Some(Popover::Categories), |wrap| {
+                let mut menu = Self::column_popover("categories-menu").left_0().w(px(251.3)).max_h(px(360.));
+                let entries = std::iter::once((None, "Toutes les catégories", paths::GRID, scope.len())).chain(
+                    KINDS.iter().map(|kind| {
+                        let meta = category(*kind);
+                        (Some(*kind), meta.plural, meta.icon, scope.iter().filter(|item| item.kind == *kind).count())
+                    }),
+                );
+                for (index, (kind, label, path, count)) in entries.enumerate() {
+                    let active = self.category == kind;
+                    let ink = if active { ACCENT } else { INK };
+                    menu = menu.child(
+                        Self::column_popover_item(("category", index), active)
+                            .child(
+                                div()
+                                    .size(px(22.))
+                                    .flex_none()
+                                    .rounded(px(6.))
+                                    .bg(rgb(BG_SURFACE_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(path, 14., ink)),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(div().flex_none().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).child(count.to_string()))
+                            .when(active, |item| item.child(icon(paths::CHECK, 13., ACCENT)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_category(kind, cx))),
+                    );
+                }
+                wrap.child(deferred(menu).with_priority(1))
+            });
+
+        let filter_button = icon_button("filter", paths::FILTER_LIST, 15., if filtering { ACCENT } else { INK_SECONDARY })
+            .when(filtering, |button| button.bg(rgba_hex(0x1a6dff, 0.12)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)));
+        let sort = div()
+            .relative()
             .child(
-                div()
-                    .flex()
-                    .gap(px(2.))
-                    .child(icon_button("filter", paths::FILTER_LIST, 15., INK_SECONDARY))
-                    .child(icon_button("sort", paths::SORT, 15., INK_SECONDARY)),
-            );
+                icon_button("sort", paths::SORT, 15., INK_SECONDARY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Sort, cx))),
+            )
+            .when(self.popover == Some(Popover::Sort), |wrap| {
+                let mut menu = Self::column_popover("sort-menu").right_0().w(px(300.4)).child(
+                    div()
+                        .pt(px(5.))
+                        .px(px(9.))
+                        .pb(px(4.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(tracked("TRIER PAR", 0.44)),
+                );
+                for (index, (mode, label)) in SORT_MODES.into_iter().enumerate() {
+                    let active = self.sort == mode;
+                    menu = menu.child(
+                        Self::column_popover_item(("sort-mode", index), active)
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .when(active, |item| item.child(icon(paths::CHECK, 13., ACCENT)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_sort(mode, cx))),
+                    );
+                }
+                wrap.child(deferred(menu).with_priority(1))
+            });
+        let bar = div()
+            .h(px(47.))
+            .flex_none()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(black(BORDER_ALPHA))
+            .child(categories)
+            .child(div().flex().flex_none().gap(px(2.)).child(filter_button).child(sort));
+
+        // `.inline-filter-row`: the field that narrows the list shown, under the bar.
+        let filter_row = filtering.then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .py(px(6.))
+                .px(px(10.))
+                .border_b_1()
+                .border_color(black(BORDER_ALPHA))
+                .bg(rgb(BG_SURFACE_SUBTLE))
+                .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_filter(window, cx)))
+                .child(icon(paths::SEARCH, 13., INK))
+                .child(div().flex_1().min_w_0().child(bare_input(&self.filter, 12.5, 20.1)))
+                .when(!filter.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .id("filter-clear")
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|style| style.bg(black(HOVER_ALPHA)))
+                            .child(icon(paths::CLOSE, 12., INK))
+                            .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
+                    )
+                })
+        });
+
+        // `.trash-bar`: the bin empties itself after 30 days, or at once from here.
+        let trash_bar = (self.nav == Nav::Trash && self.items.iter().any(|item| item.deleted)).then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .py(px(8.))
+                .px(px(12.))
+                .border_b_1()
+                .border_color(black(BORDER_ALPHA))
+                .bg(rgb(BG_SURFACE_SUBTLE))
+                .text_size(px(12.))
+                .text_color(rgb(INK_SECONDARY))
+                .child("Purge auto après 30 jours")
+                .child(
+                    small_button("empty-trash", "Vider la corbeille", ButtonTone::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| this.empty_trash(cx))),
+                )
+        });
 
         let mut list = div()
             .id("items-list")
@@ -864,21 +1177,22 @@ impl MainScreen {
                     .text_center()
                     .text_size(px(13.))
                     .text_color(rgb(INK_SECONDARY))
-                    .child(if searching {
-                        "Aucun résultat."
+                    .child(if searching || !filter.is_empty() {
+                        SharedString::from("Aucun résultat.")
                     } else {
-                        match self.nav {
-                            Nav::Favorites => "Aucun favori pour le moment.",
-                            Nav::Archived => "Aucun élément archivé.",
-                            Nav::Trash => "Aucun élément récemment supprimé.",
-                            Nav::All | Nav::Vault(_) => "Aucun élément ici.",
+                        match &self.nav {
+                            Nav::Favorites => "Aucun favori pour le moment.".into(),
+                            Nav::Archived => "Aucun élément archivé.".into(),
+                            Nav::Trash => "Aucun élément récemment supprimé.".into(),
+                            Nav::Tag(tag) => format!("Aucun élément avec le tag « {tag} ».").into(),
+                            Nav::All | Nav::Vault(_) => "Aucun élément ici.".into(),
                         }
                     }),
             );
         }
         let mut last_month = None;
         for row in rows {
-            if !searching {
+            if !searching && self.sort.groups_by_month() {
                 let month = month_bucket(row.updated_at);
                 if last_month.as_ref() != Some(&month) {
                     list = list.child(
@@ -908,7 +1222,165 @@ impl MainScreen {
             .border_r_1()
             .border_color(black(BORDER_ALPHA))
             .child(bar)
+            .children(filter_row)
+            .children(trash_bar)
             .child(list)
+    }
+
+    /// `.col-popover`: a menu hung 6 px under its button in the bar of the list.
+    fn column_popover(id: &'static str) -> Stateful<Div> {
+        div()
+            .id(id)
+            .absolute()
+            .top(px(36.))
+            .overflow_y_scroll()
+            .occlude()
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .rounded(px(12.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(black(BORDER_ALPHA))
+            .shadow(column_popover_shadow())
+            .text_color(rgb(INK))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn column_popover_item(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .py(px(7.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .map(|item| {
+                if active {
+                    item.bg(rgba_hex(0x1a6dff, 0.1)).text_color(rgb(ACCENT)).font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    item.font_weight(FontWeight::MEDIUM).hover(|style| style.bg(black(HOVER_ALPHA)))
+                }
+            })
+    }
+
+    /// `drawAccountMenu()`: the accounts, then what concerns them, the settings and the lock.
+    fn account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .py(px(7.))
+                .px(px(10.))
+                .rounded(px(9.))
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .hover(|style| style.bg(black(HOVER_ALPHA)))
+        };
+        let round = |path: &str| {
+            div()
+                .size(px(28.))
+                .flex_none()
+                .rounded_full()
+                .bg(rgb(BG_SURFACE))
+                .border_2()
+                .border_color(rgb(ACCENT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(path, 14., ACCENT))
+        };
+        let label = |text: &'static str| div().flex_1().min_w_0().truncate().child(text);
+        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA));
+        let entry = |id: &'static str, text: &'static str, keys: &'static str| {
+            div()
+                .id(id)
+                .group(id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(8.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .hover(|style| style.bg(rgb(ACCENT)).text_color(rgb(0xffffff)))
+                .child(text)
+                .when(!keys.is_empty(), |entry| {
+                    entry.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(INK_TERTIARY))
+                            .group_hover(id, |style| style.text_color(rgba_hex(0xffffff, 0.85)))
+                            .child(keys),
+                    )
+                })
+        };
+        let choose = |all: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.all_accounts = all;
+                if !all {
+                    this.select_nav(Nav::All, window, cx);
+                }
+                this.close_popover(cx);
+            })
+        };
+        let close = || cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.close_popover(cx));
+        div()
+            .id("account-menu")
+            .absolute()
+            .left(px(12.))
+            .top(px(96.))
+            .w(px(296.))
+            .occlude()
+            .p(px(7.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .rounded(px(12.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(black(BORDER_ALPHA))
+            .shadow(popover_shadow())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                row("menu-all")
+                    .child(round(paths::LOCK))
+                    .child(label("Tous les comptes"))
+                    .when(self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .on_click(choose(true)),
+            )
+            .child(
+                row("menu-account")
+                    .child(account_avatar())
+                    .child(label(ACCOUNT_NAME))
+                    .when(!self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .on_click(choose(false)),
+            )
+            .child(
+                row("menu-add-account")
+                    .text_color(rgb(ACCENT))
+                    .child(round(paths::PLUS))
+                    .child(label("Ajouter ou rejoindre un compte…"))
+                    .on_click(close()),
+            )
+            .child(separator())
+            .child(entry("menu-profile", "Profil…", "").on_click(close()))
+            .child(entry("menu-collection", "Créer une collection…", "").on_click(close()))
+            .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(close()))
+            .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(close()))
+            .child(separator())
+            .child(entry("menu-settings", "Réglages…", "⌘,").on_click(close()))
+            .child(entry("menu-lock", "Verrouiller", "⇧⌘L").on_click(cx.listener(|this, _, _, cx| {
+                this.close_popover(cx);
+                cx.emit(MainEvent::Lock);
+            })))
     }
 
     /// `.item-row`: 56 px high, the badge, two lines of text, then the star and the 2FA mark.
@@ -1434,6 +1906,13 @@ impl Render for MainScreen {
             .flex()
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &LockVault, _, cx| cx.emit(MainEvent::Lock)))
+            // A click anywhere else, or Escape, closes the menu that is open.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_popover(cx);
+                }
+            }))
             .font_family(FONT_SANS)
             .text_size(px(14.))
             .line_height(relative(1.45))
@@ -1457,6 +1936,7 @@ impl Render for MainScreen {
                             .child(self.detail_column(window, cx)),
                     ),
             )
+            .when(self.popover == Some(Popover::Account), |root| root.child(self.account_menu(cx)))
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
@@ -1482,6 +1962,22 @@ impl Render for MainScreen {
 }
 
 // ---- Pieces without state ------------------------------------------------------------------
+
+/// `.profile-avatar-md.pav-blue`: the two letters of the account on its blue.
+fn account_avatar() -> Div {
+    div()
+        .size(px(28.))
+        .flex_none()
+        .rounded(px(8.))
+        .bg(linear_gradient(155., linear_color_stop(rgb(0x2563eb), 0.), linear_color_stop(rgb(0x3b82f6), 1.)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(0xffffff))
+        .child(tracked(&initials(ACCOUNT_NAME), 0.22))
+}
 
 /// Puts a value in the clipboard marked as a secret, as the shipped app does: clipboard managers
 /// keep no history of it and macOS does not hand it to the other devices' history.
@@ -1804,7 +2300,11 @@ fn item_row(item: Item) -> ItemRow {
         item.urls.join(" "),
         item.tags.join(" ")
     ));
+    let filter_text =
+        format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        filter_text,
+        tags: item.tags,
         id: item.id,
         vault_id: item.vault_id,
         kind: item.kind,
@@ -2200,6 +2700,121 @@ mod tests {
             let field = &saved.custom_fields[0];
             assert_eq!((field.name.as_str(), field.value.as_str(), field.section.as_str()), ("Banque émettrice", "Banque Démo", "Coordonnées"));
         });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_list_follows_its_category_its_order_its_filter_and_the_tags(cx: &mut gpui_kit::TestAppContext) {
+        use super::{MainScreen, Nav, Popover, Snapshot, SortMode};
+        use gpui_kit::{AppContext as _, Entity};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use vault_core::ItemKind;
+
+        cx.update(gpui_kit::component::init);
+        let dir = std::env::temp_dir().join(format!("localvault-gpui-menus-{}", std::process::id()));
+        let store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
+        let snapshot = Snapshot::read(store).unwrap();
+        let slot = Rc::new(RefCell::new(None));
+        let slot_for_window = slot.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot, window, cx));
+            *slot_for_window.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen: Entity<MainScreen> = slot.borrow().clone().unwrap();
+        cx.run_until_parked();
+        let titles = |cx: &mut gpui_kit::VisualTestContext| -> Vec<String> {
+            screen.read_with(cx, |screen, cx| screen.visible_items(cx).iter().map(|row| row.title.clone()).collect())
+        };
+
+        // A category keeps its kind only; the menu counts the whole view, not what is left.
+        let everything = titles(cx);
+        assert_eq!(everything.len(), 8);
+        screen.update(cx, |screen, cx| {
+            screen.toggle_popover(Popover::Categories, cx);
+            screen.choose_category(Some(ItemKind::Login), cx);
+        });
+        screen.read_with(cx, |screen, cx| {
+            assert!(screen.popover.is_none(), "choosing closes the menu");
+            assert!(screen.visible_items(cx).iter().all(|row| row.kind == ItemKind::Login));
+            assert_eq!(screen.scope_items(cx).len(), 8);
+        });
+        let logins = titles(cx);
+        assert!(!logins.is_empty() && logins.len() < 8);
+
+        // The order: by title both ways, then the favourites first.
+        screen.update(cx, |screen, cx| {
+            screen.choose_category(None, cx);
+            screen.choose_sort(SortMode::TitleAsc, cx);
+        });
+        let ascending = titles(cx);
+        let mut sorted = ascending.clone();
+        sorted.sort_by_key(|title| super::fold(title));
+        assert_eq!(ascending, sorted);
+        screen.update(cx, |screen, cx| screen.choose_sort(SortMode::TitleDesc, cx));
+        sorted.reverse();
+        assert_eq!(titles(cx), sorted);
+        screen.update(cx, |screen, cx| screen.choose_sort(SortMode::FavoritesFirst, cx));
+        screen.read_with(cx, |screen, cx| {
+            let rows = screen.visible_items(cx);
+            let stars = rows.iter().filter(|row| row.favorite).count();
+            assert_eq!(stars, 2);
+            assert!(rows[..stars].iter().all(|row| row.favorite));
+        });
+        screen.update(cx, |screen, cx| screen.choose_sort(SortMode::UpdatedAsc, cx));
+        let oldest_first = titles(cx);
+        screen.update(cx, |screen, cx| screen.choose_sort(SortMode::UpdatedDesc, cx));
+        assert_eq!(titles(cx), everything);
+        assert_eq!(oldest_first.len(), 8);
+
+        // The filter narrows the list shown and closing it forgets what was typed.
+        screen.update_in(cx, |screen, window, cx| {
+            screen.toggle_filter(window, cx);
+            screen.filter.update(cx, |state, cx| state.set_value("BANQUE", window, cx));
+        });
+        assert_eq!(titles(cx), ["Banque Démo"]);
+        screen.update_in(cx, |screen, window, cx| screen.toggle_filter(window, cx));
+        screen.read_with(cx, |screen, cx| assert!(!screen.filter_open && screen.filter_query(cx).is_empty()));
+        assert_eq!(titles(cx).len(), 8);
+
+        // Escape closes the menu that is open.
+        screen.update(cx, |screen, cx| screen.toggle_popover(Popover::Account, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(screen.read_with(cx, |screen, _| screen.popover.is_none()));
+
+        // A tag shows its entries; when the last one goes to the bin, the list is everything again.
+        let tags = screen.read_with(cx, |screen, _| screen.tags());
+        let (tag, count) = tags.iter().find(|(tag, _)| tag.as_ref() == "perso").cloned().expect("the demo vault has this tag");
+        let mut folded: Vec<String> = tags.iter().map(|(tag, _)| super::fold(tag)).collect();
+        let in_order = folded.clone();
+        folded.sort();
+        assert_eq!(in_order, folded);
+        screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Tag(tag.clone()), window, cx));
+        let tagged: Vec<_> = screen.read_with(cx, |screen, cx| screen.visible_items(cx).iter().map(|row| row.id).collect());
+        assert_eq!(tagged.len(), count);
+        screen.update(cx, |screen, cx| {
+            for id in &tagged {
+                screen.move_to_trash(*id, cx);
+            }
+        });
+        screen.read_with(cx, |screen, _| {
+            assert!(screen.nav == Nav::All);
+            assert!(!screen.tags().iter().any(|(known, _)| *known == tag));
+        });
+
+        // The bin is emptied at once.
+        screen.update_in(cx, |screen, window, cx| {
+            screen.select_nav(Nav::Trash, window, cx);
+            assert_eq!(screen.visible_items(cx).len(), count);
+            screen.empty_trash(cx);
+            assert!(screen.visible_items(cx).is_empty());
+        });
+        assert_eq!(
+            screen.read_with(cx, |screen, _| screen.toast.clone().unwrap_or_default().to_string()),
+            "Corbeille vidée définitivement."
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

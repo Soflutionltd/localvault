@@ -39,7 +39,7 @@ fn backdrop(id: &'static str) -> Stateful<Div> {
 }
 
 /// A text field without frame nor padding: the web build's bare `<input>` inside a row.
-fn bare_input(state: &Entity<InputState>, size: f32, height: f32) -> Input {
+pub(crate) fn bare_input(state: &Entity<InputState>, size: f32, height: f32) -> Input {
     let input = Input::new(state)
         .appearance(false)
         .px_0()

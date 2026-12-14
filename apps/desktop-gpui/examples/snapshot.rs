@@ -93,4 +93,22 @@ fn main() {
     click(&mut cx, 116., 450.);
     click(&mut cx, 380., 160.);
     shoot(&mut cx, "trash.png");
+
+    // The menus of the list: the categories, the order, then the field that narrows it.
+    click(&mut cx, 116., 121.);
+    click(&mut cx, 340., 75.);
+    shoot(&mut cx, "menu-categories.png");
+    click(&mut cx, 340., 158.);
+    click(&mut cx, 511., 75.);
+    shoot(&mut cx, "menu-sort.png");
+    click(&mut cx, 400., 285.);
+    click(&mut cx, 479., 75.);
+    cx.simulate_input(window.into(), "me");
+    shoot(&mut cx, "list-filter.png");
+
+    // The tags of the sidebar and the menu of the account.
+    click(&mut cx, 479., 75.);
+    click(&mut cx, 40., 354.);
+    click(&mut cx, 116., 69.);
+    shoot(&mut cx, "menu-account.png");
 }
