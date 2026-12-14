@@ -29,7 +29,7 @@ LocalVault is a general-audience utility and is not directed at children under 1
 
 ## Deleting your data
 
-Because your data lives only on your devices, you stay in control of it. Deleting a vault in the app, or uninstalling the app, removes the data from that device. Copies on your other paired devices or in your own iCloud Drive remain until you delete them there.
+Because your data lives only on your devices, you stay in control of it. Deleting a vault in the desktop app, or uninstalling the app, removes the data from that device. Copies on your other paired devices or in your own iCloud Drive remain until you delete them there.
 
 ## Changes
 
