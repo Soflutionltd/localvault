@@ -28,7 +28,8 @@ static VAULT_ICONS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../desktop/ui/ic
 actions!(localvault, [LockVault]);
 
 /// The pilot shows one account; the shipped app reads its name from the settings.
-const ACCOUNT_NAME: &str = "Démonstration";
+/// The name shown for the pilot's demo vault, which belongs to no account.
+const DEMO_ACCOUNT_NAME: &str = "Démonstration";
 const CLIPBOARD_CLEAR_SECONDS: u64 = 90;
 const TRASH_DAYS: u64 = 30;
 const MASK: &str = "••••••••••••";
@@ -144,9 +145,16 @@ pub struct Snapshot {
     store: Store,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
+    account_name: SharedString,
 }
 
 impl Snapshot {
+    /// The same vault, shown under the name of the account it belongs to.
+    pub fn named(mut self, account_name: &str) -> Self {
+        self.account_name = SharedString::from(account_name.to_string());
+        self
+    }
+
     pub fn read(store: Store) -> Result<Self, String> {
         let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
         let shared = store.vaults_shared_with_others().map_err(unreadable)?;
@@ -165,7 +173,7 @@ impl Snapshot {
                 }
             })
             .collect();
-        Ok(Self { vaults, items: read_items(&store)?, store })
+        Ok(Self { vaults, items: read_items(&store)?, store, account_name: DEMO_ACCOUNT_NAME.into() })
     }
 }
 
@@ -189,6 +197,7 @@ pub struct MainScreen {
     store: Store,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
+    account_name: SharedString,
     nav: Nav,
     selected: Option<Uuid>,
     detail: Option<Item>,
@@ -216,7 +225,7 @@ impl EventEmitter<MainEvent> for MainScreen {}
 impl MainScreen {
     pub fn new(snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("Rechercher dans {ACCOUNT_NAME}"))
+            InputState::new(window, cx).placeholder(format!("Rechercher dans {}", snapshot.account_name))
         });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
         let subscriptions = [
@@ -244,6 +253,7 @@ impl MainScreen {
             store: snapshot.store,
             vaults: snapshot.vaults,
             items: snapshot.items,
+            account_name: snapshot.account_name,
             nav: Nav::All,
             selected: None,
             detail: None,
@@ -720,14 +730,14 @@ impl MainScreen {
                     .items_center()
                     .gap(px(9.))
                     .min_w_0()
-                    .child(account_avatar())
+                    .child(account_avatar(&self.account_name))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(ACCOUNT_NAME),
+                            .child(self.account_name.clone()),
                     ),
             )
             .child(icon(paths::CHEVRON_DOWN, 14., INK));
@@ -1343,7 +1353,7 @@ impl MainScreen {
                 .justify_center()
                 .child(icon(path, 14., ACCENT))
         };
-        let label = |text: &'static str| div().flex_1().min_w_0().truncate().child(text);
+        let label = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
         let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA));
         let entry = |id: &'static str, text: &'static str, keys: &'static str| {
             div()
@@ -1391,14 +1401,14 @@ impl MainScreen {
             .child(
                 row("menu-all")
                     .child(round(paths::LOCK))
-                    .child(label("Tous les comptes"))
+                    .child(label("Tous les comptes".into()))
                     .when(self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(true)),
             )
             .child(
                 row("menu-account")
-                    .child(account_avatar())
-                    .child(label(ACCOUNT_NAME))
+                    .child(account_avatar(&self.account_name))
+                    .child(label(self.account_name.clone()))
                     .when(!self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(false)),
             )
@@ -1406,7 +1416,7 @@ impl MainScreen {
                 row("menu-add-account")
                     .text_color(rgb(ACCENT))
                     .child(round(paths::PLUS))
-                    .child(label("Ajouter ou rejoindre un compte…"))
+                    .child(label("Ajouter ou rejoindre un compte…".into()))
                     .on_click(close()),
             )
             .child(separator())
@@ -2006,7 +2016,7 @@ impl Render for MainScreen {
 // ---- Pieces without state ------------------------------------------------------------------
 
 /// `.profile-avatar-md.pav-blue`: the two letters of the account on its blue.
-fn account_avatar() -> Div {
+fn account_avatar(name: &str) -> Div {
     div()
         .size(px(28.))
         .flex_none()
@@ -2018,7 +2028,7 @@ fn account_avatar() -> Div {
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(0xffffff))
-        .child(tracked(&initials(ACCOUNT_NAME), 0.22))
+        .child(tracked(&initials(name), 0.22))
 }
 
 /// Puts a value in the clipboard marked as a secret, as the shipped app does: clipboard managers

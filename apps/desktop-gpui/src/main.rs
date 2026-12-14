@@ -1,8 +1,9 @@
 //! Pilot of the LocalVault desktop interface in Rust with GPUI: the unlock screen, then the main
 //! screen (sidebar, list, detail) in a first step that only reads the vault.
 //!
-//! It opens a demo vault of its own, filled with made-up entries, never the accounts of the
-//! installed app, so trying it cannot touch real data.
+//! It opens the account of this computer that was used last, with its password, once the
+//! shipped app is closed. Started with `--demo`, or on a computer without any account, it opens
+//! a demo vault of its own, filled with made-up entries.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ use gpui_kit::*;
 use vault_core::Store;
 use zeroize::Zeroizing;
 
+use localvault_gpui::accounts::{self, Account};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, Snapshot};
 use localvault_gpui::ui::{
@@ -82,11 +84,20 @@ enum Phase {
     Open(Entity<MainScreen>),
 }
 
+/// What this window unlocks.
+#[derive(Clone)]
+enum Target {
+    /// The pilot's own vault of made-up entries, which Touch ID opens too.
+    Demo(PathBuf),
+    /// An account of this computer, opened with its password.
+    Account(Account),
+}
+
 struct UnlockScreen {
     password: Entity<InputState>,
     revealed: bool,
     phase: Phase,
-    vault_path: PathBuf,
+    target: Target,
     background: Arc<Image>,
     /// Where the fingerprint sits in the window, measured at each paint: the native Touch ID view
     /// is laid exactly over it.
@@ -99,7 +110,7 @@ struct UnlockScreen {
 }
 
 impl UnlockScreen {
-    fn new(vault_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Mot de passe"));
         let subscription = cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
             match event {
@@ -130,7 +141,7 @@ impl UnlockScreen {
             password,
             revealed: false,
             phase: Phase::Locked { error: None },
-            vault_path,
+            target,
             background: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../assets/gate-background.png").to_vec(),
@@ -170,14 +181,18 @@ impl UnlockScreen {
         self.phase = Phase::Opening;
         cx.notify();
         self.stop_touch();
-        let path = self.vault_path.clone();
+        let target = self.target.clone();
         let marker = self.touch_marker();
         // Deriving the key takes about a second: it runs off the interface thread. Once it opens,
         // the password is remembered for Touch ID, as the shipped app does on this screen.
         let opening = cx.background_spawn(async move {
+            let path = match target {
+                Target::Account(account) => return accounts::open(&account, &password),
+                Target::Demo(path) => path,
+            };
             let opened: Store = open_demo_vault(&path, &password)?;
             #[cfg(target_os = "macos")]
-            {
+            if let Some(marker) = marker {
                 keychain::store(&password)
                     .map_err(|err| format!("Touch ID n'a pas pu être enregistré : {err}"))?;
                 std::fs::write(&marker, b"1")
@@ -185,7 +200,7 @@ impl UnlockScreen {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = marker;
-            Ok::<_, String>(opened)
+            Ok(opened)
         });
         cx.spawn_in(window, async move |this, cx| {
             let outcome = opening.await;
@@ -203,12 +218,18 @@ impl UnlockScreen {
         }
         // The Keychain itself is only read once the finger is recognised, and off this thread:
         // macOS may hold that read while it asks for an authorisation.
-        if !self.touch_marker().exists() {
+        if !self.touch_ready() {
             self.phase = Phase::Locked {
-                error: Some(
-                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
-                        .into(),
-                ),
+                error: Some(match self.target {
+                    Target::Demo(_) => {
+                        "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
+                            .into()
+                    }
+                    Target::Account(_) => {
+                        "Touch ID n'ouvre pas encore vos comptes dans cette version. Saisissez votre mot de passe."
+                            .into()
+                    }
+                }),
             };
             cx.notify();
             return;
@@ -285,7 +306,7 @@ impl UnlockScreen {
         #[cfg(target_os = "macos")]
         if window.is_window_active()
             && matches!(self.phase, Phase::Locked { .. })
-            && self.touch_marker().exists()
+            && self.touch_ready()
         {
             self.start_touch(window, cx);
         }
@@ -306,7 +327,9 @@ impl UnlockScreen {
     fn open_remembered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.phase = Phase::Opening;
         cx.notify();
-        let path = self.vault_path.clone();
+        let Target::Demo(path) = self.target.clone() else {
+            return;
+        };
         let opening = cx.background_spawn(async move {
             let password = keychain::read()?;
             open_demo_vault(&path, &password)
@@ -322,6 +345,10 @@ impl UnlockScreen {
     fn show_vault(&mut self, opened: Result<Store, String>, window: &mut Window, cx: &mut Context<Self>) {
         let built = opened
             .and_then(Snapshot::read)
+            .map(|snapshot| match &self.target {
+                Target::Account(account) => snapshot.named(&account.name),
+                Target::Demo(_) => snapshot,
+            })
             .map(|snapshot| cx.new(|cx| MainScreen::new(snapshot, window, cx)));
         match built {
             Ok(screen) => {
@@ -340,8 +367,16 @@ impl UnlockScreen {
 
     /// Present once a password is remembered for Touch ID, so nothing has to read the Keychain
     /// just to know it (the shipped app keeps the same kind of marker).
-    fn touch_marker(&self) -> PathBuf {
-        self.vault_path.with_file_name("touchid.enabled")
+    fn touch_marker(&self) -> Option<PathBuf> {
+        match &self.target {
+            Target::Demo(path) => Some(path.with_file_name("touchid.enabled")),
+            Target::Account(_) => None,
+        }
+    }
+
+    /// True once Touch ID can open what this window unlocks.
+    fn touch_ready(&self) -> bool {
+        self.touch_marker().is_some_and(|marker| marker.exists())
     }
 
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -631,10 +666,17 @@ fn prepare_demo_vault(path: &Path) -> Result<(), String> {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
-    if let Err(message) = prepare_demo_vault(&demo_vault_path()) {
-        eprintln!("[pilot] demo vault not prepared: {message}");
-    }
+    let account = if std::env::args().any(|arg| arg == "--demo") { None } else { accounts::accounts().into_iter().next() };
+    let target = match account {
+        Some(account) => Target::Account(account),
+        None => {
+            #[cfg(target_os = "macos")]
+            if let Err(message) = prepare_demo_vault(&demo_vault_path()) {
+                eprintln!("[pilot] demo vault not prepared: {message}");
+            }
+            Target::Demo(demo_vault_path())
+        }
+    };
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         cx.bind_keys([KeyBinding::new("cmd-shift-l", LockVault, None)]);
@@ -652,7 +694,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let screen = cx.new(|cx| UnlockScreen::new(demo_vault_path(), window, cx));
+            let screen = cx.new(|cx| UnlockScreen::new(target, window, cx));
             cx.new(|cx| Root::new(screen, window, cx))
         })
         .detach_and_log_err(cx);
@@ -672,7 +714,7 @@ mod tests {
         let screen_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let slot_for_window = screen_slot.clone();
         let (_root, cx) = cx.add_window_view(move |window, cx| {
-            let screen = cx.new(|cx| UnlockScreen::new(path, window, cx));
+            let screen = cx.new(|cx| UnlockScreen::new(crate::Target::Demo(path), window, cx));
             *slot_for_window.borrow_mut() = Some(screen.clone());
             gpui_kit::component::Root::new(screen, window, cx)
         });

@@ -1,7 +1,14 @@
 //! Pilot of the LocalVault desktop interface in Rust with GPUI. The screens live here so the
 //! window (`main.rs`) and the off-screen pictures (`examples/snapshot.rs`) draw the same code.
 
+pub mod accounts;
 pub mod demo;
+/// The same file as the shipped app: one identity for this computer, whichever window opens a vault.
+#[path = "../../desktop/src-tauri/src/device.rs"]
+pub mod device;
 pub mod editor;
 pub mod main_screen;
 pub mod ui;
+/// The same file as the shipped app: both read and write one `settings.json`.
+#[path = "../../desktop/src-tauri/src/settings.rs"]
+pub mod settings;
