@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use macos_embedded_touch::{TouchOutcome, ViewRect};
 
@@ -111,6 +111,8 @@ struct UnlockScreen {
     hold: Option<accounts::Hold>,
     /// The last gesture in the window, for the lock after a time without any.
     last_activity: Rc<Cell<Instant>>,
+    /// When the watch last ran: a long gap since then means the computer slept.
+    last_look: Cell<SystemTime>,
     /// True once the password opened the account in this run: a setting lets Touch ID work only
     /// after that.
     password_given: bool,
@@ -178,6 +180,7 @@ impl UnlockScreen {
             awaiting_code: None,
             hold: None,
             last_activity: Rc::new(Cell::new(Instant::now())),
+            last_look: Cell::new(SystemTime::now()),
             password_given: false,
             revealed: false,
             phase: Phase::Locked { error: None },
@@ -552,14 +555,20 @@ impl UnlockScreen {
 
     /// Every two seconds while an account is open: it closes here as soon as the shipped app
     /// starts (two programs never write one vault), and after the time without a gesture that
-    /// the settings give.
+    /// the settings give, or when the computer sleeps or its screen locks unless the settings
+    /// say otherwise.
     fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Looked at on every round, open or not, so the gap is always one round long.
+        let now = SystemTime::now();
+        let slept = accounts::slept_since(self.last_look.replace(now), now);
         if !matches!(self.phase, Phase::Open(_)) || !matches!(self.target, Target::Account(_)) {
             return;
         }
         if accounts::shipped_app_running() {
             self.lock_saying(Some("LocalVault vient de s'ouvrir : ce compte a été refermé ici."), window, cx);
-        } else if accounts::auto_lock_after().is_some_and(|limit| self.last_activity.get().elapsed() >= limit) {
+        } else if (accounts::locks_with_the_screen() && (slept || accounts::screen_locked()))
+            || accounts::auto_lock_after().is_some_and(|limit| self.last_activity.get().elapsed() >= limit)
+        {
             self.lock_saying(None, window, cx);
         }
     }

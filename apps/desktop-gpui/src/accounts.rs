@@ -131,6 +131,33 @@ pub fn auto_lock_after() -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60)))
 }
 
+/// Whether an open account locks when the computer sleeps or its screen locks (the default).
+pub fn locks_with_the_screen() -> bool {
+    Settings::load().lock_on_sleep_or_screen_lock
+}
+
+/// True while the session's screen is locked. Always false off macOS, where sleep is still
+/// seen by the clock (`slept_since`).
+#[cfg(target_os = "macos")]
+pub fn screen_locked() -> bool {
+    let Some(session) = objc2_core_graphics::CGSessionCopyCurrentDictionary() else {
+        return false;
+    };
+    let description = format!("{session:?}");
+    description.contains("CGSSessionScreenIsLocked = 1") || description.contains("CGSSessionScreenIsLocked = true")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn screen_locked() -> bool {
+    false
+}
+
+/// A watch that runs every couple of seconds and finds far more time gone by: the computer
+/// slept in between. Same threshold as the shipped app.
+pub fn slept_since(last_look: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(last_look).is_ok_and(|gone| gone > Duration::from_secs(12))
+}
+
 /// Writes the moment of the last opening by password into the settings, touching that one value
 /// only: a setting this version does not know stays as the shipped app wrote it.
 fn stamp_password_opening() -> Result<(), String> {
@@ -333,5 +360,15 @@ mod tests {
             open_unheld(&account, "correct-horse", Proof::Password, Some("12")).err(),
             Some(OpenError::Refused("Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into()))
         );
+    }
+
+    #[test]
+    fn a_long_gap_between_two_looks_means_the_computer_slept() {
+        let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        assert!(!slept_since(start, start + Duration::from_secs(2)));
+        assert!(!slept_since(start, start + Duration::from_secs(12)));
+        assert!(slept_since(start, start + Duration::from_secs(13)));
+        // A clock set back is not a sleep.
+        assert!(!slept_since(start, start - Duration::from_secs(60)));
     }
 }
