@@ -2396,8 +2396,8 @@ class _DevicesPageState extends State<_DevicesPage> {
     );
     if (ok != true) return;
     try {
-      final rotated = await revokePeer(endpointId: peer.endpointId);
-      _snack('Appareil révoqué ($rotated coffre(s) renouvelé(s)).');
+      await revokePeer(endpointId: peer.endpointId);
+      _snack('Appareil révoqué.');
       await _reload();
     } catch (err) {
       _snack(err.toString());

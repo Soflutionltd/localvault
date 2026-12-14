@@ -13673,11 +13673,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
             if (!ok) return;
             revokeBtn.disabled = true;
             try {
-              const res = await api({ cmd: "revoke_peer", endpoint_id: String(peer.endpoint_id) });
-              const rotated = Number(res?.rotated_vaults || 0);
-              showToast(
-                `Appareil révoqué (${rotated} coffre${rotated > 1 ? "s" : ""} renouvelé${rotated > 1 ? "s" : ""}).`,
-              );
+              await api({ cmd: "revoke_peer", endpoint_id: String(peer.endpoint_id) });
+              showToast("Appareil révoqué.");
               await loadPeers();
             } catch (err) {
               showToast(errorMessage(err));
