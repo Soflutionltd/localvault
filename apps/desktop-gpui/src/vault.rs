@@ -66,6 +66,15 @@ impl Vault {
         Ok(Self { inner: Inner::Synced(node) })
     }
 
+    /// The node that syncs this vault, for the backend that runs commands on it; none for a
+    /// vault that stays on this computer.
+    pub fn node(&self) -> Option<Node> {
+        match &self.inner {
+            Inner::Local(_) => None,
+            Inner::Synced(node) => Some(node.clone()),
+        }
+    }
+
     pub fn store(&self) -> MutexGuard<'_, Store> {
         match &self.inner {
             Inner::Local(store) => store.as_ref(),

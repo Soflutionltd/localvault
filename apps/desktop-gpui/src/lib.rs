@@ -7,6 +7,7 @@ pub mod demo;
 #[path = "../../../crates/vault-desktop-engine/src/device.rs"]
 pub mod device;
 pub mod editor;
+pub mod engine;
 pub mod main_screen;
 pub mod ui;
 /// The same file as the shipped app: both read and write one `settings.json`.
@@ -16,6 +17,5 @@ pub mod settings;
 #[path = "../../../crates/vault-desktop-engine/src/unlock_policy.rs"]
 pub mod unlock_policy;
 pub mod vault;
-/// The same file as the shipped app: the check of passwords against known leaks.
-#[path = "../../../crates/vault-desktop-engine/src/watchtower.rs"]
-pub mod watchtower;
+/// The check of passwords against known leaks, as the shipped app runs it.
+pub use vault_desktop_engine::watchtower;

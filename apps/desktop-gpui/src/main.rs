@@ -23,6 +23,8 @@ use zeroize::Zeroizing;
 
 use localvault_gpui::accounts::{self, Account, OpenError, Proof};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
+use localvault_gpui::engine::{Engine, Request};
+use vault_desktop_engine::host::PathChosen;
 use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, Snapshot};
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
@@ -109,6 +111,8 @@ struct UnlockScreen {
     awaiting_code: Option<(Zeroizing<String>, Proof, Instant)>,
     /// Kept while an account is open here: no other window opens it meanwhile.
     hold: Option<accounts::Hold>,
+    /// The backend of the shipped app, started with the first account opened here.
+    engine: Option<Engine>,
     /// The last gesture in the window, for the lock after a time without any.
     last_activity: Rc<Cell<Instant>>,
     /// When the watch last ran: a long gap since then means the computer slept.
@@ -179,6 +183,7 @@ impl UnlockScreen {
             code,
             awaiting_code: None,
             hold: None,
+            engine: None,
             last_activity: Rc::new(Cell::new(Instant::now())),
             last_look: Cell::new(SystemTime::now()),
             password_given: false,
@@ -264,6 +269,7 @@ impl UnlockScreen {
     ) {
         self.phase = Phase::Opening;
         cx.notify();
+        let opened = account.clone();
         let opening = cx.background_spawn(async move {
             // The sync starts with the vault, off the window's thread: the node binds its sockets.
             let outcome = accounts::open(&account, &password, proof, code.as_deref()).and_then(|(store, hold)| {
@@ -280,6 +286,10 @@ impl UnlockScreen {
                 }
                 Err(OpenError::Refused(message)) => this.show_vault(Err(message), window, cx),
                 Ok((vault, hold)) => {
+                    // The backend takes the account in: without it nothing but the entries works.
+                    if let Err(message) = this.hand_to_engine(&opened, &vault, proof == Proof::Password, window, cx) {
+                        return this.show_vault(Err(message), window, cx);
+                    }
                     this.hold = Some(hold);
                     this.last_activity.set(Instant::now());
                     this.awaiting_code = None;
@@ -289,6 +299,33 @@ impl UnlockScreen {
             })
         })
         .detach();
+    }
+
+    /// Hands an opened account to the backend, started the first time, and begins serving what
+    /// the backend asks of the window.
+    fn hand_to_engine(
+        &mut self,
+        account: &Account,
+        vault: &Vault,
+        with_password: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.engine.is_none() {
+            let engine = Engine::start(env!("CARGO_PKG_VERSION"))?;
+            let requests = engine.requests();
+            cx.spawn_in(window, async move |_, cx| {
+                while let Ok(request) = requests.recv().await {
+                    if cx.update(|_, cx| serve(request, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            self.engine = Some(engine);
+        }
+        let engine = self.engine.as_ref().ok_or("moteur non démarré")?;
+        engine.adopt(&account.id, vault, &account.db_path, with_password)
     }
 
     /// Shows the card that takes the two-factor code, with what went wrong at the last try.
@@ -578,6 +615,9 @@ impl UnlockScreen {
     }
 
     fn lock_saying(&mut self, reason: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(engine), Target::Account(account)) = (&self.engine, &self.target) {
+            engine.lock(&account.id);
+        }
         // Dropping the main screen closes the vault and forgets its keys.
         self._main = None;
         self.hold = None;
@@ -855,6 +895,39 @@ impl UnlockScreen {
             ))
             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx)));
         div().w_full().flex().items_center().gap(px(8.)).child(field.child(eye).child(arrow))
+    }
+}
+
+/// Serves one thing the backend asks of the window, on the window's thread.
+fn serve(request: Request, cx: &mut App) {
+    // A panel answers later: its choice goes back to the backend off the window's thread.
+    fn answer(chosen: PathChosen, picked: impl Future<Output = Option<PathBuf>> + 'static, cx: &mut App) {
+        cx.spawn(async move |_| chosen(picked.await)).detach();
+    }
+    let open_panel = |files: bool, cx: &mut App| {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files, directories: !files, multiple: false, prompt: None });
+        async move { picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next()) }
+    };
+    match request {
+        // No screen of this window listens to the backend's events yet: the list reloads from
+        // the vault's own changes.
+        Request::Event(..) => {}
+        Request::Task(task) => task(),
+        Request::ShowWindow => cx.activate(true),
+        Request::PickFile(_, chosen) => {
+            let picked = open_panel(true, cx);
+            answer(chosen, picked, cx);
+        }
+        Request::PickFolder(_, chosen) => {
+            let picked = open_panel(false, cx);
+            answer(chosen, picked, cx);
+        }
+        Request::SaveFile(dialog, chosen) => {
+            // Where the panel opens when the backend names no folder: the person's own.
+            let folder = dialog.directory.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_default();
+            let picked = cx.prompt_for_new_path(&folder, dialog.file_name.as_deref());
+            answer(chosen, async move { picked.await.ok().and_then(Result::ok).flatten() }, cx);
+        }
     }
 }
 
