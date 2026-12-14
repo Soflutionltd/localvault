@@ -246,8 +246,8 @@ function renderAutofill(main) {
   main.append(el("h2", "Remplir automatiquement et enregistrer"));
   main.append(
     makeToggleRow(
-      "Afficher la barre de connexion rapide en haut des pages de connexion",
-      "Suggère directement l'identifiant du site dès l'ouverture de la page avec un bouton Connexion en un clic et « Autres identifiants » + recherche.",
+      "Afficher la pastille de connexion en haut des pages de connexion",
+      "Propose l'identifiant du site en haut de la page, avec un bouton Connexion en un clic, « Autres identifiants » et une recherche.",
       prefs.showQuickSignInBanner !== false,
       (val) => savePrefs({ showQuickSignInBanner: val }),
     ),

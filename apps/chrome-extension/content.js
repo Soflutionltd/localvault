@@ -173,6 +173,7 @@ function isForeignFrame(rulesText = "") {
   let quickDismissedKey = "";
   let suggestionDismissedKey = "";
   let quickCheckTimer = null;
+  let quickOpeningRetries = 0;
   let flowCheckTimer = null;
   const completedFlowSteps = new Set();
 
@@ -248,6 +249,12 @@ function isForeignFrame(rulesText = "") {
         } else if (!foreign && prefs.desktopIntegration) {
           scheduleScan();
         }
+      }
+      // The quick sign-in bar follows its setting at once.
+      if (prefs.showQuickSignInBanner === false) {
+        if (quickHost.isConnected) closeQuickSignIn(false);
+      } else if (!pageExcluded) {
+        scheduleQuickSignInCheck();
       }
     });
   }
@@ -934,6 +941,8 @@ function isForeignFrame(rulesText = "") {
         : list.length === 0 && lockedAccounts.length > 0
           ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
           : "";
+      // LocalVault was unlocked after the page loaded: the quick sign-in bar shows up now.
+      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck();
       const totpOnly =
         currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
       const effectiveList = totpOnly.length > 0 ? totpOnly : list;
@@ -5111,8 +5120,14 @@ function isForeignFrame(rulesText = "") {
         const list = response && Array.isArray(response.matches) ? response.matches : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
+          // The other accounts are still opening after an unlock: look again once they are open.
+          if (response?.accounts_opening === true && quickOpeningRetries < 20) {
+            quickOpeningRetries += 1;
+            setTimeout(scheduleQuickSignInCheck, 500);
+          }
           return;
         }
+        quickOpeningRetries = 0;
         const refField = currentField || ctx.passwordField || ctx.primaryField || null;
         const nextPreferred = !nextTyped
           ? detectDisplayedPreferredUsername(refField, list)
@@ -5806,6 +5821,13 @@ function isForeignFrame(rulesText = "") {
       placed += 1;
     }
   }
+
+  // Back on the page after unlocking LocalVault in the toolbar popup or the app.
+  window.addEventListener("focus", () => {
+    if (!isRuntimeAlive() || quickHost.isConnected) return;
+    quickOpeningRetries = 0;
+    scheduleQuickSignInCheck();
+  });
 
   domObserver = new MutationObserver((records) => {
     if (!isRuntimeAlive()) return;
