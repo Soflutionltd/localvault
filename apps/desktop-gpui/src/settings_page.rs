@@ -1,6 +1,8 @@
 //! The settings of the app, in the panes of the shipped app's `drawSettings()`. Each change is
 //! saved at once through the backend, on the settings as they are on disk at that moment.
 
+use std::sync::{Arc, Mutex};
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -320,12 +322,16 @@ pub struct SettingsPage {
     /// The list of choices that is unfolded, by the name of its setting.
     open: Option<&'static str>,
     problem: Option<SharedString>,
+    focus: FocusHandle,
+    /// Held from the reading of the settings to their writing, so two changes made one after
+    /// the other never save over each other.
+    saving: Arc<Mutex<()>>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
-    pub fn new(engine: Option<Engine>, vaults: Vec<(String, SharedString)>) -> Self {
+    pub fn new(engine: Option<Engine>, vaults: Vec<(String, SharedString)>, cx: &mut Context<Self>) -> Self {
         Self {
             engine,
             values: json!(Settings::load().normalized()),
@@ -333,7 +339,14 @@ impl SettingsPage {
             pane: Pane::General,
             open: None,
             problem: None,
+            focus: cx.focus_handle(),
+            saving: Arc::default(),
         }
+    }
+
+    /// Gives the keyboard to the settings.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     pub fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
@@ -351,7 +364,9 @@ impl SettingsPage {
             cx.notify();
             return;
         };
+        let turn = self.saving.clone();
         let saving = cx.background_spawn(async move {
+            let _turn = turn.lock().unwrap_or_else(|err| err.into_inner());
             let current = engine.run(Command::GetSettings)?;
             let settings = changed(current, key, value)?;
             engine.run(Command::SaveSettings { settings })
@@ -583,6 +598,12 @@ impl Render for SettingsPage {
         div()
             .size_full()
             .flex()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.emit(SettingsEvent::Close);
+                }
+            }))
             .font_family(FONT_SANS)
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(INK))

@@ -1021,14 +1021,21 @@ impl MainScreen {
     }
 
     /// Opens the settings over the screen; they close by their own back button.
-    fn open_settings(&mut self, cx: &mut Context<Self>) {
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
+        // An entry being written keeps the screen: its window would stay under the settings.
+        if self.modal.is_some() {
+            return;
+        }
         if self.settings.is_none() {
             let vaults = self.vaults.iter().map(|vault| (vault.id.to_string(), vault.name.clone())).collect();
-            let page = cx.new(|_| SettingsPage::new(self.engine.clone(), vaults));
-            let watch = cx.subscribe(&page, |this, _, event, cx| match event {
+            let page = cx.new(|cx| SettingsPage::new(self.engine.clone(), vaults, cx));
+            // The keyboard goes to the settings, and comes back to the screen when they close.
+            page.update(cx, |page, cx| page.focus(window, cx));
+            let watch = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
                 SettingsEvent::Close => {
                     this.settings = None;
+                    window.focus(&this.focus, cx);
                     cx.notify();
                 }
                 SettingsEvent::Saved => this.settings_saved(cx),
@@ -1396,7 +1403,7 @@ impl MainScreen {
                     )
                     .child(
                         icon_button("settings", paths::SETTINGS, 15., INK_SECONDARY)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
             )
     }
@@ -2247,7 +2254,7 @@ impl MainScreen {
             .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(close()))
             .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(close()))
             .child(separator())
-            .child(entry("menu-settings", "Réglages…", "⌘,").on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))))
+            .child(entry("menu-settings", "Réglages…", "⌘,").on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
             .child(entry("menu-lock", "Verrouiller", "⇧⌘L").on_click(cx.listener(|this, _, _, cx| {
                 this.close_popover(cx);
                 cx.emit(MainEvent::Lock);
@@ -2784,7 +2791,7 @@ impl Render for MainScreen {
             .flex()
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &LockVault, _, cx| cx.emit(MainEvent::Lock)))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -2827,7 +2834,7 @@ impl Render for MainScreen {
                 Modal::Editor(editor) => root.child(editor.clone()),
             })
             .when_some(self.settings.as_ref(), |root, (page, _)| {
-                root.child(div().absolute().inset_0().child(page.clone()))
+                root.child(div().absolute().inset_0().occlude().child(page.clone()))
             })
             .when_some(self.toast.clone(), |root, text| {
                 root.child(
@@ -3415,6 +3422,12 @@ mod tests {
         page.update(cx, |_, cx| cx.emit(crate::settings_page::SettingsEvent::Close));
         cx.run_until_parked();
         assert!(screen.read_with(cx, |screen, _| screen.settings.is_none()));
+        // The keyboard is theirs while they are open: Escape closes them.
+        cx.dispatch_action(super::OpenSettings);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.settings.is_none()), "Escape closes the settings");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
