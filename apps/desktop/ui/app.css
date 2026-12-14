@@ -2971,6 +2971,40 @@ textarea.input {
   border-radius: 11px;
 }
 
+/* The badge of a payment card whose network is known: its name on its colour, or its two discs. */
+.card-net {
+  overflow: hidden;
+  font-size: 9px;
+}
+
+.card-net.cat-badge-sm { font-size: 6.5px; }
+.card-net.cat-badge-lg { font-size: 11px; }
+
+.card-net-text {
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.card-net-text-small { font-size: 0.62em; }
+
+.card-net-visa { background: #1434cb; }
+.card-net-visa .card-net-text { font-style: italic; font-size: 1.15em; }
+.card-net-amex { background: #016fd0; }
+.card-net-discover { background: #ff6000; }
+.card-net-diners { background: #0079be; }
+.card-net-jcb { background: #0b4ea2; }
+.card-net-unionpay { background: #d10429; }
+.card-net-mastercard,
+.card-net-maestro { background: #f0f0f2; }
+
+.card-net-discs { width: 2.5em; height: auto; }
+.card-net-disc-a { fill: #eb001b; }
+.card-net-disc-b { fill: #f79e1b; }
+.card-net-disc-both { fill: #ff5f00; }
+.card-net-maestro .card-net-disc-b { fill: #00a2e5; }
+.card-net-maestro .card-net-disc-both { fill: #7375cf; }
+
 .cat-teal { background: linear-gradient(150deg, #22b8cf 0%, #0ca678 100%); }
 .cat-amber { background: linear-gradient(150deg, #fbbf24 0%, #f59e0b 100%); }
 .cat-blue { background: linear-gradient(150deg, #3b82f6 0%, #1d4ed8 100%); }

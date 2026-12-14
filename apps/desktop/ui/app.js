@@ -151,7 +151,7 @@ async function rasterizeCustomIconFile(file) {
 /**
  * Returns a custom item logo, local brand logo, locally cached favicon, or colored monogram badge
  * when website icons are enabled, falling back to the category badge for other item types.
- * @param {{ id?: string | null, kind?: string, title?: string, urls?: string[], pending_custom_icon?: string | null, remove_custom_icon?: boolean }} item
+ * @param {{ id?: string | null, kind?: string, title?: string, urls?: string[], pending_custom_icon?: string | null, remove_custom_icon?: boolean, card_network?: string | null, card_network_label?: string | null }} item
  * @param {"sm"|"md"|"lg"} size
  * @returns {HTMLElement}
  */
@@ -187,7 +187,58 @@ function makeItemIcon(item, size) {
       return makeBrandOrMonogramBadge(item, size, iconOptions);
     }
   }
+  if (kind === "card" && item.card_network && CARD_NETWORK_MARKS[item.card_network]) {
+    return makeCardNetworkBadge(item.card_network, item.card_network_label || "", size);
+  }
   return makeCategoryBadge(kind, size);
+}
+
+/**
+ * How each payment network is drawn in a badge: two overlapping discs, or its name on its colour.
+ * @type {Record<string, { discs?: boolean, text?: string, small?: boolean }>}
+ */
+const CARD_NETWORK_MARKS = {
+  visa: { text: "VISA" },
+  mastercard: { discs: true },
+  maestro: { discs: true },
+  amex: { text: "AMEX" },
+  discover: { text: "DISCOVER", small: true },
+  diners: { text: "DINERS", small: true },
+  jcb: { text: "JCB" },
+  unionpay: { text: "UnionPay", small: true },
+};
+
+/**
+ * The badge of a payment card whose network is known, in the sizes of the category badge.
+ * @param {string} network @param {string} label @param {"sm" | "md" | "lg"} size
+ */
+function makeCardNetworkBadge(network, label, size) {
+  const mark = CARD_NETWORK_MARKS[network];
+  const sizeClass = size === "lg" ? " cat-badge-lg" : size === "sm" ? " cat-badge-sm" : "";
+  const badge = el("span", "", `cat-badge card-net card-net-${network}${sizeClass}`);
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", label);
+  if (mark.discs) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 15");
+    svg.setAttribute("class", "card-net-discs");
+    const shape = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs) => {
+      const node = document.createElementNS(ns, tag);
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+      return node;
+    };
+    // Two discs and, drawn over them, the lens where they meet.
+    svg.append(
+      shape("circle", { cx: "7.5", cy: "7.5", r: "7.5", class: "card-net-disc-a" }),
+      shape("circle", { cx: "16.5", cy: "7.5", r: "7.5", class: "card-net-disc-b" }),
+      shape("path", { d: "M12 1.5a7.5 7.5 0 0 1 0 12a7.5 7.5 0 0 1 0-12Z", class: "card-net-disc-both" }),
+    );
+    badge.append(svg);
+  } else {
+    badge.append(el("span", mark.text || "", mark.small ? "card-net-text card-net-text-small" : "card-net-text"));
+  }
+  return badge;
 }
 
 /** @param {string} raw */
@@ -8008,7 +8059,7 @@ async function drawItemsColumn(
       if (item.id === selectedItem && activeView === "item") row.classList.add("active");
       const av = makeItemIcon(item, "md");
       const meta = el("span", "", "item-meta");
-      const rawSub = item.username || item.urls?.[0] || kindLabel(item.kind);
+      const rawSub = item.subtitle || item.username || item.urls?.[0] || kindLabel(item.kind);
       const subText =
         navSection === "trash"
           ? `Expire dans ${daysRemainingInTrash(item.deleted_at)} j`
