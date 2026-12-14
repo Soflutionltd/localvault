@@ -90,7 +90,7 @@ struct ContentView: View {
                     HStack {
                         Text(member.label.isEmpty ? "sans email" : member.label)
                         Spacer()
-                        Text(member.role == "admin" ? "administrateur principal" : member.role == "owner" ? "propriétaire" : member.role == "editor" ? "édition" : member.role == "autofill" ? "remplissage seul" : "lecture seule")
+                        Text(member.role == "admin" || member.role == "owner" ? "propriétaire" : member.role == "manager" ? "administrateur" : member.role == "editor" ? "édition" : member.role == "autofill" ? "remplissage seul" : "lecture seule")
                             .foregroundStyle(.secondary)
                         if member.role != "owner" && member.role != "admin" {
                             Button("Retirer") { store.revoke(member: member) }

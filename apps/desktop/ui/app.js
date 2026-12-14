@@ -6245,7 +6245,7 @@ function otpauthLinkCandidates(vaults, issuer, query) {
   const activeAccId = currentSettings?.active_account_id || "";
   const editableVaultIds = new Set(
     vaults
-      .filter((v) => (v.role === "admin" || v.role === "owner" || v.role === "editor") && (!activeAccId || v.account_id === activeAccId))
+      .filter((v) => (v.role === "admin" || v.role === "manager" || v.role === "owner" || v.role === "editor") && (!activeAccId || v.account_id === activeAccId))
       .map((v) => v.id),
   );
   const issuerKey = otpauthMatchKey(issuer);
@@ -10209,11 +10209,13 @@ async function drawShareView(inner, vaults, embedded = false) {
     afBtn.type = "button";
     const owBtn = el("button", access.protected ? "Administrateur" : "Propriétaire");
     owBtn.type = "button";
+    // Only the owner names an administrator; an administrator invites the roles below its own.
+    const mayNameAdmin = !access.protected || targetVault?.role === "admin";
     const roleBtns = [
+      ...(mayNameAdmin ? [{ btn: owBtn, role: access.protected ? "manager" : "owner" }] : []),
       { btn: edBtn, role: "editor" },
       { btn: roBtn, role: "readonly" },
       { btn: afBtn, role: "autofill" },
-      { btn: owBtn, role: access.protected ? "admin" : "owner" },
     ];
     for (const entry of roleBtns) {
       entry.btn.addEventListener("click", () => {
@@ -10279,7 +10281,7 @@ async function drawShareView(inner, vaults, embedded = false) {
         vaultSelect,
         el(
           "p",
-          "Seul un administrateur principal de ce coffre peut inviter, retirer ou changer le rôle d'une personne.",
+          "Seuls le propriétaire et les administrateurs de ce coffre peuvent inviter, retirer ou changer le rôle d'une personne.",
           "sec-note",
         ),
       );
@@ -10328,7 +10330,7 @@ async function drawShareView(inner, vaults, embedded = false) {
     membersCard.append(
       el(
         "p",
-        "Coffre protégé : seuls ses administrateurs principaux gèrent les membres. Chaque changement demande le code 2FA du compte puis la confirmation sur l'ordinateur.",
+        "Le propriétaire gère tout. Les administrateurs gèrent les personnes en dessous d'eux. Personne ne peut retirer le propriétaire : il ne change que par un transfert. Chaque changement demande le code 2FA du compte puis la confirmation sur l'ordinateur.",
         "section-desc",
       ),
     );
@@ -10338,10 +10340,10 @@ async function drawShareView(inner, vaults, embedded = false) {
 
   /** @param {string} role */
   function roleLabel(role) {
-    return role === "admin"
-      ? "Administrateur principal"
-      : role === "owner"
-        ? "Propriétaire"
+    return role === "admin" || role === "owner"
+      ? "Propriétaire"
+      : role === "manager"
+        ? "Administrateur"
         : role === "editor"
           ? "Édition"
           : role === "autofill"
@@ -10382,21 +10384,48 @@ async function drawShareView(inner, vaults, embedded = false) {
       return;
     }
     const vault = targetVault;
-    const visible = access.members.filter((/** @type {any} */ member) => !member.removed);
+    const rank = (/** @type {string} */ role) =>
+      ["admin", "owner", "manager", "editor", "readonly", "autofill"].indexOf(role);
+    const visible = access.members
+      .filter((/** @type {any} */ member) => !member.removed)
+      .sort((/** @type {any} */ a, /** @type {any} */ b) => rank(a.role) - rank(b.role));
     if (!visible.length) {
       membersList.append(el("p", "Aucun membre invité.", "section-desc"));
       return;
     }
-    const roleChoices = access.protected
-      ? ["admin", "editor", "readonly", "autofill"]
-      : ["owner", "editor", "readonly", "autofill"];
+    const isOwner = vault.role === "admin";
+    const roleChoices = !access.protected
+      ? ["owner", "editor", "readonly", "autofill"]
+      : isOwner
+        ? ["manager", "editor", "readonly", "autofill"]
+        : ["editor", "readonly", "autofill"];
+    const limited = (/** @type {string} */ role) => ["editor", "readonly", "autofill"].includes(role);
     for (const member of visible) {
       const row = el("div", "", "member-row");
       const info = el("div", "", "member-info");
       const who = member.me ? "Vous (cet appareil)" : member.label || "Autre appareil";
       info.append(el("span", who, "member-email"), el("span", roleLabel(member.role), "member-role"));
       row.append(info);
-      if (access.can_manage && !member.me) {
+      // The owner is untouchable: only its own lost devices can be removed, by the owner.
+      if (access.can_manage && !member.me && access.protected && member.role === "admin") {
+        if (member.own && isOwner) {
+          const dropBtn = el("button", "Retirer cet appareil", "btn btn-danger btn-sm");
+          dropBtn.type = "button";
+          dropBtn.addEventListener("click", async () => {
+            await changeMembers(
+              "Retirer cet appareil",
+              `Cet appareil à vous ne recevra plus rien de « ${vault.name} » et la clé du coffre sera renouvelée.`,
+              (proof) => api({ cmd: "revoke_member", vault_id: vault.id, ed25519: member.ed25519, ...proof }),
+              "Appareil retiré et clé du coffre renouvelée.",
+            );
+          });
+          row.append(dropBtn);
+        }
+      } else if (
+        access.can_manage &&
+        !member.me &&
+        (!access.protected || isOwner || limited(member.role))
+      ) {
         const roleSelect = document.createElement("select");
         roleSelect.className = "input";
         roleSelect.setAttribute("aria-label", `Rôle de ${who}`);
@@ -10429,13 +10458,13 @@ async function drawShareView(inner, vaults, embedded = false) {
           );
         });
         row.append(roleSelect, removeBtn);
-        if (access.protected && vault.role === "admin") {
+        if (access.protected && isOwner && member.role === "manager") {
           const transferBtn = el("button", "Transférer le coffre", "btn btn-secondary btn-sm");
           transferBtn.type = "button";
           transferBtn.addEventListener("click", async () => {
             await changeMembers(
               "Transférer le coffre",
-              `${who} deviendra administrateur principal de « ${vault.name} » après son accord, puis vos appareils sortiront du coffre 24 heures après cette demande. Vous pourrez annuler d'ici là.`,
+              `${who} deviendra propriétaire de « ${vault.name} » après son accord, puis vos appareils sortiront du coffre 24 heures après cette demande. Vous pourrez annuler d'ici là.`,
               (proof) =>
                 api({ cmd: "offer_vault_transfer", vault_id: vault.id, ed25519: member.ed25519, ...proof }),
               "Transfert proposé. Il attend l'accord de la personne.",
@@ -10692,7 +10721,7 @@ async function drawTransfersCard() {
     if (transfer.direction === "incoming") {
       text =
         transfer.state === "offered"
-          ? `${from} veut vous confier « ${transfer.vault_name} » : vous en deviendrez l'administrateur principal et ${from} en sortira.`
+          ? `${from} veut vous confier « ${transfer.vault_name} » : vous en deviendrez le propriétaire et ${from} en sortira.`
           : `Vous avez accepté. « ${transfer.vault_name} » vous sera confié au plus tôt le ${due}.`;
     } else if (transfer.direction === "outgoing") {
       text =

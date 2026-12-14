@@ -3939,12 +3939,18 @@ async fn api(
             with_vault_store(&state, vid, |_, store| {
                 let me = ui(store.identity())?.ed25519;
                 let members = ui(store.list_members(vid))?;
+                let own: Vec<bool> = members
+                    .iter()
+                    .map(|member| ui(store.is_own_device(&member.ed25519)))
+                    .collect::<Result<_, _>>()?;
                 Ok(json!({
                     "protected": ui(store.is_protected(vid))?,
                     "can_manage": ui(store.can_manage(vid))?,
                     "members": members
                         .into_iter()
-                        .map(|member| json!({
+                        .zip(own)
+                        .map(|(member, own)| json!({
+                            "own": own,
                             "ed25519": encode_public_key(&member.ed25519),
                             "role": member.role.as_str(),
                             "label": member.label,
@@ -7024,7 +7030,7 @@ async fn confirm_member_change(
     let account_id = find_account_for_vault(state, vault_id)?;
     let manages = with_account_store(state, &account_id, |store| ui(store.can_manage(vault_id)))?;
     if proof.require_totp && !manages {
-        return Err("Seul un administrateur principal de ce coffre peut gérer ses membres.".into());
+        return Err("Seuls le propriétaire et les administrateurs de ce coffre peuvent gérer ses membres.".into());
     }
     confirm_account_proof(state, &account_id, proof, reason).await
 }

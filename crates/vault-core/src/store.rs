@@ -1806,6 +1806,11 @@ impl Store {
         Ok(())
     }
 
+    /// Whether this member key is this device or another device of the same person.
+    pub fn is_own_device(&self, ed25519: &[u8; 32]) -> Result<bool> {
+        Ok(self.own_devices()?.contains(ed25519))
+    }
+
     /// This device and the other devices of the same person: those paired with it by QR, and
     /// those this device itself added to a Personal vault. A vault's kind and creator come from
     /// whoever sent it, so only this device's own signature or a pairing proves a device is ours.
