@@ -141,7 +141,7 @@ fn push_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<()>
     let (identity, vault_ids, bundle, current_marks, account_guards, guard_at) = {
         let store = lock_store(inner);
         let identity = store.identity()?;
-        let vault_ids: Vec<Uuid> = store.list_vaults()?.into_iter().map(|v| v.id).collect();
+        let vault_ids: Vec<Uuid> = store.member_vaults()?.into_iter().map(|v| v.id).collect();
         if vault_ids.is_empty() {
             return Ok(());
         }

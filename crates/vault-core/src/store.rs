@@ -1186,7 +1186,7 @@ impl Store {
         }
         if kind == VaultKind::Personal
             && self
-                .list_vaults()?
+                .member_vaults()?
                 .iter()
                 .any(|vault| vault.kind == VaultKind::Personal)
         {
@@ -1235,7 +1235,7 @@ impl Store {
 
     pub fn ensure_personal_vault(&mut self) -> Result<uuid::Uuid> {
         if let Some(personal) = self
-            .list_vaults()?
+            .member_vaults()?
             .into_iter()
             .find(|vault| vault.kind == VaultKind::Personal)
         {
@@ -1351,7 +1351,7 @@ impl Store {
     fn require_open(&self, vault_id: uuid::Uuid) -> Result<()> {
         match self.app {
             Some(app) if !self.vault_open_to(vault_id, app)? => Err(Error::Message(
-                "un administrateur a fermé ce coffre à cette application".into(),
+                "ce coffre est fermé à cette application par la personne qui le gère".into(),
             )),
             _ => Ok(()),
         }
@@ -1404,7 +1404,7 @@ impl Store {
 
     pub fn vault_ids(&self) -> Result<Vec<uuid::Uuid>> {
         Ok(self
-            .list_vaults()?
+            .member_vaults()?
             .into_iter()
             .map(|vault| vault.id)
             .collect())
@@ -1496,7 +1496,7 @@ impl Store {
             return Ok(0);
         }
         let owned_ids: Vec<uuid::Uuid> = self
-            .list_vaults()?
+            .member_vaults()?
             .into_iter()
             .filter(|vault| vault.role.is_owner())
             .map(|vault| vault.id)
@@ -1555,7 +1555,7 @@ impl Store {
         let items = self.raw_items(vault_id)?;
         let mut plaintext = Vec::with_capacity(items.len());
         for row in &items {
-            plaintext.push(self.decrypt_row(row)?);
+            plaintext.push(self.decrypt_row_for_rotation(row)?);
         }
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
@@ -4480,6 +4480,12 @@ impl Store {
 
     fn decrypt_row(&self, row: &StoredItem) -> Result<Item> {
         self.require_open(row.vault_id)?;
+        self.decrypt_row_for_rotation(row)
+    }
+
+    /// Decrypts without the app's access rule: only for changing a vault's key, a security step
+    /// that shows nothing to the person and must work even in an app the vault is closed to.
+    fn decrypt_row_for_rotation(&self, row: &StoredItem) -> Result<Item> {
         let dek = self.copy_dek(row.vault_id, row.key_version)?;
         let (nonce, cipher) = split_payload(&row.payload)?;
         let aad = item_aad(
@@ -5676,6 +5682,24 @@ fn ensure_vault_details(conn: &Connection) -> Result<()> {
             FOREIGN KEY (vault_id) REFERENCES vaults(id)
         );",
     )?;
+    // A table made before the access rule existed gets its columns.
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('vault_details')")?;
+    let columns: HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (column, definition) in [
+        ("open_desktop", "INTEGER NOT NULL DEFAULT 1"),
+        ("open_mobile", "INTEGER NOT NULL DEFAULT 1"),
+        ("open_browser", "INTEGER NOT NULL DEFAULT 1"),
+        ("open_cli", "INTEGER NOT NULL DEFAULT 1"),
+        ("agents", "TEXT NOT NULL DEFAULT 'write'"),
+    ] {
+        if !columns.contains(column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE vault_details ADD COLUMN {column} {definition};"
+            ))?;
+        }
+    }
     Ok(())
 }
 

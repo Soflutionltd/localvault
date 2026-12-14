@@ -2674,3 +2674,32 @@ fn a_vault_closed_to_an_app_stays_locked_there_but_not_for_its_managers_on_deskt
     let info = alice.list_vaults().unwrap().into_iter().find(|v| v.id == vault).unwrap();
     assert_eq!(info.access, closed);
 }
+
+#[test]
+fn a_phone_still_rotates_keys_and_keeps_one_personal_vault_when_vaults_are_closed_to_it() {
+    use crate::{AgentAccess, AppKind, VaultAccess};
+    let (_alice_dir, mut alice) = fresh("alice.db");
+    let (_bob_dir, mut bob) = fresh("bob.db");
+    let personal = alice.ensure_personal_vault().unwrap();
+    let vault = alice.create_vault("Direction", VaultKind::Shared).unwrap();
+    let bob_id = bob.identity().unwrap();
+    alice.invite(vault, &bob_id, Role::Editor).unwrap();
+    let bundle = alice.share_bundle(vault, &bob_id.ed25519).unwrap();
+    bob.accept_share_bundle(&bundle).unwrap();
+    alice
+        .put_item(vault, login("Banque", "https://banque.example", "s3cret"))
+        .unwrap();
+    let closed = VaultAccess {
+        mobile: false,
+        agents: AgentAccess::None,
+        ..VaultAccess::default()
+    };
+    alice.set_vault_access(vault, closed).unwrap();
+    alice.set_vault_access(personal, closed).unwrap();
+
+    alice.set_app(AppKind::Mobile);
+    // The Personal vault is still known, so no second one appears.
+    assert_eq!(alice.ensure_personal_vault().unwrap(), personal);
+    // Removing someone changes the vault key even though the phone cannot open the vault.
+    alice.revoke(vault, &bob_id.ed25519).unwrap();
+}
