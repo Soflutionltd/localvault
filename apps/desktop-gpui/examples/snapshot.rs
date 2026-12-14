@@ -127,8 +127,8 @@ fn main() {
     click(&mut cx, 116., 69.);
     click(&mut cx, 63., 423.);
     shoot(&mut cx, "settings.png");
-    click(&mut cx, 120., 143.);
-    click(&mut cx, 880., 259.);
+    click(&mut cx, 120., 179.);
+    click(&mut cx, 880., 352.);
     shoot(&mut cx, "settings-security.png");
     click(&mut cx, 60., 63.);
 

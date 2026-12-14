@@ -1,19 +1,33 @@
-//! The settings of the app, in the panes of the shipped app's `drawSettings()`. Each change is
-//! saved at once through the backend, on the settings as they are on disk at that moment.
+//! The settings of the app, in the panes of the shipped app's `drawSettingsModal()`. Each change
+//! is saved at once through the backend, on the settings as they are on disk at that moment.
+//! The panes that only list switches and choices are described as data below; the others are
+//! drawn by the modules of this folder.
 
+mod about;
+mod account;
+mod backup;
+mod browser;
+pub mod logic;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use vault_desktop_engine::Command;
 
+use crate::editor::bare_input;
 use crate::engine::Engine;
 use crate::settings::Settings;
 use crate::ui::{
-    ACCENT, BG_SURFACE, BG_WINDOW, BORDER_ALPHA, DANGER, FONT_SANS, HOVER_ALPHA, ACTIVE_ALPHA, INK,
-    INK_SECONDARY, INK_TERTIARY, black, icon, paths, shadow,
+    ACCENT, ACTIVE_ALPHA, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone,
+    DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black, icon, icon_button, paths,
+    rgba_hex, shadow, small_button,
 };
+use logic::{AccountState, ExportFormat, Exported};
 
 pub enum SettingsEvent {
     /// The person leaves the settings.
@@ -22,23 +36,77 @@ pub enum SettingsEvent {
     Saved,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Pane {
-    General,
-    Security,
-    Privacy,
-    Autofill,
-    Labs,
+/// The account the window has open: the settings of an account (its password, its backup…)
+/// are those of this one.
+#[derive(Clone)]
+pub struct OpenAccount {
+    pub id: String,
+    pub name: SharedString,
 }
 
-/// The panes this window has, in the order and under the names of the shipped app.
-const PANES: [(Pane, &str, &str, u32); 5] = [
-    (Pane::General, "Général", paths::SETTINGS, 0x0a84ff),
-    (Pane::Security, "Sécurité", paths::LOCK, 0xf59e0b),
-    (Pane::Privacy, "Confidentialité", paths::SHIELD, 0x34c759),
-    (Pane::Autofill, "Remplissage automatique", paths::FILTER_LIST, 0xff9500),
-    (Pane::Labs, "Ateliers", paths::CODE, 0xaf52de),
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pane {
+    Account,
+    General,
+    Backup,
+    Appearance,
+    Security,
+    Privacy,
+    Browser,
+    Autofill,
+    Shortcuts,
+    Developer,
+    Labs,
+    Advanced,
+    About,
+}
+
+/// The icons of the sidebar this window's shared set does not have, from the web build's `ICONS`.
+mod glyphs {
+    pub const USER: &str = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0";
+    pub const PALETTE: &str = "M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1 0-4h4a5 5 0 0 0 5-5 4 4 0 0 0-4-4h-5Z";
+    pub const GLOBE: &str = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM2 12h20M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z";
+    pub const KEYBOARD: &str = "M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm4 3h.01M11 10h.01M15 10h.01M7 14h10";
+    pub const SLIDERS: &str = "M4 7h16M4 17h16M9 4v6M15 14v6";
+    pub const INFO: &str = "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-10v5m0-8h.01";
+    pub const PRIVACY: &str = "M12 3 5 6v6c0 4.6 3 8.1 7 9.5 4-1.4 7-4.9 7-9.5V6l-7-3Zm0 5v4m0 3h.01";
+    pub const AUTOFILL: &str = "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Zm4 6h.01M12 12h.01M16 12h.01";
+    pub const FLASK: &str = "M9 3h6m-5 0v5.5L5.2 17.7A2 2 0 0 0 7 20.5h10a2 2 0 0 0 1.8-2.8L14 8.5V3M8.5 14h7";
+}
+
+struct PaneEntry {
+    pane: Pane,
+    label: &'static str,
+    path: &'static str,
+    tint: u32,
+    /// Only shown while an account is open: it changes that account.
+    needs_account: bool,
+    /// A line is drawn above it in the sidebar.
+    separated: bool,
+}
+
+const fn entry(pane: Pane, label: &'static str, path: &'static str, tint: u32) -> PaneEntry {
+    PaneEntry { pane, label, path, tint, needs_account: false, separated: false }
+}
+
+/// The panes this window has, in the order, under the names and in the tints of the shipped app.
+const PANES: [PaneEntry; 13] = [
+    PaneEntry { needs_account: true, ..entry(Pane::Account, "Mon compte", glyphs::USER, 0x0ea5e9) },
+    entry(Pane::General, "Général", paths::SETTINGS, 0x3b82f6),
+    PaneEntry { needs_account: true, ..entry(Pane::Backup, "Sauvegarde", paths::SHIELD, 0x22c55e) },
+    entry(Pane::Appearance, "Apparence", glyphs::PALETTE, 0xec4899),
+    entry(Pane::Security, "Sécurité", paths::LOCK, 0xf59e0b),
+    entry(Pane::Privacy, "Confidentialité", glyphs::PRIVACY, 0x22c55e),
+    entry(Pane::Browser, "Navigateur", glyphs::GLOBE, 0x6b7280),
+    entry(Pane::Autofill, "Remplissage automatique", glyphs::AUTOFILL, 0xf97316),
+    entry(Pane::Shortcuts, "Raccourcis clavier", glyphs::KEYBOARD, 0x475569),
+    entry(Pane::Developer, "Développeur", paths::CODE, 0x10b981),
+    PaneEntry { separated: true, ..entry(Pane::Labs, "Ateliers", glyphs::FLASK, 0x8b5cf6) },
+    entry(Pane::Advanced, "Avancé", glyphs::SLIDERS, 0x06b6d4),
+    entry(Pane::About, "À propos", glyphs::INFO, 0x0ea5e9),
 ];
+
+const NO_ENGINE: &str = "Les réglages ne peuvent pas être enregistrés : le moteur n'est pas démarré.";
 
 /// One value a list of choices can save.
 #[derive(Clone, Copy)]
@@ -64,13 +132,36 @@ enum Choices {
 
 enum Row {
     Toggle { key: &'static str, title: &'static str, detail: &'static str },
-    Choice { key: &'static str, label: &'static str, choices: Choices },
+    /// `needs`: a switch that must be on for this choice to mean something.
+    Choice { key: &'static str, label: &'static str, choices: Choices, needs: Option<&'static str> },
+    /// The switch of Touch ID, with the password it asks for the first time.
+    Touch,
+    /// The two densities, each with a small picture of a list.
+    Density,
+    /// The size of the interface: smaller, larger, back to 100 %.
+    Zoom,
+}
+
+/// What follows the card of a section.
+#[derive(Clone, Copy)]
+enum After {
+    /// The reminder that a password cannot be reset, and the way to the recovery key.
+    RecoveryLink,
+    /// What the confirmation of the agents' actions protects, in its current state.
+    AgentNote,
+    /// The refresh of the 2FA directory and where its data comes from.
+    TfaDirectory,
 }
 
 struct Section {
     title: Option<&'static str>,
     note: Option<&'static str>,
     rows: Vec<Row>,
+    after: Option<After>,
+}
+
+fn section(title: Option<&'static str>, note: Option<&'static str>, rows: Vec<Row>) -> Section {
+    Section { title, note, rows, after: None }
 }
 
 fn toggle(key: &'static str, title: &'static str, detail: &'static str) -> Row {
@@ -78,17 +169,48 @@ fn toggle(key: &'static str, title: &'static str, detail: &'static str) -> Row {
 }
 
 fn choice(key: &'static str, label: &'static str, choices: &'static [(Pick, &'static str)]) -> Row {
-    Row::Choice { key, label, choices: Choices::Fixed(choices) }
+    Row::Choice { key, label, choices: Choices::Fixed(choices), needs: None }
 }
 
+fn choice_needing(
+    key: &'static str,
+    label: &'static str,
+    choices: &'static [(Pick, &'static str)],
+    needs: &'static str,
+) -> Row {
+    Row::Choice { key, label, choices: Choices::Fixed(choices), needs: Some(needs) }
+}
+
+/// The switches and choices of a pane. The panes drawn by hand have none, or only their first ones.
 fn sections(pane: Pane) -> Vec<Section> {
     use Pick::{Number, Text};
     match pane {
         Pane::General => vec![
-            Section {
-                title: None,
-                note: None,
-                rows: vec![
+            section(
+                None,
+                None,
+                vec![
+                    toggle(
+                        "keep_in_menu_bar",
+                        "Conserver LocalVault dans la barre de menus",
+                        "Cette option est nécessaire pour déverrouiller l'appareil à l'aide de Touch ID et pour accéder rapidement au coffre et à l'intégration MCP.",
+                    ),
+                    choice_needing(
+                        "menu_bar_click_action",
+                        "Cliquez sur l'icône pour :",
+                        &[(Text("menu"), "Afficher un menu"), (Text("open"), "Ouvrir LocalVault")],
+                        "keep_in_menu_bar",
+                    ),
+                    toggle(
+                        "launch_at_login",
+                        "Ouvrir avec la session",
+                        "LocalVault démarre avec votre ordinateur, discrètement dans la barre des menus, sans ouvrir de fenêtre.",
+                    ),
+                    toggle(
+                        "auto_update",
+                        "Mettre à jour LocalVault automatiquement",
+                        "Télécharge les nouvelles versions en silence et les installe automatiquement lors d'une pause, en restaurant exactement votre écran.",
+                    ),
                     toggle(
                         "markdown_notes",
                         "Mettre en forme les notes sécurisées avec Markdown",
@@ -105,15 +227,16 @@ fn sections(pane: Pane) -> Vec<Section> {
                         "",
                     ),
                 ],
-            },
-            Section {
-                title: Some("Par défaut"),
-                note: None,
-                rows: vec![
+            ),
+            section(
+                Some("Par défaut"),
+                None,
+                vec![
                     Row::Choice {
                         key: "default_save_vault",
                         label: "Enregistrer les nouveaux éléments dans :",
                         choices: Choices::Vaults,
+                        needs: None,
                     },
                     choice(
                         "default_view",
@@ -121,36 +244,49 @@ fn sections(pane: Pane) -> Vec<Section> {
                         &[(Text("all"), "Tous les éléments"), (Text("favorites"), "Favoris"), (Text("personal"), "Personnel")],
                     ),
                 ],
-            },
+            ),
+        ],
+        Pane::Appearance => vec![
+            section(
+                None,
+                None,
+                vec![choice("theme", "Thème", &[(Text("system"), "Système"), (Text("light"), "Clair"), (Text("dark"), "Sombre")])],
+            ),
+            section(Some("Densité"), None, vec![Row::Density]),
+            section(Some("Réduire / agrandir l'interface"), None, vec![Row::Zoom]),
         ],
         Pane::Security => vec![
             Section {
-                title: Some("Déverrouiller"),
-                note: Some("Ces paramètres s'appliquent uniquement à cet appareil et à toutes les extensions de navigateur connectées."),
-                rows: vec![
-                    toggle("unlock_with_mac_password", "Déverrouiller l'application avec le mot de passe Mac", ""),
-                    choice(
-                        "unlock_with_device",
-                        "Déverrouiller avec l'appareil :",
-                        &[(Text("always"), "Toujours"), (Text("after_master"), "Après le mot de passe"), (Text("never"), "Jamais")],
-                    ),
-                    choice(
-                        "require_master_password_days",
-                        "Exiger le mot de passe :",
-                        &[
-                            (Number(0), "Jamais"),
-                            (Number(1), "Chaque jour"),
-                            (Number(7), "Toutes les semaines"),
-                            (Number(14), "Toutes les 2 semaines"),
-                            (Number(30), "Tous les mois"),
-                        ],
-                    ),
-                ],
+                after: Some(After::RecoveryLink),
+                ..section(
+                    Some("Déverrouiller"),
+                    None,
+                    vec![
+                        Row::Touch,
+                        toggle("unlock_with_mac_password", "Déverrouiller l'application avec le mot de passe Mac", ""),
+                        choice(
+                            "unlock_with_device",
+                            "Déverrouiller avec l'appareil :",
+                            &[(Text("always"), "Toujours"), (Text("after_master"), "Après le mot de passe"), (Text("never"), "Jamais")],
+                        ),
+                        choice(
+                            "require_master_password_days",
+                            "Exiger le mot de passe :",
+                            &[
+                                (Number(0), "Jamais"),
+                                (Number(1), "Chaque jour"),
+                                (Number(7), "Toutes les semaines"),
+                                (Number(14), "Toutes les 2 semaines"),
+                                (Number(30), "Tous les mois"),
+                            ],
+                        ),
+                    ],
+                )
             },
-            Section {
-                title: Some("Verrouillage auto"),
-                note: None,
-                rows: vec![
+            section(
+                Some("Verrouillage auto"),
+                None,
+                vec![
                     toggle("lock_on_sleep_or_screen_lock", "Verrouiller lorsque l'appareil se verrouille ou se met en veille", ""),
                     choice(
                         "auto_lock_minutes",
@@ -168,17 +304,17 @@ fn sections(pane: Pane) -> Vec<Section> {
                         ],
                     ),
                 ],
-            },
-            Section {
-                title: Some("Presse-papiers"),
-                note: None,
-                rows: vec![
+            ),
+            section(
+                Some("Presse-papiers"),
+                None,
+                vec![
                     toggle(
                         "clipboard_clear_enabled",
                         "Supprimer les informations copiées et les mots de passe à usage unique",
                         "",
                     ),
-                    choice(
+                    choice_needing(
                         "clipboard_clear_seconds",
                         "Supprimer après :",
                         &[
@@ -187,14 +323,15 @@ fn sections(pane: Pane) -> Vec<Section> {
                             (Number(90), "90 secondes"),
                             (Number(180), "3 minutes"),
                         ],
+                        "clipboard_clear_enabled",
                     ),
                     toggle("use_universal_clipboard", "Utiliser le presse-papiers universel pour copier vers d'autres appareils", ""),
                 ],
-            },
-            Section {
-                title: Some("Champs masqués"),
-                note: None,
-                rows: vec![
+            ),
+            section(
+                Some("Champs masqués"),
+                None,
+                vec![
                     toggle("keep_awake_large_type", "Maintenir l'appareil actif pour les gros caractères", ""),
                     toggle(
                         "always_reveal_passwords",
@@ -204,18 +341,21 @@ fn sections(pane: Pane) -> Vec<Section> {
                     toggle("hold_option_to_reveal", "Maintenez la touche Option pour activer/désactiver les champs révélés", ""),
                     toggle("always_show_wifi_qr", "Toujours afficher les codes QR Wi-Fi", ""),
                 ],
-            },
+            ),
             Section {
-                title: Some("Agents IA (MCP)"),
-                note: None,
-                rows: vec![toggle("mcp_confirm_sensitive", "Confirmer les actions sensibles des agents avec Touch ID", "")],
+                after: Some(After::AgentNote),
+                ..section(
+                    Some("Agents IA (MCP)"),
+                    None,
+                    vec![toggle("mcp_confirm_sensitive", "Confirmer les actions sensibles des agents avec Touch ID", "")],
+                )
             },
         ],
         Pane::Privacy => vec![
-            Section {
-                title: Some("Confidentialité locale"),
-                note: None,
-                rows: vec![
+            section(
+                Some("Confidentialité locale"),
+                None,
+                vec![
                     toggle(
                         "show_website_icons",
                         "Afficher les logos de marques et initiales des sites web",
@@ -232,28 +372,40 @@ fn sections(pane: Pane) -> Vec<Section> {
                         "Remplace les adresses e-mail et identifiants par des puces dans la colonne de gauche.",
                     ),
                 ],
-            },
+            ),
             Section {
-                title: Some("Alertes sécurité & annuaire 2FA (opt-in)"),
-                note: Some("Par défaut, LocalVault fonctionne 100 % hors ligne grâce à l'annuaire 2FA Directory embarqué. Les options ci-dessous sont désactivées par défaut et respectent la vie privée."),
-                rows: vec![
-                    toggle(
-                        "hibp_breach_check_enabled",
-                        "Autoriser la vérification des fuites de mots de passe (Have I Been Pwned)",
-                        "Utilise le protocole anonyme k-anonymity : seuls les 5 premiers caractères d'une empreinte SHA-1 locale sont envoyés. Aucun mot de passe, site ni e-mail ne quitte cet appareil.",
-                    ),
-                    toggle(
-                        "tfa_directory_auto_refresh",
-                        "Actualiser automatiquement l'annuaire 2FA Directory chaque semaine",
-                        "Télécharge uniquement la liste publique des sites compatibles 2FA (sans jamais envoyer vos sites) pour détecter dès qu'un service ajoute la double authentification.",
-                    ),
-                ],
+                after: Some(After::TfaDirectory),
+                ..section(
+                    Some("Alertes sécurité & annuaire 2FA (opt-in)"),
+                    Some("Par défaut, LocalVault fonctionne 100 % hors ligne grâce à l'annuaire 2FA Directory embarqué. Les options ci-dessous sont désactivées par défaut et respectent la vie privée."),
+                    vec![
+                        toggle(
+                            "hibp_breach_check_enabled",
+                            "Autoriser la vérification des fuites de mots de passe (Have I Been Pwned)",
+                            "Utilise le protocole anonyme k-anonymity : seuls les 5 premiers caractères d'une empreinte SHA-1 locale sont envoyés. Aucun mot de passe, site ni e-mail ne quitte cet appareil.",
+                        ),
+                        toggle(
+                            "tfa_directory_auto_refresh",
+                            "Actualiser automatiquement l'annuaire 2FA Directory chaque semaine",
+                            "Télécharge uniquement la liste publique des sites compatibles 2FA (sans jamais envoyer vos sites) pour détecter dès qu'un service ajoute la double authentification.",
+                        ),
+                    ],
+                )
             },
         ],
-        Pane::Autofill => vec![Section {
-            title: Some("Remplissage automatique dans le navigateur"),
-            note: None,
-            rows: vec![
+        Pane::Browser => vec![section(
+            Some("Icône et affichage dans le navigateur"),
+            None,
+            vec![toggle(
+                "browser_show_badge",
+                "Afficher le compteur d'éléments sur l'icône du navigateur",
+                "Affiche le badge bleu avec le nombre d'identifiants disponibles sur l'icône LocalVault dans Chrome / Brave. Désactivez pour garder une icône épurée sans compteur.",
+            )],
+        )],
+        Pane::Autofill => vec![section(
+            Some("Remplissage automatique dans le navigateur"),
+            None,
+            vec![
                 toggle(
                     "autofill_suggest_inline",
                     "Afficher les suggestions de remplissage dans les formulaires",
@@ -275,11 +427,20 @@ fn sections(pane: Pane) -> Vec<Section> {
                     "Valide le formulaire immédiatement après le remplissage quand un seul compte correspond.",
                 ),
             ],
-        }],
-        Pane::Labs => vec![Section {
-            title: Some("Fonctionnalités expérimentales"),
-            note: Some("Activez ou désactivez les nouveautés locales en cours de déploiement dans l'application et l'extension navigateur."),
-            rows: vec![
+        )],
+        Pane::Developer => vec![section(
+            Some("Section Développeur"),
+            None,
+            vec![toggle(
+                "show_developer",
+                "Afficher la section Développeur",
+                "Affiche Développeur dans la barre latérale : MCP, terminal, Watchtower, extension et générateur.",
+            )],
+        )],
+        Pane::Labs => vec![section(
+            Some("Fonctionnalités expérimentales"),
+            Some("Activez ou désactivez les nouveautés locales en cours de déploiement dans l'application et l'extension navigateur."),
+            vec![
                 toggle(
                     "labs_qr_2fa_detect",
                     "Détection automatique des codes QR 2FA dans le navigateur",
@@ -296,20 +457,123 @@ fn sections(pane: Pane) -> Vec<Section> {
                     "Synchronise les modifications chiffrées sur le réseau local dès que deux appareils jumelés se voient.",
                 ),
             ],
-        }],
+        )],
+        Pane::Advanced => vec![section(
+            Some("Synchronisation réseau"),
+            None,
+            vec![toggle(
+                "remote_relay_sync",
+                "Synchronisation à distance chiffrée (relais E2EE iroh)",
+                "Permet de synchroniser vos coffres partagés et révocations à distance (en plus du Wi-Fi local). Le relais ne transmet que des paquets QUIC chiffrés de bout en bout, sans jamais pouvoir lire vos données. Effet au prochain déverrouillage.",
+            )],
+        )],
+        Pane::Account | Pane::Backup | Pane::Shortcuts | Pane::About => Vec::new(),
     }
 }
 
 /// The settings with one of them changed. A name the settings do not have, or a value of
 /// another kind than the one it replaces, is refused: nothing unknown is ever written.
-pub fn changed(mut current: Value, key: &str, value: Value) -> Result<Settings, String> {
-    let fields = current.as_object_mut().ok_or("réglages illisibles")?;
-    let old = fields.get(key).ok_or_else(|| format!("réglage inconnu : {key}"))?;
-    if std::mem::discriminant(old) != std::mem::discriminant(&value) {
-        return Err(format!("valeur refusée pour le réglage {key}"));
+pub fn changed(current: Value, key: &str, value: Value) -> Result<Settings, String> {
+    logic::merged(current, &json!({ key: value }))
+}
+
+/// The text fields of the forms. They live as long as the page so what is typed survives a
+/// change of pane, and they are emptied as soon as their form has been sent.
+struct Fields {
+    password_current: Entity<InputState>,
+    password_new: Entity<InputState>,
+    password_confirm: Entity<InputState>,
+    password_code: Entity<InputState>,
+    totp_password: Entity<InputState>,
+    totp_current: Entity<InputState>,
+    totp_new: Entity<InputState>,
+    kit_password: Entity<InputState>,
+    kit_code: Entity<InputState>,
+    touch_password: Entity<InputState>,
+    export_passphrase: Entity<InputState>,
+    quick_passphrase: Entity<InputState>,
+    host_path: Entity<InputState>,
+    extension_id: Entity<InputState>,
+    restriction_password: Entity<InputState>,
+}
+
+impl Fields {
+    fn new(window: &mut Window, cx: &mut App) -> Self {
+        let mut line = |placeholder: &'static str, masked: bool| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
+        };
+        Self {
+            password_current: line("Mot de passe actuel", true),
+            password_new: line("Nouveau mot de passe solide (12+ caractères)", true),
+            password_confirm: line("Confirmer le nouveau mot de passe", true),
+            password_code: line("Code 2FA à 6 chiffres (Google Authenticator)", false),
+            totp_password: line("Mot de passe actuel", true),
+            totp_current: line("Code à 6 chiffres (ex. 123456)", false),
+            totp_new: line("Code à 6 chiffres (ex. 123456)", false),
+            kit_password: line("Mot de passe actuel", true),
+            kit_code: line("Code 2FA à 6 chiffres", false),
+            touch_password: line("Mot de passe", true),
+            export_passphrase: line("Phrase secrète de sauvegarde (8 caractères min.)", true),
+            quick_passphrase: line("Phrase secrète de sauvegarde (8 caractères min.)", true),
+            host_path: line("Chemin de vault-native-host", false),
+            extension_id: line("Identifiant de l'extension Chrome (32 lettres a-p)", false),
+            restriction_password: line("Mot de passe requis pour enregistrer la restriction", true),
+        }
     }
-    fields.insert(key.to_string(), value);
-    serde_json::from_value(current).map_err(|err| format!("réglages illisibles : {err}"))
+
+    fn all(&self) -> [&Entity<InputState>; 15] {
+        [
+            &self.password_current,
+            &self.password_new,
+            &self.password_confirm,
+            &self.password_code,
+            &self.totp_password,
+            &self.totp_current,
+            &self.totp_new,
+            &self.kit_password,
+            &self.kit_code,
+            &self.touch_password,
+            &self.export_passphrase,
+            &self.quick_passphrase,
+            &self.host_path,
+            &self.extension_id,
+            &self.restriction_password,
+        ]
+    }
+}
+
+/// The key and the QR code the backend made for an authenticator app, until they are confirmed.
+struct TotpSetup {
+    secret: String,
+    qr: Arc<Image>,
+    /// The side of the QR code on screen.
+    size: f32,
+    /// The account already has a code: this one takes its place.
+    replacing: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KitAction {
+    Generate,
+    Revoke,
+}
+
+/// What the person ticked for the browser restriction, before the password saves it.
+#[derive(Clone, PartialEq, Eq)]
+struct Restriction {
+    restricted: bool,
+    autofill_only: bool,
+    hide_eye: bool,
+    allowed: BTreeSet<String>,
+}
+
+/// What the page reads from the backend when it opens, and again after each action.
+struct Loaded {
+    status: Value,
+    values: Value,
+    backup: Option<Result<Value, String>>,
+    cloud: Value,
+    vaults: Value,
 }
 
 pub struct SettingsPage {
@@ -318,30 +582,176 @@ pub struct SettingsPage {
     values: Value,
     /// The vaults a new entry can be saved in by default: their identifier and their name.
     vaults: Vec<(String, SharedString)>,
+    account: Option<OpenAccount>,
+    /// The backend's `status`: the accounts, the programs of this install, the version.
+    status: Value,
+    /// The backend's `backup_status` for the open account, or why it could not be read.
+    backup: Option<Result<Value, String>>,
+    /// The backend's `detect_cloud_folders`.
+    cloud: Value,
+    /// The backend's `list_vaults`: who may read each vault.
+    engine_vaults: Value,
+    /// How many sites the 2FA directory lists since its last refresh in this run.
+    tfa_sites: Option<u64>,
     pane: Pane,
     /// The list of choices that is unfolded, by the name of its setting.
     open: Option<&'static str>,
     problem: Option<SharedString>,
+    /// What the last action did, shown a few seconds at the bottom of the page.
+    notice: Option<SharedString>,
+    notice_generation: u64,
+    /// The action that is running: the others wait for it.
+    busy: Option<&'static str>,
+    fields: Fields,
+    /// The secret fields shown in clear.
+    revealed: HashSet<EntityId>,
+    /// What went wrong in a form, by the name of the form.
+    errors: HashMap<&'static str, SharedString>,
+    totp_setup: Option<TotpSetup>,
+    kit_action: Option<KitAction>,
+    touch_confirm: bool,
+    preset_menu: bool,
+    export_format: ExportFormat,
+    exported: Option<Exported>,
+    restriction: Option<Restriction>,
+    manual_extension: bool,
     focus: FocusHandle,
+    /// Where the open pane is scrolled to: a pane opens at its top.
+    scroll: ScrollHandle,
     /// Held from the reading of the settings to their writing, so two changes made one after
     /// the other never save over each other.
     saving: Arc<Mutex<()>>,
+    _watch: Vec<Subscription>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
+/// `.setting-group`: the white card a section's rows sit in.
+fn card() -> Div {
+    div().flex_none().flex().flex_col().rounded(px(12.)).bg(rgb(BG_SURFACE)).border_1().border_color(black(BORDER_ALPHA))
+}
+
+/// The title above a card.
+fn heading(text: impl Into<SharedString>) -> Div {
+    div().mt(px(10.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(INK_SECONDARY)).child(text.into())
+}
+
+/// `.sec-note` and `.section-desc`: a quiet explanation.
+fn note(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(text.into())
+}
+
+/// `.code-block`: a path or a command, in the monospaced face.
+fn code_block(text: impl Into<SharedString>) -> Div {
+    div()
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(8.))
+        .bg(rgb(BG_SURFACE_SUBTLE))
+        .border_1()
+        .border_color(black(BORDER_ALPHA))
+        .font_family(FONT_MONO)
+        .text_size(px(12.))
+        .child(text.into())
+}
+
+/// The line between two rows of a card.
+fn divider() -> Div {
+    div().mx(px(16.)).h(px(1.)).flex_none().bg(black(BORDER_ALPHA))
+}
+
+/// `.btn.btn-sm` with a label made at run time.
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: ButtonTone) -> Stateful<Div> {
+    small_button(id, "", tone).child(label.into())
+}
+
+/// `.switch`: the track and its knob.
+fn switch(on: bool) -> Div {
+    div()
+        .w(px(38.))
+        .h(px(22.))
+        .flex_none()
+        .rounded(px(11.))
+        .p(px(2.))
+        .flex()
+        .bg(if on { rgb(0x34c759).into() } else { black(0.16) })
+        .when(on, |track| track.justify_end())
+        .child(div().size(px(18.)).rounded(px(9.)).bg(rgb(0xffffff)).shadow(shadow(1., 2., 0.18)))
+}
+
+/// A checkbox: ticked in the accent colour.
+fn checkbox(on: bool) -> Div {
+    div()
+        .size(px(17.))
+        .flex_none()
+        .rounded(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|slot| {
+            if on { slot.bg(rgb(ACCENT)).child(icon(paths::CHECK, 12., 0xffffff)) } else { slot.border_1().border_color(black(0.28)).bg(rgb(BG_SURFACE)) }
+        })
+}
+
+/// The title and the explanation of a switch or of a checkbox.
+fn labels(title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+    let detail = detail.into();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
+        .when(!detail.is_empty(), |text| text.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(detail)))
+}
+
 impl SettingsPage {
-    pub fn new(engine: Option<Engine>, vaults: Vec<(String, SharedString)>, cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(
+        engine: Option<Engine>,
+        vaults: Vec<(String, SharedString)>,
+        account: Option<OpenAccount>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let fields = Fields::new(window, cx);
+        // What is typed moves the strength bar and wakes the buttons of its form.
+        let watch = fields.all().into_iter().map(|field| cx.subscribe(field, |_, _, _: &InputEvent, cx| cx.notify())).collect();
+        let mut page = Self {
             engine,
             values: json!(Settings::load().normalized()),
             vaults,
+            account,
+            status: Value::Null,
+            backup: None,
+            cloud: Value::Null,
+            engine_vaults: Value::Null,
+            tfa_sites: None,
             pane: Pane::General,
             open: None,
             problem: None,
+            notice: None,
+            notice_generation: 0,
+            busy: None,
+            fields,
+            revealed: HashSet::new(),
+            errors: HashMap::new(),
+            totp_setup: None,
+            kit_action: None,
+            touch_confirm: false,
+            preset_menu: false,
+            export_format: ExportFormat::Lvbk,
+            exported: None,
+            restriction: None,
+            manual_extension: false,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             saving: Arc::default(),
-        }
+            _watch: watch,
+        };
+        page.load(window, cx);
+        page.watch_pending_host(cx);
+        page
     }
 
     /// Gives the keyboard to the settings.
@@ -351,34 +761,292 @@ impl SettingsPage {
 
     pub fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.pane = pane;
+        self.scroll.set_offset(point(px(0.), px(0.)));
         self.open = None;
+        self.preset_menu = false;
+        self.touch_confirm = false;
+        self.errors.clear();
         cx.notify();
     }
 
-    /// Saves one setting through the backend, off the window's thread, on the settings as the
-    /// disk holds them now. The page shows the new value once it is saved.
-    fn set(&mut self, key: &'static str, value: Value, cx: &mut Context<Self>) {
-        self.open = None;
+    /// The panes the sidebar lists: those of an account only while one is open.
+    fn panes(&self) -> impl Iterator<Item = &'static PaneEntry> {
+        let has_account = self.account.is_some();
+        PANES.iter().filter(move |entry| has_account || !entry.needs_account)
+    }
+
+    fn account_id(&self) -> Option<String> {
+        self.account.as_ref().map(|account| account.id.clone())
+    }
+
+    /// What the backend tells of the open account.
+    fn account_state(&self) -> AccountState {
+        self.account.as_ref().map(|account| logic::account_state(&self.status, &account.id)).unwrap_or_default()
+    }
+
+    /// Reads from the backend what the panes show: the accounts, the settings, the backups.
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        let account_id = self.account_id();
+        let reading = cx.background_spawn(async move {
+            let status = engine.run(Command::Status)?;
+            let values = engine.run(Command::GetSettings)?;
+            let (backup, vaults) = match account_id {
+                Some(account_id) => (
+                    Some(engine.run(Command::BackupStatus { account_id: Some(account_id) })),
+                    // An account the backend does not hold has no vault to list here.
+                    engine.run(Command::ListVaults).unwrap_or(Value::Null),
+                ),
+                None => (None, Value::Null),
+            };
+            let cloud = engine.run(Command::DetectCloudFolders)?;
+            Ok::<_, String>(Loaded { status, values, backup, cloud, vaults })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                match loaded {
+                    Ok(loaded) => {
+                        if this.fields.host_path.read(cx).value().is_empty()
+                            && let Some(path) = loaded.status["host_path"].as_str().filter(|path| !path.is_empty())
+                        {
+                            let path = path.to_string();
+                            this.fields.host_path.update(cx, |field, cx| field.set_value(path, window, cx));
+                        }
+                        this.status = loaded.status;
+                        this.values = loaded.values;
+                        this.backup = loaded.backup;
+                        this.cloud = loaded.cloud;
+                        this.engine_vaults = loaded.vaults;
+                    }
+                    Err(message) => this.problem = Some(format!("Réglages illisibles : {message}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks the backend now and then whether a browser or an agent waits to be allowed, for as
+    /// long as the page lives.
+    fn watch_pending_host(&self, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let asking = engine.clone();
+                let answer = cx.background_spawn(async move { asking.run(Command::PendingHost) }).await;
+                let alive = this.update(cx, |this, cx| {
+                    if let Ok(answer) = answer
+                        && this.status.is_object()
+                        && this.status["pending_host"] != answer["public_key"]
+                    {
+                        this.status["pending_host"] = answer["public_key"].clone();
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Says what an action did, for a few seconds.
+    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(text.into());
+        self.notice_generation += 1;
+        let generation = self.notice_generation;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(3200)).await;
+            this.update(cx, |this, cx| {
+                if this.notice_generation == generation {
+                    this.notice = None;
+                    cx.notify();
+                }
+            })
+        })
+        .detach();
+    }
+
+    /// Puts a text in the clipboard through the backend, which empties it later as the
+    /// settings ask, then says `said`.
+    fn copy(&mut self, text: String, said: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            "copy",
+            move |engine| engine.run(Command::Copy { text }),
+            move |this, answer, _, cx| match answer {
+                Ok(_) => this.say(said, cx),
+                Err(message) => this.problem = Some(message.into()),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Runs one action through the backend, off the window's thread, then hands its answer to
+    /// `done` on the window's thread. One action at a time: a click during another is ignored.
+    fn run<T: Send + 'static>(
+        &mut self,
+        name: &'static str,
+        work: impl FnOnce(&Engine) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
         let Some(engine) = self.engine.clone() else {
-            self.problem = Some("Les réglages ne peuvent pas être enregistrés : le moteur n'est pas démarré.".into());
+            self.problem = Some(NO_ENGINE.into());
             cx.notify();
             return;
         };
+        self.busy = Some(name);
+        let working = cx.background_spawn(async move { work(&engine) });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = working.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                done(this, answer, window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A button that acts only while nothing else runs and its form is ready.
+    fn armed(
+        &self,
+        button: Stateful<Div>,
+        ready: bool,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        if ready && self.busy.is_none() {
+            button.on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+        } else {
+            button.opacity(0.5)
+        }
+    }
+
+    fn text(&self, field: &Entity<InputState>, cx: &App) -> String {
+        field.read(cx).value().to_string()
+    }
+
+    fn clear(&mut self, fields: &[&Entity<InputState>], window: &mut Window, cx: &mut Context<Self>) {
+        for field in fields {
+            self.revealed.remove(&field.entity_id());
+            field.update(cx, |field, cx| {
+                field.set_value("", window, cx);
+            });
+        }
+    }
+
+    fn error_line(&self, form: &'static str) -> Option<Div> {
+        self.errors.get(form).map(|message| div().text_size(px(12.5)).text_color(rgb(DANGER)).child(message.clone()))
+    }
+
+    /// `.field-group`: a label over a framed text field. A secret one has an eye to show it.
+    fn field(
+        &self,
+        id: &'static str,
+        label: Option<&'static str>,
+        state: &Entity<InputState>,
+        secret: bool,
+        mono: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let shown = self.revealed.contains(&state.entity_id());
+        let (to_focus, to_toggle) = (state.clone(), state.clone());
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .when_some(label, |column, label| {
+                column.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(INK_SECONDARY)).child(label))
+            })
+            .child(
+                div()
+                    .id(id)
+                    .h(px(34.))
+                    .pl(px(11.))
+                    .pr(px(if secret { 2. } else { 11. }))
+                    .gap(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(black(BORDER_STRONG_ALPHA))
+                    .bg(rgb(BG_SURFACE))
+                    .flex()
+                    .items_center()
+                    .cursor_text()
+                    .on_click(move |_, window, cx| to_focus.update(cx, |field, cx| field.focus(window, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(mono, |cell| cell.font_family(FONT_MONO))
+                            .child(bare_input(state, 13.5, 22.)),
+                    )
+                    .when(secret, |row| {
+                        row.child(
+                            icon_button((id, 1usize), if shown { paths::EYE_OFF } else { paths::EYE }, 15., INK_SECONDARY).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let id = to_toggle.entity_id();
+                                    to_toggle.update(cx, |field, cx| field.set_masked(shown, window, cx));
+                                    if shown {
+                                        this.revealed.remove(&id);
+                                    } else {
+                                        this.revealed.insert(id);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    }),
+            )
+    }
+
+    /// Saves some settings through the backend, off the window's thread, on the settings as the
+    /// disk holds them now. The page shows the new values once they are saved.
+    fn save(&mut self, patch: Value, said: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.preset_menu = false;
+        let Some(engine) = self.engine.clone() else {
+            self.problem = Some(NO_ENGINE.into());
+            cx.notify();
+            return;
+        };
+        let backup_changed = patch.get("auto_backup_enabled").is_some();
         let turn = self.saving.clone();
         let saving = cx.background_spawn(async move {
             let _turn = turn.lock().unwrap_or_else(|err| err.into_inner());
             let current = engine.run(Command::GetSettings)?;
-            let settings = changed(current, key, value)?;
+            let settings = logic::merged(current, &patch)?;
             engine.run(Command::SaveSettings { settings })
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let saved = saving.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 match saved {
                     Ok(values) => {
                         this.values = values;
                         this.problem = None;
                         cx.emit(SettingsEvent::Saved);
+                        if let Some(said) = said {
+                            this.say(said, cx);
+                        }
+                        if backup_changed {
+                            this.load(window, cx);
+                        }
                     }
                     Err(message) => this.problem = Some(format!("Réglage non enregistré : {message}").into()),
                 }
@@ -388,6 +1056,10 @@ impl SettingsPage {
         })
         .detach();
         cx.notify();
+    }
+
+    fn set(&mut self, key: &'static str, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(json!({ key: value }), None, window, cx);
     }
 
     fn choices(&self, choices: &Choices) -> Vec<(Value, SharedString)> {
@@ -401,10 +1073,13 @@ impl SettingsPage {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("settings-sidebar")
             .w(px(232.))
             .flex_none()
             .h_full()
+            .overflow_y_scroll()
             .pt(px(46.))
+            .pb(px(16.))
             .px(px(10.))
             .flex()
             .flex_col()
@@ -413,6 +1088,7 @@ impl SettingsPage {
                 div()
                     .id("settings-back")
                     .h(px(34.))
+                    .flex_none()
                     .px(px(9.))
                     .mb(px(8.))
                     .gap(px(8.))
@@ -426,11 +1102,13 @@ impl SettingsPage {
                     .child("Réglages")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
             )
-            .children(PANES.iter().enumerate().map(|(index, (pane, label, path, tint))| {
-                let (pane, active) = (*pane, self.pane == *pane);
-                div()
+            .children(self.panes().enumerate().flat_map(|(index, entry)| {
+                let (pane, active) = (entry.pane, self.pane == entry.pane);
+                let line = entry.separated.then(|| div().my(px(6.)).mx(px(9.)).h(px(1.)).flex_none().bg(black(BORDER_ALPHA)).into_any_element());
+                let row = div()
                     .id(("settings-pane", index))
                     .h(px(34.))
+                    .flex_none()
                     .px(px(9.))
                     .gap(px(9.))
                     .rounded(px(8.))
@@ -444,14 +1122,16 @@ impl SettingsPage {
                             .size(px(22.))
                             .flex_none()
                             .rounded(px(6.))
-                            .bg(rgb(*tint))
+                            .bg(rgb(entry.tint))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(path, 13., 0xffffff)),
+                            .child(icon(entry.path, 13., 0xffffff)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(*label))
+                    .child(div().flex_1().min_w_0().truncate().child(entry.label))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(pane, cx)))
+                    .into_any_element();
+                line.into_iter().chain(std::iter::once(row))
             }))
     }
 
@@ -464,42 +1144,30 @@ impl SettingsPage {
             .gap(px(14.))
             .flex()
             .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .when(!detail.is_empty(), |text| {
-                        text.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(detail))
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(38.))
-                    .h(px(22.))
-                    .flex_none()
-                    .rounded(px(11.))
-                    .p(px(2.))
-                    .flex()
-                    .bg(if on { rgb(0x34c759).into() } else { black(0.16) })
-                    .when(on, |track| track.justify_end())
-                    .child(div().size(px(18.)).rounded(px(9.)).bg(rgb(0xffffff)).shadow(shadow(1., 2., 0.18))),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.set(key, json!(!on), cx)))
+            .child(labels(title, detail))
+            .child(switch(on))
+            .on_click(cx.listener(move |this, _, window, cx| this.set(key, json!(!on), window, cx)))
             .into_any_element()
     }
 
-    fn choice_row(&self, key: &'static str, label: &'static str, choices: &Choices, cx: &mut Context<Self>) -> AnyElement {
+    fn choice_row(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        choices: &Choices,
+        needs: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let options = self.choices(choices);
         let current = &self.values[key];
         let shown = options.iter().find(|(value, _)| value == current).map(|(_, label)| label.clone());
-        let unfolded = self.open == Some(key);
+        // A choice that depends on a switch waits for it, like the greyed list of the shipped app.
+        let usable = needs.is_none_or(|needed| self.values[needed].as_bool().unwrap_or(false));
+        let unfolded = usable && self.open == Some(key);
         div()
             .flex()
             .flex_col()
+            .when(!usable, |row| row.opacity(0.5))
             .child(
                 div()
                     .id(key)
@@ -527,10 +1195,12 @@ impl SettingsPage {
                             .child(shown.unwrap_or_else(|| "Autre valeur".into()))
                             .child(icon(paths::CHEVRON_DOWN, 13., INK_TERTIARY)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open = if this.open == Some(key) { None } else { Some(key) };
-                        cx.notify();
-                    })),
+                    .when(usable, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| {
+                            this.open = if this.open == Some(key) { None } else { Some(key) };
+                            cx.notify();
+                        }))
+                    }),
             )
             .when(unfolded, |row| {
                 row.child(div().px(px(10.)).pb(px(8.)).flex().flex_col().children(options.into_iter().enumerate().map(
@@ -548,18 +1218,318 @@ impl SettingsPage {
                             .hover(|style| style.bg(black(HOVER_ALPHA)))
                             .child(div().size(px(15.)).flex_none().when(chosen, |slot| slot.child(icon(paths::CHECK, 15., ACCENT))))
                             .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| this.set(key, value.clone(), cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.set(key, value.clone(), window, cx)))
                     },
                 )))
             })
             .into_any_element()
     }
+
+    /// The preset of the security pane: the one the settings match, and the three to choose from.
+    fn preset_block(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut block = card().child(
+            div()
+                .px(px(16.))
+                .py(px(11.))
+                .gap(px(14.))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("Préréglage de déverrouillage de l'application : ({})", logic::detect_security_preset(&self.values))),
+                )
+                .child(small_button("preset-choose", "Choisir un préréglage", ButtonTone::Secondary).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.preset_menu = !this.preset_menu;
+                        cx.notify();
+                    },
+                ))),
+        );
+        if self.preset_menu {
+            block = block.child(div().px(px(10.)).pb(px(8.)).flex().flex_col().children(logic::PRESETS.iter().enumerate().map(
+                |(index, preset)| {
+                    div()
+                        .id(("preset", index))
+                        .px(px(8.))
+                        .py(px(7.))
+                        .rounded(px(7.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .hover(|style| style.bg(black(HOVER_ALPHA)))
+                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(preset.label))
+                        .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(preset.description))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.save(preset.values(), Some(format!("Préréglage « {} » appliqué.", preset.label).into()), window, cx);
+                        }))
+                },
+            )));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(block)
+            .child(note("Ces paramètres s'appliquent uniquement à cet appareil et à toutes les extensions de navigateur connectées."))
+            .into_any_element()
+    }
+
+    /// The switch of Touch ID for the open account, and the password it asks the first time.
+    /// `None` when no account is open: there is no password to remember.
+    fn touch_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let account = self.account.as_ref()?;
+        let (supported, long, short) = logic::biometric(&self.status);
+        if !supported {
+            return Some(
+                div()
+                    .px(px(16.))
+                    .py(px(11.))
+                    .child(note("Déverrouillage biométrique indisponible sur cet appareil. Le mot de passe reste requis."))
+                    .into_any_element(),
+            );
+        }
+        let remembered = self.account_state().touch_id;
+        let on = remembered && self.values["unlock_with_touch_id"].as_bool().unwrap_or(false);
+        let account_id = account.id.clone();
+        let short_label = short.clone();
+        let row = self.armed(
+            div()
+                .id("touch-id")
+                .px(px(16.))
+                .py(px(11.))
+                .gap(px(14.))
+                .flex()
+                .items_center()
+                .child(labels(format!("Déverrouiller avec {short}"), ""))
+                .child(switch(on)),
+            true,
+            cx,
+            move |this, window, cx| {
+                if on {
+                    this.touch_confirm = false;
+                    let (account_id, said) = (account_id.clone(), format!("{short_label} désactivé."));
+                    this.run(
+                        "touch",
+                        move |engine| engine.run(Command::DisableTouchId { account_id: Some(account_id) }),
+                        move |this, answer, window, cx| match answer {
+                            Ok(_) => {
+                                this.say(said, cx);
+                                this.load(window, cx);
+                                cx.emit(SettingsEvent::Saved);
+                            }
+                            Err(message) => this.problem = Some(message.into()),
+                        },
+                        window,
+                        cx,
+                    );
+                } else if remembered {
+                    this.save(json!({ "unlock_with_touch_id": true }), Some(format!("{short_label} activé.").into()), window, cx);
+                } else {
+                    this.touch_confirm = true;
+                    this.fields.touch_password.update(cx, |field, cx| field.focus(window, cx));
+                    cx.notify();
+                }
+            },
+        );
+        let mut column = div().flex().flex_col().child(row);
+        if self.touch_confirm && !remembered {
+            let account_id = account.id.clone();
+            let ready = !self.text(&self.fields.touch_password, cx).is_empty();
+            column = column.child(
+                div()
+                    .px(px(16.))
+                    .pb(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(note("Confirmez votre mot de passe pour l'enregistrer dans le gestionnaire d'identifiants local :"))
+                    .child(self.field("touch-password", None, &self.fields.touch_password, true, false, cx))
+                    .children(self.error_line("touch"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.armed(button("touch-enable", format!("Activer {short}"), ButtonTone::Primary), ready, cx, move |this, window, cx| {
+                                this.errors.remove("touch");
+                                let password = zeroize::Zeroizing::new(this.text(&this.fields.touch_password, cx));
+                                let (account_id, said) = (account_id.clone(), format!("{long} activé."));
+                                this.run(
+                                    "touch",
+                                    move |engine| {
+                                        engine.run(Command::EnableTouchId { account_id: Some(account_id), password: password.to_string() })
+                                    },
+                                    move |this, answer, window, cx| match answer {
+                                        Ok(_) => {
+                                            this.touch_confirm = false;
+                                            this.clear(&[&this.fields.touch_password.clone()], window, cx);
+                                            this.say(said, cx);
+                                            this.load(window, cx);
+                                            cx.emit(SettingsEvent::Saved);
+                                        }
+                                        Err(message) => {
+                                            this.errors.insert("touch", message.into());
+                                        }
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(small_button("touch-cancel", "Annuler", ButtonTone::Ghost).on_click(cx.listener(|this, _, window, cx| {
+                                this.touch_confirm = false;
+                                this.errors.remove("touch");
+                                this.clear(&[&this.fields.touch_password.clone()], window, cx);
+                                cx.notify();
+                            }))),
+                    ),
+            );
+        }
+        Some(column.into_any_element())
+    }
+
+    /// What follows the card of a section: a note, a link, a button.
+    fn after(&self, after: After, cx: &mut Context<Self>) -> AnyElement {
+        match after {
+            After::RecoveryLink => {
+                let reminder = note("LocalVault ne peut pas réinitialiser votre mot de passe à distance. Pour éviter de l'oublier, ressaisissez-le régulièrement ou configurez un code de récupération local.");
+                if self.account.is_none() {
+                    return reminder.into_any_element();
+                }
+                let label = if self.account_state().has_recovery_code {
+                    "Gérer le code de récupération (configuré)"
+                } else {
+                    "Configurer le code de récupération"
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(reminder)
+                    .child(
+                        div().flex().child(
+                            div()
+                                .id("recovery-link")
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(ACCENT))
+                                .hover(|style| style.opacity(0.75))
+                                .child(label)
+                                // The recovery key is made and revoked in the pane of the account.
+                                .on_click(cx.listener(|this, _, _, cx| this.show(Pane::Account, cx))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            After::AgentNote => note(if self.values["mcp_confirm_sensitive"].as_bool().unwrap_or(true) {
+                "Suppression définitive, déplacement vers un autre coffre et lecture d'une pièce jointe attendent votre empreinte ou le mot de passe de votre session. Seule l'app peut changer ce réglage, jamais un agent."
+            } else {
+                "Moins sûr : un agent, ou un programme qui se fait passer pour lui, peut supprimer, déplacer ou lire une pièce jointe sans vous. Le plan avant chaque modification reste demandé."
+            })
+            .into_any_element(),
+            After::TfaDirectory => {
+                let refreshing = self.busy == Some("tfa");
+                let sites = self.tfa_sites.unwrap_or_else(|| vault_core::tfa_directory::bundled_domain_count() as u64);
+                let last = self.values["tfa_directory_last_refresh_epoch"].as_u64().unwrap_or(0);
+                let now = chrono::Local::now().timestamp().max(0) as u64;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().flex().child(self.armed(
+                        button("tfa-refresh", if refreshing { "Actualisation…" } else { "Actualiser l'annuaire 2FA" }, ButtonTone::Secondary),
+                        true,
+                        cx,
+                        |this, window, cx| {
+                            this.run(
+                                "tfa",
+                                |engine| engine.run(Command::RefreshTfaDirectory),
+                                |this, answer, window, cx| match answer {
+                                    Ok(answer) => {
+                                        let sites = answer["domain_count"].as_u64().unwrap_or(0);
+                                        this.tfa_sites = Some(sites);
+                                        this.say(format!("Annuaire 2FA actualisé ({} sites).", logic::french_count(sites)), cx);
+                                        this.load(window, cx);
+                                    }
+                                    Err(message) => this.problem = Some(message.into()),
+                                },
+                                window,
+                                cx,
+                            );
+                        },
+                    )))
+                    .child(note(format!(
+                        "Annuaire intégré : {} sites TOTP · Dernière actualisation : {} · Données 2FA Directory (2factorauth, licence MIT).",
+                        logic::french_count(sites),
+                        logic::format_relative(last, now, &chrono::Local),
+                    )))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The cards of a pane described as data: its switches, its choices and what follows them.
+    fn section_blocks(&self, pane: Pane, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut blocks = Vec::new();
+        for section in sections(pane) {
+            let rows: Vec<AnyElement> = section
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Toggle { key, title, detail } => Some(self.toggle_row(key, title, detail, cx)),
+                    Row::Choice { key, label, choices, needs } => Some(self.choice_row(key, label, choices, *needs, cx)),
+                    Row::Touch => self.touch_row(cx),
+                    Row::Density => Some(self.density_row(cx)),
+                    Row::Zoom => Some(self.zoom_row(cx)),
+                })
+                .collect();
+            if let Some(title) = section.title {
+                blocks.push(heading(title).into_any_element());
+            }
+            if let Some(text) = section.note {
+                blocks.push(note(text).into_any_element());
+            }
+            let mut group = card();
+            for (index, row) in rows.into_iter().enumerate() {
+                if index > 0 {
+                    group = group.child(divider());
+                }
+                group = group.child(row);
+            }
+            blocks.push(group.into_any_element());
+            if let Some(after) = section.after {
+                blocks.push(self.after(after, cx));
+            }
+        }
+        blocks
+    }
 }
 
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = PANES.iter().find(|(pane, ..)| *pane == self.pane).map_or("", |(_, label, ..)| *label);
-        let mut content = div()
+        let title = PANES.iter().find(|entry| entry.pane == self.pane).map_or("", |entry| entry.label);
+        let blocks = match self.pane {
+            Pane::Account => self.account_pane(cx),
+            Pane::Backup => self.backup_pane(cx),
+            Pane::Shortcuts => about::shortcuts(),
+            Pane::About => self.about_pane(cx),
+            pane => {
+                let mut blocks = Vec::new();
+                if pane == Pane::Security {
+                    blocks.push(self.preset_block(cx));
+                }
+                blocks.extend(self.section_blocks(pane, cx));
+                match pane {
+                    Pane::Browser => blocks.extend(self.browser_blocks(cx)),
+                    Pane::Developer => blocks.extend(self.developer_blocks(cx)),
+                    Pane::Advanced => blocks.extend(self.advanced_blocks(cx)),
+                    _ => {}
+                }
+                blocks
+            }
+        };
+        let content = div()
             .w_full()
             .max_w(px(680.))
             .flex()
@@ -568,35 +1538,11 @@ impl Render for SettingsPage {
             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).mb(px(6.)).child(title))
             .when_some(self.problem.clone(), |column, problem| {
                 column.child(div().text_size(px(13.)).text_color(rgb(DANGER)).child(problem))
-            });
-        for section in sections(self.pane) {
-            if let Some(title) = section.title {
-                content = content.child(div().mt(px(10.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(INK_SECONDARY)).child(title));
-            }
-            if let Some(note) = section.note {
-                content = content.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(note));
-            }
-            let mut card = div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .rounded(px(12.))
-                .bg(rgb(BG_SURFACE))
-                .border_1()
-                .border_color(black(BORDER_ALPHA));
-            for (index, row) in section.rows.iter().enumerate() {
-                if index > 0 {
-                    card = card.child(div().mx(px(16.)).h(px(1.)).bg(black(BORDER_ALPHA)));
-                }
-                card = card.child(match row {
-                    Row::Toggle { key, title, detail } => self.toggle_row(key, title, detail, cx),
-                    Row::Choice { key, label, choices } => self.choice_row(key, label, choices, cx),
-                });
-            }
-            content = content.child(card);
-        }
+            })
+            .children(blocks);
         div()
             .size_full()
+            .relative()
             .flex()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
@@ -617,11 +1563,31 @@ impl Render for SettingsPage {
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .pt(px(46.))
                     .pb(px(40.))
                     .px(px(28.))
                     .child(content),
             )
+            .when_some(self.notice.clone(), |root, text| {
+                // `.toast`, as the main screen shows it.
+                root.child(
+                    div()
+                        .absolute()
+                        .right(px(22.))
+                        .bottom(px(22.))
+                        .max_w(px(560.))
+                        .py(px(10.))
+                        .px(px(16.))
+                        .rounded(px(18.))
+                        .bg(rgba_hex(INK, 0.92))
+                        .text_color(rgb(0xffffff))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .shadow(shadow(10., 28., 0.22))
+                        .child(text),
+                )
+            })
     }
 }
 
@@ -634,21 +1600,41 @@ mod tests {
     #[test]
     fn every_row_names_a_setting_of_the_kind_it_saves() {
         let defaults = json!(Settings::default());
-        for (pane, ..) in PANES {
-            for row in sections(pane).iter().flat_map(|section| &section.rows) {
+        for entry in &PANES {
+            for row in sections(entry.pane).iter().flat_map(|section| &section.rows) {
                 match row {
                     Row::Toggle { key, .. } => assert!(defaults[*key].is_boolean(), "{key} is not a switch"),
-                    Row::Choice { key, choices: Choices::Fixed(fixed), .. } => {
+                    Row::Choice { key, choices: Choices::Fixed(fixed), needs, .. } => {
                         assert!(!defaults[*key].is_null(), "{key} is not a setting");
                         // The value a new install starts with is one of the choices offered.
                         assert!(fixed.iter().any(|(pick, _)| pick.value() == defaults[*key]), "{key} starts outside its choices");
                         for (pick, _) in *fixed {
                             changed(defaults.clone(), key, pick.value()).unwrap();
                         }
+                        // What a choice waits for is a switch.
+                        assert!(needs.is_none_or(|needed| defaults[needed].is_boolean()), "{key} waits for something that is not a switch");
                     }
                     Row::Choice { key, choices: Choices::Vaults, .. } => assert_eq!(defaults[*key], "suggest"),
+                    Row::Touch => assert!(defaults["unlock_with_touch_id"].is_boolean()),
+                    Row::Density => {
+                        assert_eq!(defaults["density"], "comfortable");
+                        changed(defaults.clone(), "density", json!("compact")).unwrap();
+                    }
+                    Row::Zoom => {
+                        assert_eq!(defaults["ui_zoom"], 100);
+                        changed(defaults.clone(), "ui_zoom", json!(110)).unwrap();
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_panes_of_an_account_are_the_only_ones_that_need_one_and_each_pane_is_listed_once() {
+        let needing: Vec<&str> = PANES.iter().filter(|entry| entry.needs_account).map(|entry| entry.label).collect();
+        assert_eq!(needing, ["Mon compte", "Sauvegarde"]);
+        for entry in &PANES {
+            assert_eq!(PANES.iter().filter(|other| other.pane == entry.pane).count(), 1, "{} is listed twice", entry.label);
         }
     }
 

@@ -80,8 +80,10 @@ impl Host for WindowHost {
     /// This window has no menu bar icon to keep or to remove.
     fn apply_menu_bar_settings(&self, _keep_in_menu_bar: bool, _menu_on_left_click: bool) {}
 
+    /// This window does not register itself as a login item yet: the choice is kept in the
+    /// settings, where the shipped app reads it.
     fn set_launch_at_login(&self, _enabled: bool) -> Result<(), String> {
-        Err("L'ouverture à la connexion n'est pas encore gérée par cette fenêtre.".into())
+        Ok(())
     }
 
     fn downloads_dir(&self) -> Option<PathBuf> {

@@ -1,0 +1,136 @@
+//! Draws every pane of the settings off screen, over a made-up account the backend holds, and
+//! writes the pictures to PNG files.
+//!
+//! `cargo run --example settings_snapshot -- <an empty folder>`. The folder becomes the home of
+//! the run: nothing of this computer's accounts, settings or Keychain is read or written.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::component::Root;
+use gpui_kit::*;
+use localvault_gpui::accounts::Account;
+use localvault_gpui::demo;
+use localvault_gpui::engine::Engine;
+use localvault_gpui::settings_page::{OpenAccount, Pane, SettingsPage};
+use localvault_gpui::vault::Vault;
+
+fn settle(cx: &mut VisualTestAppContext) {
+    // The backend answers off the interface thread: give its answers a few turns to arrive.
+    for _ in 0..12 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(40));
+        cx.advance_clock(Duration::from_millis(40));
+    }
+    cx.run_until_parked();
+}
+
+fn main() {
+    let folder = PathBuf::from(std::env::args().nth(1).expect("usage: settings_snapshot <folder>"));
+    std::fs::create_dir_all(&folder).expect("the folder for the pictures");
+    let home = folder.join("home");
+    let backups = folder.join("backups");
+    std::fs::create_dir_all(home.join(".localvault")).expect("the home of the run");
+    std::fs::create_dir_all(&backups).expect("the backup folder of the run");
+    // Nothing else runs in this process yet: the variable is set before any thread reads it.
+    unsafe { std::env::set_var("HOME", &home) };
+    // No relay and no announce on the local network: the run stays on this computer.
+    let settings = serde_json::json!({
+        "remote_relay_sync": false,
+        "labs_lan_auto_sync": false,
+        "profile_name": "Camille Martin",
+        "profile_email": "camille@exemple.fr",
+        "sync_folder_path": backups.display().to_string(),
+    });
+    std::fs::write(home.join(".localvault").join("settings.json"), settings.to_string()).expect("the settings of the run");
+
+    let engine = Engine::start("0.0.0-pictures").expect("the backend");
+    let account =
+        Account { id: "primary".into(), name: "Camille Martin".into(), db_path: home.join(".localvault").join("vault.db") };
+    let store = demo::open_demo_vault(&account.db_path, "Exemple-de-mot-2-passe").expect("the demo vault");
+    let vaults = store.list_vaults().expect("the vaults").into_iter().map(|vault| (vault.id.to_string(), SharedString::from(vault.name))).collect::<Vec<_>>();
+    let vault = Vault::synced(&account, store).expect("a vault the backend can hold");
+    engine.adopt(&account.id, &vault, &account.db_path, true).expect("the account handed to the backend");
+
+    let mut cx = VisualTestAppContext::with_asset_source(
+        gpui_kit::platform::current_platform(false),
+        std::sync::Arc::new(gpui_kit::assets::Assets),
+    );
+    cx.update(gpui_kit::init);
+    let mut page = None;
+    let window = cx
+        .open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {
+            let open = OpenAccount { id: account.id.clone(), name: account.name.clone().into() };
+            let settings = cx.new(|cx| SettingsPage::new(Some(engine.clone()), vaults.clone(), Some(open), window, cx));
+            page = Some(settings.clone());
+            cx.new(|cx| Root::new(settings, window, cx))
+        })
+        .expect("an off-screen window");
+    let page = page.expect("the settings");
+    let shoot = |cx: &mut VisualTestAppContext, name: &str| {
+        settle(cx);
+        cx.capture_screenshot(window.into())
+            .expect("a picture of the window")
+            .save(folder.join(name))
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+    };
+    let click = |cx: &mut VisualTestAppContext, x: f32, y: f32| {
+        cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
+        settle(cx);
+    };
+    let scroll = |cx: &mut VisualTestAppContext, down: f32| {
+        cx.simulate_event(
+            window.into(),
+            ScrollEvent {
+                position: point(px(700.), px(400.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
+                ..Default::default()
+            },
+        );
+        settle(cx);
+    };
+    let show = |cx: &mut VisualTestAppContext, pane: Pane| {
+        page.update(cx, |page, cx| page.show(pane, cx));
+        settle(cx);
+    };
+
+    for (pane, name) in [
+        (Pane::Account, "account"),
+        (Pane::General, "general"),
+        (Pane::Backup, "backup"),
+        (Pane::Appearance, "appearance"),
+        (Pane::Security, "security"),
+        (Pane::Privacy, "privacy"),
+        (Pane::Browser, "browser"),
+        (Pane::Autofill, "autofill"),
+        (Pane::Shortcuts, "shortcuts"),
+        (Pane::Developer, "developer"),
+        (Pane::Labs, "labs"),
+        (Pane::Advanced, "advanced"),
+        (Pane::About, "about"),
+    ] {
+        show(&mut cx, pane);
+        shoot(&mut cx, &format!("settings-{name}.png"));
+        scroll(&mut cx, 620.);
+        shoot(&mut cx, &format!("settings-{name}-end.png"));
+    }
+
+    // What only shows once asked for: the presets, the form of an extension loaded by hand, the
+    // export of a table, and the QR code of the account's 2FA.
+    show(&mut cx, Pane::Security);
+    click(&mut cx, 848., 124.);
+    shoot(&mut cx, "settings-security-presets.png");
+    show(&mut cx, Pane::Browser);
+    click(&mut cx, 460., 419.);
+    shoot(&mut cx, "settings-browser-manual.png");
+    show(&mut cx, Pane::Backup);
+    scroll(&mut cx, 620.);
+    click(&mut cx, 600., 572.);
+    shoot(&mut cx, "settings-backup-csv.png");
+    show(&mut cx, Pane::Account);
+    click(&mut cx, 396., 345.);
+    shoot(&mut cx, "settings-account-2fa.png");
+    scroll(&mut cx, 620.);
+    shoot(&mut cx, "settings-account-2fa-end.png");
+    drop(vault);
+}

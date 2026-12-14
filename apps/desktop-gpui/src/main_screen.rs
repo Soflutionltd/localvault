@@ -21,7 +21,7 @@ mod entry_views;
 mod passkeys;
 
 use crate::engine::Engine;
-use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::settings_page::{OpenAccount, SettingsEvent, SettingsPage};
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
 use crate::settings::Settings;
 use crate::vault::Vault;
@@ -452,6 +452,8 @@ pub struct Snapshot {
     items: Vec<ItemRow>,
     audit: Audit,
     account_name: SharedString,
+    /// The account this vault belongs to; the demo vault belongs to none.
+    account_id: Option<String>,
     engine: Option<Engine>,
 }
 
@@ -469,6 +471,12 @@ impl Snapshot {
         self
     }
 
+    /// The same vault, as the one of this account: its settings change that account.
+    pub fn of_account(mut self, account_id: &str) -> Self {
+        self.account_id = Some(account_id.to_string());
+        self
+    }
+
     /// A vault that stays on this computer.
     pub fn read(store: Store) -> Result<Self, String> {
         Self::of(Vault::local(store))
@@ -479,7 +487,7 @@ impl Snapshot {
             let store = vault.store();
             (read_vaults(&store)?, read_items(&store)?, read_audit(&store, &HashMap::new(), !Settings::load().hibp_breach_check_enabled)?)
         };
-        Ok(Self { vaults, items, audit, vault, account_name: DEMO_ACCOUNT_NAME.into(), engine: None })
+        Ok(Self { vaults, items, audit, vault, account_name: DEMO_ACCOUNT_NAME.into(), account_id: None, engine: None })
     }
 }
 
@@ -528,6 +536,7 @@ pub struct MainScreen {
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
     account_name: SharedString,
+    account_id: Option<String>,
     nav: Nav,
     selected: Option<Uuid>,
     detail: Option<Item>,
@@ -609,6 +618,7 @@ impl MainScreen {
             breached: HashMap::new(),
             leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
+            account_id: snapshot.account_id,
             nav: Nav::All,
             selected: None,
             detail: None,
@@ -1048,7 +1058,8 @@ impl MainScreen {
         }
         if self.settings.is_none() {
             let vaults = self.vaults.iter().map(|vault| (vault.id.to_string(), vault.name.clone())).collect();
-            let page = cx.new(|cx| SettingsPage::new(self.engine.clone(), vaults, cx));
+            let account = self.account_id.clone().map(|id| OpenAccount { id, name: self.account_name.clone() });
+            let page = cx.new(|cx| SettingsPage::new(self.engine.clone(), vaults, account, window, cx));
             // The keyboard goes to the settings, and comes back to the screen when they close.
             page.update(cx, |page, cx| page.focus(window, cx));
             let watch = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {

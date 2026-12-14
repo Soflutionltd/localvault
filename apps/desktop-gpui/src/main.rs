@@ -557,7 +557,7 @@ impl UnlockScreen {
             .and_then(|vault| self.start_engine(window, cx).map(|()| vault))
             .and_then(Snapshot::of)
             .map(|snapshot| match &self.target {
-                Target::Account(account) => snapshot.named(&account.name),
+                Target::Account(account) => snapshot.named(&account.name).of_account(&account.id),
                 Target::Demo(_) => snapshot,
             })
             .map(|snapshot| match self.engine.clone() {
