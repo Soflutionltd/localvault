@@ -6,6 +6,7 @@
 //! through the same end-to-end encrypted sync as everything else. No server is involved.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vault_core::{
     IdentityPublic, Role, decode_public_key, decode_signature, encode_public_key,
@@ -55,6 +56,10 @@ pub struct InvitationRequest {
     pub role: Role,
     pub device_name: String,
     pub requested_unix: u64,
+    /// The code the device that opened the invitation shows: the inviter compares it with the
+    /// invited person (call, message) before letting them in, since a forwarded email could
+    /// have been opened by someone else.
+    pub code: String,
 }
 
 /// An invitation sent from this device.
@@ -76,6 +81,19 @@ pub struct JoinedInvitation {
     pub vault_name: String,
     pub inviter_label: String,
     pub joined_unix: u64,
+    /// The code to give the inviter if they ask for it.
+    pub code: String,
+}
+
+/// A short code that names a device's identity, for two people to compare out loud: six digits
+/// derived from its signing key.
+pub fn verification_code(ed25519: &[u8; 32]) -> String {
+    let digest = Sha256::new()
+        .chain_update(b"localvault-invitation-code-v1")
+        .chain_update(ed25519)
+        .finalize();
+    let number = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    format!("{:03} {:03}", number / 1000, number % 1000)
 }
 
 fn invitation_message(file: &InvitationFile) -> Vec<u8> {
@@ -108,7 +126,7 @@ fn invitation_message(file: &InvitationFile) -> Vec<u8> {
 
 fn bad_file() -> Error {
     Error::Core(vault_core::Error::Message(
-        "ce fichier n'est pas une invitation LocalVault valide".into(),
+        "Ce fichier n'est pas une invitation LocalVault valide.".into(),
     ))
 }
 
@@ -139,7 +157,7 @@ pub fn parse_invitation(text: &str) -> Result<InvitationFile> {
     verify_signature(&ed25519, &invitation_message(&file), &signature).map_err(|_| bad_file())?;
     if file.expires_unix < unix_now()? {
         return Err(Error::Core(vault_core::Error::Message(
-            "cette invitation a expiré : demandez-en une nouvelle".into(),
+            "Cette invitation a expiré : demandez-en une nouvelle.".into(),
         )));
     }
     Ok(file)
@@ -164,7 +182,7 @@ impl Node {
         inviter_label: &str,
     ) -> Result<String> {
         let email = member_email(email).ok_or_else(|| {
-            Error::Core(vault_core::Error::Message("adresse email invalide".into()))
+            Error::Core(vault_core::Error::Message("Adresse e-mail invalide.".into()))
         })?;
         let (identity, vault_name, endpoint_signature) = {
             let store = lock_store(&self.inner);
@@ -213,10 +231,9 @@ impl Node {
     pub fn sent_invitations(&self) -> Result<Vec<SentInvitation>> {
         let now = unix_now()?;
         let mut list = Vec::new();
-        for row in lock_peers(&self.inner).sent_invitations()? {
-            if row.expires_unix < now {
-                continue;
-            }
+        let peers = lock_peers(&self.inner);
+        peers.purge_expired_invitations(now)?;
+        for row in peers.sent_invitations()? {
             let vault_id = parse_vault(&row.vault_id)?;
             let role = parse_role(&row.role)?;
             let requested = if row.state == "requested" {
@@ -227,6 +244,12 @@ impl Node {
                     role,
                     device_name: row.req_device_name.clone().unwrap_or_default(),
                     requested_unix: row.req_unix.unwrap_or(0),
+                    code: row
+                        .req_ed25519
+                        .clone()
+                        .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
+                        .map(|key| verification_code(&key))
+                        .unwrap_or_default(),
                 })
             } else {
                 None
@@ -246,13 +269,14 @@ impl Node {
     /// Lets in the person who opened the invitation: they join the vault with the invited
     /// role and receive it at their next sync, which starts right away.
     pub fn accept_invitation(&self, token: &str) -> Result<()> {
+        let now = unix_now()?;
         let row = lock_peers(&self.inner)
             .sent_invitations()?
             .into_iter()
-            .find(|row| row.token == token && row.state == "requested")
+            .find(|row| row.token == token && row.state == "requested" && row.expires_unix >= now)
             .ok_or_else(|| {
                 Error::Core(vault_core::Error::Message(
-                    "personne n'a encore ouvert cette invitation".into(),
+                    "Cette invitation n'attend pas de réponse : elle a expiré, ou personne ne l'a encore ouverte.".into(),
                 ))
             })?;
         let vault_id = parse_vault(&row.vault_id)?;
@@ -273,7 +297,16 @@ impl Node {
             .unwrap_or_default();
         {
             let mut store = lock_store(&self.inner);
-            store.invite(vault_id, &IdentityPublic { x25519, ed25519 }, role)?;
+            match store.invite(vault_id, &IdentityPublic { x25519, ed25519 }, role) {
+                Ok(()) => {}
+                // A previous acceptance stopped halfway: the person is in, finish the rest.
+                Err(vault_core::Error::AlreadyMember)
+                    if store
+                        .list_members(vault_id)?
+                        .iter()
+                        .any(|member| member.ed25519 == ed25519 && !member.removed) => {}
+                Err(err) => return Err(err.into()),
+            }
             store.set_member_label(vault_id, &ed25519, &row.email)?;
         }
         {
@@ -310,7 +343,7 @@ impl Node {
         let file = parse_invitation(text)?;
         if file.inviter_endpoint_id == self.endpoint_id() {
             return Err(Error::Core(vault_core::Error::Message(
-                "vous ne pouvez pas ouvrir votre propre invitation".into(),
+                "Vous ne pouvez pas ouvrir votre propre invitation.".into(),
             )));
         }
         let vault_id = parse_vault(&file.vault_id)?;
@@ -320,13 +353,19 @@ impl Node {
             .any(|vault| vault.id == vault_id)
         {
             return Err(Error::Core(vault_core::Error::Message(
-                "vous avez déjà accès à ce coffre".into(),
+                "Vous avez déjà accès à ce coffre.".into(),
+            )));
+        }
+        if file.expires_unix < unix_now()? {
+            return Err(Error::Core(vault_core::Error::Message(
+                "Cette invitation a expiré : demandez-en une nouvelle.".into(),
             )));
         }
         let x25519 = decode_public_key(&file.inviter_x25519).map_err(|_| bad_file())?;
         let ed25519 = decode_public_key(&file.inviter_ed25519).map_err(|_| bad_file())?;
         {
             let peers = lock_peers(&self.inner);
+            let added_peer = peers.get(&file.inviter_endpoint_id)?.is_none();
             peers.upsert(PeerUpsert {
                 endpoint_id: &file.inviter_endpoint_id,
                 device_name: &file.inviter_device_name,
@@ -343,6 +382,7 @@ impl Node {
                 vault_name: file.vault_name.clone(),
                 inviter_label: file.inviter_label.clone(),
                 joined_unix: unix_now()?,
+                added_peer,
             })?;
         }
         if let Ok(addr) = build_endpoint_addr(&file.inviter_endpoint_id, &file.inviter_addrs) {
@@ -363,12 +403,19 @@ impl Node {
             .into_iter()
             .map(|vault| vault.id)
             .collect();
-        let peers = lock_peers(&self.inner);
+        let code = verification_code(&lock_store(&self.inner).identity()?.ed25519);
+        let now = unix_now()?;
         let mut list = Vec::new();
-        for row in peers.joined_invitations()? {
+        let rows = lock_peers(&self.inner).joined_invitations()?;
+        for row in rows {
             let vault_id = parse_vault(&row.vault_id)?;
             if known.contains(&vault_id) {
-                peers.delete_joined_invitation(&row.token)?;
+                lock_peers(&self.inner).delete_joined_invitation(&row.token)?;
+                continue;
+            }
+            // The inviter had as long as the file was valid to answer: past that, give up.
+            if now > row.joined_unix.saturating_add(INVITATION_TTL_SECS) {
+                self.forget_joined_invitation(&row)?;
                 continue;
             }
             list.push(JoinedInvitation {
@@ -376,8 +423,31 @@ impl Node {
                 vault_name: row.vault_name,
                 inviter_label: row.inviter_label,
                 joined_unix: row.joined_unix,
+                code: code.clone(),
             });
         }
         Ok(list)
+    }
+
+    /// Gives up an invitation this device opened: it stops asking the inviter to be let in.
+    pub fn cancel_joined_invitation(&self, vault_id: Uuid) -> Result<()> {
+        let rows = lock_peers(&self.inner).joined_invitations()?;
+        for row in rows {
+            if parse_vault(&row.vault_id)? == vault_id {
+                self.forget_joined_invitation(&row)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn forget_joined_invitation(&self, row: &JoinedInvitationRow) -> Result<()> {
+        let peers = lock_peers(&self.inner);
+        if row.added_peer {
+            peers.remove_peer(&row.inviter_endpoint_id)?;
+        } else if peers.present_token(&row.inviter_endpoint_id)?.as_deref() == Some(row.token.as_str()) {
+            peers.clear_present_token(&row.inviter_endpoint_id)?;
+        }
+        peers.delete_joined_invitation(&row.token)?;
+        Ok(())
     }
 }

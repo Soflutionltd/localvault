@@ -964,11 +964,14 @@ fn make_hello(inner: &Inner, remote: &EndpointId) -> Hello {
         let peers = lock_peers(inner);
         let remote_id = remote.to_string();
         let token = peers.present_token(&remote_id).ok().flatten();
+        // Someone still waiting to be let in tells the inviter nothing about its other devices.
+        let awaiting_approval = token.as_ref().is_some_and(|token| token.starts_with("inv-"));
         let gossip = peers
             .list_peers()
             .ok()
             .unwrap_or_default()
             .into_iter()
+            .filter(|_| !awaiting_approval)
             .filter(|peer| peer.endpoint_id != endpoint_id && peer.endpoint_id != remote_id)
             .filter_map(|peer| {
                 let sig = peer.endpoint_signature?;
@@ -1051,11 +1054,12 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
                 endpoint_signature: verified_sig.as_deref(),
             },
         )?,
-        None => false,
+        None => None,
     };
-    if invitation_recorded {
+    if invitation_recorded == Some(true) {
         inner.change_tx.send_modify(|rev| *rev = rev.saturating_add(1));
     }
+    let invitation_recorded = invitation_recorded.is_some();
     {
         let peers = lock_peers(inner);
         if let Some(known) = peers.get(&hello.endpoint_id)? {

@@ -769,7 +769,7 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     let carol = bind_node(carol_dir.path(), "carol.db", "Carol").await;
     let vault_id = {
         let mut guard = alice.store().lock().unwrap();
-        let vault_id = guard.create_vault("La Villa", VaultKind::Shared).unwrap();
+        let vault_id = guard.create_vault("Famille", VaultKind::Shared).unwrap();
         guard
             .put_item(vault_id, login("Portail", "https://portail.example", "secret"))
             .unwrap();
@@ -789,7 +789,7 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     assert!(bob.join_invitation(&tampered.to_string()).is_err());
 
     let opened = bob.join_invitation(&file).unwrap();
-    assert_eq!(opened.vault_name, "La Villa");
+    assert_eq!(opened.vault_name, "Famille");
     // Until the inviter accepts, the invited device gets nothing.
     assert!(bob.sync_with(alice.endpoint_addr()).await.is_err());
     assert!(!knows_vault(&bob, vault_id));
@@ -798,6 +798,9 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     let request = sent[0].requested.clone().expect("Bob's request");
     assert_eq!(request.email, "bob@example.com");
     assert_eq!(request.device_name, "Bob");
+    // Both sides show the same code, to compare before letting Bob in.
+    assert_eq!(request.code, bob.joined_invitations().unwrap()[0].code);
+    assert_eq!(request.code.len(), 7);
 
     alice.accept_invitation(&request.token).unwrap();
     bob.sync_with(alice.endpoint_addr()).await.unwrap();
@@ -810,6 +813,9 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     assert!(carol.sync_with(alice.endpoint_addr()).await.is_err());
     assert!(alice.sent_invitations().unwrap().is_empty());
     assert!(!knows_vault(&carol, vault_id));
+    // Carol gives up: she stops waiting and forgets the inviter's device.
+    carol.cancel_joined_invitation(vault_id).unwrap();
+    assert!(carol.joined_invitations().unwrap().is_empty());
     alice.shutdown().await;
     bob.shutdown().await;
     carol.shutdown().await;

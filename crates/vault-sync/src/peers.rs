@@ -138,7 +138,8 @@ impl PeerDb {
                 vault_id TEXT NOT NULL,
                 vault_name TEXT NOT NULL,
                 inviter_label TEXT NOT NULL,
-                joined_unix INTEGER NOT NULL
+                joined_unix INTEGER NOT NULL,
+                added_peer INTEGER NOT NULL DEFAULT 0
             );",
         )
         .map_err(|err| Error::Db(err.to_string()))?;
@@ -791,9 +792,19 @@ impl PeerDb {
         token: &str,
         now: u64,
         request: &InvitationRequestUpsert<'_>,
-    ) -> Result<bool> {
+    ) -> Result<Option<bool>> {
         let now = i64::try_from(now).map_err(|_| Error::Clock)?;
         let addrs_json = serde_json::to_string(request.addrs).map_err(|_| Error::Protocol)?;
+        let was_waiting: bool = self
+            .conn
+            .query_row(
+                "SELECT state = 'sent' FROM sent_invitations WHERE token = ?1",
+                params![token],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| Error::Db(err.to_string()))?
+            .unwrap_or(false);
         let changed = self
             .conn
             .execute(
@@ -814,7 +825,17 @@ impl PeerDb {
                 ],
             )
             .map_err(|err| Error::Db(err.to_string()))?;
-        Ok(changed > 0)
+        // Some(true) the first time someone answers, Some(false) when the same device asks again.
+        Ok((changed > 0).then_some(was_waiting))
+    }
+
+    /// Forgets the invitations sent from this device that can no longer be opened.
+    pub(crate) fn purge_expired_invitations(&self, now: u64) -> Result<()> {
+        let now = i64::try_from(now).map_err(|_| Error::Clock)?;
+        self.conn
+            .execute("DELETE FROM sent_invitations WHERE expires_unix < ?1", params![now])
+            .map_err(|err| Error::Db(err.to_string()))?;
+        Ok(())
     }
 
     pub(crate) fn sent_invitations(&self) -> Result<Vec<SentInvitationRow>> {
@@ -862,15 +883,17 @@ impl PeerDb {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO joined_invitations
-                   (token, inviter_endpoint_id, vault_id, vault_name, inviter_label, joined_unix)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                   (token, inviter_endpoint_id, vault_id, vault_name, inviter_label, joined_unix,
+                    added_peer)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     row.token,
                     row.inviter_endpoint_id,
                     row.vault_id,
                     row.vault_name,
                     row.inviter_label,
-                    joined
+                    joined,
+                    row.added_peer
                 ],
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -881,7 +904,8 @@ impl PeerDb {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT token, inviter_endpoint_id, vault_id, vault_name, inviter_label, joined_unix
+                "SELECT token, inviter_endpoint_id, vault_id, vault_name, inviter_label, joined_unix,
+                        added_peer
                  FROM joined_invitations ORDER BY joined_unix DESC",
             )
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -894,6 +918,7 @@ impl PeerDb {
                     vault_name: row.get(3)?,
                     inviter_label: row.get(4)?,
                     joined_unix: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+                    added_peer: row.get(6)?,
                 })
             })
             .map_err(|err| Error::Db(err.to_string()))?;
@@ -941,4 +966,7 @@ pub(crate) struct JoinedInvitationRow {
     pub vault_name: String,
     pub inviter_label: String,
     pub joined_unix: u64,
+    /// The inviter's device was unknown before the file was opened: it is forgotten again if
+    /// the invitation is given up.
+    pub added_peer: bool,
 }
