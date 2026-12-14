@@ -980,3 +980,29 @@ test("reads an authenticator code typed into a number field as a 2FA code, not a
   assert.equal(detect.classifyDetailedField({ type: "tel", label: "Numéro de téléphone" }), "tel");
   assert.equal(detect.classifyDetailedField({ type: "tel", name: "phone" }), "tel");
 });
+
+test("an identity carries the password its owner signs up with", () => {
+  const named = detect.parseIdentityRecord({
+    custom_fields: [
+      { name: "E-mail", value: "camille@exemple.fr", kind: "email" },
+      { name: "Clé de secours", value: "abc", kind: "password" },
+      { name: "Mot de passe habituel", value: " Tr0ub4dor & 3 ", kind: "password" },
+    ],
+  });
+  assert.equal(named.password, " Tr0ub4dor & 3 ");
+  assert.equal(named.email, "camille@exemple.fr");
+
+  const onlySecret = detect.parseIdentityRecord({
+    custom_fields: [{ name: "Secret", value: "s3cret", kind: "password" }],
+  });
+  assert.equal(onlySecret.password, "s3cret");
+
+  const ambiguous = detect.parseIdentityRecord({
+    custom_fields: [
+      { name: "Clé A", value: "a", kind: "password" },
+      { name: "Clé B", value: "b", kind: "password" },
+    ],
+  });
+  assert.equal(ambiguous.password, "");
+  assert.equal(detect.parseIdentityRecord({ custom_fields: [] }).password, "");
+});
