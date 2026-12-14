@@ -139,7 +139,7 @@ fn require_writable(store: &Store, vault_id: Uuid) -> Result<(), String> {
         vault_core::AgentAccess::Write => {}
         vault_core::AgentAccess::Read => {
             return Err(format!(
-                "un administrateur a mis le coffre « {} » en lecture seule pour les agents IA",
+                "le coffre « {} » est en lecture seule pour les agents IA",
                 vault_name(store, vault_id)
             ));
         }
@@ -165,7 +165,7 @@ pub(crate) fn agents_may_read(store: &Store, vault_id: Uuid) -> bool {
 
 fn closed_to_agents(store: &Store, vault_id: Uuid) -> String {
     format!(
-        "un administrateur a fermé le coffre « {} » aux agents IA",
+        "le coffre « {} » est fermé aux agents IA",
         vault_name(store, vault_id)
     )
 }
@@ -852,7 +852,17 @@ fn audit_log(state: &AppState, request: &Value) -> Result<Value, String> {
         .clamp(1, 500);
     let mut events: Vec<Value> = Vec::new();
     for account_id in ordered_unlocked_account_ids(state) {
-        let list = with_account_store(state, &account_id, |store| ui(store.list_activity(500)))?;
+        let list = with_account_store(state, &account_id, |store| {
+            let events = ui(store.list_activity(500))?;
+            Ok(events
+                .into_iter()
+                .filter(|event| {
+                    event.vault_id.as_deref().is_none_or(|raw| {
+                        Uuid::parse_str(raw).is_ok_and(|vault_id| agents_may_read(store, vault_id))
+                    })
+                })
+                .collect::<Vec<_>>())
+        })?;
         events.extend(
             list.into_iter()
                 .filter(|event| event.kind == AGENT_ACTIVITY_KIND)

@@ -1266,6 +1266,14 @@ enum Command {
     DeleteVault {
         vault_id: String,
     },
+    SetVaultAccess {
+        vault_id: String,
+        desktop: bool,
+        mobile: bool,
+        browser: bool,
+        cli: bool,
+        agents: String,
+    },
     SetVaultDetails {
         vault_id: String,
         name: String,
@@ -2788,6 +2796,28 @@ async fn api(
                 }
             }
             Ok(res)
+        }
+        Command::SetVaultAccess {
+            vault_id,
+            desktop,
+            mobile,
+            browser,
+            cli,
+            agents,
+        } => {
+            let vid = parse_uuid(&vault_id)?;
+            let agents = vault_core::AgentAccess::parse(&agents).ok_or("accès des agents IA inconnu")?;
+            let access = vault_core::VaultAccess {
+                desktop,
+                mobile,
+                browser,
+                cli,
+                agents,
+            };
+            with_vault_store_mut(&state, vid, |store| {
+                ui(store.set_vault_access(vid, access))?;
+                Ok(json!({ "id": vid, "access": access_json(&access) }))
+            })
         }
         Command::SetVaultDetails {
             vault_id,
@@ -5998,6 +6028,12 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             };
 
             with_account_store_mut(state, &target_acc_id, |store| {
+                if let Some(item_uuid) = requested_item_id {
+                    let item = ui(store.get_item(item_uuid))?;
+                    if !vault_allowed(item.vault_id, vault_ids.as_ref()) {
+                        return Err("coffre non autorisé pour cette extension".into());
+                    }
+                }
                 let effective_vault_id = match requested_vault_id {
                     Some(vid) => Some(vid),
                     None => match vault_ids.as_ref() {
@@ -7212,6 +7248,16 @@ fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
     Ok(())
 }
 
+fn access_json(access: &vault_core::VaultAccess) -> Value {
+    json!({
+        "desktop": access.desktop,
+        "mobile": access.mobile,
+        "browser": access.browser,
+        "cli": access.cli,
+        "agents": access.agents.as_str(),
+    })
+}
+
 fn vaults_json_for(
     store: &Store,
     account_id: &str,
@@ -7229,6 +7275,7 @@ fn vaults_json_for(
                 "name": vault.name,
                 "icon": vault.icon,
                 "description": vault.description,
+                "access": access_json(&vault.access),
                 "kind": vault.kind.as_str(),
                 "role": vault.role.as_str(),
                 "can_manage": ui(store.can_manage(vault.id))?,
