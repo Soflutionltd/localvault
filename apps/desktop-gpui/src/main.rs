@@ -20,7 +20,6 @@ use zeroize::Zeroizing;
 
 // The lock screen's colours and icons, copied from apps/desktop/ui (app.css, atoms/dom.js).
 const BG_WINDOW: u32 = 0xf5f5f7;
-const BG_TOPBAR: u32 = 0xffffff;
 const BG_SURFACE: u32 = 0xffffff;
 const BG_SURFACE_SUBTLE: u32 = 0xf2f2f7;
 const INK: u32 = 0x1d1d1f;
@@ -211,18 +210,27 @@ impl UnlockScreen {
     /// shipped app: the fingerprint turns red, and a recognised finger opens the vault.
     #[cfg(target_os = "macos")]
     fn start_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("[touch] click: active={} locked={}", self.touch_active, matches!(self.phase, Phase::Locked { .. }));
         if self.touch_active || !matches!(self.phase, Phase::Locked { .. }) {
             return;
         }
-        if let Err(message) = keychain::read() {
+        let read = keychain::read();
+        eprintln!("[touch] keychain read ok={}", read.is_ok());
+        if let Err(message) = read {
             self.phase = Phase::Locked { error: Some(message.into()) };
             cx.notify();
             return;
         }
         let Some(ns_window) = ns_window_ptr(window) else {
+            eprintln!("[touch] no NSWindow");
+            self.phase = Phase::Locked {
+                error: Some("Fenêtre macOS introuvable pour Touch ID.".into()),
+            };
+            cx.notify();
             return;
         };
         let slot = self.touch_slot.get();
+        eprintln!("[touch] slot {slot:?}");
         let rect = ViewRect {
             x: f64::from(f32::from(slot.origin.x)),
             y: f64::from(f32::from(slot.origin.y)),
@@ -230,7 +238,9 @@ impl UnlockScreen {
             height: f64::from(f32::from(slot.size.height)),
         };
         let generation = macos_embedded_touch::next_generation();
-        if !macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect) {
+        let mounted = macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect);
+        eprintln!("[touch] mounted={mounted}");
+        if !mounted {
             self.phase = Phase::Locked {
                 error: Some("Touch ID indisponible sur ce Mac.".into()),
             };
@@ -259,6 +269,7 @@ impl UnlockScreen {
                 }
             })?;
             let outcome = receiver.recv().await.ok();
+            eprintln!("[touch] outcome {outcome:?}");
             this.update_in(cx, |this, window, cx| {
                 if macos_embedded_touch::current_generation() != generation {
                     return;
@@ -319,18 +330,22 @@ impl UnlockScreen {
         cx.notify();
     }
 
-    /// `.window-titlebar`: 36 px, white, the small blue lock and the name, under the traffic lights.
+    /// The small blue lock and the name beside the traffic lights. No band and no line under it:
+    /// it floats on the lock screen's background, so the window reads as one surface.
     fn titlebar(&self) -> impl IntoElement {
         div()
+            .id("titlebar")
+            // Drags the window, as the title bar it replaces did.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
             .h(px(36.))
-            .flex_none()
             .flex()
             .items_center()
             .pl(px(78.))
             .pr(px(14.))
-            .bg(rgb(BG_TOPBAR))
-            .border_b_1()
-            .border_color(rgba_hex(0x000000, 0.085))
             .child(
                 div()
                     .flex()
@@ -447,6 +462,7 @@ impl UnlockScreen {
                     )
                     // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
                     .when(!self.touch_active, |slot| slot.child(icon(TOUCH, 26., 1.9, INK)))
+                    .on_mouse_down(MouseButton::Left, |_, _, _| eprintln!("[touch] mouse down on the fingerprint"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         #[cfg(target_os = "macos")]
                         this.start_touch(window, cx);
@@ -649,9 +665,9 @@ impl Render for UnlockScreen {
             .font_family(".SystemUIFont")
             .text_size(px(14.))
             .line_height(relative(1.45))
+            .relative()
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(INK))
-            .child(self.titlebar())
             .child(
                 div()
                     .relative()
@@ -670,10 +686,11 @@ impl Render for UnlockScreen {
                             .right_0()
                             .flex()
                             .justify_center()
-                            .child(img(self.background.clone()).w(px(1800.)).h(px(724.)).flex_none()),
+                            .child(img(self.background.clone()).w(px(1800.)).h(px(760.)).flex_none()),
                     )
                     .child(card),
             )
+            .child(self.titlebar())
     }
 }
 
@@ -684,6 +701,7 @@ fn demo_vault_path() -> PathBuf {
 }
 
 fn main() {
+    eprintln!("[pilot] started");
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         // Same window as apps/desktop/src-tauri/tauri.conf.json: 1140 x 760, at least 900 wide,
@@ -727,5 +745,24 @@ mod tests {
             Some("Mot de passe incorrect.")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_the_fingerprint_reaches_touch_id(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Phase, UnlockScreen};
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let path = std::env::temp_dir().join("localvault-gpui-click-test").join("vault.db");
+        let (screen, cx) = cx.add_window_view(|window, cx| UnlockScreen::new(path, window, cx));
+        cx.run_until_parked();
+        let slot = screen.read_with(cx, |screen, _| screen.touch_slot.get());
+        eprintln!("slot measured: {slot:?}");
+        assert!(slot.size.width > px(0.));
+        cx.simulate_click(slot.center(), Modifiers::none());
+        cx.run_until_parked();
+        let reached = screen.read_with(cx, |screen, _| {
+            screen.touch_active || matches!(screen.phase, Phase::Locked { error: Some(_) })
+        });
+        assert!(reached, "the click on the fingerprint did nothing");
     }
 }
