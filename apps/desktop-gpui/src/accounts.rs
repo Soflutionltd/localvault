@@ -237,6 +237,16 @@ fn stamp_password_opening() -> Result<(), String> {
 
 /// The opening itself, once nothing else holds the vault.
 fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<Store, OpenError> {
+    open_with_clock(account, password, proof, totp_code, Instant::now)
+}
+
+fn open_with_clock(
+    account: &Account,
+    password: &str,
+    proof: Proof,
+    totp_code: Option<&str>,
+    clock: impl FnOnce() -> Instant,
+) -> Result<Store, OpenError> {
     let mut store = Store::open(&account.db_path, password).map_err(|err| match err {
         vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
         other => other.to_string(),
@@ -245,8 +255,8 @@ fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Optio
     store.set_device_id(&this_device_id()?).map_err(text)?;
     if store.needs_totp_on_this_device().map_err(text)? {
         let code = totp_code.map(str::trim).filter(|code| !code.is_empty()).ok_or(OpenError::NeedsTotp)?;
-        let now = Instant::now();
         let mut failures = totp_failures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = clock();
         let recent = failures.entry(account.id.clone()).or_default();
         recent.retain(|at| now.saturating_duration_since(*at) < TOTP_GUARD_WINDOW);
         if recent.len() >= TOTP_GUARD_MAX_ATTEMPTS {
@@ -400,16 +410,21 @@ mod tests {
         }
         assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, None).err(), Some(OpenError::NeedsTotp));
         assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, Some("  ")).err(), Some(OpenError::NeedsTotp));
-        for _ in 0..TOTP_GUARD_MAX_ATTEMPTS {
-            assert_eq!(
-                open_unheld(&account, "correct-horse", Proof::Password, Some("12")).err(),
-                Some(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()))
-            );
+        // Opening the encrypted store on every attempt can take longer than the guard window.
+        // Control only the guard clock, keeping the real store and code checks.
+        let start = Instant::now();
+        let attempt = |millis| {
+            open_with_clock(&account, "correct-horse", Proof::Password, Some("12"), || start + Duration::from_millis(millis)).err()
+        };
+        let incorrect = Some(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()));
+        let blocked = Some(OpenError::Refused("Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into()));
+        for millis in [0, 1000, 2000] {
+            assert_eq!(attempt(millis), incorrect);
         }
-        assert_eq!(
-            open_unheld(&account, "correct-horse", Proof::Password, Some("12")).err(),
-            Some(OpenError::Refused("Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into()))
-        );
+        assert_eq!(attempt(3000), blocked);
+        assert_eq!(attempt(59_999), blocked);
+        assert_eq!(attempt(60_000), incorrect);
+        assert_eq!(attempt(60_001), blocked);
     }
 
     #[test]
