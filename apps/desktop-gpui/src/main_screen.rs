@@ -70,14 +70,14 @@ struct ItemRow {
     has_totp: bool,
 }
 
-/// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
-/// entry are read when it is selected.
 /// The window shown over the main screen to add or change an entry.
 enum Modal {
     Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
 }
 
+/// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
+/// entry are read when it is selected.
 pub struct Snapshot {
     store: Store,
     vaults: Vec<VaultRow>,
@@ -352,7 +352,7 @@ impl MainScreen {
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
             }
-            Err(err) => editor.update(cx, |editor, cx| editor.fail(format!("Enregistrement impossible : {err}"), cx)),
+            Err(err) => editor.update(cx, |editor, cx| editor.fail(err.to_string(), cx)),
         }
     }
 
@@ -1119,7 +1119,6 @@ impl MainScreen {
         column.child(inner)
     }
 
-    /// `.detail-head`: the large badge, the title, where it lives, then the row of actions.
     /// `.item-status-banner`: what happened to an entry of the bin or of the archive, and the
     /// two ways out.
     fn status_banner(&self, item: &Item, cx: &mut Context<Self>) -> Div {
@@ -1175,6 +1174,7 @@ impl MainScreen {
             )
     }
 
+    /// `.detail-head`: the large badge, the title, where it lives, then the row of actions.
     fn detail_head(&self, item: &Item, cx: &mut Context<Self>) -> impl IntoElement {
         let id = item.id;
         let favorite = item.favorite;
@@ -2111,6 +2111,73 @@ mod tests {
             assert_eq!(saved.urls, ["https://essai.exemple.fr"]);
         });
         assert_eq!(shown(cx, Nav::All), 8);
+
+        // An entry written elsewhere, with what one line cannot show: opened and saved without
+        // a keystroke, it keeps every character. Escape closes the form.
+        let key = "-----BEGIN-----\nAAAA\nBBBB\n-----END-----";
+        let stored = screen.update(cx, |screen, _| {
+            let vault = screen.vaults.iter().find(|vault| vault.personal).unwrap().id;
+            let field = |name: &str, value: &str, kind: &str, section: &str| vault_core::CustomField {
+                name: name.into(),
+                value: zeroize::Zeroizing::new(value.into()),
+                kind: kind.into(),
+                section: section.into(),
+            };
+            let draft = vault_core::ItemDraft {
+                id: None,
+                kind: ItemKind::Ssh,
+                title: "Serveur d'essai".into(),
+                urls: vec!["https://ssh.exemple.fr".into()],
+                username: "root".into(),
+                password: zeroize::Zeroizing::new(" a b ".into()),
+                totp_uri: None,
+                notes: zeroize::Zeroizing::new("ligne 1\nligne 2".into()),
+                custom_fields: vec![
+                    field("Clé privée", key, "password", ""),
+                    field("Codes", "abc", "recovery_codes", "Secours"),
+                    field("Autres codes", r#"[{"code":"abcd-efgh","used":true}]"#, "recovery_codes", "Secours"),
+                    field("Ancien", "valeur", "inconnu", "Secours"),
+                ],
+                tags: vec!["essai".into()],
+                favorite: false,
+                attachments: Vec::new(),
+                passkeys: Vec::new(),
+            };
+            screen.store.put_item(vault, draft).unwrap()
+        });
+        screen.update_in(cx, |screen, window, cx| {
+            screen.reload(cx);
+            screen.select_item(stored.id, cx);
+            let existing = screen.detail.clone();
+            screen.open_editor(ItemKind::Ssh, existing, window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(screen.read_with(cx, |screen, _| screen.modal.is_none()), "Escape closes the form");
+        screen.update_in(cx, |screen, window, cx| {
+            let existing = screen.detail.clone();
+            screen.open_editor(ItemKind::Ssh, existing, window, cx);
+        });
+        let form = editor(cx);
+        form.update(cx, |form, cx| form.submit(cx));
+        cx.run_until_parked();
+        screen.read_with(cx, |screen, _| {
+            let saved = screen.detail.as_ref().unwrap();
+            assert_eq!(saved.id, stored.id);
+            assert_eq!(saved.custom_fields, stored.custom_fields);
+            assert_eq!((saved.password.as_str(), saved.notes.as_str()), (" a b ", "ligne 1\nligne 2"));
+            assert_eq!((saved.urls.clone(), saved.tags.clone()), (stored.urls.clone(), stored.tags.clone()));
+        });
+
+        // Escape also closes a new form, where the caret is in the title, and the choice of a kind.
+        screen.update_in(cx, |screen, window, cx| screen.open_editor(ItemKind::Login, None, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(screen.read_with(cx, |screen, _| screen.modal.is_none()), "Escape closes a new form");
+        screen.update_in(cx, |screen, window, cx| screen.open_picker(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(screen.read_with(cx, |screen, _| screen.modal.is_none()), "Escape closes the choice of a kind");
 
         // "Nouvel élément": the kind is chosen first; a card keeps its fields in their sections.
         screen.update_in(cx, |screen, window, cx| screen.open_picker(window, cx));

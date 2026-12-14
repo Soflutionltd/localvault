@@ -2,10 +2,10 @@
 //! the choice of a kind, then the form. Neither touches the vault: the form hands what was
 //! typed to the main screen, which saves it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
@@ -65,6 +65,30 @@ fn line(value: &str, placeholder: &str, masked: bool, window: &mut Window, cx: &
             .masked(masked)
             .default_value(value.to_string())
     })
+}
+
+/// The fields whose stored text cannot be shown as it is: a field on one line drops the line
+/// breaks of a private key, for example. Left untouched, such a field keeps its stored text.
+#[derive(Default)]
+struct Kept(HashMap<EntityId, (SharedString, Zeroizing<String>)>);
+
+impl Kept {
+    fn line(&mut self, value: &str, placeholder: &str, masked: bool, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        let state = line(value, placeholder, masked, window, cx);
+        let shown = state.read(cx).value();
+        if shown.as_ref() != value {
+            self.0.insert(state.entity_id(), (shown, Zeroizing::new(value.to_string())));
+        }
+        state
+    }
+
+    fn text(&self, state: &Entity<InputState>, cx: &App) -> String {
+        let now = state.read(cx).value();
+        match self.0.get(&state.entity_id()) {
+            Some((shown, stored)) if *shown == now => stored.to_string(),
+            _ => now.to_string(),
+        }
+    }
 }
 
 fn kind_badge(kind: ItemKind) -> Div {
@@ -172,7 +196,8 @@ impl Render for ItemPicker {
                 );
             }
             for _ in chunk.len()..3 {
-                row = row.child(div().flex_1());
+                // An empty place as wide as a card, so the last row keeps the columns.
+                row = row.child(div().flex_1().min_w_0().p(px(14.)).border_1().border_color(black(0.)));
             }
             grid = grid.child(row);
         }
@@ -191,6 +216,12 @@ impl Render for ItemPicker {
             hidden = hidden.child(icon(category(kind).icon, 15., INK));
         }
         backdrop("picker-backdrop")
+            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PickerEvent::Close)))
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.emit(PickerEvent::Close);
+                }
+            }))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close)))
             .child(
                 div()
@@ -333,7 +364,14 @@ pub struct SaveRequest {
 enum FieldValue {
     Line(Entity<InputState>),
     /// Recovery codes, one per line; the ones already used stay marked.
-    Codes { area: Entity<TextareaState>, used: HashSet<String> },
+    Codes {
+        area: Entity<TextareaState>,
+        used: HashSet<String>,
+        /// What the area showed when the form opened, and what was stored then: left as it
+        /// was, the field keeps its stored value to the letter.
+        opened_with: SharedString,
+        stored: Zeroizing<String>,
+    },
 }
 
 struct FieldDraft {
@@ -392,6 +430,8 @@ pub struct ItemEditor {
     error: Option<SharedString>,
     unfillable_confirmed: bool,
     next_key: usize,
+    kept: Kept,
+    focus: FocusHandle,
     _subscription: Subscription,
 }
 
@@ -508,22 +548,23 @@ impl ItemEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let kind = existing.map_or(kind, |item| item.kind);
-        let title = line(
+        let mut kept = Kept::default();
+        let title = kept.line(
             existing.map_or("", |item| item.title.as_str()),
             &format!("Titre ({})", category(kind).label),
             false,
             window,
             cx,
         );
-        let username = line(
+        let username = kept.line(
             existing.map_or("", |item| item.username.as_str()),
             "nom@exemple.fr ou identifiant",
             false,
             window,
             cx,
         );
-        let password = line(existing.map_or("", |item| item.password.as_str()), "Mot de passe", true, window, cx);
-        let totp = line(
+        let password = kept.line(existing.map_or("", |item| item.password.as_str()), "Mot de passe", true, window, cx);
+        let totp = kept.line(
             existing.and_then(|item| item.totp_uri.as_ref()).map_or("", |uri| uri.as_str()),
             "Collez la clé secrète ou importez une capture QR",
             false,
@@ -566,6 +607,8 @@ impl ItemEditor {
             error: None,
             unfillable_confirmed: false,
             next_key: 0,
+            kept,
+            focus: cx.focus_handle(),
             _subscription: subscription,
         };
         match existing {
@@ -573,6 +616,7 @@ impl ItemEditor {
                 for url in &item.urls {
                     editor.push_url(url, window, cx);
                 }
+                window.focus(&editor.focus, cx);
                 for field in item.custom_fields.iter().filter(|field| field.kind != STRICT_KIND) {
                     let kind = if field.kind.is_empty() { "text" } else { field.kind.as_str() };
                     let seed = FieldSeed { name: &field.name, value: &field.value, kind, placeholder: "" };
@@ -601,7 +645,8 @@ impl ItemEditor {
 
     fn push_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.key();
-        self.urls.push((key, line(url, "https://exemple.fr", false, window, cx)));
+        let url = self.kept.line(url, "https://exemple.fr", false, window, cx);
+        self.urls.push((key, url));
     }
 
     /// The section of that name, created when it does not exist yet.
@@ -613,7 +658,8 @@ impl ItemEditor {
             return Some(found.key);
         }
         let key = self.key();
-        self.sections.push(SectionDraft { key, name: line(name, "Nom de la section", false, window, cx) });
+        let name = self.kept.line(name, "Nom de la section", false, window, cx);
+        self.sections.push(SectionDraft { key, name });
         Some(key)
     }
 
@@ -624,17 +670,21 @@ impl ItemEditor {
             let codes = parse_recovery_codes(value);
             let text = codes.iter().map(|entry| entry.code.as_str()).collect::<Vec<_>>().join("\n");
             let placeholder = if placeholder.is_empty() { FIELD_TYPES[6].3 } else { placeholder }.to_string();
+            let area = cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(placeholder).default_value(text));
             FieldValue::Codes {
                 used: codes.into_iter().filter(|entry| entry.used).map(|entry| entry.code).collect(),
-                area: cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(placeholder).default_value(text)),
+                opened_with: area.read(cx).value(),
+                stored: Zeroizing::new(value.to_string()),
+                area,
             }
         } else {
             let placeholder = if placeholder.is_empty() { "Saisir une valeur" } else { placeholder };
-            FieldValue::Line(line(value, placeholder, is_secret(kind), window, cx))
+            FieldValue::Line(self.kept.line(value, placeholder, is_secret(kind), window, cx))
         };
+        let name = self.kept.line(name, "Nom du champ", false, window, cx);
         self.fields.push(FieldDraft {
             key,
-            name: line(name, "Nom du champ", false, window, cx),
+            name,
             value,
             kind: kind.to_string(),
             section,
@@ -721,6 +771,27 @@ impl ItemEditor {
         cx.notify();
     }
 
+    /// Escape leaves what is open, innermost first: the tag being typed, a menu, then the form.
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.tag_input.take().is_some() {
+            // Nothing is kept of the tag.
+        } else if self.menu.is_some() || self.vault_menu {
+            self.menu = None;
+            self.vault_menu = false;
+        } else {
+            cx.emit(EditorEvent::Close);
+        }
+        cx.notify();
+    }
+
+    fn close_menus(&mut self, cx: &mut Context<Self>) {
+        if self.menu.is_some() || self.vault_menu {
+            self.menu = None;
+            self.vault_menu = false;
+            cx.notify();
+        }
+    }
+
     pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         self.error = Some(message.into());
         cx.notify();
@@ -728,12 +799,15 @@ impl ItemEditor {
 
     /// What was typed, cleaned as the web build does before `put_item`.
     pub fn request(&self, cx: &App) -> SaveRequest {
-        let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
+        let text = |state: &Entity<InputState>| self.kept.text(state, cx);
         let mut custom_fields = Vec::new();
         for field in &self.fields {
             let value = match &field.value {
                 FieldValue::Line(state) => text(state).trim().to_string(),
-                FieldValue::Codes { area, used } => recovery_codes_json(&area.read(cx).value(), used),
+                FieldValue::Codes { area, used, opened_with, stored } => {
+                    let now = area.read(cx).value();
+                    if now == *opened_with { stored.trim().to_string() } else { recovery_codes_json(&now, used) }
+                }
             };
             if value.is_empty() {
                 continue;
@@ -1108,6 +1182,7 @@ impl ItemEditor {
             .when(!standalone, |button| button.border_t_1().border_color(black(BORDER_ALPHA)).rounded_b(px(11.)))
             .child("+ ajouter un autre champ")
             .child(icon(paths::CHEVRON_DOWN, 14., ACCENT))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.vault_menu = false;
                 this.menu = if this.menu == Some(owner) { None } else { Some(owner) };
@@ -1256,6 +1331,7 @@ impl ItemEditor {
             button = button
                 .child(icon(paths::CHEVRON_DOWN, 13., INK))
                 .hover(|style| style.bg(rgb(0xeaeaef)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     this.vault_menu = !this.vault_menu;
@@ -1519,9 +1595,19 @@ impl Render for ItemEditor {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Back)))
                 .into_any_element()
         };
-        backdrop("editor-backdrop").child(
+        backdrop("editor-backdrop")
+            .track_focus(&self.focus)
+            // Escape reaches here as a key when no field has the caret, as a field's action otherwise.
+            .on_action(cx.listener(|this, _: &Escape, _, cx| this.escape(cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.escape(cx);
+                }
+            }))
+            .child(
             div()
                 .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_menus(cx)))
                 .w(px(600.))
                 .max_h(relative(0.88))
                 .flex()
@@ -1608,8 +1694,17 @@ fn parse_recovery_codes(raw: &str) -> Vec<RecoveryCode> {
         return unique_codes(entries.into_iter().map(|entry| match entry {
             serde_json::Value::String(code) => RecoveryCode { code, used: false },
             other => RecoveryCode {
-                code: other.get("code").and_then(|code| code.as_str()).unwrap_or_default().to_string(),
-                used: other.get("used").and_then(|used| used.as_bool()).unwrap_or(false),
+                code: match other.get("code") {
+                    Some(serde_json::Value::String(code)) => code.clone(),
+                    Some(serde_json::Value::Number(code)) => code.to_string(),
+                    _ => String::new(),
+                },
+                used: match other.get("used") {
+                    Some(serde_json::Value::Bool(used)) => *used,
+                    Some(serde_json::Value::Number(used)) => used.as_f64().is_some_and(|used| used != 0.),
+                    Some(serde_json::Value::String(used)) => !used.is_empty(),
+                    _ => false,
+                },
             },
         }));
     }
