@@ -826,12 +826,12 @@
       findCustomField(fields, ["pays", "country"], []) || parsedAddr.country;
     const bday = findCustomField(fields, ["date de naissance", "birth", "birthday"], []);
     const parsedBday = parseBirthDate(bday);
-    // The password this person signs up with, kept on the identity: the field named for it, or
-    // failing that the only secret field of the sheet. Never trimmed: a password is used as typed.
-    const secretFields = fields.filter((f) => f && f.value && f.kind === "password");
-    const usualPasswordField =
-      fields.find((f) => f && f.value && /^(mot de passe|password|usual password)/.test(norm(f.name))) ||
-      (secretFields.length === 1 ? secretFields[0] : null);
+    // The password this person signs up with, kept on the identity: its secret field named
+    // "Mot de passe habituel". Any other secret of the sheet (a PIN, a passport number) is not one.
+    // Never trimmed: a password is used as typed.
+    const usualPasswordField = fields.find(
+      (f) => f && f.value && f.kind === "password" && /^(mot de passe habituel|usual password)$/.test(norm(f.name)),
+    );
     const password = usualPasswordField ? String(usualPasswordField.value) : "";
 
     return {

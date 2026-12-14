@@ -992,17 +992,13 @@ test("an identity carries the password its owner signs up with", () => {
   assert.equal(named.password, " Tr0ub4dor & 3 ");
   assert.equal(named.email, "camille@exemple.fr");
 
-  const onlySecret = detect.parseIdentityRecord({
-    custom_fields: [{ name: "Secret", value: "s3cret", kind: "password" }],
-  });
-  assert.equal(onlySecret.password, "s3cret");
-
-  const ambiguous = detect.parseIdentityRecord({
-    custom_fields: [
-      { name: "Clé A", value: "a", kind: "password" },
-      { name: "Clé B", value: "b", kind: "password" },
-    ],
-  });
-  assert.equal(ambiguous.password, "");
-  assert.equal(detect.parseIdentityRecord({ custom_fields: [] }).password, "");
+  // Another secret of the sheet is never taken for it, nor a plain text of that name.
+  for (const custom_fields of [
+    [{ name: "Code PIN", value: "1234", kind: "password" }],
+    [{ name: "Mot de passe Wi-Fi", value: "s3cret", kind: "password" }],
+    [{ name: "Mot de passe habituel", value: "visible", kind: "text" }],
+    [],
+  ]) {
+    assert.equal(detect.parseIdentityRecord({ custom_fields }).password, "");
+  }
 });

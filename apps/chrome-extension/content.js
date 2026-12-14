@@ -155,8 +155,11 @@ function isForeignFrame(rulesText = "") {
   let suggestions = [];
   /** Why the list is empty when LocalVault answered with an error, shown instead of "no item". */
   let suggestionsError = "";
-  /** A sign-up filled from an identity on a form without password: what to offer for saving once sent. */
-  /** @type {{ username: string, url: string, at: number } | null} */
+  /**
+   * A sign-up filled from an identity on a form without password: what to offer for saving once
+   * that form is sent.
+   * @type {{ username: string, url: string, at: number, form: HTMLFormElement | null, field: Element } | null}
+   */
   let passwordlessSignup = null;
   let popupSearchQuery = "";
   let fieldTypedQuery = "";
@@ -952,11 +955,11 @@ function isForeignFrame(rulesText = "") {
       const effectiveList = totpOnly.length > 0 ? totpOnly : list;
       const loginSuggestions = effectiveList.map((item) => ({ ...item, _type: "login" }));
 
-      const finalizeLoginPopup = (combinedSuggestions) => {
+      const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true) => {
         suggestions = combinedSuggestions;
         activeIndex = 0;
         const visible = getFilteredPopupSuggestions();
-        if (quickFillIfSingle && visible.length === 1) {
+        if (mayQuickFill && quickFillIfSingle && visible.length === 1) {
           chooseSuggestion(visible[0]);
           return;
         }
@@ -970,7 +973,11 @@ function isForeignFrame(rulesText = "") {
 
       // A site with no saved login is one to sign up to: the identities are offered there too,
       // even next to a lone e-mail field.
-      if (hasIdentitySiblings || (loginSuggestions.length === 0 && currentGroup !== "totp")) {
+      const signupIdentities =
+        !hasIdentitySiblings &&
+        loginSuggestions.length === 0 &&
+        (detailedKind === "email" || detailedKind === "username");
+      if (hasIdentitySiblings || signupIdentities) {
         sendRuntimeMessage({ cmd: "autofill_profiles" }, (profileResponse) => {
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
@@ -986,6 +993,8 @@ function isForeignFrame(rulesText = "") {
             popupPreferIdentitiesFirst
               ? [...identitySuggestions, ...loginSuggestions]
               : [...loginSuggestions, ...identitySuggestions],
+            // An identity offered to sign up is always shown before it fills anything.
+            !signupIdentities,
           );
         });
         return;
@@ -1969,7 +1978,12 @@ function isForeignFrame(rulesText = "") {
     return out;
   }
 
-  function fillPasswordValue(targetField, passwordValue, { promptNow = true } = {}) {
+  /**
+   * @param {HTMLInputElement} targetField
+   * @param {string} passwordValue
+   * @param {{ offerSave?: "now" | "once-sent" | "never" }} [options]
+   */
+  function fillPasswordValue(targetField, passwordValue, { offerSave = "now" } = {}) {
     const scope = targetField.form || document;
     const passwordInputs = collectPasswordInputsInScope(scope);
     if (passwordInputs.length) {
@@ -1987,9 +2001,15 @@ function isForeignFrame(rulesText = "") {
       password: passwordValue,
       url: location.href,
     };
+    if (offerSave === "never") return;
+    if (offerSave === "once-sent") {
+      // Kept in the page only: leaving it without sending the form offers nothing.
+      lastTypedSaveCandidate = { ...candidate, capturedAt: Date.now(), awaitsSubmit: true };
+      return;
+    }
     lastTypedSaveCandidate = { ...candidate, capturedAt: Date.now() };
     sendRuntimeMessage({ cmd: "save-candidate", ...candidate });
-    if (promptNow && !foreign && prefs.showSaveBanner) {
+    if (!foreign && prefs.showSaveBanner) {
       maybePromptSaveOrUpdate(candidate);
     }
   }
@@ -2291,9 +2311,9 @@ function isForeignFrame(rulesText = "") {
         await fillAriaCombobox(task.element, task.value, task.kind);
       }
 
-      // On signup forms that also include empty password / confirm-password fields,
-      // generate and fill a strong password into both fields in the same click.
-      if (!hostStatus.browser_autofill_only) {
+      // The password kept on the identity goes in the empty password fields; without one, a sign-up
+      // form gets a strong generated password in the same click.
+      {
         const passwordInputs = collectPasswordInputsInScope(scope, controls);
         const isSignupForm =
           passwordInputs.length >= 2 ||
@@ -2301,15 +2321,27 @@ function isForeignFrame(rulesText = "") {
           detect.isSignup((scope instanceof HTMLElement ? scope.innerText : document.body?.innerText) || "");
         const allPasswordsEmpty =
           passwordInputs.length > 0 && passwordInputs.every((el) => !String(el.value || "").trim());
-        if (!passwordInputs.length) {
-          const filledName = extractUsernameFromScope(scope) || record.email || record.username;
-          passwordlessSignup = filledName ? { username: filledName, url: location.href, at: Date.now() } : null;
-        }
-        if (record.password && allPasswordsEmpty) {
-          // The password kept on the identity goes in every password field. Saving is offered
-          // once the form is sent, not now.
-          fillPasswordValue(passwordInputs[0], record.password, { promptNow: false });
-        } else if (isSignupForm && allPasswordsEmpty) {
+        // A form that asks for the current password next to a new one changes a password: the
+        // usual one is not written over the three fields.
+        const changesPassword = Boolean(structured.login.password) && structured.login.newPasswords.length > 0;
+        // A form made of an identifier alone (a link or a code comes by e-mail), filled from its
+        // identifier field: a sign-up to offer for saving once sent. An address or a profile is not.
+        const identifierOnly = Object.entries(structured.identity).every(
+          ([kind, desc]) => !desc || !desc.element || kind === "email" || kind === "username",
+        );
+        const filledName = extractUsernameFromScope(scope);
+        passwordlessSignup =
+          !hostStatus.browser_autofill_only &&
+          !passwordInputs.length &&
+          identifierOnly &&
+          filledName &&
+          getFieldContext(field).group === "login"
+            ? { username: filledName, url: location.href, at: Date.now(), form: field.form || null, field }
+            : null;
+        if (record.password && allPasswordsEmpty && !changesPassword) {
+          // Saving is offered once the form is sent, not now; never where only filling is allowed.
+          fillPasswordValue(passwordInputs[0], record.password, { offerSave: hostStatus.browser_autofill_only ? "never" : "once-sent" });
+        } else if (!hostStatus.browser_autofill_only && isSignupForm && allPasswordsEmpty) {
           const generated = detect.generateSmartPassword({
             mode: "random",
             length: 20,
@@ -2564,7 +2596,8 @@ function isForeignFrame(rulesText = "") {
         // A sign-up without password: new unless this site already has that identifier.
         if (candidate.passwordless) {
           if (exactMatch) dismissSaveFloatingBanner(true);
-          else showSaveFloatingBanner(candidate, null, vaults, writableMatches, lockedNote);
+          // Never an update: it would write an empty password over the one of an existing entry.
+          else showSaveFloatingBanner(candidate, null, vaults, [], lockedNote);
           return;
         }
 
@@ -2735,6 +2768,8 @@ function isForeignFrame(rulesText = "") {
     const performSave = (mode) => {
       const target = mode === "update" ? selectedUpdateTarget() : null;
       if (mode === "update" && !target) return;
+      // An existing entry never loses its password to an empty one.
+      if (mode === "update" && !draftPassword) return;
 
       const targetVaultId = target ? target.vault_id : selectedVaultId;
       const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color);
@@ -5387,16 +5422,20 @@ function isForeignFrame(rulesText = "") {
      * code comes by e-mail): once the page has answered, and unless it now asks for a password,
      * saving the new login is offered.
      */
-    function commitPasswordlessSignup() {
+    function commitPasswordlessSignup(sentForm, sentFrom) {
       const signup = passwordlessSignup;
       if (foreign || !signup || !prefs.showSaveBanner || hostStatus.browser_autofill_only) return;
       if (Date.now() - signup.at > 10 * 60_000) {
         passwordlessSignup = null;
         return;
       }
+      // Only the form that was filled: its own submit, or without a form the field itself.
+      if (signup.form ? sentForm !== signup.form : sentFrom !== signup.field && sentForm !== null) return;
       passwordlessSignup = null;
+      const submittedUrl = location.href;
       setTimeout(() => {
-        if (collectPasswordInputsInScope(document).length) return;
+        // The page now asks for a password (a sign-in in two steps) or refused the form.
+        if (collectPasswordInputsInScope(document).length || hasVisibleLoginError(submittedUrl)) return;
         maybePromptSaveOrUpdate({
           title: document.title || location.hostname,
           username: signup.username,
@@ -5404,7 +5443,7 @@ function isForeignFrame(rulesText = "") {
           passwordless: true,
           url: signup.url,
         });
-      }, 1100);
+      }, 2000);
     }
 
     function commitSaveCandidate(candidate, promptIfNoRedirect) {
@@ -5468,7 +5507,7 @@ function isForeignFrame(rulesText = "") {
         if (candidate) {
           commitSaveCandidate(candidate, true);
         } else {
-          commitPasswordlessSignup();
+          commitPasswordlessSignup(form, null);
         }
       },
       true,
@@ -5498,7 +5537,8 @@ function isForeignFrame(rulesText = "") {
             commitSaveCandidate(candidate, true);
           }
         } else if (isSubmitLike(btn)) {
-          commitPasswordlessSignup();
+          const form = btn.closest("form");
+          commitPasswordlessSignup(form instanceof HTMLFormElement ? form : null, null);
         }
       },
       true,
@@ -5518,7 +5558,7 @@ function isForeignFrame(rulesText = "") {
             commitSaveCandidate(candidate, true);
           }
         } else if (target.type !== "password") {
-          commitPasswordlessSignup();
+          commitPasswordlessSignup(target.form, target);
         }
       },
       true,
@@ -5526,7 +5566,11 @@ function isForeignFrame(rulesText = "") {
 
     window.addEventListener("pagehide", () => {
       if (foreign) return;
-      if (lastTypedSaveCandidate && Date.now() - lastTypedSaveCandidate.capturedAt < 60_000) {
+      if (
+        lastTypedSaveCandidate &&
+        !lastTypedSaveCandidate.awaitsSubmit &&
+        Date.now() - lastTypedSaveCandidate.capturedAt < 60_000
+      ) {
         commitSaveCandidate(lastTypedSaveCandidate, false);
       }
     });
