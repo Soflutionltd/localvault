@@ -810,16 +810,13 @@ class ItemBrandBadge extends StatelessWidget {
   }
 
   Widget _buildCategoryBox(String effectiveKind) {
-    final cat = categoryMetaOf(effectiveKind);
-    return Container(
+    // The picture of the kind, in relief, with no plate behind it.
+    return Image.asset(
+      categoryMetaOf(effectiveKind).artAsset,
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: cat.color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(borderRadius),
-      ),
-      alignment: Alignment.center,
-      child: Icon(cat.icon, color: cat.color, size: size * 0.52),
+      filterQuality: FilterQuality.medium,
+      excludeFromSemantics: true,
     );
   }
 }

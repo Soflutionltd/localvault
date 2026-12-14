@@ -168,7 +168,8 @@ void main() {
         ),
       );
       expect(find.byType(SvgPicture), findsNothing);
-      expect(find.byIcon(Icons.lock_outline_rounded), findsOneWidget);
+      final art = tester.widget<Image>(find.byType(Image));
+      expect((art.image as AssetImage).assetName, 'assets/kinds/login.png');
     });
 
     testWidgets('every brand in the 50-brand catalog renders cleanly', (tester) async {
