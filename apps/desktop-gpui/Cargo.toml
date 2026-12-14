@@ -14,6 +14,8 @@ rust-version = "1.91"
 gpui-kit = "1.0.0"
 vault-core = { path = "../../crates/vault-core" }
 zeroize = "1"
+getrandom = "0.3"
+hex = "0.4"
 async-channel = "2"
 macos-embedded-touch = { path = "../../crates/macos-embedded-touch" }
 

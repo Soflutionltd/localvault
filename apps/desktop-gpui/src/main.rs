@@ -283,28 +283,19 @@ impl UnlockScreen {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(40))
                 .await;
-            eprintln!("[touch] timer done");
             this.update_in(cx, |_, window, _| {
-                let ns_window = ns_window_ptr(window);
-                eprintln!(
-                    "[touch] evaluating: window={} generation ok={}",
-                    ns_window.is_some(),
-                    macos_embedded_touch::current_generation() == generation
-                );
-                if let Some(ns_window) = ns_window {
+                if let Some(ns_window) = ns_window_ptr(window) {
                     macos_embedded_touch::evaluate_on_main_thread(
                         ns_window,
                         generation,
                         "déverrouiller LocalVault",
                         move |_, outcome| {
-                            eprintln!("[touch] reply {outcome:?}");
                             let _ = sender.try_send(outcome);
                         },
                     );
                 }
             })?;
             let outcome = receiver.recv().await.ok();
-            eprintln!("[touch] outcome {outcome:?}");
             this.update_in(cx, |this, window, cx| {
                 if macos_embedded_touch::current_generation() != generation {
                     return;
@@ -488,7 +479,6 @@ impl UnlockScreen {
                     )
                     // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
                     .when(!self.touch_active, |slot| slot.child(icon(TOUCH, 26., 1.9, INK)))
-                    .on_mouse_down(MouseButton::Left, |_, _, _| eprintln!("[touch] mouse down on the fingerprint"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         #[cfg(target_os = "macos")]
                         this.start_touch(window, cx);
@@ -692,13 +682,6 @@ impl Render for UnlockScreen {
             .text_size(px(14.))
             .line_height(relative(1.45))
             .relative()
-            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                eprintln!(
-                    "[touch] mouse down at {:?}, window active={}",
-                    event.position,
-                    window.is_window_active()
-                )
-            })
             .bg(rgb(BG_WINDOW))
             .text_color(rgb(INK))
             .child(
@@ -733,8 +716,26 @@ fn demo_vault_path() -> PathBuf {
         .join("vault.db")
 }
 
+/// First launch of the pilot: makes the demo vault with a random password and remembers it for
+/// Touch ID, so the lock screen can be tried with a finger straight away.
+#[cfg(target_os = "macos")]
+fn prepare_demo_vault(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|err| format!("Hasard indisponible : {err}"))?;
+    let password = Zeroizing::new(hex::encode(bytes));
+    open_demo_vault(path, &password)?;
+    keychain::store(&password)?;
+    std::fs::write(path.with_file_name("touchid.enabled"), b"1").map_err(|err| err.to_string())
+}
+
 fn main() {
-    eprintln!("[pilot] started");
+    #[cfg(target_os = "macos")]
+    if let Err(message) = prepare_demo_vault(&demo_vault_path()) {
+        eprintln!("[pilot] demo vault not prepared: {message}");
+    }
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         // Same window as apps/desktop/src-tauri/tauri.conf.json: 1140 x 760, at least 900 wide,
@@ -797,7 +798,6 @@ mod tests {
         let screen = screen_slot.borrow().clone().unwrap();
         cx.run_until_parked();
         let slot = screen.read_with(cx, |screen, _| screen.touch_slot.get());
-        eprintln!("slot measured: {slot:?}");
         assert!(slot.size.width > px(0.));
         cx.simulate_click(slot.center(), Modifiers::none());
         cx.run_until_parked();
