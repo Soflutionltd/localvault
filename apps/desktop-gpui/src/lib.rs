@@ -2,7 +2,9 @@
 //! window (`main.rs`) and the off-screen pictures (`examples/snapshot.rs`) draw the same code.
 
 pub mod accounts;
+pub mod accounts_page;
 pub mod demo;
+pub mod devices_page;
 pub mod editor;
 pub mod engine;
 pub mod main_screen;

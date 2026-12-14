@@ -6856,6 +6856,17 @@ pub fn note_use() {
     LAST_USE.store(now, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// True while the other accounts of this device are being opened behind an unlock: a shell
+/// that shows one account at a time waits for it before closing the ones it does not show.
+pub fn linked_accounts_opening() -> bool {
+    account_link::is_opening_others()
+}
+
+/// Whether an opening failed only because the account wants its two-factor code on this device.
+pub fn needs_new_device_code(message: &str) -> bool {
+    message == NEW_DEVICE_NEEDS_TOTP
+}
+
 /// When LocalVault was last used (seconds since epoch, 0 when never in this run).
 pub fn last_use_epoch_secs() -> u64 {
     LAST_USE.load(std::sync::atomic::Ordering::Relaxed)

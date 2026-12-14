@@ -20,6 +20,8 @@ mod attachments;
 mod entry_views;
 mod passkeys;
 
+use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
+use crate::devices_page::{DevicesEvent, DevicesPage};
 use crate::engine::Engine;
 use crate::settings_page::{OpenAccount, SettingsEvent, SettingsPage};
 use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEvent, bare_input};
@@ -45,6 +47,8 @@ const MASK: &str = "••••••••••••";
 
 pub enum MainEvent {
     Lock,
+    /// Another account of this computer is to be shown: this one closes, that one is unlocked.
+    ShowAccount(String),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -458,6 +462,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The same vault, as the one of this account of the computer.
+    pub fn identified(mut self, account_id: &str) -> Self {
+        self.account_id = Some(account_id.to_string());
+        self
+    }
+
     /// The same vault, with the backend its settings are saved through.
     pub fn with_engine(mut self, engine: Engine) -> Self {
         self.engine = Some(engine);
@@ -468,12 +478,6 @@ impl Snapshot {
     /// The same vault, shown under the name of the account it belongs to.
     pub fn named(mut self, account_name: &str) -> Self {
         self.account_name = SharedString::from(account_name.to_string());
-        self
-    }
-
-    /// The same vault, as the one of this account: its settings change that account.
-    pub fn of_account(mut self, account_id: &str) -> Self {
-        self.account_id = Some(account_id.to_string());
         self
     }
 
@@ -536,7 +540,6 @@ pub struct MainScreen {
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
     account_name: SharedString,
-    account_id: Option<String>,
     nav: Nav,
     selected: Option<Uuid>,
     detail: Option<Item>,
@@ -558,6 +561,12 @@ pub struct MainScreen {
     engine: Option<Engine>,
     /// The settings, shown over the whole screen while they are open.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
+    /// The account shown, none for the demo vault, and the other accounts of this computer.
+    account_id: Option<String>,
+    other_accounts: Vec<(String, SharedString, String)>,
+    /// The devices and the accounts, each shown over the whole screen while it is open.
+    devices: Option<(Entity<DevicesPage>, Subscription)>,
+    accounts: Option<(Entity<AccountsPage>, Subscription)>,
     _modal: Option<Subscription>,
     category: Option<ItemKind>,
     sort: SortMode,
@@ -618,7 +627,6 @@ impl MainScreen {
             breached: HashMap::new(),
             leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
-            account_id: snapshot.account_id,
             nav: Nav::All,
             selected: None,
             detail: None,
@@ -638,6 +646,10 @@ impl MainScreen {
             modal: None,
             engine: snapshot.engine,
             settings: None,
+            other_accounts: other_accounts(snapshot.account_id.as_deref()),
+            account_id: snapshot.account_id,
+            devices: None,
+            accounts: None,
             _modal: None,
             category: None,
             sort: SortMode::UpdatedDesc,
@@ -1072,6 +1084,78 @@ impl MainScreen {
             });
             self.settings = Some((page, watch));
         }
+        cx.notify();
+    }
+
+    /// Opens the devices of the account over the screen: its pairing code, its sync folder and
+    /// its guardians.
+    fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        if self.modal.is_some() {
+            return;
+        }
+        if self.devices.is_none() {
+            let page = cx.new(|cx| DevicesPage::new(self.engine.clone(), self.account_id.clone(), window, cx));
+            page.update(cx, |page, cx| page.focus(window, cx));
+            let watch = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+                DevicesEvent::Close => {
+                    this.devices = None;
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }
+                DevicesEvent::Toast(text) => this.show_toast(text.clone(), cx),
+                DevicesEvent::OpenSecuritySettings => {
+                    this.devices = None;
+                    this.open_settings(window, cx);
+                    if let Some((settings, _)) = &this.settings {
+                        settings.update(cx, |settings, cx| settings.show(crate::settings_page::Pane::Security, cx));
+                    }
+                }
+            });
+            self.devices = Some((page, watch));
+        }
+        cx.notify();
+    }
+
+    /// Opens the accounts of this computer over the screen, on the list, on the open account or
+    /// on a new one.
+    fn open_accounts(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        if self.modal.is_some() {
+            return;
+        }
+        self.accounts = None;
+        let page = cx.new(|cx| AccountsPage::new(self.engine.clone(), self.account_id.clone(), start, window, cx));
+        page.update(cx, |page, cx| page.focus(window, cx));
+        let watch = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+            AccountsEvent::Close => {
+                this.accounts = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+            AccountsEvent::Toast(text) => this.show_toast(text.clone(), cx),
+            AccountsEvent::Changed => this.accounts_changed(window, cx),
+            AccountsEvent::ShowAccount(account_id) => cx.emit(MainEvent::ShowAccount(account_id.clone())),
+            AccountsEvent::OpenDevices => {
+                this.accounts = None;
+                this.open_devices(window, cx);
+            }
+        });
+        self.accounts = Some((page, watch));
+        cx.notify();
+    }
+
+    /// An account was added, renamed or taken off the list: the menu and the name follow.
+    fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account_id) = self.account_id.clone() else {
+            return;
+        };
+        if let Some(account) = crate::accounts::accounts().into_iter().find(|account| account.id == account_id) {
+            self.account_name = account.name.into();
+            let hint = format!("Rechercher dans {}", self.account_name);
+            self.search.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+        }
+        self.other_accounts = other_accounts(Some(&account_id));
         cx.notify();
     }
 
@@ -2173,7 +2257,7 @@ impl MainScreen {
 
     /// `drawAccountMenu()`: the accounts, then what concerns them, the settings and the lock.
     fn account_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = |id: &'static str| {
+        let row = |id: ElementId| {
             div()
                 .id(id)
                 .flex()
@@ -2227,6 +2311,7 @@ impl MainScreen {
         };
         let choose = |all: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.choose_account(all, cx));
         let close = || cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.close_popover(cx));
+        let accounts = |start: Start| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.open_accounts(start, window, cx));
         div()
             .id("account-menu")
             .absolute()
@@ -2245,31 +2330,41 @@ impl MainScreen {
             .shadow(popover_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                row("menu-all")
+                row("menu-all".into())
                     .child(round(paths::LOCK))
                     .child(label("Tous les comptes".into()))
                     .when(self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(true)),
             )
             .child(
-                row("menu-account")
+                row("menu-account".into())
                     .child(account_avatar(&self.account_name))
                     .child(label(self.account_name.clone()))
                     .when(!self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(false)),
             )
+            .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, color))| {
+                let id = id.clone();
+                row(("menu-other-account", index).into())
+                    .child(crate::accounts_page::avatar(name, color, 28.))
+                    .child(label(name.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_popover(cx);
+                        cx.emit(MainEvent::ShowAccount(id.clone()));
+                    }))
+            }))
             .child(
-                row("menu-add-account")
+                row("menu-add-account".into())
                     .text_color(rgb(ACCENT))
                     .child(round(paths::PLUS))
                     .child(label("Ajouter ou rejoindre un compte…".into()))
-                    .on_click(close()),
+                    .on_click(accounts(Start::Add)),
             )
             .child(separator())
-            .child(entry("menu-profile", "Profil…", "").on_click(close()))
+            .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
             .child(entry("menu-collection", "Créer une collection…", "").on_click(close()))
-            .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(close()))
-            .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(close()))
+            .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(accounts(Start::List)))
+            .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(cx.listener(|this, _, window, cx| this.open_devices(window, cx))))
             .child(separator())
             .child(entry("menu-settings", "Réglages…", "⌘,").on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
             .child(entry("menu-lock", "Verrouiller", "⇧⌘L").on_click(cx.listener(|this, _, _, cx| {
@@ -2864,6 +2959,12 @@ impl Render for MainScreen {
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
             })
+            .when_some(self.devices.as_ref(), |root, (page, _)| {
+                root.child(div().absolute().inset_0().occlude().child(page.clone()))
+            })
+            .when_some(self.accounts.as_ref(), |root, (page, _)| {
+                root.child(div().absolute().inset_0().occlude().child(page.clone()))
+            })
             .when_some(self.toast.clone(), |root, text| {
                 root.child(
                     div()
@@ -2885,6 +2986,21 @@ impl Render for MainScreen {
 }
 
 // ---- Pieces without state ------------------------------------------------------------------
+
+/// The accounts of this computer besides the one shown: their id, name and colour. The demo
+/// vault belongs to none and lists none.
+fn other_accounts(shown: Option<&str>) -> Vec<(String, SharedString, String)> {
+    let Some(shown) = shown else {
+        return Vec::new();
+    };
+    let settings = Settings::load();
+    let color = |id: &str| match settings.accounts.iter().find(|record| record.id == id) {
+        Some(record) if !record.color.is_empty() => record.color.clone(),
+        _ => settings.profile_color.clone(),
+    };
+    let listed = crate::accounts::accounts().into_iter().filter(|account| account.id != shown);
+    listed.map(|account| (account.id.clone(), account.name.into(), color(&account.id))).collect()
+}
 
 /// `.profile-avatar-md.pav-blue`: the two letters of the account on its blue.
 fn account_avatar(name: &str) -> Div {
@@ -3158,7 +3274,7 @@ fn monogram_letters(label: &str) -> String {
 }
 
 /// The web build's `initials()` for the account avatar.
-fn initials(name: &str) -> String {
+pub(crate) fn initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     if words.len() >= 2 {
         return words[..2]
@@ -3392,6 +3508,7 @@ mod tests {
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&screen, move |_, event: &MainEvent, _| match event {
                 MainEvent::Lock => locked_by_event.set(true),
+                MainEvent::ShowAccount(_) => {}
             })
         });
         cx.dispatch_action(LockVault);
@@ -3410,6 +3527,78 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(screen.read_with(cx, |screen, _| screen.settings.is_none()), "Escape closes the settings");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_devices_and_the_accounts_open_over_the_screen_and_hand_back_what_they_ask(cx: &mut gpui_kit::TestAppContext) {
+        use super::{MainEvent, MainScreen, Snapshot};
+        use crate::accounts_page::{AccountsEvent, Start};
+        use crate::devices_page::DevicesEvent;
+        use gpui_kit::AppContext as _;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        cx.update(gpui_kit::component::init);
+        let dir = std::env::temp_dir().join(format!("localvault-gpui-pages-{}", std::process::id()));
+        let store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
+        let snapshot = Snapshot::read(store).unwrap();
+        let slot = Rc::new(RefCell::new(None));
+        let slot_for_window = slot.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot, window, cx));
+            *slot_for_window.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen: gpui_kit::Entity<MainScreen> = slot.borrow().clone().unwrap();
+        cx.run_until_parked();
+        // The demo vault belongs to no account: nothing of this computer's accounts is listed.
+        assert!(screen.read_with(cx, |screen, _| screen.account_id.is_none() && screen.other_accounts.is_empty()));
+
+        // The devices take the keyboard: Escape closes them.
+        screen.update_in(cx, |screen, window, cx| screen.open_devices(window, cx));
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.devices.is_some() && screen.popover.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.devices.is_none()), "Escape closes the devices");
+        // What they did is said by the screen; the two-factor code they want is set in the settings.
+        screen.update_in(cx, |screen, window, cx| screen.open_devices(window, cx));
+        let devices = screen.read_with(cx, |screen, _| screen.devices.as_ref().map(|(page, _)| page.clone())).unwrap();
+        devices.update(cx, |_, cx| cx.emit(DevicesEvent::Toast("Appareil révoqué.".into())));
+        cx.run_until_parked();
+        assert_eq!(screen.read_with(cx, |screen, _| screen.toast.clone()).as_deref(), Some("Appareil révoqué."));
+        devices.update(cx, |_, cx| cx.emit(DevicesEvent::OpenSecuritySettings));
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.devices.is_none() && screen.settings.is_some()));
+        screen.update(cx, |screen, _| screen.settings = None);
+
+        // The accounts: the pairing code they ask for opens the devices, another account to show
+        // is handed to the window.
+        let shown = Rc::new(RefCell::new(None));
+        let shown_by_event = shown.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&screen, move |_, event: &MainEvent, _| match event {
+                MainEvent::ShowAccount(account_id) => *shown_by_event.borrow_mut() = Some(account_id.clone()),
+                MainEvent::Lock => {}
+            })
+        });
+        screen.update_in(cx, |screen, window, cx| screen.open_accounts(Start::List, window, cx));
+        cx.run_until_parked();
+        let accounts = screen.read_with(cx, |screen, _| screen.accounts.as_ref().map(|(page, _)| page.clone())).unwrap();
+        accounts.update(cx, |_, cx| cx.emit(AccountsEvent::ShowAccount("acc-1".into())));
+        cx.run_until_parked();
+        assert_eq!(shown.borrow().as_deref(), Some("acc-1"));
+        accounts.update(cx, |_, cx| cx.emit(AccountsEvent::OpenDevices));
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.accounts.is_none() && screen.devices.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        screen.update_in(cx, |screen, window, cx| screen.open_accounts(Start::Add, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.accounts.is_none() && screen.devices.is_none()), "Escape closes the accounts");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
