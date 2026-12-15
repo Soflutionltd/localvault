@@ -597,6 +597,7 @@ pub struct SettingsPage {
     /// The vaults a new entry can be saved in by default: their identifier and their name.
     vaults: Vec<(String, SharedString)>,
     avatar: crate::avatar::Avatar,
+    previous_avatar_family: Option<crate::avatar::Avatar>,
     account: Option<OpenAccount>,
     /// The backend's `status`: the accounts, the programs of this install, the version.
     status: Value,
@@ -738,6 +739,7 @@ impl SettingsPage {
             engine,
             values: json!(Settings::load().normalized()),
             vaults,
+            previous_avatar_family: None,
             avatar: account.as_ref().map_or(crate::avatar::Avatar::Glasses, |a| crate::avatar::Avatar::load(&a.id)),
             account,
             status: Value::Null,

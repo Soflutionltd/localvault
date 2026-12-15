@@ -105,6 +105,19 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if std::env::args().nth(2).as_deref() == Some("--profiles") {
+        show(&mut cx, Pane::Account);
+        shoot(&mut cx, "profile-personal.png");
+        click(&mut cx, 878., 126.);
+        shoot(&mut cx, "profile-business.png");
+        click(&mut cx, 896., 166.);
+        shoot(&mut cx, "profile-crew.png");
+        click(&mut cx, 788., 126.);
+        click(&mut cx, 878., 126.);
+        shoot(&mut cx, "profile-return.png");
+        assert_eq!(std::fs::read_to_string(home.join(".localvault").join(format!("avatar-{}", hex::encode(&account.id)))).unwrap(), "crew");
+        return;
+    }
     for (pane, name) in [
         (Pane::Account, "account"),
         (Pane::Organisation, "organisation"),

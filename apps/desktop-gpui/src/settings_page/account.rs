@@ -9,6 +9,8 @@ use vault_desktop_engine::Command;
 use zeroize::Zeroizing;
 
 use super::{KitAction, SettingsEvent, SettingsPage, TotpSetup, button, card, logic, note};
+use crate::avatar::Avatar;
+use crate::share_ui::{segment, segmented};
 use crate::ui::{accent_color, subtle_color, BORDER_ALPHA, ButtonTone, FONT_MONO, secondary_color, neutral_tint, rgba_hex, small_button};
 
 /// The SVG of a QR code as the backend draws it, written at twice its size so it stays sharp on
@@ -53,20 +55,37 @@ impl SettingsPage {
         ]
     }
 
+    fn set_avatar(&mut self, style: Avatar, cx: &mut Context<Self>) {
+        let Some(account) = &self.account else { return };
+        if self.avatar == style { return }
+        if style.save(&account.id).is_err() {
+            return self.say("Impossible d’enregistrer l’icône du profil.", cx);
+        }
+        if self.avatar.is_group() != style.is_group() {
+            self.previous_avatar_family = Some(self.avatar);
+        }
+        self.avatar = style;
+        cx.emit(SettingsEvent::Saved);
+        cx.notify();
+    }
+
     fn account_banner(&self, name: &SharedString, email: &str, cx: &mut Context<Self>) -> AnyElement {
-        let options = crate::avatar::STYLES.into_iter().enumerate().map(|(index, style)| {
+        // This only switches the illustration family, never permissions or membership.
+        let business = self.avatar.is_group();
+        let kind = segmented()
+            .child(segment("profile-personal", "Personnel", !business).cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.avatar.is_group() { this.set_avatar(this.previous_avatar_family.unwrap_or(Avatar::Glasses), cx); }
+                })))
+            .child(segment("profile-business", "Entreprise", business).cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.avatar.is_group() { this.set_avatar(this.previous_avatar_family.unwrap_or(Avatar::Team), cx); }
+                })));
+        let options = self.avatar.choices().iter().copied().enumerate().map(|(index, style)| {
             div().id(("profile-style", index)).p(px(2.)).rounded(px(11.)).border_2()
                 .border_color(if self.avatar == style { rgb(accent_color()) } else { rgba(0) })
                 .cursor_pointer().child(style.draw(30.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let Some(account) = &this.account else { return };
-                    if style.save(&account.id).is_err() {
-                        return this.say("Impossible d’enregistrer l’icône du profil.", cx);
-                    }
-                    this.avatar = style;
-                    cx.emit(SettingsEvent::Saved);
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_avatar(style, cx)))
         });
         card()
             .p(px(14.))
@@ -84,8 +103,9 @@ impl SettingsPage {
                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                     .child(note(if email.is_empty() { "Aucune adresse e-mail renseignée".to_string() } else { email.to_string() })),
             )
-            .child(div().flex().flex_col().gap(px(4.)).child(note("Icône du profil"))
-                .child(div().flex().gap(px(4.)).children(options)))
+            .child(div().flex_none().flex().flex_col().items_center().gap(px(6.))
+                .child(kind)
+                .child(div().flex().gap(px(5.)).children(options)))
             .into_any_element()
     }
 
