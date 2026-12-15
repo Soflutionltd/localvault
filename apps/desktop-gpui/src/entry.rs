@@ -677,9 +677,33 @@ mod tests {
     fn selected_account_uses_password_and_explicit_address_changes_are_checked(cx: &mut gpui_kit::TestAppContext) {
         use super::{Account, Phase, Target, UnlockScreen};
         use gpui_kit::*;
+        use localvault_gpui::settings::{AccountRecord, Settings};
+        // A returning user with biometrics disabled, independent of the developer's profile.
+        const CHILD: &str = "LOCALVAULT_PASSWORD_SWITCH_TEST";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().join(".localvault");
+            std::fs::create_dir(&root).unwrap();
+            let db = root.join("vault.db");
+            let settings = Settings {
+                unlock_with_touch_id: false,
+                accounts: vec![AccountRecord {
+                    id: "team".into(), name: "Team".into(), email: "team@example.invalid".into(),
+                    db_path: db.display().to_string(), ..Default::default()
+                }],
+                ..Default::default()
+            };
+            std::fs::write(root.join("settings.json"), serde_json::to_vec(&settings).unwrap()).unwrap();
+            localvault_gpui::device::remember_login(&db);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "entry::tests::selected_account_uses_password_and_explicit_address_changes_are_checked"])
+                .env(CHILD, folder.path()).env("HOME", folder.path()).status().unwrap();
+            assert!(status.success());
+            return;
+        };
         cx.update(gpui_kit::component::init);
-        let folder = tempfile::tempdir().unwrap();
-        let db_path = folder.path().join("vault.db");
+        let db_path = std::path::PathBuf::from(home).join(".localvault").join("vault.db");
+        assert_eq!(localvault_gpui::settings::primary_db_path(), db_path);
         let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
         let capture = saved.clone();
         let (_, cx) = cx.add_window_view(move |window, cx| {
