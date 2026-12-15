@@ -384,6 +384,29 @@ function popupFilterMeta(filterId) {
   );
 }
 
+// Use the bundled desktop artwork. No vault URL is sent to an icon service.
+const microsoftDomains = [
+  "microsoft.com", "microsoftonline.com", "live.com", "outlook.com", "office.com",
+  "office365.com", "xbox.com", "azure.com", "bing.com", "msn.com", "skype.com",
+  "onedrive.com", "hotmail.com", "hotmail.fr", "cloud.microsoft",
+];
+
+function isMicrosoftLogin(item) {
+  const urls = Array.isArray(item.urls) ? item.urls.filter(Boolean) : [];
+  const title = String(item.title || "").trim();
+  if (!urls.length && typeof item.microsoft === "boolean") return item.microsoft;
+  if (!urls.length && /^microsoft(?:\s?(?:online|365))?$/i.test(title)) return true;
+  return (urls.length ? urls : [title]).some((raw) => {
+    try {
+      const url = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw);
+      const host = url.hostname.replace(/\.$/, "");
+      return microsoftDomains.some((domain) => host === domain || host.endsWith("." + domain));
+    } catch {
+      return false;
+    }
+  });
+}
+
 function buildPopupAvatar(item, isDetail = false) {
   const kind = item?.kind || "login";
   const cat = popupCategoryMeta(kind);
@@ -391,6 +414,13 @@ function buildPopupAvatar(item, isDetail = false) {
   if (kind !== "login" && cat) {
     av.classList.add(cat.tone);
     av.append(svgIcon(cat.icon, isDetail ? 22 : 17));
+  } else if (kind === "login" && isMicrosoftLogin(item)) {
+    const logo = document.createElement("img");
+    logo.src = "icons/microsoft.svg";
+    logo.alt = "";
+    logo.width = logo.height = isDetail ? 38 : 30;
+    av.classList.add("brand-logo");
+    av.append(logo);
   } else {
     av.textContent = initials(item?.title);
   }
@@ -642,6 +672,7 @@ function persistPopupSnapshot() {
       favorite: Boolean(m.favorite),
       vault_id: m.vault_id,
       has_totp: Boolean(m.has_totp),
+      microsoft: isMicrosoftLogin(m),
       _recentScore: Number(m._recentScore) || 0,
     }));
     const domainKeys = Object.keys(siteMatchesByDomain);
@@ -1118,6 +1149,7 @@ function getVisibleList() {
         id: item.id,
         kind: item.kind || "login",
         title: item.title,
+        urls: item.urls,
         subtitle: item.username || item.kind || "",
         favorite: Boolean(item.favorite),
       }));
@@ -1136,6 +1168,7 @@ function getVisibleList() {
         id: item.id,
         kind: item.kind || "login",
         title: item.title,
+        urls: item.urls,
         subtitle: item.username || "",
         favorite: true,
       }));
@@ -1147,6 +1180,7 @@ function getVisibleList() {
         id: item.id,
         kind: item.kind || "login",
         title: item.title,
+        urls: item.urls,
         subtitle: item.username || "",
         favorite: Boolean(item.favorite),
       }));
@@ -1159,12 +1193,13 @@ function getVisibleList() {
         id: item.id,
         kind: item.kind || "login",
         title: item.title,
+        urls: item.urls,
         subtitle: item.username || popupCategoryMeta(listFilter)?.label || "",
         favorite: Boolean(item.favorite),
       }));
   }
 
-  // "suggestions": site matches first, then favorite items (1Password-style)
+  // Site suggestions cover every account in scope, independently of the form email.
   const out = [];
   const seen = new Set();
   for (const m of siteMatches.filter(matchesVaultScope)) {
@@ -1174,10 +1209,13 @@ function getVisibleList() {
       id: m.id,
       kind: m.kind || "login",
       title: m.title,
+      urls: m.urls,
+      microsoft: m.microsoft,
       subtitle: m.username || pageInfo.domain,
       favorite: Boolean(m.favorite),
     });
   }
+  if (out.length) return out;
   for (const fav of allItems.filter((item) => item.favorite && matchesVaultScope(item))) {
     if (seen.has(fav.id)) continue;
     seen.add(fav.id);
@@ -1185,6 +1223,7 @@ function getVisibleList() {
       id: fav.id,
       kind: fav.kind || "login",
       title: fav.title,
+      urls: fav.urls,
       subtitle: fav.username || (fav.kind === "identity" ? "Identité" : fav.kind === "card" ? "Carte" : ""),
       favorite: true,
     });

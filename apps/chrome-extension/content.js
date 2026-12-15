@@ -943,6 +943,7 @@ function isForeignFrame(rulesText = "") {
     const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
     askExtension({ cmd: "matches", url: location.href }, (response) => {
+      if (currentField !== target || !target.isConnected || currentGroup !== group) return;
       if (isLockedResponse(response)) {
         handleLockedFieldResponse(response);
         return;
@@ -970,12 +971,12 @@ function isForeignFrame(rulesText = "") {
           : "";
       // LocalVault was unlocked after the page loaded: the quick sign-in bar shows up now.
       if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck();
-      const totpOnly =
-        currentGroup === "totp" ? list.filter((item) => Boolean(item && item.has_totp)) : [];
-      const effectiveList = totpOnly.length > 0 ? totpOnly : list;
-      const loginSuggestions = effectiveList.map((item) => ({ ...item, _type: "login" }));
+      const loginSuggestions = list
+        .filter((item) => group !== "totp" || item.has_totp)
+        .map((item) => ({ ...item, _type: "login" }));
 
       const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true) => {
+        if (currentField !== target || !target.isConnected || currentGroup !== group) return;
         suggestions = combinedSuggestions;
         activeIndex = 0;
         const visible = getFilteredPopupSuggestions();
@@ -983,7 +984,7 @@ function isForeignFrame(rulesText = "") {
           chooseSuggestion(visible[0]);
           return;
         }
-        if (!suggestions.length && !showGenerateOption && !forceOpen) {
+        if (!visible.length && !showGenerateOption && !forceOpen) {
           closePopup();
           return;
         }
@@ -1061,6 +1062,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function closePopup() {
+    accountObserver.disconnect();
     popupSearchQuery = "";
     fieldTypedQuery = "";
     popupViewMode = "list";
@@ -1071,50 +1073,78 @@ function isForeignFrame(rulesText = "") {
     updateBadgeCaretStates();
   }
 
-  function detectDisplayedAccountEmail(field) {
-    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-    const extractFromText = (raw) => {
-      const txt = String(raw || "").trim();
-      if (!txt || txt.length > 160) return "";
-      if (emailRe.test(txt)) return txt;
-      const m = txt.match(/[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[a-z]{2,}/i);
-      return m ? m[0] : "";
-    };
+  function accountPanel(field) {
+    return field.closest('dialog, [role="dialog"], [aria-modal="true"], #lightbox, main, [role="main"]')
+      || field.closest("form")?.parentElement || document.body;
+  }
 
-    const form = field instanceof HTMLElement ? field.closest("form") : null;
-    const dialog =
-      field instanceof HTMLElement ? field.closest('[role="dialog"], [aria-modal="true"]') : null;
-    const scope = dialog || form || document;
-
-    // Step-2 login providers (Microsoft #displayName / hidden loginfmt, Google #profileIdentifier / data-identifier, etc.)
-    const selectors = [
-      "#displayName",
-      "#profileIdentifier",
-      "[data-identifier]",
-      "[data-email]",
-      'input[name="loginfmt"]',
-      'input[name="login"]',
-      'input[name="username"]',
-      'input[name="email"]',
-      'input[type="email"]',
-    ];
-    for (const sel of selectors) {
-      const nodes = scope.querySelectorAll(sel);
-      for (const node of nodes) {
-        if (node === field) continue;
-        if (node instanceof HTMLInputElement) {
-          const v = extractFromText(node.value);
-          if (v) return v;
-        } else if (node instanceof HTMLElement) {
-          const v =
-            extractFromText(node.getAttribute("data-identifier")) ||
-            extractFromText(node.getAttribute("data-email")) ||
-            extractFromText(node.textContent);
-          if (v) return v;
-        }
-      }
+  // Some providers replace just the label, leaving the same code field focused.
+  let popupAccountEmail = "";
+  const accountObserver = new MutationObserver(() => {
+    if (!currentField?.isConnected || !popupHost.isConnected) {
+      accountObserver.disconnect();
+      return;
     }
-    return "";
+    if (popupAccountEmail !== detectDisplayedAccountEmail(currentField)) {
+      activeIndex = 0;
+      paintPopup();
+    }
+  });
+
+  // "" means no account is shown. null means conflicting identities: never guess.
+  function detectDisplayedAccountEmail(field) {
+    if (!(field instanceof HTMLElement)) return "";
+    const form = field.closest("form");
+    const scope = accountPanel(field);
+    const emails = new Set();
+    const extract = (value) => {
+      const text = String(value || "").trim();
+      if (text.length > 254) return;
+      const matches = text.match(/[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[a-z]{2,}\b/gi);
+      for (const match of matches || []) emails.add(match.toLowerCase());
+    };
+    const result = () => emails.size > 1 ? null : emails.values().next().value || "";
+    const belongsToStep = (node) => {
+      const owner = node.closest("form");
+      return node !== field && (!owner || owner === form) && isElementVisible(node);
+    };
+    // The account header often sits above the form. Hidden inputs can still
+    // contain the previous account after switching on the same page.
+    for (const node of scope.querySelectorAll(
+      '#displayName, #userDisplayName, #profileIdentifier, [data-identifier], [data-email], [data-testid="username"]',
+    )) {
+      if (!belongsToStep(node)) continue;
+      extract(node.innerText);
+      extract(node.dataset.identifier);
+      extract(node.dataset.email);
+    }
+    for (const node of (form || scope).querySelectorAll(
+      'input[name="loginfmt"], input[name="login"], input[name="username"], input[name="email"], input[type="email"]',
+    )) {
+      if (belongsToStep(node)) extract(node.value);
+    }
+    if (emails.size) return result();
+
+    // Plain account label immediately preceding the challenge, without a
+    // provider-specific selector. Ignore help links, footers and other forms.
+    for (let child = field, depth = 0; child && child !== scope && depth < 6; depth++, child = child.parentElement) {
+      for (let prev = child.previousElementSibling, i = 0; prev && i < 5; i++, prev = prev.previousElementSibling) {
+        if (!belongsToStep(prev) || prev.matches("footer, nav, a, aside, form") || prev.querySelector("form, footer, nav")) continue;
+        const text = (prev.innerText || "").trim();
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) extract(text);
+      }
+      if (emails.size) return result();
+    }
+    for (const node of form?.querySelectorAll(
+      'input[name="loginfmt"], input[autocomplete="username"], input[name="username"], input[name="email"]',
+    ) || []) {
+      if (node !== field && !isElementVisible(node)) extract(node.value);
+    }
+    return result();
+  }
+
+  function accountMatches(email, username) {
+    return email === "" || (email !== null && email === String(username || "").trim().toLowerCase());
   }
 
   function findActivePasswordModal(field) {
@@ -1237,10 +1267,14 @@ function isForeignFrame(rulesText = "") {
     if (currentGroup !== "login" && currentGroup !== "totp") {
       return suggestions.slice().sort(detect.compareFavoritesFirstAlphabetically);
     }
-    const loginEntries = suggestions.filter((item) => item._type === "login");
+    const accountStep = currentDetailedKind === "password" || currentGroup === "totp";
+    const email = accountStep ? detectDisplayedAccountEmail(currentField) : "";
+    const loginEntries = suggestions.filter(
+      (item) => item._type === "login" && accountMatches(email, item.username),
+    );
     const extraEntries = suggestions.filter((item) => item._type !== "login");
     const preferredUsername =
-      !activeQuery && (currentDetailedKind === "password" || currentGroup === "totp")
+      !activeQuery && accountStep && email === ""
         ? detectDisplayedPreferredUsername(currentField, loginEntries)
         : "";
     let rankedLogins = detect.rankLoginMatchesForQuery(
@@ -1497,7 +1531,16 @@ function isForeignFrame(rulesText = "") {
     headLeft.append(headTitle);
     const headCount = document.createElement("span");
     headCount.style.cssText = `font-size:11px;font-weight:500;color:${sub};`;
-    headCount.textContent = suggestions.length ? `${suggestions.length}` : "";
+    accountObserver.disconnect();
+    if (currentField?.isConnected && (currentDetailedKind === "password" || currentGroup === "totp")) {
+      popupAccountEmail = detectDisplayedAccountEmail(currentField);
+      accountObserver.observe(accountPanel(currentField), {
+        subtree: true, childList: true, characterData: true,
+        attributeFilter: ["hidden", "aria-hidden", "data-email", "data-identifier", "value"],
+      });
+    }
+    const visibleSuggestions = getFilteredPopupSuggestions();
+    headCount.textContent = visibleSuggestions.length ? String(visibleSuggestions.length) : "";
     const headRight = document.createElement("span");
     headRight.style.cssText = "display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;";
     headRight.append(headCount, buildPopupDismissButton(sub));
@@ -1607,7 +1650,6 @@ function isForeignFrame(rulesText = "") {
       "flex:1 1 auto",
     ].join(";");
 
-    const visibleSuggestions = getFilteredPopupSuggestions();
     if (activeIndex >= visibleSuggestions.length + (showGenerateOption ? 1 : 0)) {
       activeIndex = 0;
     }
@@ -2076,6 +2118,16 @@ function isForeignFrame(rulesText = "") {
         showSaveToast(
           (item && item.error) || "Impossible de récupérer cet identifiant depuis LocalVault.",
         );
+        return;
+      }
+      // Recheck after the asynchronous host call, including remembered OTPs.
+      if (!field?.isConnected) return;
+      if (
+        (totpStep || field.type === "password") &&
+        !accountMatches(detectDisplayedAccountEmail(field), item.username)
+      ) {
+        sendRuntimeMessage({ cmd: "clear-login-flow" });
+        if (currentField === field) openSuggestionsForField(field, { forceOpen: true });
         return;
       }
       const loginCtx = resolveLoginContext(field);
@@ -5226,7 +5278,10 @@ function isForeignFrame(rulesText = "") {
       const nextTyped =
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
       sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
-        const list = response && Array.isArray(response.matches) ? response.matches : [];
+        const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";
+        const list = Array.isArray(response?.matches)
+          ? response.matches.filter((item) => accountMatches(email, item.username))
+          : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
           // The other accounts are still opening after an unlock: look again once they are open.
@@ -5286,9 +5341,13 @@ function isForeignFrame(rulesText = "") {
             return;
           }
           // The site may switch to another of the person's accounts between two pages.
-          const shownEmail = detectDisplayedAccountEmail(pwEl).toLowerCase();
+          const shownEmail = detectDisplayedAccountEmail(pwEl);
           const flowUser = String(flow.username || "").trim().toLowerCase();
-          if (shownEmail && flowUser.includes("@") && shownEmail !== flowUser) {
+          if (shownEmail === null) {
+            sendRuntimeMessage({ cmd: "clear-login-flow" });
+            return;
+          }
+          if (!accountMatches(shownEmail, flowUser)) {
             stopLoginFlow(`LocalVault n'a rien rempli : cette page est pour ${shownEmail}, pas pour ${flowUser}.`);
             return;
           }
@@ -5301,6 +5360,10 @@ function isForeignFrame(rulesText = "") {
         }
         if (totpEl && !totpEl.value) {
           if (pendingOtpConfirmation || hasOtpSetupOnPage()) return;
+          if (!accountMatches(detectDisplayedAccountEmail(totpEl), flow.username)) {
+            sendRuntimeMessage({ cmd: "clear-login-flow" });
+            return;
+          }
           const stepKey = `${flow.itemId}:totp:${location.pathname}`;
           if (!completedFlowSteps.has(stepKey)) {
             completedFlowSteps.add(stepKey);
@@ -5770,25 +5833,7 @@ function isForeignFrame(rulesText = "") {
     if (message.cmd === "shortcut-autofill") {
       const target = findPreferredField("login");
       if (!target) return false;
-      currentField = target;
-      sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
-        const list = response && Array.isArray(response.matches) ? response.matches : [];
-        if (list.length === 1) {
-          const detailed = detect.classifyDetailedField(describeElement(target));
-          const isTotp = detailed === "totp" || detailed === "totp-digit";
-          revealAndFillLogin(list[0].id, target, isTotp, {
-            startFlow: !isTotp,
-            respectAutosubmitOnTotp: isTotp,
-          });
-        } else if (list.length > 1) {
-          suggestions = list.map((item) => ({ ...item, _type: "login" }));
-          suggestionsError = "";
-          currentGroup = "login";
-          activeIndex = 0;
-          placePopup(target);
-          paintPopup();
-        }
-      });
+      openSuggestionsForField(target, { quickFillIfSingle: true, forceOpen: true, userAsked: true });
       return false;
     }
 

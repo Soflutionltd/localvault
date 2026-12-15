@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { startTestSession } from 'rocketwright/testing';
@@ -51,6 +52,10 @@ before(async () => {
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
         if (command.cmd === "matches") return {ok: true, matches: items, requested: command.vault_ids, scope: command.scope_account_id};
         if (command.cmd === "list_items" || command.cmd === "search") return {ok: true, items};
+        if (command.cmd === "autofill_fill") {
+          const item = items.find(row => row.id === command.item_id);
+          return {ok:true, username:item.username, totp:'123456'};
+        }
         if (command.cmd === "reveal") return {ok: false};
       }
       const { mode, calls } = await chrome.storage.local.get(['mode', 'calls']);
@@ -89,7 +94,16 @@ before(async () => {
         touch_id_available: mode !== 'password' };
     };
   `);
-  session = await startTestSession({ extensions: [extension] });
+  // Only expose the closed field popup in the disposable test copy.
+  const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
+  writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
+    globalThis.fieldMenu = {
+      open() { openSuggestionsForField(document.querySelector('#otp'), {userAsked:true, forceOpen:true}); },
+      text() { return popupShadow.textContent; },
+      choose() { chooseSuggestion(getFilteredPopupSuggestions()[0]); }
+    };
+  `));
+  session = await startTestSession({ extensions: [extension], serve: fileURLToPath(new URL('./pages', import.meta.url)) });
   control = await session.open('chrome-extension://' + id + '/control.html');
 });
 after(async () => {
@@ -334,5 +348,64 @@ test('one vault across accounts survives closing, locking and reconnecting', asy
     await until("!view.document.querySelector('.vault-scope-name')");
   } finally {
     await control.evaluate("return chrome.storage.local.remove(['fixture', 'lv_suggestion_scope', 'lv_prefs'])");
+  }
+});
+
+test('Microsoft challenge matches the displayed address, toolbar keeps all site accounts and local logos', async () => {
+  const accounts = [{id:'demo', name:'Demo', unlocked:true}];
+  const vaults = [{id:'v', name:'Test', account_id:'demo'}];
+  const items = ['Microsoftonline', 'admin.microsoft.com', 'Office'].map((title, i) => ({
+    account_id:'demo', vault_id:'v', id:'ms'+i, title, kind:'login', username:'demo'+i+'@example.org',
+    urls: i === 2 ? ['https://login.microsoftonline.com/common'] : [], has_totp: i !== 0,
+  }));
+  const fixture = {accounts, vaults, items};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_locked:false})`);
+  const page = await session.open('21-microsoft-otp.html');
+  const run = (code) => page.inExtension('LocalVault', code, 8000);
+  try {
+    await open('open');
+    await until("view.document.querySelectorAll('.list-row .brand-logo img').length === 3");
+    await until("Array.from(view.document.querySelectorAll('.list-row .brand-logo img')).every(img => img.complete && img.naturalWidth)");
+    assert.equal(await popup("view.buildPopupAvatar({title:'Microsoft',urls:['https://microsoft.com.example.org']}).textContent"), 'MI');
+    assert.ok(await popup("!!view.buildPopupAvatar({title:'Microsoft Online'},true).querySelector('img')"));
+    await popup('view.close()');
+    await run(`fieldMenu.open()`);
+    const menu = async (needle) => {
+      for (let i = 0; i < 80; i++) {
+        const text = await run('return fieldMenu.text()');
+        if (text.includes(needle)) return text;
+        await wait(25);
+      }
+      assert.fail('Unexpected field menu: ' + await run('return fieldMenu.text()'));
+    };
+    assert.doesNotMatch(await menu('Aucun'), /demo[012]@/i);
+    await run("document.getElementById('displayName').textContent = ' DEMO2@EXAMPLE.ORG '");
+    assert.doesNotMatch(await menu('demo2@'), /demo[01]@/i);
+    // The provider switches accounts while the native host is answering.
+    await run("fieldMenu.choose(); document.getElementById('displayName').textContent = 'demo1@example.org'");
+    assert.doesNotMatch(await menu('demo1@'), /demo[02]@/i);
+    assert.equal(await page.evaluate("document.querySelector('#otp').value"), '');
+    await run("document.getElementById('displayName').removeAttribute('id'); fieldMenu.open()");
+    assert.doesNotMatch(await menu('demo1@'), /demo[02]@/i);
+    await run("document.querySelector('main > div').remove(); document.querySelector('[name=loginfmt]').remove(); fieldMenu.open()");
+    assert.match(await menu('demo2@'), /demo1@/);
+    await run("document.querySelector('main').insertAdjacentHTML('afterbegin','<div id=displayName>demo2@example.org</div>'); fieldMenu.open()");
+    for (let i = 0; i < 50 && (await run('return fieldMenu.text()')).includes('demo1@'); i++) await wait(25);
+    assert.doesNotMatch(await menu('demo2@'), /demo1@/);
+    await run("document.getElementById('displayName').dataset.email = 'demo1@example.org'");
+    assert.doesNotMatch(await menu('Aucun'), /demo[012]@/i);
+    await run("delete document.getElementById('displayName').dataset.email");
+    assert.doesNotMatch(await menu('demo2@'), /demo[01]@/i);
+    await run("fieldMenu.choose()");
+    for (let i = 0; i < 50 && !await page.evaluate("document.querySelector('#otp').value"); i++) await wait(25);
+    assert.equal(await page.evaluate("document.querySelector('#otp').value"), '123456');
+    // Without a single saved code, a password must never become a code suggestion.
+    fixture.items = [items[0]];
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await run("document.querySelector('#otp').value=''; document.getElementById('displayName').textContent='demo0@example.org'; fieldMenu.open()");
+    assert.doesNotMatch(await menu('Aucun'), /demo[012]@/i);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });
