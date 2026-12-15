@@ -146,6 +146,16 @@ pub(super) fn run() {
         click(&mut cx, 515., 24.);
         cx.simulate_input(window.into(), "INSTA");
         shoot(&mut cx, "search.png");
+        click(&mut cx, 929., 25.);
+        shoot(&mut cx, "help-menu.png");
+        click(&mut cx, 800., 66.);
+        shoot(&mut cx, "tutorials.png");
+        click(&mut cx, 492., 275.);
+        shoot(&mut cx, "question.png");
+        click(&mut cx, 36., 29.);
+        shoot(&mut cx, "back.png");
+        click(&mut cx, 295., 25.);
+        shoot(&mut cx, "forward.png");
         return;
     }
 

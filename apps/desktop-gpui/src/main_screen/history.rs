@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Place {
+    tutorials: Option<tutorials::Guide>,
     nav: Nav,
     category: Option<Template>,
     sort: SortMode,
@@ -21,6 +22,7 @@ pub(super) struct History {
 impl MainScreen {
     fn place(&self, cx: &App) -> Place {
         Place {
+            tutorials: self.tutorials,
             nav: self.nav.clone(), category: self.category, sort: self.sort, selected: self.selected,
             search: self.search.read(cx).value(), filter: self.filter.read(cx).value(), filtered: self.filter_open,
         }
@@ -48,6 +50,7 @@ impl MainScreen {
             Nav::Vault(id) if !self.collections.shows(id) || !self.vaults.iter().any(|v| v.id == id) => Nav::All,
             other => other,
         };
+        self.tutorials = place.tutorials;
         self.category = place.category;
         self.sort = place.sort;
         self.filter_open = place.filtered;

@@ -8,7 +8,7 @@ use uuid::Uuid;
 use vault_core::{ItemDraft, ItemKind, totp_now};
 use zeroize::Zeroizing;
 
-use super::{BadgeSize, ItemRow, MainScreen, Nav, item_badge};
+use super::{BadgeSize, ItemRow, MainScreen, item_badge};
 use crate::accounts_page::Start;
 use crate::app_menu::MenuCommand;
 use crate::otpauth_link::{OtpauthLink, match_key};
@@ -100,8 +100,7 @@ impl MainScreen {
             }
             MenuCommand::Import => {
                 if self.leave_pages(window, cx) {
-                    let shown = if let Nav::Vault(vault) = &self.nav { Some(*vault) } else { None };
-                    self.center.update(cx, |center, cx| center.open_import(shown, window, cx));
+                    self.show_import(None, window, cx);
                 }
             }
             MenuCommand::FocusSearch => {
@@ -136,6 +135,7 @@ impl MainScreen {
         if self.busy_with_form(cx) {
             return false;
         }
+        if self.tutorials.is_some() { self.navigate(false, window, cx); }
         self.popover = None;
         self.settings = None;
         self.devices = None;
@@ -148,7 +148,7 @@ impl MainScreen {
     /// The entries of the menu that act on the entry shown.
     fn item_menu(&mut self, command: &MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
         // Never act on the entry hidden behind another page.
-        if self.settings.is_some() || self.accounts.is_some() || self.devices.is_some() || self.large_type.is_some()
+        if self.tutorials.is_some() || self.settings.is_some() || self.accounts.is_some() || self.devices.is_some() || self.large_type.is_some()
             || self.attachment_preview.is_some() || self.passkey_to_remove.is_some()
         {
             return;

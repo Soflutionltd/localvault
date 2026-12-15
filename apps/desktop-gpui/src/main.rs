@@ -657,8 +657,8 @@ impl UnlockScreen {
                     MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));
                 self.approvals.browser_opened();
-                if std::mem::take(&mut self.entry.welcome) {
-                    screen.update(cx, |screen, cx| screen.start_welcome(window, cx));
+                if let Some(offer_import) = self.entry.welcome.take() {
+                    screen.update(cx, |screen, cx| screen.start_welcome(offer_import, window, cx));
                 }
                 self.phase = Phase::Open(screen);
                 self.refresh_menu(cx);

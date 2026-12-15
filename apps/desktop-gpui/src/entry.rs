@@ -31,7 +31,7 @@ pub(super) struct Entry {
     enrollment: Option<Enrollment>,
     invited: Option<String>,
     alternate: bool,
-    pub welcome: bool,
+    pub welcome: Option<bool>,
     _watch: Vec<Subscription>,
 }
 
@@ -71,7 +71,7 @@ impl Entry {
             })
         }).collect();
         Self { form: Form::Login, email, confirm, pairing, enrollment: None, invited: None,
-            alternate: false, welcome: false, _watch: watch }
+            alternate: false, welcome: None, _watch: watch }
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
@@ -82,7 +82,7 @@ impl Entry {
         self.enrollment = None;
         self.alternate = false;
         self.invited = None;
-        self.welcome = false;
+        self.welcome = None;
     }
 }
 
@@ -232,6 +232,8 @@ impl UnlockScreen {
 
     fn register(&mut self, command: Command, password: Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else { return };
+        // A linked device or signed invitation never offers a bulk import.
+        let offer_import = offer_first_import(self.entry.invited.as_deref(), &command);
         let generation = self.unlock_generation;
         self.phase = Phase::Opening;
         self.code.update(cx, |s, cx| s.set_value("", window, cx));
@@ -265,7 +267,7 @@ impl UnlockScreen {
                     Ok(account) => {
                         this.entry.clear(window, cx);
                         this.reset_inputs(window, cx);
-                        this.entry.welcome = true;
+                        this.entry.welcome = Some(offer_import);
                         this.target = Target::Account(account.clone());
                         (this.choices, this.has_recovery_code) = accounts_to_choose(&this.target);
                         this.open_account(account, password, Proof::Password, None, window, cx);
@@ -428,5 +430,26 @@ impl UnlockScreen {
             body = body.child(link("cancel-entry", "Annuler").on_click(cx.listener(|this, _, window, cx| this.cancel_entry(window, cx))));
         }
         body
+    }
+}
+
+fn offer_first_import(invitation: Option<&str>, command: &Command) -> bool {
+    invitation.is_none() && matches!(command, Command::RegisterAccount { .. })
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::{Command, offer_first_import};
+
+    #[test]
+    fn import_is_only_offered_on_independent_signup() {
+        let registration = Command::RegisterAccount {
+            email: "camille@exemple.fr".into(), password: String::new(), code: String::new(), secret: String::new(),
+        };
+        assert!(offer_first_import(None, &registration));
+        assert!(!offer_first_import(Some("camille@exemple.fr"), &registration));
+        assert!(!offer_first_import(None, &Command::JoinInitialAccount {
+            name: String::new(), email: String::new(), password: String::new(), payload: String::new(), remember_touch_id: false,
+        }));
     }
 }

@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 mod attachments;
 mod welcome;
+mod tutorials;
 mod history;
 mod search;
 use crate::templates::{Template, ALL, MARKER};
@@ -608,6 +609,7 @@ pub struct MainScreen {
     accounts: Option<(Entity<AccountsPage>, Subscription)>,
     /// The vaults' own windows, sharing and import, shown over the screen while they are open.
     welcome: Option<welcome::Welcome>,
+    tutorials: Option<tutorials::Guide>,
     center: Entity<Center>,
     _center: Subscription,
     _modal: Option<Subscription>,
@@ -691,8 +693,17 @@ impl MainScreen {
             CenterEvent::Changed => this.saved(cx),
             CenterEvent::Toast(text) => this.show_toast(text.clone(), cx),
             CenterEvent::ShowVault(vault) => this.select_nav(Nav::Vault(*vault), window, cx),
-            CenterEvent::ShowAll => this.select_nav(Nav::All, window, cx),
-            CenterEvent::Closed => window.focus(&this.focus, cx),
+            CenterEvent::ShowAll => {
+                this.select_nav(Nav::All, window, cx);
+                this.leave_collection(window, cx);
+                this.close_entry(cx);
+                this.category = None;
+                this.filter_open = false;
+                this.filter.update(cx, |field, cx| field.set_value("", window, cx));
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+            CenterEvent::Closed => { window.focus(&this.focus, cx); cx.notify(); }
         });
         let mut screen = Self {
             icons: icons::Icons::default(),
@@ -739,6 +750,7 @@ impl MainScreen {
             _center: center_events,
             _modal: None,
             welcome: None,
+            tutorials: None,
             history: history::History::default(),
             category: None,
             sort: SortMode::UpdatedDesc,
@@ -776,7 +788,8 @@ impl MainScreen {
     /// A click in the sidebar: it ends the search, and a vault, the archive or the bin also
     /// close the entry that was open, as the web build does.
     fn select_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
-        if self.nav != nav || !self.search.read(cx).value().is_empty() { self.remember_place(cx) }
+        if self.tutorials.is_some() || self.nav != nav || !self.search.read(cx).value().is_empty() { self.remember_place(cx) }
+        self.tutorials = None;
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
         if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
@@ -1166,8 +1179,7 @@ impl MainScreen {
                 PickerEvent::Close => this.close_modal(window, cx),
                 PickerEvent::Import => {
                     this.close_modal(window, cx);
-                    let shown = if let Nav::Vault(vault) = &this.nav { Some(*vault) } else { None };
-                    this.center.update(cx, |center, cx| center.open_import(shown, window, cx));
+                    this.show_import(None, window, cx);
                 }
             }
         }));
@@ -1866,7 +1878,11 @@ impl MainScreen {
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Help, cx))),
                             )
                             .when(self.popover == Some(Popover::Help), |wrap| {
-                                let mut menu = Self::column_popover("help-menu").right_0().w(px(350.));
+                                let mut menu = Self::column_popover("help-menu").right_0().w(px(350.))
+                                    .child(Self::column_popover_item("help-tutorials")
+                                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Tutoriels"))
+                                        .child(icon(paths::CHEVRON_RIGHT, 14., accent_color()))
+                                        .on_click(cx.listener(|this, _, w, cx| this.open_tutorials(w, cx))));
                                 for (index, (label, url)) in HELP_LINKS.into_iter().enumerate() {
                                     menu = menu.child(
                                         Self::column_popover_item(("help-link", index))
@@ -3224,6 +3240,9 @@ impl Render for MainScreen {
                     if this.devices.is_none() && !this.center.read(cx).is_open() && this.welcome.take().is_some() {
                         cx.notify();
                     }
+                    else if this.tutorials.is_some() && this.popover.is_none() {
+                        this.navigate(false, window, cx);
+                    }
                     this.close_popover(cx);
                 }
             }))
@@ -3232,29 +3251,32 @@ impl Render for MainScreen {
             .line_height(relative(1.45))
             .bg(rgb(window_color()))
             .text_color(rgb(ink_color()))
-            .child(self.sidebar(searching, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.topbar(window, cx))
-                    .map(|column| {
-                        if self.nav == Nav::Watchtower && !searching {
-                            column.child(self.watchtower_page(cx))
-                        } else {
-                            column.child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .flex()
-                                    .child(self.items_column(searching, cx))
-                                    .child(self.detail_column(window, cx)),
-                            )
-                        }
-                    }),
+            .when_some(self.tutorials, |root, guide| root.child(self.tutorial_page(guide, cx)))
+            .when(self.tutorials.is_none(), |root| root
+                .child(self.sidebar(searching, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.topbar(window, cx))
+                        .map(|column| {
+                            if self.nav == Nav::Watchtower && !searching {
+                                column.child(self.watchtower_page(cx))
+                            } else {
+                                column.child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .flex()
+                                        .child(self.items_column(searching, cx))
+                                        .child(self.detail_column(window, cx)),
+                                )
+                            }
+                        }),
+                )
             )
             .when(self.popover == Some(Popover::Account), |root| root.child(self.account_menu(cx)))
             .when_some(self.modal.as_ref(), |root, modal| match modal {
@@ -4216,6 +4238,8 @@ mod tests {
         screen.update_in(cx, |s, w, cx| {
             let id = s.visible_items(cx)[0].id;
             s.select_item(id, cx);
+            s.check_welcome_routes(w, cx);
+            assert_eq!(s.selected, Some(id));
             let passport = Some(crate::templates::Template::Passport);
             s.choose_category(passport, cx);
             assert!(s.visible_items(cx).is_empty());
