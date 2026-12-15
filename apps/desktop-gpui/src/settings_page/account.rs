@@ -121,7 +121,7 @@ impl SettingsPage {
             let start = if active {
                 small_button("totp-start", "Changer d'application 2FA", ButtonTone::Secondary)
             } else {
-                small_button("totp-start", "Activer la 2FA (Google Authenticator)", ButtonTone::Primary)
+                small_button("totp-start", "Activer la 2FA du compte LocalVault", ButtonTone::Primary)
             };
             body = body.children(self.error_line("totp")).child(div().flex().child(self.armed(start, true, cx, move |this, window, cx| {
                 this.errors.remove("totp");
@@ -186,7 +186,7 @@ impl SettingsPage {
                                     "Google Authenticator ou une autre application d'authentification"
                                 }
                             )))
-                            .child(note("2. Conservez votre Kit d'urgence PDF : en cas de perte du téléphone, il permet de reprendre accès."))
+                            .child(note("2. Vérifiez que vous pourrez retrouver l’entrée LocalVault de cette application si vous perdez votre téléphone. Gardez le kit séparément."))
                             .child(
                                 div()
                                     .flex()
@@ -331,7 +331,7 @@ impl SettingsPage {
         account_card(format!("Mot de passe · {}", account.name))
             .child(note(format!(
                 "Modifie immédiatement la clé de déverrouillage de ce compte (et met à jour {short} si activé). Son Kit d'urgence reste valide.{}",
-                if needs_code { " Un code 2FA (Google Authenticator) est requis." } else { "" }
+                if needs_code { " Un code 2FA du compte LocalVault est requis." } else { "" }
             )))
             .child(self.field("password-current", Some("Mot de passe actuel"), &self.fields.password_current, true, false, cx))
             .child(
@@ -351,7 +351,7 @@ impl SettingsPage {
                 cx,
             ))
             .when(needs_code, |column| {
-                column.child(self.field("password-code", Some("Code 2FA (Google Authenticator)"), &self.fields.password_code, false, true, cx))
+                column.child(self.field("password-code", Some("Code 2FA du compte LocalVault"), &self.fields.password_code, false, true, cx))
             })
             .children(self.error_line("password"))
             .child(div().flex().child(self.armed(
@@ -410,7 +410,7 @@ impl SettingsPage {
             .child(note(if has_key {
                 "Clé de récupération 160 bits active pour ce compte. Le document PDF contient son code secret, un QR code et la procédure en cas de vol ou d'oubli."
             } else {
-                "Aucune clé de récupération active pour ce compte. Générez son Kit d'urgence PDF pour le protéger contre la perte du mot de passe ou du téléphone 2FA."
+                "Générez le kit avant la sauvegarde. Conservez-le à part et vérifiez que vous pourrez retrouver l’entrée LocalVault de votre authentificateur si vous perdez votre téléphone."
             }))
             .child(
                 div()
@@ -449,7 +449,7 @@ impl SettingsPage {
                         .gap(px(10.))
                         .child(self.field("kit-password", Some("Mot de passe actuel"), &self.fields.kit_password, true, false, cx))
                         .when(needs_code, |row| {
-                            row.child(self.field("kit-code", Some("Code 2FA (Google Authenticator)"), &self.fields.kit_code, false, true, cx))
+                            row.child(self.field("kit-code", Some("Code 2FA du compte LocalVault"), &self.fields.kit_code, false, true, cx))
                         }),
                 )
                 .children(self.error_line("kit"))
@@ -507,14 +507,9 @@ impl SettingsPage {
                 let totp_code = needs_code.then(|| logic::digits(&code));
                 match action {
                     KitAction::Generate => {
-                        let made = engine.run(Command::CreateRecoveryCode {
-                            account_id: Some(account_id.clone()),
-                            current_password: password.to_string(),
-                            totp_code,
+                        let saved = engine.run(Command::SaveEmergencyKit {
+                            account_id, current_password: password.to_string(), totp_code,
                         })?;
-                        let recovery_code = Zeroizing::new(made["code"].as_str().unwrap_or_default().to_string());
-                        let saved = engine
-                            .run(Command::ExportEmergencyKit { account_id: Some(account_id), recovery_code: recovery_code.to_string() })?;
                         Ok(saved["path"].as_str().filter(|_| !saved["cancelled"].as_bool().unwrap_or(false)).map(str::to_string))
                     }
                     KitAction::Revoke => engine
@@ -529,20 +524,19 @@ impl SettingsPage {
             move |this, answer, window, cx| match (action, answer) {
                 (KitAction::Generate, Ok(Some(path))) => {
                     this.close_kit(window, cx);
-                    this.say(format!("Kit d'urgence PDF enregistré : {path}"), cx);
+                    this.say(format!("Kit enregistré dans {path}. Gardez-le séparé du coffre. Seules les sauvegardes créées avec cette clé pourront l’utiliser."), cx);
                     this.load(window, cx);
                 }
-                // The key was renewed but its document was not saved: the form stays, and says so.
                 (KitAction::Generate, Ok(None)) => {
                     this.errors.insert(
                         "kit",
-                        "Enregistrement annulé : la clé de récupération a été renouvelée, mais son Kit d'urgence n'a pas été enregistré. Générez-le à nouveau.".into(),
+                        "Enregistrement annulé. La clé de récupération reste inchangée.".into(),
                     );
                     this.load(window, cx);
                 }
                 (KitAction::Revoke, Ok(_)) => {
                     this.close_kit(window, cx);
-                    this.say("Clé de récupération révoquée.", cx);
+                    this.say("Clé révoquée. Les anciennes sauvegardes restent accessibles avec leur ancienne clé et le code 2FA correspondant.", cx);
                     this.load(window, cx);
                 }
                 (_, Err(message)) => {

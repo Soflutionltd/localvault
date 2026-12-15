@@ -166,14 +166,7 @@ impl PdfCanvas {
         self.cmd(&buf);
     }
 
-    fn dashed_line(&mut self, x0: f32, top: f32, x1: f32) {
-        let y = pdf_y(top);
-        let mut buf = String::new();
-        let _ = writeln!(buf, "q [3 3] 0 d");
-        let _ = writeln!(buf, "{x0:.2} {y:.2} m {x1:.2} {y:.2} l S");
-        let _ = write!(buf, "Q");
-        self.cmd(&buf);
-    }
+
 
     fn solid_line(&mut self, x0: f32, top: f32, x1: f32) {
         let y = pdf_y(top);
@@ -400,7 +393,7 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
 
     c.fill_rgb(0.24, 0.30, 0.40);
     let rec_desc = wrap_text(
-        "Cette clé permet de déverrouiller votre coffre et réinitialiser votre mot de passe en cas d'oubli, ainsi que de restaurer vos sauvegardes .lvbk (mots de passe et codes 2FA inclus) après un vol ou une perte.",
+        "Conservez cette clé séparément du fichier .lvbk. Vérifiez que vous pourrez retrouver l'entrée LocalVault dans votre application d'authentification même si vous perdez votre téléphone.",
         60,
     );
     for (idx, line) in rec_desc.iter().take(4).enumerate() {
@@ -411,32 +404,16 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
 
     cursor += card2_h + 14.0;
 
-    // Card 3: Mot de passe (handwritten blank line)
+    // Keep recovery material separate from both the password and the backup.
     let card3_h = 84.0;
     c.fill_rgb(1.0, 1.0, 1.0);
     c.stroke_rgb(0.84, 0.88, 0.92);
     c.line_width(0.9);
     c.rounded_rect(MARGIN, cursor, CONTENT_W, card3_h, 10.0, "B");
-
     c.fill_rgb(0.07, 0.09, 0.15);
-    c.text(
-        "F2",
-        9.5,
-        MARGIN + 16.0,
-        cursor + 20.0,
-        "MOT DE PASSE (FACULTATIF · À ÉCRIRE À LA MAIN APRÈS IMPRESSION)",
-    );
-    c.stroke_rgb(0.55, 0.60, 0.68);
-    c.line_width(0.9);
-    c.dashed_line(MARGIN + 16.0, cursor + 52.0, MARGIN + CONTENT_W - 16.0);
-    c.fill_rgb(0.42, 0.47, 0.55);
-    c.text(
-        "F1",
-        8.5,
-        MARGIN + 16.0,
-        cursor + 70.0,
-        "LocalVault n'inscrit jamais votre mot de passe dans ce PDF. Ne le notez à la main que si ce document est rangé en lieu sûr.",
-    );
+    c.text("F2", 9.5, MARGIN + 16.0, cursor + 20.0, "AVANT DE RANGER VOTRE KIT");
+    c.text("F1", 8.8, MARGIN + 16.0, cursor + 42.0, "Vérifiez que votre sauvegarde est disponible sur un autre appareil. Ne notez pas votre mot de passe ici.");
+    c.text("F1", 8.8, MARGIN + 16.0, cursor + 60.0, "Après un changement de clé ou d'authentificateur, créez une nouvelle sauvegarde.");
 
     cursor += card3_h + 14.0;
 
@@ -514,10 +491,10 @@ pub fn build_emergency_kit_pdf(data: &EmergencyKitData<'_>) -> Result<Vec<u8>, S
     );
 
     let steps = [
-        "1. Installez LocalVault sur votre nouvel appareil (Mac ou iPhone).",
-        "2. Sur l'écran d'accueil, cliquez sur « Restaurer une sauvegarde ».",
-        "3. Choisissez votre dernier fichier .lvbk (iCloud Drive, Google Drive, Dropbox, clé USB) ou scannez le QR d'un proche gardien.",
-        "4. Choisissez « Code de récupération », saisissez ou scannez la clé 160 bits ci-dessus, puis définissez un nouveau mot de passe.",
+        "1. Installez LocalVault sur le nouvel ordinateur. Retrouvez votre authentificateur.",
+        "2. Cliquez sur « Restaurer mon coffre depuis une sauvegarde ».",
+        "3. Sélectionnez le dernier fichier .lvbk créé avec cette clé et saisissez la clé.",
+        "4. Entrez le code actuel de l'entrée LocalVault créée à l'inscription dans votre application d'authentification, puis choisissez un nouveau mot de passe.",
     ];
     c.fill_rgb(0.32, 0.10, 0.10);
     let mut step_y = cursor + 38.0;

@@ -293,9 +293,7 @@ impl Render for ProofDialog {
                     div().flex().flex_col().gap(px(6.)).child(field_label("Code 2FA du compte")).child(input_box("proof-totp", &self.totp, true)),
                 );
             }
-            if self.request.biometric {
-                form = form.child(note(format!("{} vous sera ensuite demandé.", self.request.biometric_label)));
-            } else {
+            if !self.request.biometric {
                 form = form.child(
                     div().flex().flex_col().gap(px(6.)).child(field_label("Mot de passe")).child(input_box("proof-password", &self.password, false)),
                 );
@@ -303,7 +301,7 @@ impl Render for ProofDialog {
             modal = modal.child(form.when_some(self.error.clone(), |form, message| form.child(problem(message)))).child(
                 actions_row()
                     .child(cancel())
-                    .child(button("proof-confirm", "Confirmer", ButtonTone::Primary, true).on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))),
+                    .child(button("proof-confirm", if self.request.biometric { "Suivant" } else { "Confirmer" }, ButtonTone::Primary, true).on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))),
             );
         }
         backdrop("proof-backdrop")

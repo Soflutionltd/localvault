@@ -423,6 +423,7 @@ impl SortMode {
 /// The menu open over the screen, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popover {
+    Tags,
     Alerts(Uuid),
     Categories,
     Sort,
@@ -623,6 +624,8 @@ pub struct MainScreen {
     filter_open: bool,
     popover: Option<Popover>,
     tags_open: bool,
+    tags_hidden: bool,
+    tags_position: Point<Pixels>,
     /// "Tous les comptes" or the one account of the pilot: with one account both show the same.
     all_accounts: bool,
     /// The density of the list and the zoom the settings ask for.
@@ -746,6 +749,8 @@ impl MainScreen {
             settings: None,
             avatar: snapshot.account_id.as_deref().map_or(crate::avatar::Avatar::Glasses, crate::avatar::Avatar::load),
             other_accounts: other_accounts(snapshot.account_id.as_deref()),
+            tags_hidden: snapshot.account_id.as_deref().is_some_and(|id| Self::hidden_tags_path(id).is_file()),
+            tags_position: point(px(0.), px(0.)),
             account_id: snapshot.account_id,
             devices: None,
             accounts: None,
@@ -1549,6 +1554,31 @@ impl MainScreen {
             .child(count.to_string())
     }
 
+    fn hidden_tags_path(id: &str) -> std::path::PathBuf {
+        crate::settings::settings_path().with_file_name(format!("hidden-tags-{}", hex::encode(id)))
+    }
+
+    fn set_tags_hidden(&mut self, hidden: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover = None;
+        if let Some(id) = self.account_id.as_deref() {
+            let path = Self::hidden_tags_path(id);
+            let result = if hidden {
+                std::fs::File::create_new(path).map(|_| ())
+            } else {
+                std::fs::remove_file(path)
+            };
+            if result.is_err() {
+                self.show_toast("Impossible d’enregistrer la visibilité des tags.".into(), cx);
+                return;
+            }
+        }
+        self.tags_hidden = hidden;
+        if hidden && matches!(self.nav, Nav::Tag(_)) {
+            self.select_nav(Nav::All, window, cx);
+        }
+        cx.notify();
+    }
+
     fn sidebar(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let is = |nav: Nav| !searching && self.nav == nav;
         let all = self.count(|_| true);
@@ -1660,6 +1690,7 @@ impl MainScreen {
                     .flex()
                     .items_center()
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
                         this.center.update(cx, |center, cx| center.open_vault_menu(id, event.position, window, cx));
                     }))
                     .child(row.flex_1().min_w_0())
@@ -1681,7 +1712,7 @@ impl MainScreen {
         // The tags in use, folded away until asked for; the section is empty without any.
         let known_tags = self.tags();
         let mut tags = div().flex().flex_col().gap(px(2.));
-        if !known_tags.is_empty() {
+        if !self.tags_hidden && !known_tags.is_empty() {
             tags = tags.child(
                 div()
                     .id("tags-toggle")
@@ -1748,6 +1779,11 @@ impl MainScreen {
             .flex()
             .flex_col()
             .bg(rgba_hex(crate::ui::sidebar_color(), 0.86))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.tags_position = event.position;
+                this.popover = Some(Popover::Tags);
+                cx.notify();
+            }))
             .border_r_1()
             .border_color(neutral_tint(BORDER_ALPHA))
             // The strip under the traffic lights: it moves the window, as a title bar does.
@@ -3296,6 +3332,16 @@ impl Render for MainScreen {
                 )
             )
             .when(self.popover == Some(Popover::Account), |root| root.child(self.account_menu(cx)))
+            .when(self.popover == Some(Popover::Tags), |root| {
+                let top = self.tags_position.y.min(window.viewport_size().height - px(62.)).max(px(8.));
+                root.child(div().absolute().inset_0().occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_popover(cx)))
+                    .child(Self::column_popover("sidebar-tags-menu").left(self.tags_position.x).top(top).w(px(196.))
+                        .child(Self::column_popover_item("sidebar-tags-change")
+                            .child(if self.tags_hidden { "Afficher les tags" } else { "Désactiver les tags" })
+                            .on_click(cx.listener(|this, _, window, cx| this.set_tags_hidden(!this.tags_hidden, window, cx))))))
+            })
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Media(form) => root.child(self.media_layer(form, cx)),
                 Modal::Picker(picker) => root.child(picker.clone()),
@@ -4402,6 +4448,14 @@ mod tests {
         // A tag shows its entries; when the last one goes to the bin, the list is everything again.
         let tags = screen.read_with(cx, |screen, _| screen.tags());
         let (tag, count) = tags.iter().find(|(tag, _)| tag.as_ref() == "perso").cloned().expect("the demo vault has this tag");
+        screen.update_in(cx, |screen, window, cx| {
+            screen.select_nav(Nav::Tag(tag.clone()), window, cx);
+            screen.set_tags_hidden(true, window, cx);
+            assert!(screen.tags_hidden && screen.nav == Nav::All);
+            screen.set_tags_hidden(false, window, cx);
+            assert!(!screen.tags_hidden);
+            assert_eq!(screen.tags(), tags);
+        });
         let mut folded: Vec<String> = tags.iter().map(|(tag, _)| super::fold(tag)).collect();
         let in_order = folded.clone();
         folded.sort();

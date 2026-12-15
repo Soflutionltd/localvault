@@ -26,10 +26,18 @@ impl SettingsPage {
         let Some(account) = self.account.clone() else { return Vec::new() };
         let folder = self.account_state().sync_folder;
         let mut blocks = vec![self.backup_banner()];
+        if self.backup.as_ref().is_some_and(|result| result.as_ref().is_ok_and(|info| {
+            info["has_recovery_code"] != true || info["has_totp_guard"] != true
+        })) {
+            blocks.push(self.armed(
+                small_button("backup-prepare-account", "Préparer la récupération dans Mon compte", ButtonTone::Secondary),
+                true, cx, |this, _, cx| this.show(Pane::Account, cx),
+            ).into_any_element());
+        }
 
         blocks.push(heading("Stockage personnel chiffré (iCloud, Google Drive, Dropbox, NAS, clé USB)").into_any_element());
         blocks.push(
-            note("Aucun cloud LocalVault : choisissez un dossier synchronisé ou une clé USB dédié à ce compte. LocalVault y dépose automatiquement 5 snapshots tournants .lvbk chiffrés (Argon2id + XChaCha20-Poly1305) et vos deltas .lvdelta.")
+            note("Choisissez un dossier réservé à ce compte. Gardez le kit d’urgence ailleurs. Mettez tous vos appareils à jour pour lire les nouveaux fichiers de synchronisation chiffrés. Les anciens fichiers restent inchangés.")
                 .into_any_element(),
         );
         let mut places = div().flex().flex_wrap().gap(px(8.));
@@ -45,7 +53,7 @@ impl SettingsPage {
                 true,
                 cx,
                 move |this, window, cx| {
-                    this.choose_backup_folder(Some(initial.clone()), Some(format!("Choisir un dossier sur {label}")), label.clone(), window, cx);
+                    this.choose_backup_folder(Some(initial.clone()), Some(format!("Choisir un dossier sur {label}")), window, cx);
                 },
             ));
         }
@@ -56,7 +64,7 @@ impl SettingsPage {
             cx,
             move |this, window, cx| {
                 let initial = Some(current.clone()).filter(|folder| !folder.is_empty());
-                this.choose_backup_folder(initial, None, "dossier personnalisé".into(), window, cx);
+                this.choose_backup_folder(initial, None, window, cx);
             },
         ));
         if !folder.is_empty() {
@@ -137,8 +145,8 @@ impl SettingsPage {
             .child(divider())
             .child(self.toggle_row(
                 "auto_backup_enabled",
-                "Sauvegarde automatique .lvbk à chaque modification (rotation 5 snapshots)",
-                "Garde les 5 derniers snapshots immuables pour protéger contre une suppression accidentelle.",
+                "Sauvegarder automatiquement après chaque modification",
+                "Conserve les cinq dernières sauvegardes chiffrées au format .lvbk.",
                 cx,
             ))
             .child(divider());
@@ -181,7 +189,25 @@ impl SettingsPage {
                 .child(div().text_size(px(12.5)).text_color(rgb(danger_color())).child(message.clone())),
             Some(Ok(info)) => {
                 let (protected, title, line) = logic::backup_banner(info);
-                let tint = if protected { SUCCESS } else { WARNING };
+                let configured = info["sync_folder_path"].as_str().is_some_and(|p| !p.is_empty());
+                let confirmed = protected && info["remote_confirmed"] == true;
+                let (tint, title, line) = if info["has_totp_guard"] != true || info["has_recovery_code"] != true {
+                    (WARNING, "Récupération sur un nouvel ordinateur à préparer",
+                        "Dans Mon compte, activez la double authentification et générez le kit d’urgence si nécessaire. Ensuite, créez une nouvelle sauvegarde.".to_owned())
+                } else if confirmed {
+                    (SUCCESS, title, format!("Copie reçue par un proche gardien. {line}"))
+                } else if configured {
+                    let detail = if info["auto_backup_enabled"] != true {
+                        "La sauvegarde automatique est désactivée."
+                    } else if info["local_snapshot"] == true {
+                        "Fichier enregistré dans le dossier. Vérifiez le transfert dans votre Drive ou sur votre support externe."
+                    } else {
+                        "Aucune sauvegarde disponible dans ce dossier. Vérifiez le support et sauvegardez maintenant."
+                    };
+                    (WARNING, "Sauvegarde externe à vérifier", detail.to_owned())
+                } else {
+                    (danger_color(), "Aucune sauvegarde externe confirmée", "Choisissez un dossier ou un proche gardien pour retrouver vos données en cas de perte.".to_owned())
+                };
                 banner
                     .bg(rgba_hex(tint, 0.12))
                     .border_color(rgba_hex(tint, 0.38))
@@ -198,7 +224,6 @@ impl SettingsPage {
         &mut self,
         initial_dir: Option<String>,
         title: Option<String>,
-        label: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -207,18 +232,18 @@ impl SettingsPage {
             "backup-folder",
             move |engine| {
                 let picked = engine.run(Command::PickSyncFolder { initial_dir, title })?;
-                let Some(path) = picked["path"].as_str().filter(|path| !path.is_empty()) else { return Ok(false) };
+                let Some(path) = picked["path"].as_str().filter(|path| !path.is_empty()) else { return Ok(None) };
                 engine.run(Command::SetSyncFolder { path: path.to_string(), account_id: Some(account_id.clone()) })?;
-                // The first snapshot is a bonus: the folder is set even if it could not be written yet.
-                let _ = engine.run(Command::RunAutoBackup { account_id: Some(account_id) });
-                Ok(true)
+                engine.run(Command::RunAutoBackup { account_id: Some(account_id) })
+                    .map_err(|error| format!("Dossier choisi, mais la première sauvegarde a échoué. {error}"))?;
+                Ok(Some(path.to_owned()))
             },
             move |this, answer, window, cx| match answer {
-                Ok(true) => {
-                    this.say(format!("Sauvegarde automatique {label} activée."), cx);
+                Ok(Some(path)) => {
+                    this.say(format!("Première sauvegarde chiffrée enregistrée dans « {path} ». Vérifiez la synchronisation."), cx);
                     this.load(window, cx);
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(message) => this.problem = Some(message.into()),
             },
             window,
