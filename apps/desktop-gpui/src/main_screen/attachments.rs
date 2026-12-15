@@ -50,11 +50,12 @@ impl MainScreen {
     /// closed the panel.
     fn run_on_attachment(
         &mut self,
+        item_id: Uuid,
         command: Command,
         done: impl FnOnce(&Value) -> Option<String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.item_engine(item_id) else {
             return self.show_toast("Les pièces jointes ne sont pas disponibles dans ce coffre.".into(), cx);
         };
         let running = cx.background_spawn(async move { engine.run(command).map(|answer| done(&answer)) });
@@ -62,7 +63,7 @@ impl MainScreen {
             let outcome = running.await;
             this.update(cx, |this, cx| match outcome {
                 Ok(Some(message)) => {
-                    this.vault.changed();
+                    this.notify_item(item_id);
                     this.reload(cx);
                     this.show_toast(message.into(), cx);
                 }
@@ -74,7 +75,7 @@ impl MainScreen {
     }
 
     fn preview_attachment(&mut self, item_id: Uuid, attachment_id: Uuid, cx: &mut Context<Self>) {
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.item_engine(item_id) else {
             return self.show_toast("Les pièces jointes ne sont pas disponibles dans ce coffre.".into(), cx);
         };
         let reading = cx.background_spawn(async move {
@@ -103,7 +104,7 @@ impl MainScreen {
 
     /// The card of the entry's files, with what can be done to each.
     pub(super) fn pick_document(&mut self, item_id: Uuid, cx: &mut Context<Self>) {
-        self.run_on_attachment(
+        self.run_on_attachment(item_id,
             Command::PickAttachment { item_id: item_id.to_string() },
             |answer| (answer["cancelled"] != true).then(|| "Fichier chiffré ajouté à la fiche.".to_string()),
             cx,
@@ -155,7 +156,7 @@ impl MainScreen {
             actions = actions.child(small_button(("attachment-save", index), "Enregistrer", ButtonTone::Secondary).on_click(
                 cx.listener(move |this, _, _, cx| {
                     let fallback = saved_as.clone();
-                    this.run_on_attachment(
+                    this.run_on_attachment(item_id,
                         Command::SaveAttachment { item_id: item_id.to_string(), attachment_id: attachment_id.to_string() },
                         move |answer| {
                             (answer["cancelled"] != true)
@@ -171,7 +172,7 @@ impl MainScreen {
                     small_button(("attachment-remove", index), "Supprimer", ButtonTone::Ghost).text_color(rgb(danger_color())).on_click(
                         cx.listener(move |this, _, _, cx| {
                             let removed = removed.clone();
-                            this.run_on_attachment(
+                            this.run_on_attachment(item_id,
                                 Command::RemoveAttachment {
                                     item_id: item_id.to_string(),
                                     attachment_id: attachment_id.to_string(),

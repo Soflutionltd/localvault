@@ -24,6 +24,13 @@ pub struct Account {
 /// LocalVault was never set up.
 pub fn accounts() -> Vec<Account> {
     let settings = Settings::load();
+    let mut found = menu_accounts(&settings);
+    found.sort_by_key(|account| account.id != settings.active_account_id);
+    found
+}
+
+/// Keep the order of registration independent of the last session opened.
+pub fn menu_accounts(settings: &Settings) -> Vec<Account> {
     let mut found: Vec<Account> = settings
         .accounts
         .iter()
@@ -37,7 +44,7 @@ pub fn accounts() -> Vec<Account> {
         found.insert(0, Account { id: PRIMARY_ACCOUNT_ID.into(), name, db_path: primary_db_path() });
     }
     found.retain(|account| account.db_path.is_file());
-    found.sort_by_key(|account| account.id != settings.active_account_id);
+    found.sort_by_key(|account| account.id != PRIMARY_ACCOUNT_ID);
     found
 }
 

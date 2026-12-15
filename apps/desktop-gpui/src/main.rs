@@ -672,6 +672,9 @@ impl UnlockScreen {
             .map(|snapshot| cx.new(|cx| MainScreen::new(snapshot, window, cx)));
         match built {
             Ok(screen) => {
+                screen.update(cx, |screen, cx| {
+                    for id in self.holds.keys() { screen.include_unlocked(id, cx); }
+                });
                 self._main = Some(cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
                     MainEvent::Signup => {
                         if !this.browser_busy() {
@@ -1249,6 +1252,9 @@ impl UnlockScreen {
         self.last_activity.set(Instant::now());
         self.refresh_menu(cx);
         if !visible {
+            if let Phase::Open(screen) = &self.phase {
+                screen.update(cx, |screen, cx| screen.include_unlocked(&account.id, cx));
+            }
             return;
         }
         self.stop_touch();

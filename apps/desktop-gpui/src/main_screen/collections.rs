@@ -212,6 +212,7 @@ impl MainScreen {
     pub(super) fn scope_name(&self) -> SharedString {
         match self.collections.active() {
             Some(collection) => collection.name.clone().into(),
+            None if self.all_accounts => account_scope::ALL.into(),
             None => self.account_name.clone(),
         }
     }
@@ -219,6 +220,9 @@ impl MainScreen {
     pub(super) fn scope_badge(&self) -> Div {
         match self.collections.active() {
             Some(_) => collection_badge(28., 8., 14.),
+            None if self.all_accounts => div().size(px(28.)).flex_none().rounded_full()
+                .border_2().border_color(rgb(accent_color())).flex().items_center().justify_center()
+                .child(icon(paths::LOCK, 14., accent_color())),
             None => self.avatar.draw(28.),
         }
     }
@@ -238,8 +242,7 @@ impl MainScreen {
         if self.collections.active_id != before {
             self.close_entry(cx);
         }
-        let hint = format!("Rechercher dans {}", self.scope_name());
-        self.search.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+        self.update_scope_hint(window, cx);
         self.reload(cx);
     }
 
@@ -270,11 +273,19 @@ impl MainScreen {
     /// A collection of the menu: the screen shows its vaults only, on every entry.
     pub(super) fn choose_collection(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        self.all_accounts = true;
         self.history = Default::default();
         self.nav = Nav::All;
         cx.notify();
         self.change_collections(move |settings| settings.active_collection_id = id, |_, _, _| {}, window, cx);
+    }
+
+    pub(super) fn switch_account(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.collections.active_id.is_empty() {
+            cx.emit(MainEvent::ShowAccount(id));
+        } else {
+            self.change_collections(|settings| settings.active_collection_id.clear(),
+                move |_, _, cx| cx.emit(MainEvent::ShowAccount(id)), window, cx);
+        }
     }
 
     /// An account of the menu, or all of them: the screen leaves the collection it showed.
@@ -435,7 +446,7 @@ impl MainScreen {
     pub(super) fn collections_layer(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let open = self.collections.window.as_ref()?;
         let draft = &open.draft;
-        let all_vaults: Vec<String> = self.vaults.iter().map(|vault| vault.id.to_string()).collect();
+        let all_vaults: Vec<String> = self.vaults.iter().filter(|v| !self.origins.vaults.contains_key(&v.id)).map(|vault| vault.id.to_string()).collect();
         let can_save = !open.name.read(cx).value().trim().is_empty();
 
         let mut left = div()
@@ -536,7 +547,7 @@ impl MainScreen {
         };
         let everything = all_vaults.clone();
         let mut children = div().flex().flex_col().gap(px(4.)).pl(px(24.));
-        for (index, vault) in self.vaults.iter().enumerate() {
+        for (index, vault) in self.vaults.iter().filter(|v| !self.origins.vaults.contains_key(&v.id)).enumerate() {
             let id = vault.id.to_string();
             let ticked = draft.vault_ids.contains(&id);
             children = children.child(

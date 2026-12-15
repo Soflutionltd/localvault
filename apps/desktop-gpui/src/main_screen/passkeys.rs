@@ -31,7 +31,7 @@ pub(super) fn created_label(created_at_unix: Option<u64>) -> String {
 impl MainScreen {
     fn remove_passkey(&mut self, item_id: Uuid, credential_id: String, cx: &mut Context<Self>) {
         self.passkey_to_remove = None;
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.item_engine(item_id) else {
             return self.show_toast("Les clés d'accès ne se retirent pas dans ce coffre.".into(), cx);
         };
         let removing = cx.background_spawn(async move {
@@ -41,7 +41,7 @@ impl MainScreen {
             let removed = removing.await;
             this.update(cx, |this, cx| match removed {
                 Ok(_) => {
-                    this.vault.changed();
+                    this.notify_item(item_id);
                     this.reload(cx);
                     this.show_toast("Passkey supprimée.".into(), cx);
                 }

@@ -200,8 +200,8 @@ impl MainScreen {
             choices: Vec::new(), selected: Vec::new(), search: search.clone(),
             overwrite: false, saving: false, loading: self.engine.is_some(), error: None,
         };
-        if let Some(engine) = self.engine.clone() {
-            let account = self.account_id.clone().unwrap_or_else(|| crate::settings::PRIMARY_ACCOUNT_ID.to_owned());
+        if let Some(engine) = self.item_engine(source) {
+            let account = self.item_account(source).unwrap_or_else(|| crate::settings::PRIMARY_ACCOUNT_ID.to_owned());
             in_background(Some(backend_of(engine)), window, cx,
                 move |backend| candidates(backend, kind, &account, source, source_vault),
                 move |this, answer, _, _| {
@@ -267,10 +267,11 @@ impl MainScreen {
         }
         let Some(command) = dialog.command() else { return };
         let token = dialog.token;
+        let source = dialog.source;
         dialog.saving = true;
         dialog.error = None;
         cx.notify();
-        if let Some(engine) = self.engine.clone() {
+        if let Some(engine) = self.item_engine(source) {
             in_background(Some(backend_of(engine)), window, cx,
                 move |backend| backend(command),
                 move |this, answer, window, cx| this.finish_transfer(token, answer, window, cx));

@@ -203,7 +203,7 @@ impl MainScreen {
         let Some((item_id, network)) = self.detail.as_ref().and_then(|item| Some((item.id, wifi_network(item)?))) else {
             return;
         };
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.item_engine(item_id) else {
             self.wifi_qr = WifiQr::Failed;
             return cx.notify();
         };

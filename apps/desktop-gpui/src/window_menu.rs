@@ -69,7 +69,10 @@ impl UnlockScreen {
         if matches!(self.target, Target::Account(_)) {
             self.choices = accounts::accounts();
         }
-        let accounts: Vec<_> = self.choices.iter().filter(|_| matches!(self.phase, Phase::Open(_))).map(|account| MenuAccount {
+        let menu = if matches!(self.phase, Phase::Open(_)) {
+            accounts::menu_accounts(&localvault_gpui::settings::Settings::load())
+        } else { Vec::new() };
+        let accounts: Vec<_> = menu.iter().map(|account| MenuAccount {
             id: account.id.clone(),
             name: account.name.clone(),
             unlocked: self.holds.contains_key(&account.id),
@@ -123,12 +126,13 @@ impl UnlockScreen {
             MenuCommand::Fullscreen => window.toggle_fullscreen(),
             MenuCommand::ShowWindow => tray::show(window, cx),
             MenuCommand::Account(id) => {
-                if let Phase::Open(screen) = &self.phase
-                    && screen.read(cx).busy_with_form(cx)
-                {
-                    return;
+                if let Phase::Open(screen) = &self.phase {
+                    if !screen.read(cx).busy_with_form(cx) {
+                        screen.update(cx, |screen, cx| screen.select_registered(&id, window, cx));
+                    }
+                } else {
+                    self.show_account(&id, window, cx);
                 }
-                self.show_account(&id, window, cx);
             }
             MenuCommand::ReportIssue => cx.open_url(app_menu::ISSUES_URL),
             MenuCommand::OpenDataFolder => {

@@ -29,7 +29,7 @@ impl MainScreen {
     // All values except the identifiers are fixed strings. Never log the contents of a field.
     pub(super) fn record_change(&mut self, id: Uuid, kind: &'static str, label: &'static str, cx: &mut Context<Self>) {
         let vault_id = self.items.iter().find(|row| row.id == id).map(|row| row.vault_id);
-        let saved = self.vault.store().record_activity(kind, label, "", Some(id), vault_id);
+        let saved = self.with_item(id, |store| store.record_activity(kind, label, "", Some(id), vault_id));
         if let Err(err) = saved {
             self.show_toast(format!("Modification enregistrée. Journal indisponible : {err}").into(), cx);
         }
@@ -44,8 +44,8 @@ impl MainScreen {
         let Some(id) = self.selected else { return };
         let request = Uuid::new_v4();
         self.journal = Journal::Loading(request);
-        if let Some(account) = self.account_id.clone() {
-            in_background(self.engine.clone().map(backend_of), window, cx, move |backend| {
+        if let Some(account) = self.item_account(id) {
+            in_background(self.item_engine(id).map(backend_of), window, cx, move |backend| {
                 // The encrypted journal retains the most recent 500 events per account.
                 let answer = backend(Command::ListActivityLog { account_id: Some(account.clone()), limit: Some(500) })?;
                 events_for(&answer, &account, id)
@@ -110,8 +110,8 @@ impl MainScreen {
                 Ok(()) => {}
             }
         };
-        if let Some(account) = self.account_id.clone() {
-            in_background(self.engine.clone().map(backend_of), window, cx, move |backend| {
+        if let Some(account) = self.item_account(item) {
+            in_background(self.item_engine(item).map(backend_of), window, cx, move |backend| {
                 for alert_key in keys {
                     let account_id = Some(account.clone());
                     backend(if restore {

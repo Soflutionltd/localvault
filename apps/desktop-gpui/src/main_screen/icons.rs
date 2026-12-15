@@ -17,9 +17,9 @@ impl MainScreen {
     pub(super) fn load_icons(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.icons.enabled = enabled;
         let Some(engine) = self.engine.clone() else { return };
-        let mut ids = Vec::new();
-        let mut hosts = HashSet::new();
+        let mut batches: HashMap<Option<String>, (Vec<Uuid>, HashSet<String>)> = HashMap::new();
         for row in &self.items {
+            let (ids, hosts) = batches.entry(self.origins.items.get(&row.id).cloned()).or_default();
             if self.icons.ids.insert(row.id) {
                 ids.push(row.id);
             }
@@ -31,10 +31,18 @@ impl MainScreen {
                 }
             }
         }
-        if ids.is_empty() && hosts.is_empty() {
-            return;
-        }
-        let task = cx.background_spawn(async move { Cache::load(&engine, ids, hosts) });
+        batches.retain(|_, (ids, hosts)| !ids.is_empty() || !hosts.is_empty());
+        if batches.is_empty() { return; }
+        let task = cx.background_spawn(async move {
+            let mut merged = Cache::default();
+            for (account, (ids, hosts)) in batches {
+                let source = account.map_or_else(|| engine.clone(), |id| engine.for_account(&id));
+                let cache = Cache::load(&source, ids, hosts)?;
+                merged.sites.extend(cache.sites);
+                merged.items.extend(cache.items);
+            }
+            Ok::<_, String>(merged)
+        });
         cx.spawn(async move |this, cx| {
             let loaded = task.await;
             this.update(cx, |this, cx| {
@@ -69,7 +77,7 @@ impl MainScreen {
         if matches!(edit, Edit::Keep) {
             return;
         }
-        let Some(engine) = self.engine.clone() else {
+        let Some(engine) = self.item_engine(id) else {
             if self.account_id.is_none() {
                 Arc::make_mut(&mut self.icons.cache).apply(id, &edit);
             } else {

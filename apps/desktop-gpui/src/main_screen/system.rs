@@ -222,14 +222,13 @@ impl MainScreen {
 
     /// Writes the code of the link into a login; one that already has a code asks a second click.
     fn otp_link_to_entry(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &mut self.otp_link else {
-            return;
-        };
+        if self.otp_link.is_none() { return; }
+        let read = self.with_item(id, |store| store.get_item(id));
+        let Some(modal) = &mut self.otp_link else { return };
         if !self.items.iter().any(|row| row.id == id && row.kind == ItemKind::Login && !row.archived && !row.deleted) {
             modal.problem = Some("Connexion introuvable.".into());
             return cx.notify();
         }
-        let read = self.vault.store().get_item(id);
         let item = match read {
             Ok(item) => item,
             Err(err) => {
@@ -262,13 +261,13 @@ impl MainScreen {
             attachments: item.attachments,
             passkeys: item.passkeys,
         };
-        let outcome = self.vault.store().put_item(item.vault_id, draft);
+        let outcome = self.with_item(id, |store| store.put_item(item.vault_id, draft));
         match outcome {
             Ok(saved) => {
                 self.close_otp_link(window, cx);
                 self.selected = Some(saved.id);
                 self.revealed.clear();
-                self.saved(cx);
+                self.saved_item(id, cx);
                 self.show_toast(format!("Code 2FA ajouté à « {title} ».").into(), cx);
                 self.record_change(saved.id, "item_updated", "Élément mis à jour.", cx);
             }

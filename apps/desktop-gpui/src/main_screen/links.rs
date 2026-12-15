@@ -57,7 +57,7 @@ impl MainScreen {
         let Some(item) = self.detail.as_ref().filter(|item| !item.deleted && item.link_id.is_some()) else { return };
         let source = item.id;
         let generation = self.links.generation;
-        if let Some(engine) = self.engine.clone() {
+        if let Some(engine) = self.item_engine(source) {
             self.links.busy = true;
             let load = cx.background_spawn(async move { read(&engine, source) });
             cx.spawn(async move |this, cx| {
@@ -97,7 +97,7 @@ impl MainScreen {
         let generation = self.links.generation;
         self.links.busy = true;
         cx.notify();
-        if let Some(engine) = self.engine.clone() {
+        if let Some(engine) = self.item_engine(source) {
             let task = cx.background_spawn(async move {
                 match chosen {
                     None => engine.run(Command::UnlinkItem { item_id: source.to_string() }).map(|_| ()),

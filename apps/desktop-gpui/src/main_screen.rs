@@ -1,6 +1,6 @@
 //! The main screen once the vault is open: the sidebar, the list of entries and the detail of the
 //! selected one. Every size and colour is copied from the web build's `drawApp()` and `app.css`.
-//! It reads and writes the demo vault only.
+
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use vault_core::security::SecurityAuditReport;
 use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, list_line, lookup_passkey_support, totp_now};
 use zeroize::Zeroizing;
 
+mod account_scope;
 mod attachments;
 mod media;
 mod welcome;
@@ -608,7 +609,9 @@ pub struct MainScreen {
     /// The account shown, none for the demo vault, and the other accounts of this computer.
     account_id: Option<String>,
     avatar: crate::avatar::Avatar,
-    other_accounts: Vec<(String, SharedString, crate::avatar::Avatar)>,
+    account_rows: Vec<account_scope::AccountRow>,
+    origins: account_scope::Origins,
+    sessions: HashMap<String, Task<()>>,
     /// The devices and the accounts, each shown over the whole screen while it is open.
     devices: Option<(Entity<DevicesPage>, Subscription)>,
     accounts: Option<(Entity<AccountsPage>, Subscription)>,
@@ -627,7 +630,7 @@ pub struct MainScreen {
     tags_open: bool,
     tags_hidden: bool,
     tags_position: Point<Pixels>,
-    /// "Tous les comptes" or the one account of the pilot: with one account both show the same.
+    /// A window opens on the account that was just unlocked.
     all_accounts: bool,
     /// The density of the list and the zoom the settings ask for.
     look: crate::look::Look,
@@ -749,7 +752,9 @@ impl MainScreen {
             engine: snapshot.engine,
             settings: None,
             avatar: snapshot.account_id.as_deref().map_or(crate::avatar::Avatar::Glasses, crate::avatar::Avatar::load),
-            other_accounts: other_accounts(snapshot.account_id.as_deref()),
+            account_rows: account_scope::rows(snapshot.account_id.as_deref(), &settings),
+            origins: Default::default(),
+            sessions: HashMap::new(),
             tags_hidden: snapshot.account_id.as_deref().is_some_and(|id| Self::hidden_tags_path(id).is_file()),
             tags_position: point(px(0.), px(0.)),
             account_id: snapshot.account_id,
@@ -767,7 +772,7 @@ impl MainScreen {
             filter_open: false,
             popover: None,
             tags_open: false,
-            all_accounts: true,
+            all_accounts: false,
             look: crate::look::Look::of(&settings),
             otp_link: None,
             _appearance: appearance,
@@ -828,7 +833,11 @@ impl MainScreen {
         if self.leaks == Leaks::Checking {
             return;
         }
-        let listed = self.vault.store().list_all_items();
+        let listed = if self.all_accounts {
+            self.merged_lists().map(|lists| lists.live)
+        } else {
+            self.vault.store().list_all_items().map_err(|err| err.to_string())
+        };
         let mut revisions = HashMap::new();
         let candidates: Vec<(Uuid, String)> = match listed {
             Ok(items) => items
@@ -891,7 +900,11 @@ impl MainScreen {
     /// a tag goes back to everything; the search stays.
     fn choose_account(&mut self, all: bool, cx: &mut Context<Self>) {
         self.history = history::History::default();
-        self.all_accounts = all;
+        if self.all_accounts != all {
+            self.all_accounts = all;
+            self.reset_scope(cx);
+            self.reload(cx);
+        }
         self.popover = None;
         self.close_entry(cx);
         if matches!(self.nav, Nav::Vault(_) | Nav::Tag(_)) {
@@ -956,29 +969,29 @@ impl MainScreen {
     }
 
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        let outcome = if self.collections.active().is_some() {
-            // Only purge entries shown in this collection and still in its trash under the store lock.
-            let shown: HashSet<_> = self.items.iter().filter(|row| row.deleted).map(|row| row.id).collect();
-            let mut store = self.vault.store();
-            store.list_deleted_items().and_then(|deleted| {
-                for item in deleted {
+        let mut sources = HashMap::<Option<String>, HashSet<Uuid>>::new();
+        for row in self.items.iter().filter(|row| row.deleted) {
+            sources.entry(self.origins.items.get(&row.id).cloned()).or_default().insert(row.id);
+        }
+        // Never empty an entire account because a subset of its trash is visible.
+        self.close_entry(cx);
+        for (source, shown) in sources {
+            let outcome = self.with_store(source.as_ref(), |store| {
+                for item in store.list_deleted_items()? {
                     if shown.contains(&item.id) && self.collections.shows(item.vault_id) && store.vault_role(item.vault_id)?.can_write() {
                         store.purge_item(item.id)?;
                     }
                 }
                 Ok(())
-            })
-        } else {
-            self.vault.store().empty_trash().map(|_| ())
-        };
-        match outcome {
-            Ok(_) => {
-                self.close_entry(cx);
-                self.show_toast("Corbeille vidée définitivement.".into(), cx);
-                self.saved(cx);
+            });
+            if let Some(id) = shown.iter().next() { self.notify_item(*id); }
+            if let Err(err) = outcome {
+                self.reload(cx);
+                return self.refused(err, cx);
             }
-            Err(err) => self.refused(err, cx),
         }
+        self.reload(cx);
+        self.show_toast("Corbeille vidée définitivement.".into(), cx);
     }
 
     /// The tags of the entries in use, in alphabetical order, with how many entries carry each.
@@ -997,7 +1010,7 @@ impl MainScreen {
         self.revealed.clear();
         self.passkey_to_remove = None;
         self.journal = insights::Journal::Closed;
-        let outcome = self.vault.store().get_item_any(id);
+        let outcome = self.with_item(id, |store| store.get_item_any(id));
         match outcome {
             Ok(item) if !self.collections.shows(item.vault_id) => {
                 self.close_entry(cx);
@@ -1031,35 +1044,56 @@ impl MainScreen {
         self.reload_items(Some(&Settings::load()), cx);
     }
 
+    fn read_scope(&mut self) -> Result<(Vec<VaultRow>, Vec<ItemRow>, Audit, account_scope::Origins), String> {
+        let (vaults, items, origins, combined) = if self.all_accounts && !self.sessions.is_empty() {
+            let lists = self.merged_lists()?;
+            (lists.vaults, lists.items, lists.origins, Some((lists.live, lists.dismissed)))
+        } else {
+            let store = self.vault.store();
+            (read_vaults(&store)?, read_items(&store)?, Default::default(), None)
+        };
+        if !self.breached.is_empty() || self.leaks == Leaks::Checked {
+            let current: HashMap<_, _> = items.iter()
+                .filter_map(|row| row.password_revision.map(|rev| (row.id, rev))).collect();
+            self.breached.retain(|id, _| current.get(id).is_some_and(|rev| self.checked_revisions.get(id) == Some(rev)));
+            if self.leaks == Leaks::Checked && current != self.checked_revisions {
+                self.leaks = Leaks::Ready;
+            }
+        }
+        let audit = if let Some((live, dismissed)) = combined {
+            // A combined score must never be written to one account's history.
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+            audit_of(&live, now, &self.breached, &dismissed)
+        } else {
+            read_audit(&self.vault.store(), &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?
+        };
+        Ok((vaults, items, audit, origins))
+    }
+
     /// A transfer only changes entries. Keep its current view even for destinations outside it.
     fn reload_items(&mut self, settings: Option<&Settings>, cx: &mut Context<Self>) {
-        let read = {
-            let store = self.vault.store();
-            read_vaults(&store).and_then(|vaults| {
-                let items = read_items(&store)?;
-                if !self.breached.is_empty() || self.leaks == Leaks::Checked {
-                    let current: HashMap<_, _> = items.iter()
-                        .filter_map(|row| row.password_revision.map(|rev| (row.id, rev))).collect();
-                    self.breached.retain(|id, _| current.get(id).is_some_and(|rev| self.checked_revisions.get(id) == Some(rev)));
-                    if self.leaks == Leaks::Checked && current != self.checked_revisions {
-                        self.leaks = Leaks::Ready;
-                    }
-                }
-                let audit = read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?;
-                Ok((vaults, items, audit))
-            })
-        };
+        let read = self.read_scope();
         match read {
-            Ok((vaults, items, audit)) => {
+            Ok((vaults, items, audit, origins)) => {
                 if let Some(settings) = settings {
                     self.collections.follow(settings);
                 }
+                if self.selected.is_some_and(|id| self.origins.items.get(&id) != origins.items.get(&id)) {
+                    self.close_entry(cx);
+                }
+                self.origins = origins;
                 self.vaults = vaults;
                 self.items = items.into_iter().filter(|item| self.collections.shows(item.vault_id)).collect();
                 self.audit = audit;
                 self.load_icons(self.icons.enabled, cx);
             }
-            Err(message) => self.show_toast(message.into(), cx),
+            Err(message) => {
+                self.close_entry(cx);
+                self.items.clear();
+                self.vaults.clear();
+                self.origins = Default::default();
+                self.show_toast(message.into(), cx);
+            }
         }
         // A vault this device no longer has leaves the sidebar: the list goes back to everything.
         if let Nav::Vault(vault) = &self.nav
@@ -1074,7 +1108,7 @@ impl MainScreen {
             self.nav = Nav::All;
         }
         self.journal = insights::Journal::Closed;
-        self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
+        self.detail = self.selected.and_then(|id| self.with_item(id, |store| store.get_item_any(id)).ok());
         self.enforce_collection(cx);
         self.refresh_links(cx);
         self.refresh_wifi_qr(cx);
@@ -1105,15 +1139,15 @@ impl MainScreen {
     }
 
     fn toggle_favorite(&mut self, id: Uuid, favorite: bool, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().set_favorite(id, favorite);
+        let outcome = self.with_item(id, |store| store.set_favorite(id, favorite));
         match outcome {
-            Ok(_) => self.saved(cx),
+            Ok(_) => self.saved_item(id, cx),
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn set_archived(&mut self, id: Uuid, archived: bool, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().archive_item(id, archived);
+        let outcome = self.with_item(id, |store| store.archive_item(id, archived));
         match outcome {
             Ok(_) => {
                 if archived {
@@ -1128,45 +1162,45 @@ impl MainScreen {
                 } else {
                     self.record_change(id, "item_unarchived", "Élément désarchivé.", cx);
                 }
-                self.saved(cx);
+                self.saved_item(id, cx);
             }
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn move_to_trash(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().delete_item(id);
+        let outcome = self.with_item(id, |store| store.delete_item(id));
         match outcome {
             Ok(()) => {
                 self.close_entry(cx);
                 self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
                 self.record_change(id, "item_deleted", "Déplacé vers Récemment supprimé.", cx);
-                self.saved(cx);
+                self.saved_item(id, cx);
             }
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn restore(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().restore_item(id);
+        let outcome = self.with_item(id, |store| store.restore_item(id));
         match outcome {
             Ok(_) => {
                 self.nav = Nav::All;
                 self.show_toast("Élément restauré.".into(), cx);
                 self.record_change(id, "item_restored", "Élément restauré.", cx);
-                self.saved(cx);
+                self.saved_item(id, cx);
             }
             Err(err) => self.refused(err, cx),
         }
     }
 
     fn purge(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().purge_item(id);
+        let outcome = self.with_item(id, |store| store.purge_item(id));
         match outcome {
             Ok(()) => {
                 self.close_entry(cx);
                 self.show_toast("Élément détruit définitivement.".into(), cx);
-                self.saved(cx);
+                self.saved_item(id, cx);
             }
             Err(err) => self.refused(err, cx),
         }
@@ -1207,23 +1241,31 @@ impl MainScreen {
             self.show_toast("Enregistrement du logo…".into(), cx);
             return;
         }
+        let selected_vault = match self.nav {
+            Nav::Vault(id) if self.all_accounts => Some(id),
+            _ => None,
+        };
+        let owner = existing.as_ref().and_then(|item| self.origins.items.get(&item.id));
         let vaults: Vec<EditorVault> = self
             .vaults
             .iter()
+            .filter(|vault| existing.is_none() || self.origins.vaults.get(&vault.id) == owner)
             .map(|vault| EditorVault {
                 id: vault.id,
-                name: vault.name.clone(),
+                name: self.vault_label(vault),
                 icon: vault.icon.clone(),
                 personal: vault.personal,
             })
             .collect();
-        let Some(home) = self.vaults.iter().find(|vault| vault.personal).or(self.vaults.first()).map(|vault| vault.id) else {
+        let Some(home) = vaults.iter().find(|vault| Some(vault.id) == selected_vault)
+            .or_else(|| vaults.iter().find(|vault| vault.personal && self.origins.vaults.get(&vault.id) == owner))
+            .or(vaults.first()).map(|vault| vault.id) else {
             self.show_toast("Aucun coffre où enregistrer.".into(), cx);
             return;
         };
         let editor = cx.new(|cx| {
             let mut editor = ItemEditor::new(kind.into(), existing.as_ref(), vaults, home, window, cx);
-            editor.set_icons(self.icons.cache.clone(), self.icons.enabled, self.engine.clone());
+            editor.set_icons(self.icons.cache.clone(), self.icons.enabled, existing.as_ref().map_or_else(|| self.engine.clone(), |i| self.item_engine(i.id)));
             editor
         });
         self._modal = Some(cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, window, cx| {
@@ -1242,7 +1284,13 @@ impl MainScreen {
         let attach = !request.is_edit && request.draft.custom_fields.iter().any(|field| {
             field.kind == MARKER && field.value.as_str() == Template::Document.key()
         });
-        let outcome = self.vault.store().put_item(request.vault_id, request.draft);
+        let source = self.origins.vaults.get(&request.vault_id).cloned();
+        if !self.vaults.iter().any(|v| v.id == request.vault_id)
+            || request.draft.id.is_some_and(|id| self.origins.items.get(&id) != source.as_ref() || !self.items.iter().any(|row| row.id == id))
+        {
+            return editor.update(cx, |editor, cx| editor.fail("Fiche indisponible.".to_owned(), cx));
+        }
+        let outcome = self.with_store(source.as_ref(), |store| store.put_item(request.vault_id, request.draft));
         match outcome {
             Ok(saved) => {
                 self.close_modal(window, cx);
@@ -1250,9 +1298,10 @@ impl MainScreen {
                     self.category = Some(Template::of(&saved));
                 }
                 self.selected = Some(saved.id);
+                if let Some(source) = source { self.origins.items.insert(saved.id, source); }
                 self.persist_logo(saved.id, editor.read(cx).logo_edit(), cx);
                 self.revealed.clear();
-                self.saved(cx);
+                self.saved_item(saved.id, cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
                 if attach && self.engine.is_some() { self.pick_document(saved.id, cx) }
@@ -1304,7 +1353,7 @@ impl MainScreen {
             return;
         }
         if self.settings.is_none() {
-            let vaults = self.vaults.iter().map(|vault| (vault.id.to_string(), vault.name.clone())).collect();
+            let vaults = self.vaults.iter().filter(|v| !self.origins.vaults.contains_key(&v.id)).map(|vault| (vault.id.to_string(), vault.name.clone())).collect();
             let account = self.account_id.clone().map(|id| OpenAccount { id, name: self.account_name.clone() });
             let page = cx.new(|cx| SettingsPage::new(self.engine.clone(), vaults, account, window, cx));
             // The keyboard goes to the settings, and comes back to the screen when they close.
@@ -1386,7 +1435,7 @@ impl MainScreen {
             }
             AccountsEvent::Toast(text) => this.show_toast(text.clone(), cx),
             AccountsEvent::Changed => this.accounts_changed(window, cx),
-            AccountsEvent::ShowAccount(account_id) => cx.emit(MainEvent::ShowAccount(account_id.clone())),
+            AccountsEvent::ShowAccount(account_id) => this.select_registered(account_id, window, cx),
             AccountsEvent::OpenDevices => {
                 this.accounts = None;
                 this.open_devices(window, cx);
@@ -1403,10 +1452,11 @@ impl MainScreen {
         };
         if let Some(account) = crate::accounts::accounts().into_iter().find(|account| account.id == account_id) {
             self.account_name = account.name.into();
-            let hint = format!("Rechercher dans {}", self.account_name);
-            self.search.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
         }
-        self.other_accounts = other_accounts(Some(&account_id));
+        self.account_rows = account_scope::rows(Some(&account_id), &Settings::load());
+        self.sessions.retain(|id, _| self.account_rows.iter().any(|a| &a.0 == id));
+        self.update_scope_hint(window, cx);
+        if self.all_accounts { self.reload(cx); }
         cx.emit(MainEvent::AccountsChanged);
         cx.notify();
     }
@@ -1416,6 +1466,7 @@ impl MainScreen {
         let settings = Settings::load();
         crate::ui::apply(&settings.theme, window, cx);
         if let Some(id) = &self.account_id { self.avatar = crate::avatar::Avatar::load(id); }
+        self.account_rows = account_scope::rows(self.account_id.as_deref(), &settings);
         self.look = crate::look::Look::of(&settings);
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
@@ -1675,7 +1726,7 @@ impl MainScreen {
             let mut row = self.nav_item(
                 ("vault", vault.id.as_u128() as usize),
                 leading,
-                vault.name.clone(),
+                self.vault_label(vault),
                 is(Nav::Vault(vault.id)),
                 Nav::Vault(vault.id),
                 cx,
@@ -1693,10 +1744,11 @@ impl MainScreen {
                     .items_center()
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        if this.origins.vaults.contains_key(&id) { return; }
                         this.center.update(cx, |center, cx| center.open_vault_menu(id, event.position, window, cx));
                     }))
                     .child(row.flex_1().min_w_0())
-                    .when(!vault.personal, |row| {
+                    .when(!vault.personal && !self.origins.vaults.contains_key(&vault.id), |row| {
                         row.child(
                             icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., secondary_color())
                                 .size(px(26.))
@@ -2635,6 +2687,7 @@ impl MainScreen {
             cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
                 this.leave_collection(window, cx);
                 this.choose_account(all, cx);
+                this.update_scope_hint(window, cx);
             })
         };
         let narrowed = self.collections.active().is_some();
@@ -2659,34 +2712,25 @@ impl MainScreen {
             .child(
                 row("menu-all".into())
                     .child(round(paths::LOCK))
-                    .child(label("Tous les comptes".into()))
+                    .child(label(account_scope::ALL.into()))
                     .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(true)),
             )
-            .child(
-                row("menu-account".into())
-                    .child(self.avatar.draw(28.))
-                    .child(label(self.account_name.clone()))
-                    .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
-                    .on_click(choose(false)),
-            )
-            .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, avatar))| {
-                let id = id.clone();
-                let manage = id.clone();
-                let secondary = id != crate::settings::PRIMARY_ACCOUNT_ID;
-                div().flex().items_center().child(row(("menu-other-account", index).into()).flex_1().min_w_0()
+            .children(self.menu_rows().into_iter().enumerate().map(|(index, (id, name, avatar))| {
+                let current = id == self.account_id;
+                row(("menu-account", index).into())
                     .child(avatar.draw(28.))
-                    .child(label(name.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_popover(cx);
-                        cx.emit(MainEvent::ShowAccount(id.clone()));
-                    })))
-                    .when(secondary, |line| line.child(
-                        icon_button(("manage-account", index), paths::SETTINGS, 16., secondary_color())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_accounts(Start::Manage(manage.clone()), window, cx);
-                            })),
-                    ))
+                    .child(label(name))
+                    .when(current && !self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(id) = &id {
+                            this.select_registered(id, window, cx);
+                        } else {
+                            this.leave_collection(window, cx);
+                            this.choose_account(false, cx);
+                            this.update_scope_hint(window, cx);
+                        }
+                    }))
             }))
             .child(
                 row("menu-add-account".into())
@@ -3046,7 +3090,7 @@ impl MainScreen {
                     .text_color(rgb(secondary_color()))
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(vault.name.clone()),
+                    .child(self.vault_label(vault)),
             );
         }
         div()
@@ -3394,13 +3438,6 @@ impl Render for MainScreen {
 }
 
 // ---- Pieces without state ------------------------------------------------------------------
-
-/// Load illustrations once when opening or updating the account list.
-fn other_accounts(shown: Option<&str>) -> Vec<(String, SharedString, crate::avatar::Avatar)> {
-    let Some(shown) = shown else { return Vec::new() };
-    crate::accounts::accounts().into_iter().filter(|a| a.id != shown)
-        .map(|a| (a.id.clone(), a.name.into(), crate::avatar::Avatar::load(&a.id))).collect()
-}
 
 /// Puts a value in the clipboard marked as a secret, as the shipped app does: clipboard managers
 /// keep no history of it and macOS does not hand it to the other devices' history.
@@ -3990,7 +4027,7 @@ mod tests {
         let screen: gpui_kit::Entity<MainScreen> = slot.borrow().clone().unwrap();
         cx.run_until_parked();
         // The demo vault belongs to no account: nothing of this computer's accounts is listed.
-        assert!(screen.read_with(cx, |screen, _| screen.account_id.is_none() && screen.other_accounts.is_empty()));
+        assert!(screen.read_with(cx, |screen, _| screen.account_id.is_none() && screen.account_rows.is_empty()));
 
         // The devices take the keyboard: Escape closes them.
         screen.update_in(cx, |screen, window, cx| screen.open_devices(window, cx));
