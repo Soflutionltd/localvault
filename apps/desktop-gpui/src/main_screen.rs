@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 mod attachments;
 mod collections;
 mod entry_views;
+mod insights;
 mod links;
 mod markdown;
 mod passkeys;
@@ -147,6 +148,7 @@ struct Action {
 #[derive(Default)]
 struct Audit {
     report: SecurityAuditReport,
+    dismissed: HashSet<String>,
     /// Passwords from the strongest to the weakest: strong, good, medium, weak.
     strengths: [usize; 4],
     /// Out of a hundred passwords, how many are used once. None without a password.
@@ -356,6 +358,7 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
         vault_scores,
         actions,
         history: Vec::new(),
+        dismissed: dismissed.clone(),
         report,
     }
 }
@@ -425,7 +428,17 @@ struct VaultRow {
     shared: bool,
 }
 
+// This identifies an edit, even when two devices write in the same millisecond.
+// No password or password digest is kept to validate a late response.
+type Revision = (u64, u32, [u8; 32]);
+
+fn password_revision(item: &Item) -> Option<Revision> {
+    (!item.archived && !item.deleted && !item.password.is_empty())
+        .then_some((item.updated.ts, item.updated.counter, item.updated.actor))
+}
+
 struct ItemRow {
+    password_revision: Option<Revision>,
     id: Uuid,
     vault_id: Uuid,
     kind: ItemKind,
@@ -545,6 +558,8 @@ pub struct MainScreen {
     audit: Audit,
     /// How many times each password was seen in known leaks, as the last search told.
     breached: HashMap<Uuid, u64>,
+    checked_revisions: HashMap<Uuid, Revision>,
+    leak_request: Option<Uuid>,
     leaks: Leaks,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
@@ -554,6 +569,8 @@ pub struct MainScreen {
     detail: Option<Item>,
     revealed: HashSet<SharedString>,
     links: links::Links,
+    journal: insights::Journal,
+    check_health: bool,
     search: Entity<InputState>,
     focus: FocusHandle,
     empty_art: Arc<Image>,
@@ -652,6 +669,8 @@ impl MainScreen {
             markdown_notes: Settings::load().markdown_notes,
             audit: snapshot.audit,
             breached: HashMap::new(),
+            checked_revisions: HashMap::new(),
+            leak_request: None,
             leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
             nav: Nav::All,
@@ -659,6 +678,8 @@ impl MainScreen {
             detail: None,
             revealed: HashSet::new(),
             links: links::Links::default(),
+            journal: insights::Journal::Closed,
+            check_health: Settings::load().check_password_health,
             search,
             focus,
             empty_art: Arc::new(Image::from_bytes(
@@ -730,11 +751,14 @@ impl MainScreen {
             return;
         }
         let listed = self.vault.store().list_all_items();
+        let mut revisions = HashMap::new();
         let candidates: Vec<(Uuid, String)> = match listed {
             Ok(items) => items
                 .iter()
-                .filter(|item| !item.archived && !item.deleted && !item.password.is_empty())
-                .map(|item| (item.id, item.password.to_string()))
+                .filter_map(|item| {
+                    revisions.insert(item.id, password_revision(item)?);
+                    Some((item.id, item.password.to_string()))
+                })
                 .collect(),
             Err(err) => {
                 self.leaks = Leaks::Failed(format!("Coffre illisible : {err}").into());
@@ -742,6 +766,8 @@ impl MainScreen {
                 return;
             }
         };
+        let request = Uuid::new_v4();
+        self.leak_request = Some(request);
         self.leaks = Leaks::Checking;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -750,20 +776,28 @@ impl MainScreen {
                     crate::vault::runtime()?.block_on(crate::watchtower::check_passwords_hibp(candidates))
                 })
                 .await;
-            this.update(cx, |this, cx| match found {
-                Ok(hits) => {
-                    this.breached = hits;
-                    this.leaks = Leaks::Checked;
-                    this.reload(cx);
-                }
-                Err(message) => {
-                    this.leaks = Leaks::Failed(message.into());
-                    cx.notify();
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.finish_check(request, revisions, found, cx)).ok();
         })
         .detach();
+    }
+
+    fn finish_check(&mut self, request: Uuid, revisions: HashMap<Uuid, Revision>, found: Result<HashMap<Uuid, u64>, String>, cx: &mut Context<Self>) {
+        if self.leak_request != Some(request) || self.leaks != Leaks::Checking {
+            return;
+        }
+        self.leak_request = None;
+        match found {
+            Ok(hits) => {
+                self.checked_revisions = revisions;
+                self.breached = hits;
+                self.leaks = Leaks::Checked;
+                self.reload(cx);
+            }
+            Err(message) => {
+                self.leaks = Leaks::Failed(message.into());
+                cx.notify();
+            }
+        }
     }
 
     /// A tag of the open entry: the list shows the entries that carry it; the entry stays open
@@ -876,6 +910,7 @@ impl MainScreen {
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.revealed.clear();
         self.passkey_to_remove = None;
+        self.journal = insights::Journal::Closed;
         let outcome = self.vault.store().get_item_any(id);
         match outcome {
             Ok(item) if !self.collections.shows(item.vault_id) => {
@@ -914,7 +949,19 @@ impl MainScreen {
     fn reload_items(&mut self, settings: Option<&Settings>, cx: &mut Context<Self>) {
         let read = {
             let store = self.vault.store();
-            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?)))
+            read_vaults(&store).and_then(|vaults| {
+                let items = read_items(&store)?;
+                if !self.breached.is_empty() || self.leaks == Leaks::Checked {
+                    let current: HashMap<_, _> = items.iter()
+                        .filter_map(|row| row.password_revision.map(|rev| (row.id, rev))).collect();
+                    self.breached.retain(|id, _| current.get(id).is_some_and(|rev| self.checked_revisions.get(id) == Some(rev)));
+                    if self.leaks == Leaks::Checked && current != self.checked_revisions {
+                        self.leaks = Leaks::Ready;
+                    }
+                }
+                let audit = read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?;
+                Ok((vaults, items, audit))
+            })
         };
         match read {
             Ok((vaults, items, audit)) => {
@@ -939,6 +986,7 @@ impl MainScreen {
         {
             self.nav = Nav::All;
         }
+        self.journal = insights::Journal::Closed;
         self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
         self.enforce_collection(cx);
         self.refresh_links(cx);
@@ -960,6 +1008,7 @@ impl MainScreen {
         self.selected = None;
         self.detail = None;
         self.links.reset();
+        self.journal = insights::Journal::Closed;
         self.revealed.clear();
     }
 
@@ -986,6 +1035,11 @@ impl MainScreen {
                     self.nav = Nav::All;
                     self.show_toast("Élément désarchivé.".into(), cx);
                 }
+                if archived {
+                    self.record_change(id, "item_archived", "Élément archivé.", cx);
+                } else {
+                    self.record_change(id, "item_unarchived", "Élément désarchivé.", cx);
+                }
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -998,6 +1052,7 @@ impl MainScreen {
             Ok(()) => {
                 self.close_entry(cx);
                 self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
+                self.record_change(id, "item_deleted", "Déplacé vers Récemment supprimé.", cx);
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -1010,6 +1065,7 @@ impl MainScreen {
             Ok(_) => {
                 self.nav = Nav::All;
                 self.show_toast("Élément restauré.".into(), cx);
+                self.record_change(id, "item_restored", "Élément restauré.", cx);
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -1096,6 +1152,7 @@ impl MainScreen {
                 self.saved(cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
+                self.record_change(saved.id, if request.is_edit { "item_updated" } else { "item_created" }, done, cx);
             }
             Err(err) => editor.update(cx, |editor, cx| editor.fail(err.to_string(), cx)),
         }
@@ -1237,11 +1294,17 @@ impl MainScreen {
     fn settings_saved(&mut self, cx: &mut Context<Self>) {
         let settings = Settings::load();
         self.markdown_notes = settings.markdown_notes;
-        let enabled = settings.hibp_breach_check_enabled;
+        self.check_health = settings.check_password_health;
+        self.set_leak_check(settings.hibp_breach_check_enabled, cx);
+    }
+
+    fn set_leak_check(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if enabled && self.leaks == Leaks::Off {
             self.leaks = Leaks::Ready;
         } else if !enabled && self.leaks != Leaks::Off {
             self.leaks = Leaks::Off;
+            self.leak_request = None;
+            self.checked_revisions.clear();
             self.breached.clear();
             self.reload(cx);
         }
@@ -2598,6 +2661,7 @@ impl MainScreen {
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
             .child(self.detail_head(item, cx))
+            .when_some(self.entry_alerts(item, cx), |column, alerts| column.child(alerts))
             .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
@@ -2700,7 +2764,7 @@ impl MainScreen {
             }
             inner = inner.child(tags);
         }
-        column.child(inner)
+        column.child(inner.child(self.journal_card(cx)))
     }
 
     /// `.item-status-banner`: what happened to an entry of the bin or of the archive, and the
@@ -3464,6 +3528,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        password_revision: password_revision(&item),
         subtitle: line.subtitle,
         card_network: line.card_network,
         filter_text,

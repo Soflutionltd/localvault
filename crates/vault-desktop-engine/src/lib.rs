@@ -1959,10 +1959,9 @@ pub async fn dispatch(
                 return Err("coffre verrouillé".into());
             }
             for acc_id in &target_ids {
-                let _ = with_account_store(state, acc_id, |store| {
-                    ui(store.dismiss_alert(&alert_key))?;
-                    Ok(())
-                });
+                with_account_store(state, acc_id, |store| {
+                    ui(store.dismiss_alert(&alert_key))
+                })?;
             }
             Ok(json!({ "ok": true }))
         }
@@ -1971,11 +1970,13 @@ pub async fn dispatch(
             alert_key,
         } => {
             let target_ids = target_unlocked_account_ids(state, account_id.as_deref());
+            if target_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
             for acc_id in &target_ids {
-                let _ = with_account_store(state, acc_id, |store| {
-                    ui(store.restore_alert(&alert_key))?;
-                    Ok(())
-                });
+                with_account_store(state, acc_id, |store| {
+                    ui(store.restore_alert(&alert_key))
+                })?;
             }
             Ok(json!({ "ok": true }))
         }
@@ -1999,7 +2000,7 @@ pub async fn dispatch(
             for acc_id in &target_ids {
                 let (acc_name, acc_color) = account_meta(state, acc_id);
                 let events = with_account_store(state, acc_id, |store| {
-                    Ok(store.list_activity(cap).unwrap_or_default())
+                    ui(store.list_activity(cap))
                 })?;
                 for ev in events {
                     combined.push((

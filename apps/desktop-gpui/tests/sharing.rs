@@ -118,6 +118,16 @@ fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backen
     let has_code = |id: &str| after.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["has_totp"].as_bool().unwrap();
     assert!(!has_code(&source) && has_code(&target));
 
+    let journal = backend(Command::ListActivityLog { account_id: Some(account.id.clone()), limit: Some(500) }).unwrap();
+    let events = journal["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["item_id"] == target && e["kind"] == "totp_moved" && e["account_id"] == account.id));
+    let key = format!("weak_password:{target}");
+    backend(Command::DismissSecurityAlert { account_id: Some(account.id.clone()), alert_key: key.clone() }).unwrap();
+    assert!(vault.store().list_dismissed_alerts().unwrap().contains(&key));
+    assert!(backend(Command::RestoreSecurityAlert { account_id: Some("absent".into()), alert_key: key.clone() }).is_err());
+    backend(Command::RestoreSecurityAlert { account_id: Some(account.id.clone()), alert_key: key.clone() }).unwrap();
+    assert!(!vault.store().list_dismissed_alerts().unwrap().contains(&key));
+
     // The copy appears alongside the original, in a different vault, and stays linked.
     let copy = backend(Command::CopyItemToVaults { item_id: source.clone(), target_vault_ids: vec![id.clone()] }).unwrap();
     assert_eq!(copy["copied"], 1);

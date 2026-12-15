@@ -25,7 +25,18 @@ fn main() {
     let folder = PathBuf::from(std::env::args().nth(1).expect("usage: snapshot <folder>"));
     std::fs::create_dir_all(&folder).expect("the folder for the pictures");
     let vault = folder.join("snapshot-vault").join("vault.db");
-    let store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
+    let mut store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
+    let insights = std::env::args().nth(2).as_deref() == Some("--insights");
+    if insights {
+        let vault = store.list_vaults().unwrap()[0].id;
+        let item = store.put_item(vault, vault_core::ItemDraft {
+            id: None, kind: vault_core::ItemKind::Login, title: "Forum".into(), username: "camille@exemple.fr".into(),
+            urls: vec!["http://forum.exemple.fr".into()], password: "abc".to_string().into(),
+            totp_uri: None, notes: String::new().into(), custom_fields: Vec::new(), tags: Vec::new(),
+            favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
+        }).unwrap();
+        store.record_activity("item_created", "Élément enregistré.", "", Some(item.id), Some(vault)).unwrap();
+    }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
 
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -51,6 +62,11 @@ fn main() {
         cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
         settle(cx);
     };
+    if insights {
+        click(&mut cx, 382., 159.);
+        shoot(&mut cx, "entry-alerts.png");
+        return;
+    }
     // A quick check of the collection editor without visiting every other screen.
     if std::env::args().nth(2).as_deref() == Some("--collections") {
         click(&mut cx, 116., 69.);
