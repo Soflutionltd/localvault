@@ -797,6 +797,9 @@ pub enum Command {
         account_id: Option<String>,
         payload: String,
     },
+    // Only the native event loop may hand a local path to the engine.
+    #[serde(skip)]
+    ReceiveInvitationFile { path: std::path::PathBuf, replace_later: bool },
     PendingInvitationFile,
     DismissInvitationFile,
     JoinInvitationFile {
@@ -3358,6 +3361,10 @@ pub async fn dispatch(
             node.accept_share(&payload)
                 .map_err(|err| err.to_string())?;
             Ok(json!({ "ok": true }))
+        }
+        Command::ReceiveInvitationFile { path, replace_later } => {
+            invitation_file::stage_local(&path, replace_later)?;
+            Ok(Value::Null)
         }
         Command::PendingInvitationFile => {
             let Some(text) = invitation_file::pending() else {

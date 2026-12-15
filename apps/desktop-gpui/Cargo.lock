@@ -5823,6 +5823,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "uuid",
  "vault-core",
  "vault-desktop-engine",

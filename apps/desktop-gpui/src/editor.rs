@@ -639,6 +639,13 @@ impl ItemEditor {
         self.next_key
     }
 
+    pub(crate) fn prefill_otp(&mut self, link: &crate::otpauth_link::OtpauthLink, window: &mut Window, cx: &mut Context<Self>) {
+        for (field, value) in [(&self.title, &link.issuer), (&self.username, &link.account), (&self.totp, &link.uri)] {
+            field.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+        }
+        cx.notify();
+    }
+
     fn push_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.key();
         let url = self.kept.line(url, "https://exemple.fr", false, window, cx);

@@ -29,6 +29,7 @@ use vault_desktop_engine::host::PathChosen;
 use localvault_gpui::main_screen::{MainEvent, MainScreen, Snapshot};
 
 mod window_menu;
+mod incoming;
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
     ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, DANGER, FONT_SANS, INK,
@@ -107,6 +108,7 @@ const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre su
 
 struct UnlockScreen {
     gate_text: f32,
+    incoming: incoming::Incoming,
     password: Entity<InputState>,
     /// The two-factor code of an account this computer opens for the first time.
     code: Entity<InputState>,
@@ -191,6 +193,7 @@ impl UnlockScreen {
         let (choices, has_recovery_code) = accounts_to_choose(&target);
         let mut screen = Self {
             gate_text: 14.,
+            incoming: incoming::Incoming::default(),
             choices,
             has_recovery_code,
             recovery: None,
@@ -589,6 +592,7 @@ impl UnlockScreen {
                 }));
                 self.phase = Phase::Open(screen);
                 self.refresh_menu(cx);
+                self.deliver_external(window, cx);
             }
             Err(message) => {
                 self.password.update(cx, |state, cx| state.focus(window, cx));
@@ -1263,7 +1267,7 @@ fn prepare_demo_vault(path: &Path) -> Result<(), String> {
 }
 
 fn main() {
-    let account = if std::env::args().any(|arg| arg == "--demo") { None } else { accounts::accounts().into_iter().next() };
+    let account = if std::env::args_os().any(|arg| arg == "--demo") { None } else { accounts::accounts().into_iter().next() };
     let target = match account {
         Some(account) => Target::Account(account),
         None => {
@@ -1274,7 +1278,11 @@ fn main() {
             Target::Demo(demo_vault_path())
         }
     };
-    gpui_kit::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx| {
+    let (sender, requests) = async_channel::bounded(8);
+    incoming::send(&sender, std::env::args_os().skip(1).filter_map(|arg| arg.into_string().ok()));
+    let app = gpui_kit::application().with_quit_mode(QuitMode::LastWindowClosed);
+    app.on_open_urls(move |urls| incoming::send(&sender, urls));
+    app.run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys(localvault_gpui::app_menu::key_bindings());
         // Same window as apps/desktop/src-tauri/tauri.conf.json: 1140 x 760, at least 900 wide,
@@ -1293,6 +1301,7 @@ fn main() {
         cx.open_window(options, |window, cx| {
             let screen = cx.new(|cx| UnlockScreen::new(target, window, cx));
             UnlockScreen::install_menu(&screen, window, cx);
+            screen.update(cx, |screen, cx| screen.receive_external(requests, window, cx));
             cx.new(|cx| Root::new(screen, window, cx))
         })
         .detach_and_log_err(cx);

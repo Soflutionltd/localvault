@@ -213,33 +213,10 @@ impl MainScreen {
         let Some(modal) = self.otp_link.take() else {
             return;
         };
-        let Some(home) = self.vaults.iter().find(|vault| vault.personal).or(self.vaults.first()).map(|vault| vault.id) else {
-            return self.show_toast("Aucun coffre où enregistrer.".into(), cx);
-        };
-        let draft = ItemDraft {
-            id: None,
-            kind: ItemKind::Login,
-            title: modal.link.issuer.clone(),
-            urls: Vec::new(),
-            username: modal.link.account.clone(),
-            password: Zeroizing::new(String::new()),
-            totp_uri: Some(Zeroizing::new(modal.link.uri.clone())),
-            notes: Zeroizing::new(String::new()),
-            custom_fields: Vec::new(),
-            tags: Vec::new(),
-            favorite: false,
-            attachments: Vec::new(),
-            passkeys: Vec::new(),
-        };
-        let outcome = self.vault.store().put_item(home, draft);
-        match outcome {
-            Ok(saved) => {
-                self.selected = Some(saved.id);
-                self.revealed.clear();
-                self.saved(cx);
-                self.open_editor(ItemKind::Login, Some(saved), window, cx);
-            }
-            Err(err) => self.refused(err, cx),
+        // A new login is a draft. Cancelling must not leave the secret in the vault.
+        self.open_editor(ItemKind::Login, None, window, cx);
+        if let Some(super::Modal::Editor(editor)) = &self.modal {
+            editor.update(cx, |editor, cx| editor.prefill_otp(&modal.link, window, cx));
         }
     }
 
@@ -248,6 +225,10 @@ impl MainScreen {
         let Some(modal) = &mut self.otp_link else {
             return;
         };
+        if !self.items.iter().any(|row| row.id == id && row.kind == ItemKind::Login && !row.archived && !row.deleted) {
+            modal.problem = Some("Connexion introuvable.".into());
+            return cx.notify();
+        }
         let read = self.vault.store().get_item(id);
         let item = match read {
             Ok(item) => item,
@@ -256,6 +237,10 @@ impl MainScreen {
                 return cx.notify();
             }
         };
+        if item.kind != ItemKind::Login || item.archived || item.deleted {
+            modal.problem = Some("Connexion introuvable.".into());
+            return cx.notify();
+        }
         let title = if item.title.is_empty() { "Sans titre".to_string() } else { item.title.clone() };
         if item.totp_uri.is_some() && modal.confirm_replace != Some(id) {
             modal.confirm_replace = Some(id);
@@ -390,6 +375,43 @@ impl MainScreen {
 #[cfg(test)]
 mod tests {
     use super::{ItemKind, ItemRow, Uuid, otp_candidates};
+
+    #[gpui_kit::test]
+    fn cancelling_a_new_login_from_a_link_leaves_no_entry(cx: &mut gpui_kit::TestAppContext) {
+        use super::{MainScreen, OtpauthLink};
+        use crate::main_screen::{Modal, Snapshot};
+        use gpui_kit::AppContext as _;
+        cx.update(gpui_kit::component::init);
+        let dir = std::env::temp_dir().join(format!("localvault-link-{}", Uuid::new_v4()));
+        let store = crate::demo::open_demo_vault(&dir.join("vault.db"), "correct horse").unwrap();
+        let initial = store.list_all_items().unwrap().len();
+        let snapshot = Snapshot::read(store).unwrap();
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let copy = slot.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot, window, cx));
+            *copy.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = slot.borrow().clone().unwrap();
+        screen.update_in(cx, |screen, window, cx| {
+            let link = OtpauthLink {
+                issuer: "Exemple".into(), account: "camille@exemple.fr".into(),
+                uri: "otpauth://totp/Exemple?secret=AAAAAAAAAAAAAAAA".into(),
+            };
+            screen.receive_otp_link(link.clone(), window, cx);
+            screen.otp_link_to_new_entry(window, cx);
+            let Some(Modal::Editor(editor)) = &screen.modal else { panic!("no editor") };
+            let draft = editor.read(cx).request(cx).draft;
+            assert!(draft.id.is_none());
+            assert_eq!(draft.title, link.issuer);
+            assert_eq!(draft.username, link.account);
+            assert_eq!(draft.totp_uri.as_ref().unwrap().as_str(), link.uri);
+            screen.close_modal(window, cx);
+            assert_eq!(screen.vault.store().list_all_items().unwrap().len(), initial);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn row(title: &str, url: &str, kind: ItemKind) -> ItemRow {
         ItemRow {

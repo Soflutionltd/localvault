@@ -9,6 +9,13 @@ pub struct OtpauthLink {
     pub account: String,
 }
 
+impl Drop for OtpauthLink {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.uri.zeroize();
+    }
+}
+
 /// True for what the system may hand over as a two-factor link.
 pub fn is_link(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();

@@ -27,6 +27,10 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
 
     let engine = Engine::start("0.0.0-test").unwrap();
     let before = engine.run(Command::Status).unwrap();
+    let path = home.join("invalide.localvault");
+    std::fs::write(&path, "{}").unwrap();
+    assert!(engine.run(Command::ReceiveInvitationFile { path, replace_later: false }).is_err());
+    assert!(engine.run(Command::PendingInvitationFile).unwrap().is_null());
     assert_eq!(before["unlocked"], false);
 
     // One setting changed the way the settings page does it: read, change, save. The file of
