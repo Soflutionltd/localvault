@@ -2854,3 +2854,20 @@ fn an_agent_vault_stays_readable_with_its_own_keys_once_locked() {
     assert!(other.list_items().unwrap().is_empty());
     assert!(crate::AgentVaultKeys::from_secret_string(agents, "1:zz").is_err());
 }
+
+#[test]
+fn cloud_envelope_hides_names_and_rejects_tampering_and_unrelated_devices() {
+    let (_home, mut owner) = fresh("owner.db");
+    let (_away, other) = fresh("other.db");
+    let vault = owner.ensure_personal_vault().unwrap();
+    let data = b"private folder name";
+    let mut bytes = owner.seal_folder_delta(vault, data).unwrap();
+    assert!(!bytes.windows(data.len()).any(|window| window == data));
+    assert_eq!(&**owner.open_folder_delta(&bytes).unwrap(), data);
+    assert!(other.open_folder_delta(&bytes).is_err());
+    for end in 0..bytes.len() {
+        assert!(owner.open_folder_delta(&bytes[..end]).is_err());
+    }
+    *bytes.last_mut().unwrap() ^= 1;
+    assert!(owner.open_folder_delta(&bytes).is_err());
+}
