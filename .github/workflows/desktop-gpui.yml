@@ -1,7 +1,5 @@
 name: Desktop GPUI
 on:
-  push:
-    branches: [wip/gpui-emballage]
   workflow_dispatch:
 
 permissions:
