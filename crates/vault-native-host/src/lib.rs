@@ -116,36 +116,40 @@ impl IpcServer {
     {
         ensure_private_parent(path)?;
         #[cfg(unix)]
-        {
+        let listener = {
             if path.exists() {
                 std::fs::remove_file(path)?;
             }
             let listener = UnixListener::bind(path)?;
             set_mode(path, 0o600)?;
-            let handler = Arc::new(handler);
-            loop {
-                let (stream, _) = listener.accept().await?;
-                let server = self.clone();
-                let handler = handler.clone();
-                tokio::spawn(async move {
-                    let _ = server.handle_conn(stream, handler).await;
-                });
-            }
-        }
+            listener
+        };
         #[cfg(not(unix))]
-        {
+        let listener = {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let addr = listener.local_addr()?;
             std::fs::write(path, addr.to_string())?;
-            let handler = Arc::new(handler);
-            loop {
-                let (stream, _) = listener.accept().await?;
-                let server = self.clone();
-                let handler = handler.clone();
-                tokio::spawn(async move {
-                    let _ = server.handle_conn(stream, handler).await;
-                });
-            }
+            listener
+        };
+        let handler = Arc::new(handler);
+        loop {
+            // A cancelled connection or temporary resource shortage must not
+            // permanently stop the listener. Keep the same private endpoint.
+            let (stream, _) = match listener.accept().await {
+                Ok(connection) => connection,
+                Err(err) if matches!(err.kind(), std::io::ErrorKind::InvalidInput | std::io::ErrorKind::PermissionDenied) => {
+                    return Err(err.into());
+                }
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+            };
+            let server = self.clone();
+            let handler = handler.clone();
+            tokio::spawn(async move {
+                let _ = server.handle_conn(stream, handler).await;
+            });
         }
     }
 

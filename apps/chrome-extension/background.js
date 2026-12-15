@@ -512,7 +512,8 @@ function nativeErrorFromMessage(msg) {
   return {
     ok: false,
     offline: true,
-    error: "LocalVault n'est pas ouvert sur votre ordinateur.",
+    connection_error: "unreachable",
+    error: "La liaison avec LocalVault a été interrompue.",
   };
 }
 
@@ -603,6 +604,7 @@ function nativeTimeoutAnswer() {
   return {
     ok: false,
     offline: true,
+    connection_error: "unreachable",
     error: "LocalVault ne répond pas à temps.",
   };
 }

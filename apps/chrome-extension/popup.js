@@ -904,6 +904,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     pendingApproval: false,
     hostMissing: Boolean(status && status.hostMissing),
     offline: Boolean(status && status.offline),
+    connectionError: status?.connection_error || "",
     exists: status && typeof status.exists === "boolean" ? status.exists : true,
     touchIdAvailable: Boolean(status && status.touch_id_available),
     touchIdReason: status && status.touch_id_reason ? status.touch_id_reason : "",
@@ -933,7 +934,8 @@ async function loadState(preloadedSession = null, openingStatus = null) {
       );
       unlockShowPassword = false;
     }
-    startUnlockWatch();
+    if (statusState.connectionError === "denied") stopUnlockWatch();
+    else startUnlockWatch();
   }
 
   if (statusState.browserAutofillOnly) {
@@ -3021,22 +3023,38 @@ function stopUnlockWatch() {
 
 function startUnlockWatch() {
   if (unlockWatchTimer) return;
+  let checking = false;
   unlockWatchTimer = setInterval(async () => {
+    if (checking) return;
+    const generation = loadSeq;
     const waitingForApp = unlockBusy && unlockBusyLabel === "app";
     if (statusState.unlocked || (unlockBusy && !waitingForApp) || statusState.loading) return;
+    checking = true;
     try {
       if (waitingForApp && (await readAppUnlockOutcome())) return;
       const next = await send({ cmd: "status" });
-      if (next && next.unlocked) {
+      if (!next || generation !== loadSeq || (unlockBusy && !waitingForApp)) return;
+      if (next.offline) {
+        const reason = next.connection_error || "";
+        if (reason === "denied") stopUnlockWatch();
+        if (!statusState.offline || statusState.connectionError !== reason) {
+          statusState.offline = true;
+          statusState.hostMissing = false;
+          statusState.connectionError = reason;
+          draw();
+        }
+      } else if (next.unlocked) {
         stopUnlockWatch();
         await loadState();
         draw();
-      } else if (next && statusState.offline && !next.offline) {
+      } else if (statusState.offline) {
         await loadState();
         draw();
       }
     } catch {
       // Silent background poll
+    } finally {
+      checking = false;
     }
   }, 1500);
 }
@@ -3190,6 +3208,14 @@ function renderOffline(container) {
     copyId.type = "button";
     copyId.addEventListener("click", () => copyText(ext.runtime.id, "Identifiant"));
     card.append(copyId);
+  } else if (statusState.offline && statusState.connectionError !== "missing") {
+    const denied = statusState.connectionError === "denied";
+    card.append(
+      el("h2", denied ? "Connexion refusée" : "Liaison avec LocalVault interrompue"),
+      el("p", denied
+        ? "Vérifiez les autorisations dans Réglages → Navigateur de LocalVault."
+        : "Si LocalVault est déjà ouvert, relancez-le. La connexion reprendra automatiquement.", "note"),
+    );
   } else if (statusState.offline) {
     const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(

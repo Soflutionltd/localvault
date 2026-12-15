@@ -39,7 +39,14 @@ before(async () => {
         return { ok: false, unlocked: false, error: 'Annulé' };
       }
       if (mode === 'slow') await new Promise(resolve => setTimeout(resolve, 2500));
-      if (mode === 'offline') return { ok: false, offline: true };
+      if (mode === 'offline') return { ok: false, offline: true, connection_error: 'missing' };
+      if (mode === 'denied') {
+        const { refusals = 0 } = await chrome.storage.local.get('refusals');
+        await chrome.storage.local.set({ refusals: refusals + 1 });
+      }
+      if (mode === 'unreachable' || mode === 'denied') {
+        return {ok: false, offline: true, connection_error: mode};
+      }
       return { ok: true, exists: mode !== 'empty', unlocked: mode === 'open',
         touch_id_available: mode !== 'password' };
     };
@@ -106,6 +113,25 @@ test('offline and missing accounts never prompt', async () => {
   await open('empty');
   await until("view.document.body.innerText.includes('Aucun compte')");
   assert.deepEqual(await calls(), []);
+});
+
+test('an interrupted link is not reported as a closed or uninstalled app', async () => {
+  await open('unreachable');
+  await until("view.document.body.innerText.includes('interrompue')");
+  assert.equal(await popup("!!view.document.querySelector('.offline-card button')"), false);
+  assert.deepEqual(await calls(), []);
+  await open('denied');
+  await until("view.document.body.innerText.includes('Connexion refusée')");
+  assert.deepEqual(await calls(), []);
+});
+
+test('a refusal during reconnection stops polling without a second request', async () => {
+  await open('offline');
+  await until("view.document.body.innerText.includes('Ouvrez LocalVault')");
+  await control.evaluate("return chrome.storage.local.set({mode: 'denied', refusals: 0})");
+  await until("view.document.body.innerText.includes('Connexion refusée')");
+  await wait(1800);
+  assert.equal(await control.evaluate("return chrome.storage.local.get('refusals').then(d => d.refusals)"), 1);
 });
 
 test('first browser authorization remains explicit', async () => {
