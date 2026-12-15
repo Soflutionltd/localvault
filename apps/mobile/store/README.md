@@ -45,8 +45,8 @@ SÉCURITÉ
 SYNCHRONISATION SANS CLOUD
 Associez votre ordinateur ou un autre téléphone avec un code QR : vos coffres se synchronisent entre vos appareils, directement sur le même réseau ou via un relais chiffré sinon, toujours chiffrés de bout en bout.
 
-OPEN SOURCE
-Le code source est public, sous licence Apache 2.0, sur GitHub (Soflutionltd/localvault).
+CODE SOURCE
+Le code source de LocalVault est consultable sur GitHub (Soflutionltd/localvault) sous licence PolyForm Shield 1.0.0.
 
 Gratuit, sans publicité et sans aucune collecte de données.
 ```
@@ -80,8 +80,8 @@ SECURITY
 SYNC WITHOUT THE CLOUD
 Pair your computer or another phone with a QR code: your vaults sync between your devices, directly on the same network or through an encrypted relay otherwise, always end-to-end encrypted.
 
-OPEN SOURCE
-The source code is public under the Apache 2.0 license on GitHub (Soflutionltd/localvault).
+SOURCE CODE
+LocalVault’s source code is available on GitHub (Soflutionltd/localvault) under the PolyForm Shield License 1.0.0.
 
 Free, with no ads and no data collection.
 ```

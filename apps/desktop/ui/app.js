@@ -15669,11 +15669,8 @@ function renderSettingsPane(pane, status, settings, vaults = cachedVaults) {
     emblem,
     el("h2", "LocalVault", "gate-title"),
     el("p", `LocalVault · version ${status.version || "0.1.0"}`, "detail-sub"),
-    el(
-      "p",
-      "Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence source-available PolyForm Shield 1.0.0.",
-      "section-desc",
-    ),
+    el("p", "Gestionnaire de mots de passe avec chiffrement de bout en bout.", "section-desc"),
+    el("p", "Licence de LocalVault · PolyForm Shield 1.0.0", "section-desc"),
     updateRow,
     brandCard,
   );

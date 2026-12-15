@@ -22,11 +22,13 @@ const LINKS: [(&str, &str); 3] = [
     ("GitHub", "https://github.com/Soflutionltd"),
 ];
 
-/// Whose work LocalVault shows or reads, and under which licence.
-const CREDITS: [&str; 3] = [
-    "Images des catégories et icônes 3D : Fluent Emoji, Microsoft, licence MIT.",
-    "Sites à clés d'accès : Passkeys Directory, par 2factorauth (CC BY 4.0).",
-    "Sites à 2FA : 2FA Directory, par 2factorauth (licence MIT).",
+const APP_LICENSE: &str = "PolyForm Shield 1.0.0";
+
+/// Third-party resources and the licence specific to each one.
+const CREDITS: [(&str, &str); 3] = [
+    ("Icônes 3D et images des catégories · Fluent Emoji de Microsoft", "MIT"),
+    ("Clés d’accès · Passkeys Directory de 2factorauth", "CC BY 4.0"),
+    ("Double authentification · 2FA Directory de 2factorauth", "MIT"),
 ];
 
 pub(super) fn shortcuts() -> Vec<AnyElement> {
@@ -207,12 +209,16 @@ impl SettingsPage {
             )
             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("LocalVault"))
             .child(note(super::VERSION_LABEL))
+            .child(note("Gestionnaire de mots de passe avec chiffrement de bout en bout."))
             .child(
                 div()
-                    .max_w(px(520.))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(6.))
                     .text_size(px(13.))
-                    .text_color(rgb(secondary_color()))
-                    .child("Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence source-available PolyForm Shield 1.0.0."),
+                    .child(div().text_color(rgb(secondary_color())).child("Licence de LocalVault"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(APP_LICENSE)),
             );
         let mut updates = card().p(px(16.)).gap(px(10.));
         if let Some(offer) = &self.update {
@@ -261,17 +267,38 @@ impl SettingsPage {
                 })
             })));
         let mut credits = card();
-        for (index, line) in CREDITS.into_iter().enumerate() {
+        for (index, (resource, license)) in CREDITS.into_iter().enumerate() {
             credits = credits
                 .when(index > 0, |credits| credits.child(divider()))
-                .child(div().px(px(16.)).py(px(10.)).text_size(px(13.)).child(line));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .text_size(px(13.))
+                        .child(div().min_w_0().child(resource))
+                        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(license)),
+                );
         }
         vec![
             hero.into_any_element(),
             updates.into_any_element(),
             brand.into_any_element(),
-            heading("Crédits et licences").into_any_element(),
+            heading("Licences des ressources tierces").into_any_element(),
             credits.into_any_element(),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn about_license_matches_repository() {
+        let license = include_str!("../../../../LICENSE");
+        let title = license.lines().find_map(|line| line.strip_prefix("# ")).unwrap();
+        assert_eq!(super::APP_LICENSE, title.replace(" License ", " "));
     }
 }
