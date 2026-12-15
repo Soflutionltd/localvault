@@ -85,16 +85,28 @@ fn the_pages_read_the_devices_and_the_accounts_of_a_computer_from_the_backend() 
         remember_touch_id: false,
     });
     assert!(refused.is_err());
-    let added = engine
-        .run(Command::AddAccount {
-            name: "Équipe".into(),
-            email: "equipe@exemple.fr".into(),
-            color: "indigo".into(),
-            password: "Tournesol-Vert-42".into(),
-            remember_touch_id: false,
-        })
-        .unwrap();
+    let legacy = engine.run(Command::AddAccount {
+        name: "Équipe".into(), email: "equipe@exemple.fr".into(), color: "indigo".into(),
+        password: "Tournesol-Vert-42".into(), remember_touch_id: false,
+    });
+    assert!(legacy.is_err(), "password-only registration is disabled");
+    assert_eq!(accounts::accounts().len(), 1);
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let password = "Tournesol-Vert-42";
+    let added = engine.run(Command::RegisterAccount {
+        email: "equipe@exemple.fr".into(), password: password.into(),
+        code: vault_core::totp_now(&secret).unwrap().code, secret: secret.to_string(),
+    }).unwrap();
     let added_id = added["created_account_id"].as_str().unwrap().to_string();
+    let team = localvault_gpui::accounts::accounts().into_iter().find(|a| a.id == added_id).unwrap();
+    assert!(engine.opened_vault(&added_id).is_none());
+    let (store, _hold) = localvault_gpui::accounts::open(&team, password, localvault_gpui::accounts::Proof::Password, None).unwrap();
+    let mut team_vault = Vault::synced(&team, store).unwrap();
+    engine.adopt(&added_id, &team_vault, &team.db_path, true).unwrap();
+    team_vault.managed_by_engine();
+    engine.run(Command::UpdateAccount {
+        account_id: added_id.clone(), name: "Équipe".into(), email: "equipe@exemple.fr".into(), color: "indigo".into(),
+    }).unwrap();
     // A new account administers no protected vault: its pairing code shows at once, with its picture.
     let code = engine.run(Command::PairingQr { account_id: Some(added_id.clone()), totp_code: None, current_password: None }).unwrap();
     match qr_answer(&code).unwrap() {

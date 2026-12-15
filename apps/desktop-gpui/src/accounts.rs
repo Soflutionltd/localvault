@@ -6,7 +6,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vault_core::{AppKind, Store};
-#[cfg(target_os = "macos")]
 use zeroize::Zeroizing;
 
 use crate::device::{device_name, this_device_id};
@@ -105,12 +104,20 @@ pub fn hold_opened(account: &Account) -> Result<Hold, String> {
     hold(account)
 }
 
+/// A setup code is only valid for a vault without an existing authenticator.
+pub enum SecondFactor {
+    Code(String),
+    Enroll { secret: Zeroizing<String>, code: String },
+}
+
 /// Why an account did not open.
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenError {
     /// The account has a two-factor code this computer was never shown: it is asked for, then
     /// the opening is tried again with it.
     NeedsTotp,
+    NeedsEnrollment,
+    NeedsPassword,
     Refused(String),
 }
 
@@ -143,9 +150,9 @@ fn text(err: vault_core::Error) -> String {
 /// Opens an account the way the shipped app does: the vault learns which app and which computer
 /// hold it, a computer it never saw gives the two-factor code first, the bin drops what is older
 /// than 30 days, the opening is written in the activity log.
-pub fn open(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<(Store, Hold), OpenError> {
+pub fn open(account: &Account, password: &str, proof: Proof, factor: Option<&SecondFactor>) -> Result<(Store, Hold), OpenError> {
     let hold = hold(account)?;
-    let store = open_unheld(account, password, proof, totp_code)?;
+    let store = open_unheld(account, password, proof, factor)?;
     Ok((store, hold))
 }
 
@@ -219,15 +226,15 @@ fn stamp_password_opening() -> Result<(), String> {
 }
 
 /// The opening itself, once nothing else holds the vault.
-fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<Store, OpenError> {
-    open_with_clock(account, password, proof, totp_code, Instant::now)
+fn open_unheld(account: &Account, password: &str, proof: Proof, factor: Option<&SecondFactor>) -> Result<Store, OpenError> {
+    open_with_clock(account, password, proof, factor, Instant::now)
 }
 
 fn open_with_clock(
     account: &Account,
     password: &str,
     proof: Proof,
-    totp_code: Option<&str>,
+    factor: Option<&SecondFactor>,
     clock: impl FnOnce() -> Instant,
 ) -> Result<Store, OpenError> {
     let mut store = Store::open(&account.db_path, password).map_err(|err| match err {
@@ -237,8 +244,22 @@ fn open_with_clock(
     })?;
     store.set_app(AppKind::Desktop);
     store.set_device_id(&this_device_id()?).map_err(text)?;
-    if store.needs_totp_on_this_device().map_err(text)? {
-        let code = totp_code.map(str::trim).filter(|code| !code.is_empty()).ok_or(OpenError::NeedsTotp)?;
+    let enrolled = store.has_account_totp().map_err(text)?.is_some();
+    let first = !enrolled || !crate::device::login_seen(&account.db_path)
+        || store.needs_totp_on_this_device().map_err(text)?;
+    if first && proof != Proof::Password {
+        return Err(OpenError::NeedsPassword);
+    }
+    if first || factor.is_some() {
+        let code = match (enrolled, factor) {
+            (false, Some(SecondFactor::Enroll { code, .. })) => code.trim(),
+            (false, _) => return Err(OpenError::NeedsEnrollment),
+            (true, Some(SecondFactor::Code(code))) if !code.trim().is_empty() => code.trim(),
+            (true, Some(SecondFactor::Enroll { .. })) => {
+                return Err(OpenError::Refused("Double authentification déjà activée. Annulez puis reconnectez-vous.".into()));
+            }
+            (true, _) => return Err(OpenError::NeedsTotp),
+        };
         let mut failures = totp_failures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = clock();
         let recent = failures.entry(account.id.clone()).or_default();
@@ -248,16 +269,28 @@ fn open_with_clock(
                 "Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into(),
             ));
         }
-        if !store.confirm_device_with_totp(code).map_err(text)? {
+        let verified = match factor {
+            Some(SecondFactor::Enroll { secret, .. }) => {
+                match store.enable_account_totp(password, secret, code) {
+                    Ok(_) => true,
+                    Err(vault_core::Error::Totp(_)) => false,
+                    Err(err) => return Err(OpenError::Refused(text(err))),
+                }
+            }
+            _ => store.confirm_device_with_totp(code).map_err(text)?,
+        };
+        if !verified {
             recent.push(now);
             return Err(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()));
         }
         recent.clear();
+        drop(failures);
+        crate::device::remember_login(&account.db_path);
         // As in the shipped app, the log and the bin never keep an account closed: a line that
         // cannot be written is reported and the opening goes on.
         if let Err(err) = store.record_activity(
             "device_confirmed",
-            "Nouvel appareil confirmé",
+            "Connexion confirmée",
             &format!("{} confirmé avec le code 2FA du compte", device_name()),
             None,
             None,
@@ -313,11 +346,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("vault.db");
         let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(dir.join("gpui-2fa-confirmed"));
         Account { id: format!("acc-{name}"), name: name.into(), db_path }
     }
 
     #[test]
-    fn an_account_opens_with_its_password_and_says_so_in_its_log() {
+    fn a_legacy_account_requires_enrollment_before_password_or_touch_can_open_it() {
         let account = account("plain");
         drop(Store::create(&account.db_path, "correct-horse", &KdfParams::default()).unwrap());
 
@@ -325,14 +359,52 @@ mod tests {
             open_unheld(&account, "wrong-battery", Proof::Password, None).err(),
             Some(OpenError::Refused("Mot de passe incorrect.".into()))
         );
-        let store = open_unheld(&account, "correct-horse", Proof::TouchId, None).unwrap();
+        let attempt = |proof, factor| open_unheld(&account, "correct-horse", proof, factor);
+        crate::device::remember_login(&account.db_path);
+        assert_eq!(attempt(Proof::Password, None).err(), Some(OpenError::NeedsEnrollment));
+        assert_eq!(attempt(Proof::TouchId, None).err(), Some(OpenError::NeedsPassword));
+        let secret = vault_core::generate_totp_secret().unwrap();
+        let bad = SecondFactor::Enroll { secret: secret.clone(), code: "12".into() };
+        assert!(matches!(attempt(Proof::Password, Some(&bad)), Err(OpenError::Refused(_))));
+        assert_eq!(attempt(Proof::Password, None).err(), Some(OpenError::NeedsEnrollment));
+        let code = vault_core::totp_now(&secret).unwrap().code;
+        let setup = SecondFactor::Enroll { secret, code };
+        drop(attempt(Proof::Password, Some(&setup)).unwrap());
+        assert!(matches!(attempt(Proof::Password, Some(&setup)), Err(OpenError::Refused(_))));
+        let store = attempt(Proof::TouchId, None).unwrap();
         let last = store.list_activity(1).unwrap().remove(0);
         assert_eq!((last.kind.as_str(), last.detail.as_str()), ("unlock", "Touch ID"));
     }
 
     #[test]
+    fn first_login_requires_a_code_even_if_this_device_was_previously_trusted() {
+        let account = account("first");
+        let secret = vault_core::generate_totp_secret().unwrap();
+        // A password-only marker from an older release is not evidence of GPUI 2FA.
+        std::fs::write(account.db_path.with_file_name("gpui-password-confirmed"), []).unwrap();
+        let past = now_epoch_secs() - 90;
+        let code = vault_core::totp_for_base32_at(&secret, past).unwrap();
+        let mut store = Store::create(&account.db_path, "correct-horse", &KdfParams::testing()).unwrap();
+        store.set_device_id(&this_device_id().unwrap()).unwrap();
+        store.set_time_ms(past * 1000);
+        store.enable_account_totp("correct-horse", &secret, &code).unwrap();
+        drop(store);
+        assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, None).err(), Some(OpenError::NeedsTotp));
+        let replay = SecondFactor::Code(code);
+        assert!(matches!(open_unheld(&account, "correct-horse", Proof::Password, Some(&replay)), Err(OpenError::Refused(_))));
+        assert!(!crate::device::login_seen(&account.db_path));
+        let current = SecondFactor::Code(vault_core::totp_now(&secret).unwrap().code);
+        drop(open_unheld(&account, "correct-horse", Proof::Password, Some(&current)).unwrap());
+        assert!(crate::device::login_seen(&account.db_path));
+        assert!(matches!(open_unheld(&account, "correct-horse", Proof::Password, Some(&current)), Err(OpenError::Refused(_))));
+        drop(open_unheld(&account, "correct-horse", Proof::Password, None).unwrap());
+    }
+
+    #[test]
     fn a_computer_the_account_never_saw_gives_the_code_first_and_three_wrong_ones_wait() {
         let account = account("guarded");
+        // Even a copied marker cannot grant trust to a different device.
+        crate::device::remember_login(&account.db_path);
         {
             let mut store = Store::create(&account.db_path, "correct-horse", &KdfParams::default()).unwrap();
             store.set_device_id("another-computer").unwrap();
@@ -341,12 +413,12 @@ mod tests {
             store.enable_account_totp("correct-horse", &secret, &code).unwrap();
         }
         assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, None).err(), Some(OpenError::NeedsTotp));
-        assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, Some("  ")).err(), Some(OpenError::NeedsTotp));
+        assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, Some(&SecondFactor::Code("  ".into()))).err(), Some(OpenError::NeedsTotp));
         // Opening the encrypted store on every attempt can take longer than the guard window.
         // Control only the guard clock, keeping the real store and code checks.
         let start = Instant::now();
         let attempt = |millis| {
-            open_with_clock(&account, "correct-horse", Proof::Password, Some("12"), || start + Duration::from_millis(millis)).err()
+            open_with_clock(&account, "correct-horse", Proof::Password, Some(&SecondFactor::Code("12".into())), || start + Duration::from_millis(millis)).err()
         };
         let incorrect = Some(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()));
         let blocked = Some(OpenError::Refused("Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into()));

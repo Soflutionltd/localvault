@@ -102,7 +102,7 @@ const SECTIONS: &[Section] = &[
     Section { name: "Sécurité", path: paths::SHIELD, topics: &[
         #[cfg(target_os = "macos")]
         ("Pourquoi mon mot de passe est-il demandé avant Touch ID ?", &[
-            "À la première connexion sur ce Mac, saisissez l’adresse e-mail du compte et son mot de passe.",
+            "À la première connexion sur ce Mac, saisissez votre adresse e-mail et votre mot de passe, puis le code à six chiffres de votre application d’authentification.",
             "Ouvrez Réglages puis Sécurité et activez Touch ID sur un Mac compatible. Validez la demande de macOS.",
             "Gardez votre mot de passe en lieu sûr. Chaque compte doit être déverrouillé séparément.",
         ]),

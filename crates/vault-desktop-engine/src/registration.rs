@@ -71,6 +71,8 @@ pub(super) fn register(
             fs::remove_file(&path).map_err(io)?;
             return Err(message);
         }
+        // Registration already verified a fresh code on this device.
+        device::remember_login(&path);
         *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = next;
         Ok(json!({ "created_account_id": id }))
     })();

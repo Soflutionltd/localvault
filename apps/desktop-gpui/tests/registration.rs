@@ -21,12 +21,21 @@ fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
         let code = if valid { totp_now(&uri).unwrap().code.to_string() } else { "invalid".to_owned() };
         engine.run(Command::RegisterAccount { email: email.into(), password: password.clone(), secret: secret.to_string(), code })
     };
+    let unlock = |create| engine.run(Command::Unlock {
+        account_id: None, path: None, password: password.clone(), create,
+        remember_touch_id: false, totp_code: None,
+    });
+    assert!(unlock(true).is_err(), "legacy creation must never publish an unprotected session");
     assert!(register(first, false).is_err());
     assert!(accounts::accounts().is_empty());
     assert_eq!(register(first, true).unwrap()["created_account_id"], "primary");
     let primary = accounts::accounts().remove(0);
     assert_eq!(Settings::load().account_identity("primary").1, first);
     assert!(register("CAMILLE@exemple.fr", true).is_err());
+    assert!(localvault_gpui::device::login_seen(&primary.db_path));
+    std::fs::remove_file(primary.db_path.with_file_name("gpui-2fa-confirmed")).unwrap();
+    assert!(unlock(false).is_err(), "a background unlock cannot bypass the first challenge");
+    assert!(engine.opened_vault(&primary.id).is_none());
     assert!(Store::open(&primary.db_path, "wrong").is_err());
     let mut store = Store::open(&primary.db_path, &password).unwrap();
     assert!(store.has_account_totp().unwrap().is_some());
@@ -45,6 +54,8 @@ fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
     std::fs::write(&path, invitation).unwrap();
     stage().unwrap();
     assert_eq!(engine.run(Command::PendingInvitationFile).unwrap()["email"], second);
+    assert!(register(second, false).is_err());
+    assert_eq!(accounts::accounts().len(), 1);
     let account = register(second, true).unwrap();
     assert_ne!(account["created_account_id"], "primary");
     assert_eq!(accounts::accounts().len(), 2);

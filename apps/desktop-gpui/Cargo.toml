@@ -52,6 +52,7 @@ security-framework = "3"
 all = { level = "warn", priority = -1 }
 
 [dev-dependencies]
+vault-core = { path = "../../crates/vault-core", features = ["test-utils"] }
 gpui-kit = { version = "1.0.0", features = ["test-support"] }
 qrcode = { version = "0.14.1", default-features = false }
 

@@ -21,7 +21,7 @@ use gpui_kit::*;
 use vault_core::Store;
 use zeroize::Zeroizing;
 
-use localvault_gpui::accounts::{self, Account, OpenError, Proof};
+use localvault_gpui::accounts::{self, Account, OpenError, Proof, SecondFactor};
 use localvault_gpui::accounts_page::{RecoveryEvent, RecoveryModal, Way};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::engine::{Engine, Request};
@@ -109,7 +109,7 @@ enum Target {
 /// `showNewDeviceCodePrompt()`: what the card says while it asks for the two-factor code.
 const AWAITING_CODE_TTL: Duration = Duration::from_secs(120);
 
-const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Gardez ce code pour vous.";
+const CONFIRM_LOGIN_INTRO: &str = "Saisissez le code à six chiffres de votre application d’authentification. Gardez ce code pour vous.";
 
 struct UnlockScreen {
     entry: Entry,
@@ -312,7 +312,7 @@ impl UnlockScreen {
         account: Account,
         password: Zeroizing<String>,
         proof: Proof,
-        code: Option<String>,
+        factor: Option<SecondFactor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -322,7 +322,7 @@ impl UnlockScreen {
         let generation = self.unlock_generation;
         let opening = cx.background_spawn(async move {
             // The sync starts with the vault, off the window's thread: the node binds its sockets.
-            let outcome = accounts::open(&account, &password, proof, code.as_deref()).and_then(|(store, hold)| {
+            let outcome = accounts::open(&account, &password, proof, factor.as_ref()).and_then(|(store, hold)| {
                 Vault::synced(&account, store).map(|vault| (vault, hold)).map_err(OpenError::Refused)
             });
             (outcome, password)
@@ -333,6 +333,15 @@ impl UnlockScreen {
                 return Ok(());
             }
             this.update_in(cx, |this, window, cx| match outcome {
+                Err(OpenError::NeedsPassword) => {
+                    this.use_password(Some("Saisissez votre mot de passe pour configurer ou confirmer la double authentification.".into()), window, cx);
+                }
+                Err(OpenError::NeedsEnrollment) => this.enroll_existing(opened, password, window, cx),
+                Err(OpenError::Refused(message)) if this.enrolling_existing() => {
+                    this.phase = Phase::Locked { error: Some(message.into()) };
+                    this.code.update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                }
                 Err(OpenError::NeedsTotp) => this.ask_code(password, proof, None, window, cx),
                 Err(OpenError::Refused(message)) if this.awaiting_code.is_some() => {
                     this.ask_code(password, proof, Some(message), window, cx);
@@ -348,7 +357,6 @@ impl UnlockScreen {
                     this.last_activity.set(Instant::now());
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
-                    if proof == Proof::Password { entry::remember(&opened) }
                     let setup = this.requested_touch(&opened.id, proof);
                     let welcome = std::mem::take(&mut this.entry.welcome);
                     this.entry.clear(window, cx);
@@ -478,7 +486,7 @@ impl UnlockScreen {
             cx.notify();
             return;
         }
-        self.open_account(account, password, proof, Some(digits), window, cx);
+        self.open_account(account, password, proof, Some(SecondFactor::Code(digits)), window, cx);
     }
 
     /// Back to the password: the one already given is forgotten.
@@ -1294,11 +1302,12 @@ impl Render for UnlockScreen {
             .flex_col()
             .gap(px(18.))
             .child(if self.awaiting_code.is_some() {
-                self.head("Nouvel appareil", NEW_DEVICE_INTRO)
+                self.head("Confirmer la connexion", CONFIRM_LOGIN_INTRO)
             } else {
                 match self.entry.form {
                     Form::Login => self.head("LocalVault", "Votre coffre-fort universel local."),
                     Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
+                    Form::Verify if self.enrolling_existing() => self.head("Activer la double authentification", "Scannez ce code QR avec une autre application d’authentification, puis saisissez le code à six chiffres pour déverrouiller votre compte."),
                     Form::Verify => self.head("Double authentification", "Scannez ce QR avec une autre application d’authentification. Saisissez les six chiffres affichés. Ce code est personnel, même si vous êtes invité."),
                     Form::Pair => self.head("Associer cet appareil", "Collez le code de votre autre appareil et choisissez un mot de passe local."),
                 }

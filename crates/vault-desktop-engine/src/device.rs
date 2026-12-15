@@ -1,5 +1,18 @@
 //! What tells this computer from another: its hardware identifier and the name its owner gave it.
 
+/// A missing local login marker requires a fresh challenge. Its presence never
+/// replaces the vault's own device-specific trust check.
+#[cfg(feature = "gpui-unlock")]
+pub fn login_seen(path: &std::path::Path) -> bool {
+    path.with_file_name("gpui-2fa-confirmed").is_file()
+}
+
+#[cfg(feature = "gpui-unlock")]
+pub fn remember_login(path: &std::path::Path) {
+    let _ = std::fs::OpenOptions::new().create_new(true).write(true)
+        .open(path.with_file_name("gpui-2fa-confirmed"));
+}
+
 /// This computer's own hardware identifier, which a copied vault file does not carry along.
 pub fn this_device_id() -> Result<String, String> {
     let id = match machine_uid::get() {

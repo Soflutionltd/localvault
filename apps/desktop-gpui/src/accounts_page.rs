@@ -742,8 +742,6 @@ pub struct AccountsPage {
     rows: Listing<Vec<AccountRow>>,
     /// Whether this computer has its main account: without it an account can only be joined.
     has_primary: bool,
-    biometric: bool,
-    biometric_label: SharedString,
     start: Option<Start>,
     shown: Shown,
     name: Entity<InputState>,
@@ -757,7 +755,6 @@ pub struct AccountsPage {
     join_password: Entity<InputState>,
     new_color: String,
     revealed: bool,
-    remember: bool,
     add_error: Option<SharedString>,
     recovery: Option<(Entity<RecoveryModal>, Subscription)>,
     busy: bool,
@@ -781,8 +778,6 @@ impl AccountsPage {
             open_id,
             rows: Listing::Loading,
             has_primary: true,
-            biometric: false,
-            biometric_label: "Touch ID sur ce Mac".into(),
             start: Some(start),
             shown: if start == Start::Add { Shown::Add } else { Shown::Account(String::new()) },
             name,
@@ -796,7 +791,6 @@ impl AccountsPage {
             join_password: line("Mot de passe local (8 caractères min.)", true, window, cx),
             new_color: "indigo".into(),
             revealed: false,
-            remember: false,
             add_error: None,
             recovery: None,
             busy: false,
@@ -857,14 +851,8 @@ impl AccountsPage {
             }
         };
         self.has_primary = status["exists"].as_bool().unwrap_or(false);
-        self.biometric = status["biometric_supported"].as_bool().unwrap_or(false);
-        if let Some(label) = status["biometric_label"].as_str().filter(|label| !label.is_empty()) {
-            self.biometric_label = label.to_string().into();
-        }
         let rows = accounts_of(&status);
         if self.start.take().is_some() {
-            // The first answer: the boxes take what this computer offers.
-            self.remember = self.biometric;
             self.joining = !self.has_primary;
             self.new_color = if self.joining { "emerald" } else { "indigo" }.into();
         }
@@ -980,14 +968,14 @@ impl AccountsPage {
         self.add_error = None;
         let read = |state: &Entity<InputState>, cx: &App| state.read(cx).value().to_string();
         if !self.joining { return }
-        let (color, remember_touch_id) = (self.new_color.clone(), self.biometric && self.remember);
+        let color = self.new_color.clone();
         let (name, email, password) = (read(&self.join_name, cx).trim().to_string(), read(&self.join_email, cx), read(&self.join_password, cx));
         let payload = self.join_code.read(cx).value().trim().to_string();
         let (command, name) = if self.has_primary {
-            (Command::JoinAccount { name: name.clone(), email, color, password, payload, remember_touch_id }, name)
+            (Command::JoinAccount { name: name.clone(), email, color, password, payload, remember_touch_id: false }, name)
         } else {
             let name = if name.is_empty() { "Compte partagé".to_string() } else { name };
-            (Command::JoinInitialAccount { name: name.clone(), email, password, payload, remember_touch_id }, name)
+            (Command::JoinInitialAccount { name: name.clone(), email, password, payload, remember_touch_id: false }, name)
         };
         self.busy = true;
         let keep = self.open_id.clone();
@@ -1003,7 +991,7 @@ impl AccountsPage {
                     let id = Some(text(&answer["created_account_id"])).filter(|id| !id.is_empty());
                     id.unwrap_or_else(|| text(&answer["joined_account_id"]))
                 });
-                // The backend opened the new account: this window opens it when it is chosen.
+                // Keep the new account closed until its first interactive login.
                 close_others(engine, keep.as_deref(), &[added.as_deref().unwrap_or_default()]);
                 let answer = answer?;
                 Ok((added.unwrap_or_default(), answer["applied_ops"].as_u64().unwrap_or(0), engine.run(Command::Status)?))
@@ -1233,15 +1221,7 @@ impl AccountsPage {
             .child(code_area(&self.join_code))
             .child(field_label("Mot de passe local"))
             .child(eye("join-eye", &self.join_password));
-        form.when(self.biometric, |form| {
-            form.child(check("add-remember", self.remember, format!("Mémoriser avec {}", self.biometric_label)).mt(px(4.)).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.remember = !this.remember;
-                    cx.notify();
-                },
-            )))
-        })
-        .when_some(self.add_error.clone(), |form, message| form.child(problem(message)))
+        form.when_some(self.add_error.clone(), |form, message| form.child(problem(message)))
         .child(
             actions().mt(px(6.)).justify_end().child(
                 button("add-submit", if self.busy { "Connexion…" } else { "Rejoindre et synchroniser" }, ButtonTone::Primary, !self.busy)

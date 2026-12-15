@@ -1285,23 +1285,12 @@ pub async fn dispatch(
             let account_id = format!("acc-{}", &Uuid::new_v4().simple().to_string()[..12]);
             let dir = account_dir(&account_id);
             let db_path = dir.join("vault.db");
-            open_account_vault(
-                state,
-                &account_id,
-                &db_path,
-                &password,
-                VaultOpening {
-                    create: true,
-                    via_master_password: true,
-                    ensure_personal: false,
-                    totp_code: None,
-                },
-            )
-            .await?;
-            let node = node_for_account(state, Some(&account_id))?;
+            let node = pairing_node(state, &account_id, &db_path, &password).await?;
             let report = match node.connect_with_pairing(&trimmed_payload).await {
                 Ok(report) => report,
                 Err(err) => {
+                    #[cfg(feature = "gpui-unlock")]
+                    node.shutdown().await;
                     lock_account(state, Some(&account_id)).await;
                     account_link::forget_account(&account_id);
                     let _ = std::fs::remove_dir_all(&dir);
@@ -1312,6 +1301,8 @@ pub async fn dispatch(
                 let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
                 let _ = store.ensure_personal_vault();
             }
+            #[cfg(feature = "gpui-unlock")]
+            node.shutdown().await;
             let record = AccountRecord {
                 id: account_id.clone(),
                 name: trimmed_name,
@@ -1337,7 +1328,7 @@ pub async fn dispatch(
                 lock_account(state, Some(&account_id)).await;
                 return Err(message);
             }
-            if remember_touch_id {
+            if remember_touch_id && !cfg!(feature = "gpui-unlock") {
                 let _ = touch::store_password_for(&account_id, &password);
             }
             let mut reply = status(state);
@@ -1371,23 +1362,12 @@ pub async fn dispatch(
                 );
             }
             let password = Zeroizing::new(password);
-            open_account_vault(
-                state,
-                PRIMARY_ACCOUNT_ID,
-                &db_path,
-                &password,
-                VaultOpening {
-                    create: true,
-                    via_master_password: true,
-                    ensure_personal: false,
-                    totp_code: None,
-                },
-            )
-            .await?;
-            let node = node_for_account(state, Some(PRIMARY_ACCOUNT_ID))?;
+            let node = pairing_node(state, PRIMARY_ACCOUNT_ID, &db_path, &password).await?;
             let report = match node.connect_with_pairing(&trimmed_payload).await {
                 Ok(report) => report,
                 Err(err) => {
+                    #[cfg(feature = "gpui-unlock")]
+                    node.shutdown().await;
                     lock_account(state, Some(PRIMARY_ACCOUNT_ID)).await;
                     account_link::forget_account(PRIMARY_ACCOUNT_ID);
                     let _ = std::fs::remove_file(&db_path);
@@ -1400,6 +1380,8 @@ pub async fn dispatch(
                 let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
                 let _ = store.ensure_personal_vault();
             }
+            #[cfg(feature = "gpui-unlock")]
+            node.shutdown().await;
             let trimmed_name = name.trim().to_string();
             let trimmed_email = email.trim().to_string();
             let saved = {
@@ -1434,7 +1416,7 @@ pub async fn dispatch(
                 lock_account(state, Some(PRIMARY_ACCOUNT_ID)).await;
                 return Err(message);
             }
-            if remember_touch_id {
+            if remember_touch_id && !cfg!(feature = "gpui-unlock") {
                 let _ = touch::store_password_for(PRIMARY_ACCOUNT_ID, &password);
             }
             let mut reply = status(state);
@@ -1711,6 +1693,8 @@ pub async fn dispatch(
                 lock_account(state, Some(&acc_id)).await;
                 return Err("Compte récupéré. Le déverrouillage biométrique n’a pas pu être mis à jour. Utilisez votre nouveau mot de passe.".into());
             }
+            #[cfg(feature = "gpui-unlock")]
+            device::remember_login(&resolved_path);
             bind_account_store(state, &acc_id, store, &resolved_path, VaultOpening::recovered(), generation).await
         }
         Command::ChangeMasterPassword {
@@ -4905,7 +4889,7 @@ pub async fn handle_ipc_async(
                 }
                 Err(err) => {
                     // A device that must first be confirmed with the 2FA code had the right password.
-                    if err != NEW_DEVICE_NEEDS_TOTP {
+                    if err != NEW_DEVICE_NEEDS_TOTP && err != FIRST_LOGIN_REQUIRED {
                         state
                             .ipc_unlock_failures
                             .lock()
@@ -6072,6 +6056,34 @@ impl VaultOpening<'_> {
     }
 }
 
+// Pairing imports the account's existing authenticator. Keep the node private until
+// the desktop has verified the first code. No session, browser access or autofill.
+#[cfg(feature = "gpui-unlock")]
+async fn pairing_node(state: &Arc<AppState>, id: &str, path: &Path, password: &str) -> Result<Node, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let mut store = ui(Store::create(path, password, &KdfParams::default()))?;
+    store.set_app(vault_core::AppKind::Desktop);
+    ui(store.set_device_id(&this_device_id()?))?;
+    let peers = if state.persist_settings { account_peers_path(id) } else { path.with_extension("peers.db") };
+    let mut options = NodeOptions::new(device_name(), peers);
+    options.auto_sync = false;
+    options.auto_backup = false;
+    if state.persist_settings && state.settings.lock().unwrap_or_else(|e| e.into_inner()).remote_relay_sync {
+        options.mode = SyncMode::Relay;
+    }
+    Node::bind(store, options).await.map_err(|err| err.to_string())
+}
+
+#[cfg(not(feature = "gpui-unlock"))]
+async fn pairing_node(state: &Arc<AppState>, id: &str, path: &Path, password: &str) -> Result<Node, String> {
+    open_account_vault(state, id, path, password, VaultOpening {
+        create: true, via_master_password: true, ensure_personal: false, totp_code: None,
+    }).await?;
+    node_for_account(state, Some(id))
+}
+
 async fn open_account_vault(
     state: &Arc<AppState>,
     account_id: &str,
@@ -6094,6 +6106,10 @@ async fn open_account_vault_at(
         return Err("coffre verrouillé".into());
     }
     let VaultOpening { create, via_master_password, .. } = opening;
+    // Legacy AddAccount and Unlock(create) have no authenticator challenge.
+    if create && cfg!(feature = "gpui-unlock") {
+        return Err("Utilisez l’inscription pour créer un compte avec la double authentification.".into());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
@@ -6210,7 +6226,13 @@ async fn bind_account_store(
     store
         .set_device_id(&this_device_id()?)
         .map_err(|err| err.to_string())?;
-    if ui(store.needs_totp_on_this_device())? {
+    let needs_code = ui(store.needs_totp_on_this_device())?;
+    // Only the GPUI login screen can enroll or verify the first factor pair.
+    #[cfg(feature = "gpui-unlock")]
+    if !device::login_seen(path) || ui(store.has_account_totp())?.is_none() || needs_code {
+        return Err(FIRST_LOGIN_REQUIRED.into());
+    }
+    if needs_code {
         let code = totp_code
             .map(str::trim)
             .filter(|code| !code.is_empty())
@@ -8354,7 +8376,10 @@ fn restore_on_new_device(
             ui(store.set_device_id(device))?;
             ui(store.trust_this_device())?;
         }
-        fs::hard_link(&staged, dest).map_err(io)
+        fs::hard_link(&staged, dest).map_err(io)?;
+        #[cfg(feature = "gpui-unlock")]
+        device::remember_login(dest);
+        Ok(())
     })();
     let _ = fs::remove_dir_all(dir);
     result
@@ -8462,6 +8487,8 @@ async fn restore_vault_bytes_and_open(
     }
 
     let store = ui(Store::open(&dest, &unlock_password))?;
+    #[cfg(feature = "gpui-unlock")]
+    device::remember_login(&dest);
     bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, VaultOpening::recovered(), generation).await
 }
 
@@ -8596,6 +8623,9 @@ fn detect_cloud_sync_folders_in(home: &Path) -> Vec<Value> {
 
     providers
 }
+
+const FIRST_LOGIN_REQUIRED: &str =
+    "Terminez la première connexion et la double authentification dans LocalVault.";
 
 /// Refusal of a vault opened on a computer that has never been shown the account's two-factor
 /// code; the app's unlock screens recognise it and ask for the code.
@@ -9944,6 +9974,20 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(feature = "gpui-unlock")]
+    #[tokio::test]
+    async fn pairing_does_not_publish_a_session_before_the_first_code() {
+        let dir = std::env::temp_dir().join(format!("lv-join-{}", Uuid::new_v4()));
+        let path = dir.join("vault.db");
+        let state = Arc::new(test_state(Settings::default()));
+        let node = pairing_node(&state, PRIMARY_ACCOUNT_ID, &path, "test-password-only").await.unwrap();
+        assert!(state.sessions.lock().unwrap().is_empty());
+        assert!(!device::login_seen(&path));
+        node.shutdown().await;
+        drop(node);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn ipc_unlock_password_and_rate_limit_work() {
         let dir = std::env::temp_dir().join(format!("lv-ipc-unlock-{}", Uuid::new_v4()));
@@ -10022,6 +10066,21 @@ mod tests {
 
         // Reset failure window and verify real unlock works
         state.ipc_unlock_failures.lock().unwrap().clear();
+        #[cfg(feature = "gpui-unlock")]
+        {
+            let refused = handle_ipc_async(
+                state.clone(), None, json!({ "id": 21, "cmd": "unlock_password", "password": "mon-mdp-maitre" }),
+            ).await.unwrap();
+            assert_eq!(refused["error"], FIRST_LOGIN_REQUIRED);
+            assert!(state.ipc_unlock_failures.lock().unwrap().is_empty());
+            assert!(state.sessions.lock().unwrap().is_empty());
+            let mut store = Store::open(&db_path, "mon-mdp-maitre").unwrap();
+            store.set_device_id(&this_device_id().unwrap()).unwrap();
+            let secret = generate_totp_secret().unwrap();
+            let code = totp_now(&secret).unwrap().code;
+            store.enable_account_totp("mon-mdp-maitre", &secret, &code).unwrap();
+            device::remember_login(&db_path);
+        }
         let ok = handle_ipc_async(
             state.clone(),
             None,
@@ -10621,8 +10680,12 @@ mod protected_restore_tests {
         assert!(!dest.exists());
         assert!(restore_on_new_device(&dest, &file, password, "invalid".into(), "new", &current).is_err());
         assert!(!dest.exists());
+        #[cfg(feature = "gpui-unlock")]
+        assert!(!device::login_seen(&dest));
         let new_password = "new-password-only-for-test";
         restore_on_new_device(&dest, &file, new_password, key.to_string(), "new", &current).unwrap();
+        #[cfg(feature = "gpui-unlock")]
+        assert!(device::login_seen(&dest));
         assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &current).is_err());
         assert!(Store::open(&dest, password).is_err());
         let mut restored = Store::open(&dest, new_password).unwrap();

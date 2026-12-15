@@ -37,6 +37,7 @@ impl Prompt {
 }
 
 struct Enrollment {
+    existing: Option<Account>,
     email: String,
     password: Zeroizing<String>,
     secret: Zeroizing<String>,
@@ -66,16 +67,6 @@ fn address(account: &Account, settings: &Settings) -> String {
 
 fn matching<'a>(accounts: &'a [Account], settings: &Settings, email: &str) -> Vec<&'a Account> {
     accounts.iter().filter(|a| address(a, settings).eq_ignore_ascii_case(email.trim())).collect()
-}
-
-fn known(account: &Account) -> bool {
-    account.db_path.with_file_name("gpui-password-confirmed").is_file()
-}
-
-pub(super) fn remember(account: &Account) {
-    // A display preference only. Touch ID always checks the device unlock policy separately.
-    let _ = std::fs::OpenOptions::new().create_new(true).write(true)
-        .open(account.db_path.with_file_name("gpui-password-confirmed"));
 }
 
 impl Entry {
@@ -124,7 +115,7 @@ impl UnlockScreen {
             Target::Demo(_) => false,
             Target::Empty => true,
             Target::Account(a) => self.entry.alternate || self.entry.invited.is_some()
-                || (!self.password_given && !known(a) && !address(a, &Settings::load()).is_empty()),
+                || (!self.password_given && !localvault_gpui::device::login_seen(&a.db_path) && !address(a, &Settings::load()).is_empty()),
         }
     }
 
@@ -248,7 +239,6 @@ impl UnlockScreen {
             return self.menu_error(message.into(), cx);
         }
         if let Err(message) = self.start_engine(window, cx) { return self.menu_error(message, cx) }
-        let Some(engine) = self.engine.clone() else { return };
         if self.entry.form == Form::Pair {
             let payload = self.entry.pairing.read(cx).value().trim().to_string();
             if payload.is_empty() { return self.menu_error("Collez le code d’appairage de votre autre appareil.".into(), cx) }
@@ -256,6 +246,20 @@ impl UnlockScreen {
             let command = Command::JoinInitialAccount { name, email, password: password.to_string(), payload, remember_touch_id: false };
             return self.register(command, password, window, cx);
         }
+        self.begin_enrollment(email, password, None, window, cx);
+    }
+
+    pub(super) fn enroll_existing(&mut self, account: Account, password: Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaiting_code = None;
+        self.phase = Phase::Locked { error: None };
+        if let Err(message) = self.start_engine(window, cx) { return self.menu_error(message, cx) }
+        let email = address(&account, &Settings::load());
+        let label = if email.is_empty() { "LocalVault".to_owned() } else { email };
+        self.begin_enrollment(label, password, Some(account), window, cx);
+    }
+
+    fn begin_enrollment(&mut self, email: String, password: Zeroizing<String>, existing: Option<Account>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
         self.phase = Phase::Opening;
         self.reset_inputs(window, cx);
         self.entry.confirm.update(cx, |s, cx| s.set_value("", window, cx));
@@ -274,7 +278,7 @@ impl UnlockScreen {
                 this.phase = Phase::Locked { error: None };
                 match result {
                     Ok((email, password, secret, svg)) => {
-                        this.entry.enrollment = Some(Enrollment { email, password, secret, qr: svg_picture(&svg), started: Instant::now() });
+                        this.entry.enrollment = Some(Enrollment { existing, email, password, secret, qr: svg_picture(&svg), started: Instant::now() });
                         this.entry.form = Form::Verify;
                         this.focus_entry(window, cx);
                     }
@@ -289,9 +293,20 @@ impl UnlockScreen {
     pub(super) fn expire_signup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.entry.enrollment.as_ref().is_some_and(|e| e.started.elapsed() >= Duration::from_secs(600))
             && matches!(self.phase, Phase::Locked { .. }) {
-            self.change_form(Form::Signup, window, cx);
-            self.menu_error("Inscription expirée. Saisissez de nouveau votre mot de passe.".into(), cx);
+            if self.enrolling_existing() {
+                self.entry.enrollment = None;
+                self.entry.form = Form::Login;
+                self.reset_inputs(window, cx);
+                self.use_password(Some("Code QR expiré. Saisissez de nouveau votre mot de passe.".into()), window, cx);
+            } else {
+                self.change_form(Form::Signup, window, cx);
+                self.menu_error("Inscription expirée. Saisissez de nouveau votre mot de passe.".into(), cx);
+            }
         }
+    }
+
+    pub(super) fn enrolling_existing(&self) -> bool {
+        self.entry.enrollment.as_ref().is_some_and(|e| e.existing.is_some())
     }
 
     fn finish_signup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -300,6 +315,14 @@ impl UnlockScreen {
         let code = self.code.read(cx).value().trim().to_owned();
         if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit()) {
             return self.menu_error("Saisissez les six chiffres de votre application d’authentification.".into(), cx);
+        }
+        if let Some(account) = &data.existing {
+            if !matches!(&self.target, Target::Account(target) if target == account) {
+                return self.lock(window, cx);
+            }
+            let factor = SecondFactor::Enroll { secret: data.secret.clone(), code };
+            self.code.update(cx, |s, cx| s.set_value("", window, cx));
+            return self.open_account(account.clone(), data.password.clone(), Proof::Password, Some(factor), window, cx);
         }
         let command = Command::RegisterAccount {
             email: data.email.clone(), password: data.password.to_string(), secret: data.secret.to_string(), code,
@@ -434,7 +457,7 @@ impl UnlockScreen {
         } else if login {
             body = body.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                 .child(if email && !self.entry.alternate {
-                    "Pour la première connexion, déverrouillez avec votre mot de passe."
+                    "Saisissez votre adresse e-mail et votre mot de passe, puis confirmez la connexion avec un code à six chiffres."
                 } else if self.entry.prompt == Prompt::Required {
                     "Vos réglages de sécurité exigent votre mot de passe."
                 } else { "Déverrouiller avec le mot de passe" }));
@@ -488,9 +511,18 @@ impl UnlockScreen {
             }
         }
         if !login {
-            let label = if verifying { "Valider et créer mon compte" } else if signup { "Continuer" } else { "Associer cet appareil" };
+            let label = if self.enrolling_existing() { "Valider et déverrouiller" }
+                else if verifying { "Valider et créer mon compte" } else if signup { "Continuer" } else { "Associer cet appareil" };
             body = body.child(button("continue", label, ButtonTone::Primary, false)
                 .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))));
+        }
+        if self.enrolling_existing() {
+            return body.child(link("cancel-enrollment", "Annuler").on_click(cx.listener(|this, _, window, cx| {
+                this.entry.enrollment = None;
+                this.entry.form = Form::Login;
+                this.reset_inputs(window, cx);
+                this.use_password(None, window, cx);
+            })));
         }
         if self.browser_busy() || matches!(self.target, Target::Demo(_)) { return body }
         if login && !invited {

@@ -60,17 +60,23 @@ pub(super) fn run() {
     let engine = Engine::start("0.0.0-snapshot").expect("the backend");
     let vault = Vault::synced(&account, store).expect("the node of the demo vault");
     engine.adopt(&account.id, &vault, &account.db_path, true).expect("the backend takes the vault");
-    let added = engine
-        .run(Command::AddAccount {
-            name: "Équipe".into(),
-            email: "equipe@exemple.fr".into(),
-            color: "indigo".into(),
-            password: "Tournesol-Vert-42".into(),
-            remember_touch_id: false,
-        })
-        .expect("a second account");
-    let team_id = added["created_account_id"].as_str().expect("the id of the second account").to_string();
-
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let password = "Tournesol-Vert-42";
+    let added = engine.run(Command::RegisterAccount {
+        email: "equipe@exemple.fr".into(), password: password.into(),
+        code: vault_core::totp_now(&secret).unwrap().code, secret: secret.to_string(),
+    }).unwrap();
+    let added_id = added["created_account_id"].as_str().unwrap().to_string();
+    let team = localvault_gpui::accounts::accounts().into_iter().find(|a| a.id == added_id).unwrap();
+    assert!(engine.opened_vault(&added_id).is_none());
+    let (store, _hold) = localvault_gpui::accounts::open(&team, password, localvault_gpui::accounts::Proof::Password, None).unwrap();
+    let mut team_vault = Vault::synced(&team, store).unwrap();
+    engine.adopt(&added_id, &team_vault, &team.db_path, true).unwrap();
+    team_vault.managed_by_engine();
+    engine.run(Command::UpdateAccount {
+        account_id: added_id.clone(), name: "Équipe".into(), email: "equipe@exemple.fr".into(), color: "indigo".into(),
+    }).unwrap();
+    let team_id = added_id;
     let mut cx = VisualTestAppContext::with_asset_source(
         gpui_kit::platform::current_platform(false),
         std::sync::Arc::new(gpui_kit::assets::Assets),
