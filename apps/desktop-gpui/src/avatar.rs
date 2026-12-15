@@ -32,7 +32,7 @@ fn illustration(style: Avatar) -> Arc<Image> {
         format!(r#"<g transform="translate(-7 6) scale(.66)">{}</g><g transform="translate(29 6) scale(.66)">{}</g><g transform="translate(6 15) scale(.82)">{}</g>"#,
             portrait(Curls), portrait(Glasses), portrait(Fringe))
     } else { portrait(style) };
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64"><rect width="64" height="64" fill="{bg}"/>{people}</svg>"#);
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64"><defs><clipPath id="tile"><rect width="64" height="64" rx="16"/></clipPath></defs><g clip-path="url(#tile)"><rect width="64" height="64" fill="{bg}"/>{people}</g></svg>"#);
     Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
 }
 

@@ -1,5 +1,6 @@
 //! Draws the main screen off screen and writes what it looks like to PNG files, so the pilot can
 //! be compared with the web build without anyone looking at a window.
+//! Pass --navigation after a fresh folder to check long URLs, categories and search.
 //!
 //! `cargo run --example snapshot -- <folder>` writes the main screen, the editor and the choice of a kind.
 
@@ -50,6 +51,20 @@ pub(super) fn run() {
             favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
         }).unwrap();
         store.record_activity("item_created", "Élément enregistré.", "", Some(item.id), Some(vault)).unwrap();
+    }
+    if std::env::args().nth(2).as_deref() == Some("--navigation") {
+        let vault = store.list_vaults().unwrap()[0].id;
+        for (title, url) in [
+            ("Instagram", "https://www.instagram.com".to_owned()),
+            ("Global", "https://exemple.fr/installation".to_owned()),
+            ("Microsoftonline", format!("https://login.microsoftonline.com/authorize?client={}", "x".repeat(900))),
+        ] {
+            store.put_item(vault, vault_core::ItemDraft {
+                id: None, kind: vault_core::ItemKind::Login, title: title.into(), username: "camille@exemple.fr".into(),
+                urls: vec![url], password: "demo".to_owned().into(), totp_uri: None, notes: String::new().into(),
+                custom_fields: Vec::new(), tags: Vec::new(), favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
+            }).unwrap();
+        }
     }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
 
@@ -122,6 +137,17 @@ pub(super) fn run() {
         return;
     }
     shoot(&mut cx, "main-empty.png");
+    if std::env::args().nth(2).as_deref() == Some("--navigation") {
+        click(&mut cx, 382., 159.);
+        shoot(&mut cx, "detail.png");
+        click(&mut cx, 345., 75.);
+        shoot(&mut cx, "menu-categories.png");
+        click(&mut cx, 350., 119.);
+        click(&mut cx, 515., 24.);
+        cx.simulate_input(window.into(), "INSTA");
+        shoot(&mut cx, "search.png");
+        return;
+    }
 
     // The entry the reference picture of the web build shows: the last of the list.
     click(&mut cx, 380., 568.);
