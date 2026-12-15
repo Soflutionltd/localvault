@@ -48,7 +48,8 @@ function setActionLockIcon(state) {
         : state === "offline"
           ? "offline"
           : "locked";
-  if (lastActionLockState !== normalized) {
+  const changed = lastActionLockState !== normalized;
+  if (changed) {
     lastActionLockState = normalized;
     chrome.action
       .setIcon({ path: normalized === "unlocked" ? ICON_UNLOCKED : ICON_LOCKED })
@@ -64,7 +65,8 @@ function setActionLockIcon(state) {
     chrome.action.setTitle({ title }).catch(() => {});
   }
   if (normalized !== "unlocked") {
-    clearAllTabBadges();
+    // A locked page can report its state once per field and frame.
+    if (changed) clearAllTabBadges();
     if (typeof tabPendingSaves !== "undefined") tabPendingSaves.clear();
     if (typeof tabDraftUsernames !== "undefined") tabDraftUsernames.clear();
     if (typeof loginFlows !== "undefined") loginFlows.clear();
@@ -748,10 +750,16 @@ async function resolveTargetTab(explicitTabId = null) {
   return normalTabs.find((tab) => tab && !isExtensionPopupTab(tab)) || null;
 }
 
-/** Chrome may close the popup while the macOS Touch ID window has the focus: show it again. */
-async function reopenPopupIfClosed() {
+// Touch ID can take focus and destroy the original popup. A replacement
+// must resume at the password field rather than starting another prompt.
+let touchInProgress = false;
+let resumePasswordUntil = 0;
+
+async function reopenPopupIfClosed(failed) {
   const popups = await chrome.runtime.getContexts({ contextTypes: ["POPUP"] });
-  if (popups.length === 0) await openActionPopup();
+  if (popups.length) return;
+  if (failed) resumePasswordUntil = Date.now() + 15_000;
+  await openActionPopup();
 }
 
 /**
@@ -1651,9 +1659,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    const popup = sender.url === chrome.runtime.getURL("popup.html") && !sender.tab;
+    const touch = message.cmd === "unlock_touch_id";
+    if (touch && (!popup || touchInProgress)) {
+      sendResponse({ ok: false, unlocked: false });
+      return;
+    }
+    const resumePassword = popup && message.cmd === "status" && message.opening &&
+      (touchInProgress || Date.now() < resumePasswordUntil);
+    if (resumePassword) resumePasswordUntil = 0;
+
     const command = {
       id: Date.now(),
       cmd: message.cmd,
+      biometric_only: touch && message.biometricOnly ? true : undefined,
       account_id: message.accountId || message.account_id,
       url: message.url,
       query: message.query,
@@ -1678,12 +1697,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.cmd === "browser_unlock_cancel") {
       await chrome.storage.session.remove(APP_UNLOCK_KEY).catch(() => {});
     }
-    const response = await sendNative(command);
+    if (touch) touchInProgress = true;
+    let response;
+    try {
+      response = await sendNative(command);
+    } finally {
+      if (touch) touchInProgress = false;
+    }
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
 
     if (message.cmd === "status") {
+      if (resumePassword && response) response.resume_password = true;
       if (!response || response.offline || response.hostMissing) {
         setActionLockIcon("offline");
       } else if (browserLocked) {
@@ -1697,6 +1723,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           touch_id_reason: response.touch_id_reason || "",
           browser_locked: true,
           browser_pending_auth: !auth.enrolled,
+          resume_password: Boolean(resumePassword),
           desktop_unlocked: Boolean(response.unlocked),
           offline: false,
           hostMissing: false,
@@ -1719,7 +1746,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     ) {
       await markBrowserEnrolled();
       setActionLockIcon("unlocked");
-      if (message.cmd === "unlock_touch_id") reopenPopupIfClosed().catch(() => {});
+      if (touch) reopenPopupIfClosed(false).catch(() => {});
       resolveTargetTab()
         .then((tab) => {
           if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
@@ -1731,6 +1758,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       setActionLockIcon("locked");
     } else if (response && response.ok !== false) {
       touchBrowserActivity().catch(() => {});
+    }
+    if (touch && (!response || !response.unlocked || response.ok === false)) {
+      reopenPopupIfClosed(true).catch(() => {});
     }
     if (message.cmd === "matches" && response && Array.isArray(response.matches)) {
       let merged = response.matches;

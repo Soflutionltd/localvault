@@ -180,6 +180,10 @@ function maskedInputRow(inp) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_PATHS = {
+  fingerprint: [
+    ["path", { d: "M3 11a9 9 0 0 1 18 0v2M6.5 18C8 16 9 14 9 11a3 3 0 0 1 6 0c0 4-1 7-3 10" }],
+    ["path", { d: "M3.5 15C5 14 6 13 6 11a6 6 0 0 1 12 0c0 4-.5 6-1.5 8M12 11c0 4-1 6-3 9" }],
+  ],
   eye: [
     ["path", { d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" }],
     ["circle", { cx: "12", cy: "12", r: "3" }],
@@ -502,23 +506,10 @@ function sendOnce(message, timeoutMs) {
   });
 }
 
-/**
- * The app's status, asked again twice when the link to it was just restarting (extension
- * reloaded, worker waking up): "open LocalVault" only shows once it really does not answer.
- */
-async function askStatusPatiently() {
-  let status = await send({ cmd: "status" });
-  for (let attempt = 0; attempt < 2 && status && status.offline && !status.hostMissing; attempt += 1) {
-    await new Promise((r) => setTimeout(r, 800));
-    status = await send({ cmd: "status" });
-  }
-  return status;
-}
-
 async function send(message) {
   const timeoutMs = message?.cmd === "unlock_touch_id" ? 35_000 : 8_000;
   const first = await sendOnce(message, timeoutMs);
-  if (first && first.transient) {
+  if (first && first.transient && message.cmd !== "unlock_touch_id") {
     await new Promise((r) => setTimeout(r, 120));
     const retry = await sendOnce(message, timeoutMs);
     if (retry && retry.transient) {
@@ -827,7 +818,7 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
   draw();
 }
 
-async function loadState(preloadedSession = null) {
+async function loadState(preloadedSession = null, openingStatus = null) {
   const currentLoadSeq = ++loadSeq;
   let session = preloadedSession;
   if (!session) {
@@ -867,11 +858,15 @@ async function loadState(preloadedSession = null) {
   let prefsRes = null;
   let overrideRes = null;
   try {
-    [status, prefsRes, overrideRes] = await Promise.all([
-      askStatusPatiently(),
-      send({ cmd: "get-prefs" }),
-      send({ cmd: "get-browser-override-status" }),
-    ]);
+    // The unlock screen needs only a fresh status. Preferences and the
+    // browser's password-manager settings belong to the unlocked view.
+    status = await (openingStatus || send({ cmd: "status" }));
+    if (status?.unlocked) {
+      [prefsRes, overrideRes] = await Promise.all([
+        send({ cmd: "get-prefs" }),
+        send({ cmd: "get-browser-override-status" }),
+      ]);
+    }
   } catch (err) {
     status = { ok: false, offline: true, error: String(err && err.message ? err.message : err) };
   } finally {
@@ -885,9 +880,26 @@ async function loadState(preloadedSession = null) {
   enabledVaultIds =
     prefsRes && Array.isArray(prefsRes.enabledVaultIds) ? prefsRes.enabledVaultIds : [];
 
+  // A session snapshot is only a rendering optimization. Wait for the
+  // desktop's current lock state, revision and permissions before showing it.
+  const unlocked = status?.ok === true && status.unlocked === true;
+  const snapshot = session[POPUP_SNAPSHOT_KEY];
+  if (
+    openingStatus && unlocked && snapshot &&
+    typeof status.revision === "number" && snapshot.revision === status.revision &&
+    snapshot.vaultFilterKey === enabledVaultIds.join(",") &&
+    Boolean(snapshot.browserRestricted) === Boolean(status.browser_restricted) &&
+    Boolean(snapshot.browserAutofillOnly) === Boolean(status.browser_autofill_only) &&
+    await hydratePopupSnapshot(session)
+  ) {
+    if (currentLoadSeq !== loadSeq) return;
+    if (!isUserEditingRightPane() && !selectedId) selectedId = getVisibleList()[0]?.id || null;
+    draw();
+  }
+
   statusState = {
-    ok: Boolean(status && status.ok !== false && status.unlocked),
-    unlocked: Boolean(status && status.unlocked),
+    ok: unlocked,
+    unlocked,
     loading: false,
     pendingApproval: false,
     hostMissing: Boolean(status && status.hostMissing),
@@ -914,6 +926,13 @@ async function loadState(preloadedSession = null) {
   } else {
     stopLiveSyncWatch();
     await restoreAppUnlock();
+    if (currentLoadSeq !== loadSeq) return;
+    if (!unlockBusy) {
+      showMasterForm = Boolean(
+        status?.resume_password || !statusState.touchIdAvailable || popupUrlParams.has("create"),
+      );
+      unlockShowPassword = false;
+    }
     startUnlockWatch();
   }
 
@@ -949,6 +968,18 @@ async function loadState(preloadedSession = null) {
     snapshotVaultFilterKey = "";
     hydratedFromSnapshot = false;
     clearPopupSnapshot();
+    // Only the first live status of an actual toolbar popup may prompt.
+    // Never prompt on a background poll, a first authorization or a lock.
+    if (
+      openingStatus && status?.ok === true && status.unlocked === false &&
+      statusState.exists && !statusState.offline && !statusState.hostMissing &&
+      !statusState.browserPendingAuth && !unlockBusy && !showMasterForm &&
+      !session.openCreateKind &&
+      navigator.platform.startsWith("Mac") &&
+      ext.extension?.getViews?.({ type: "popup" }).includes(window)
+    ) {
+      await startTouchUnlock(true);
+    }
     return;
   }
 
@@ -3037,13 +3068,13 @@ async function startAppUnlock(accountId = null) {
  * Asks macOS for Touch ID (or the Mac password) straight away, as 1Password does: the LocalVault
  * app stays in the background and this popup unlocks in place.
  */
-async function startTouchUnlock() {
+async function startTouchUnlock(biometricOnly = false) {
   if (unlockBusy) return;
   unlockBusy = true;
-  unlockBusyLabel = "touch";
+  unlockBusyLabel = biometricOnly ? "biometric" : "touch";
   unlockError = "";
   draw();
-  const res = await send({ cmd: "unlock_touch_id" });
+  const res = await send({ cmd: "unlock_touch_id", biometricOnly });
   if (res && res.ok !== false && res.unlocked) {
     stopUnlockWatch();
     unlockBusy = false;
@@ -3054,6 +3085,8 @@ async function startTouchUnlock() {
   }
   unlockBusy = false;
   unlockBusyLabel = "";
+  showMasterForm = true;
+  unlockShowPassword = false;
   const message = (res && res.error) || "";
   unlockError = message && !/annul/i.test(message) ? message : "";
   draw();
@@ -3176,7 +3209,8 @@ function renderOffline(container) {
   } else {
     card.classList.add("unlock-card");
     const waitingForApp = unlockBusy && unlockBusyLabel === "app";
-    const waitingForTouch = unlockBusy && unlockBusyLabel === "touch";
+    const biometricOnly = unlockBusy && unlockBusyLabel === "biometric";
+    const waitingForTouch = biometricOnly || (unlockBusy && unlockBusyLabel === "touch");
     const confirmWith = statusState.touchIdAvailable ? "Touch ID ou votre mot de passe" : "votre mot de passe";
     card.append(
       el(
@@ -3194,7 +3228,7 @@ function renderOffline(container) {
           : waitingForApp
             ? `Confirmez dans LocalVault sur votre ordinateur, avec ${confirmWith}.`
             : waitingForTouch
-              ? "Confirmez avec Touch ID ou le mot de passe de votre Mac."
+              ? (biometricOnly ? "Touch ID" : "Confirmez avec Touch ID ou le mot de passe de votre Mac.")
               : showMasterForm
                 ? "Saisissez votre mot de passe."
                 : statusState.touchIdAvailable
@@ -3211,13 +3245,18 @@ function renderOffline(container) {
         void cancelAppUnlock();
       });
       card.append(cancelBtn);
+    } else if (waitingForTouch) {
+      const indicator = el("div", "", "touch-pending");
+      indicator.setAttribute("role", "status");
+      indicator.setAttribute("aria-label", "Touch ID");
+      indicator.append(svgIcon("fingerprint", 36));
+      card.append(indicator);
     } else if (statusState.exists && !showMasterForm) {
       if (unlockError) {
         card.append(el("p", unlockError, "unlock-error"));
       }
-      const unlockBtn = el("button", waitingForTouch ? "Déverrouillage…" : "Déverrouiller", "btn");
+      const unlockBtn = el("button", "Déverrouiller", "btn");
       unlockBtn.type = "button";
-      unlockBtn.disabled = waitingForTouch;
       unlockBtn.addEventListener("click", () => {
         void (statusState.touchIdAvailable ? startTouchUnlock() : startAppUnlock());
       });
@@ -3236,7 +3275,7 @@ function renderOffline(container) {
       const row = el("div", "", "unlock-input-row");
       const pwInput = document.createElement("input");
       pwInput.type = unlockShowPassword ? "text" : "password";
-      pwInput.className = "input";
+      pwInput.className = "input text-input";
       pwInput.placeholder = "Mot de passe";
       pwInput.autocomplete = "current-password";
       pwInput.disabled = unlockBusy;
@@ -3274,6 +3313,7 @@ function renderOffline(container) {
 
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
+        if (unlockBusy) return;
         const password = pwInput.value;
         if (!password) {
           unlockError = "Saisissez votre mot de passe.";
@@ -3302,8 +3342,7 @@ function renderOffline(container) {
       appLink.disabled = unlockBusy;
       appLink.addEventListener("click", () => {
         unlockError = "";
-        showMasterForm = false;
-        draw();
+        void startAppUnlock();
       });
 
       card.append(form, appLink);
@@ -3772,6 +3811,9 @@ function draw() {
   }
 }
 
+// Render before any browser IPC, even on a cold service-worker start.
+draw();
+const openingStatus = send({ cmd: "status", opening: true });
 Promise.all([
   resolveActiveTabInfo(),
   ext.storage?.session
@@ -3793,19 +3835,10 @@ Promise.all([
       rightMode = "create";
       selectedId = null;
     }
-    const hydrated = await hydratePopupSnapshot(initialSession);
-    draw();
-    if (hydrated && !isUserEditingRightPane()) {
-      const visible = getVisibleList();
-      if (visible[0] && !selectedId) {
-        selectedId = visible[0].id;
-        renderPanesOnly();
-      }
-    }
-    return loadState(initialSession);
+    return loadState(initialSession, openingStatus);
   })
   .then(() => {
-    if (isUserEditingRightPane()) {
+    if (statusState.unlocked && isUserEditingRightPane() && document.getElementById("right-pane")) {
       refreshLeftPaneOnly();
     } else {
       draw();
@@ -3813,6 +3846,7 @@ Promise.all([
   })
   .catch((err) => {
     statusState.loading = false;
+    statusState.unlocked = false;
     statusState.offline = true;
     statusState.error = String(err && err.message ? err.message : err);
     draw();

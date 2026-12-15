@@ -1220,6 +1220,12 @@ body {
   gap: 12px;
 }
 
+.touch-pending {
+  color: var(--accent);
+  margin: 4px auto;
+  line-height: 0;
+}
+
 .unlock-card .note {
   margin: 0;
   line-height: 1.5;
@@ -1265,6 +1271,12 @@ body {
 
 .unlock-input-row .input {
   flex: 1;
+  min-width: 0;
+  height: 34px;
+}
+
+.unlock-input-row .input:focus {
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .unlock-divider {

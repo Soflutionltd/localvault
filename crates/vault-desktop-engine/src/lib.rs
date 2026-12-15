@@ -4727,6 +4727,13 @@ pub async fn handle_ipc_async(
                     "error": "Aucun coffre configuré. Ouvrez LocalVault pour créer votre coffre."
                 }));
             }
+            // The toolbar may try Touch ID once. Never open a system password
+            // dialog for that automatic attempt; the extension has its own form.
+            let biometric_only = request.get("biometric_only").and_then(Value::as_bool) == Some(true);
+            #[cfg(feature = "gpui-unlock")]
+            if biometric_only && !device::login_seen(&resolved_path) {
+                return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": FIRST_LOGIN_REQUIRED }));
+            }
             let policy = device_unlock_policy_for(&state, &primary_id);
             if !policy.allowed {
                 return Ok(json!({
@@ -4736,10 +4743,13 @@ pub async fn handle_ipc_async(
                     "error": policy.reason.unwrap_or_else(|| "Saisissez votre mot de passe pour déverrouiller.".into())
                 }));
             }
+            if biometric_only && (!policy.allow_biometrics || !touch_embedded::is_available()) {
+                return Ok(json!({ "id": id, "ok": false, "unlocked": false, "unavailable": true }));
+            }
             let password = match touch::load_password_for(
                 &primary_id,
                 policy.allow_biometrics,
-                policy.allow_mac_password,
+                policy.allow_mac_password && !biometric_only,
             )
             .await
             {
@@ -10032,6 +10042,21 @@ mod tests {
         assert_eq!(accounts[0]["id"], PRIMARY_ACCOUNT_ID);
         assert_eq!(accounts[0]["name"], "Compte personnel");
         assert_eq!(accounts[0]["unlocked"], false);
+
+        // A toolbar click cannot enroll a new computer or bring up system auth.
+        #[cfg(feature = "gpui-unlock")]
+        {
+            let first_touch = handle_ipc_async(
+                state.clone(),
+                None,
+                json!({ "id": 3, "cmd": "unlock_touch_id", "biometric_only": true }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first_touch["error"], FIRST_LOGIN_REQUIRED);
+            assert_eq!(first_touch["unlocked"], false);
+            assert!(state.session_node(PRIMARY_ACCOUNT_ID).is_none());
+        }
 
         // MCP is refused for browser unlock commands
         let mcp_try = handle_ipc_async(

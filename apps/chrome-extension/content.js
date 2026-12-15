@@ -569,6 +569,7 @@ function isForeignFrame(rulesText = "") {
     });
 
     logoBtn.addEventListener("mousedown", (event) => {
+      if (!event.isTrusted || event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
       if (isPopupOpenFor(inputEl)) {
@@ -581,6 +582,7 @@ function isForeignFrame(rulesText = "") {
     });
 
     caretBtn.addEventListener("mousedown", (event) => {
+      if (!event.isTrusted || event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
       if (isPopupOpenFor(inputEl)) {

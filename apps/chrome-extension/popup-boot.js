@@ -1,6 +1,4 @@
 (function bootLocalVaultPopup() {
-  let started = false;
-
   function showBootError(message) {
     const app = document.querySelector("#app");
     if (!app) return;
@@ -12,9 +10,6 @@
   }
 
   function loadPopupAssets() {
-    if (started) return;
-    started = true;
-
     const styleLink = document.createElement("link");
     styleLink.rel = "stylesheet";
     styleLink.href = "popup.css";
@@ -25,20 +20,19 @@
     detectScript.onerror = () => {
       showBootError("Impossible de charger LocalVault. Rechargez l'extension.");
     };
-    detectScript.onload = () => {
-      const appScript = document.createElement("script");
-      appScript.src = "popup.js";
-      appScript.onerror = () => {
-        showBootError("Impossible d'initialiser l'interface LocalVault.");
-      };
-      document.body.appendChild(appScript);
-    };
+    detectScript.async = false;
     document.body.appendChild(detectScript);
+
+    const appScript = document.createElement("script");
+    appScript.async = false;
+    appScript.src = "popup.js";
+    appScript.onerror = () => {
+      showBootError("Impossible d'initialiser l'interface LocalVault.");
+    };
+    document.body.appendChild(appScript);
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", loadPopupAssets, { once: true });
-  } else {
-    loadPopupAssets();
-  }
+  // Chromium waits for window.load to present the toolbar popup. Assets
+  // appended during DOMContentLoaded still delay that event.
+  window.addEventListener("load", () => setTimeout(loadPopupAssets, 0), { once: true });
 })();
