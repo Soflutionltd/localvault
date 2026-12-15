@@ -436,6 +436,8 @@ pub(crate) fn qr_frame() -> Div {
 // ---- The page ------------------------------------------------------------------------------
 
 pub enum DevicesEvent {
+    /// Continue the optional introduction without requiring a successful pairing.
+    ContinueTour,
     /// The person leaves the page.
     Close,
     /// Something was done: the screen underneath says it.
@@ -460,7 +462,7 @@ const PANES: [(Pane, &str, &str, u32); 3] = [
 const PAIRING_STEPS: [&str; 3] = [
     "Ouvrez LocalVault sur votre iPhone ou votre autre ordinateur.",
     "Choisissez « S'identifier » ou « Scanner QR » dans Synchronisation.",
-    "Scannez ce code QR (valable 5 minutes, à usage unique).",
+    "Scannez ce code QR (valable 30 minutes, à usage unique).",
 ];
 
 enum Qr {
@@ -506,6 +508,7 @@ enum Busy {
 }
 
 pub struct DevicesPage {
+    onboarding: bool,
     engine: Option<Engine>,
     /// The account this window opened; none for the demo vault, which has no device to pair.
     account_id: Option<String>,
@@ -536,6 +539,10 @@ impl EventEmitter<DevicesEvent> for DevicesPage {}
 
 impl DevicesPage {
     pub fn new(engine: Option<Engine>, account_id: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_pairing(engine, account_id, false, window, cx)
+    }
+
+    pub(crate) fn with_pairing(engine: Option<Engine>, account_id: Option<String>, onboarding: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let area = |placeholder: &'static str, rows: usize, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| TextareaState::new(window, cx).rows(rows).placeholder(placeholder))
         };
@@ -543,6 +550,7 @@ impl DevicesPage {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
         };
         let mut page = Self {
+            onboarding,
             engine,
             account_id,
             pane: Pane::Pairing,
@@ -567,10 +575,12 @@ impl DevicesPage {
         };
         if page.usable() {
             page.load_status(window, cx);
-            page.load_qr(false, window, cx);
-            page.load_peers(window, cx);
-            page.load_providers(window, cx);
-            page.load_backup(window, cx);
+            page.load_qr(onboarding, window, cx);
+            if !onboarding {
+                page.load_peers(window, cx);
+                page.load_providers(window, cx);
+                page.load_backup(window, cx);
+            }
         }
         page
     }
@@ -659,6 +669,9 @@ impl DevicesPage {
                 qr_answer(&answer)
             },
             move |this, answer, window, cx| match answer {
+                Ok(QrAnswer::NeedsProof { has_totp: false, .. }) if this.onboarding => {
+                    this.qr = Qr::Failed("Activez la double authentification dans Réglages, puis Mon compte, avant d’associer l’iPhone.".into());
+                }
                 Ok(QrAnswer::NeedsProof { account_id, has_totp }) if ask => {
                     this.qr = Qr::NeedsProof;
                     this.proof_code.update(cx, |state, cx| state.set_value("", window, cx));
@@ -1025,6 +1038,28 @@ impl DevicesPage {
             }))
     }
 
+    fn welcome_pairing(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        use crate::share_ui::{backdrop, compact_modal, description};
+        let code = if self.usable() { self.qr_column(cx) } else { problem(NO_ACCOUNT) };
+        let instruction = match &self.qr {
+            Qr::Ready { .. } => "Dans LocalVault sur votre iPhone, choisissez de scanner un code QR, puis scannez celui-ci. Ce code personnel est à usage unique et expire après 30 minutes.",
+            Qr::Loading => "Préparation du code d’association…",
+            Qr::NeedsProof => "Confirmez votre identité pour afficher le code d’association.",
+            Qr::Failed(_) => "Vous pouvez réessayer ou associer votre iPhone plus tard.",
+        };
+        let panel = compact_modal(506.)
+            .child(div().text_size(px(23.)).font_weight(FontWeight::BOLD).child("Associer mon iPhone"))
+            .child(description(instruction))
+            .child(div().flex().justify_center().child(code))
+            .child(description("Une fois l’iPhone associé, cliquez sur « Suivant ». Vous pouvez aussi continuer sans l’associer."))
+            .child(div().flex().justify_between()
+                .child(button("pair-back", "Retour", ButtonTone::Ghost, true)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DevicesEvent::Close))))
+                .child(button("pair-continue", "Suivant", ButtonTone::Primary, true)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DevicesEvent::ContinueTour)))));
+        backdrop("pairing-welcome").child(panel)
+    }
+
     fn qr_column(&self, cx: &mut Context<Self>) -> Div {
         let show = || {
             button("qr-show", "Afficher le code QR", ButtonTone::Secondary, true)
@@ -1378,7 +1413,7 @@ fn dialog_of_missing_code(close: Stateful<Div>, cancel: Stateful<Div>, cx: &mut 
 impl Render for DevicesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = PANES.iter().find(|(pane, ..)| *pane == self.pane).map_or("", |(_, label, ..)| *label);
-        let body = if self.engine.is_none() {
+        let body = if self.onboarding { div() } else if self.engine.is_none() {
             group().child(problem(NO_ENGINE))
         } else if self.account_id.is_none() {
             group().child(note(NO_ACCOUNT))
@@ -1402,12 +1437,12 @@ impl Render for DevicesPage {
                 }
             }))
             .font_family(FONT_SANS)
-            .bg(rgb(window_color()))
+            .when(!self.onboarding, |page| page.bg(rgb(window_color())))
             .text_color(rgb(ink_color()))
             // A click here is not a click outside a menu of the screen underneath.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.sidebar(cx))
-            .child(content("devices-content", title, body))
+            .when(self.onboarding, |page| page.child(self.welcome_pairing(cx)))
+            .when(!self.onboarding, |page| page.child(self.sidebar(cx)).child(content("devices-content", title, body)))
             .when_some(self.dialog.as_ref(), |page, shown| page.child(self.dialog_window(shown, cx)))
     }
 }

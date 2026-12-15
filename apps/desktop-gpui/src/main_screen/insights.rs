@@ -139,13 +139,39 @@ impl MainScreen {
         // The audit can outlive a failed refresh. Never apply an old hit to new credentials.
         let current_hit = self.breached.contains_key(&item.id)
             && password_revision(item).is_some_and(|rev| self.checked_revisions.get(&item.id) == Some(&rev));
-        let mut section = div().flex().flex_col().gap(px(8.));
-        let mut any = false;
-        for (index, alert) in self.audit.report.alerts.iter().filter(|a| a.item_id.as_ref() == Some(&id)).enumerate() {
-            if alert.kind == SecurityAlertKind::BreachedPassword && !current_hit {
-                continue;
-            }
-            any = true;
+        let active: Vec<_> = self.audit.report.alerts.iter()
+            .filter(|a| a.item_id.as_ref() == Some(&id)
+                && (a.kind != SecurityAlertKind::BreachedPassword || current_hit))
+            .collect();
+        let ignored: Vec<_> = self.audit.dismissed.iter()
+            .filter(|key| key.split_once(':').is_some_and(|(_, target)| target == id)).cloned().collect();
+        if active.is_empty() && ignored.is_empty() { return None }
+        let count = active.len();
+        let critical = active.iter().any(|a| a.severity == AlertSeverity::Critical);
+        let color = if critical { danger_color() } else { accent_color() };
+        let target = Popover::Alerts(item.id);
+        let open = self.popover == Some(target);
+        let bell = div().relative().flex_none().child(
+            div().id("entry-notifications").cursor_pointer().relative().size(px(38.)).rounded_full()
+                .flex().justify_center().items_center()
+                .bg(if open { rgba_hex(color, 0.13) } else { neutral_tint(0.045) })
+                .hover(move |d| d.bg(rgba_hex(color, 0.12)))
+                .child(icon(paths::BELL, 19., if count == 0 { secondary_color() } else { color }))
+                .when(count > 0, |d| d.child(div().absolute().top(px(-3.)).right(px(-3.)).rounded_full()
+                    .min_w(px(17.)).h(px(17.)).px(px(4.)).bg(rgb(color)).text_color(rgb(0xffffff))
+                    .text_size(px(11.)).font_weight(FontWeight::BOLD).flex().items_center().justify_center()
+                    .child(count.to_string())))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_popover(target, cx))));
+        if !open { return Some(bell) }
+        let mut section = Self::column_popover("entry-alerts").right_0().top(px(45.)).w(px(332.))
+            .max_h(px(320.)).p(px(10.)).gap(px(8.))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(div().flex_none().flex().items_center().justify_between().pl(px(4.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Sécurité de cette fiche"))
+                .child(icon_button("close-entry-alerts", paths::CLOSE, 14., secondary_color())
+                    .on_click(cx.listener(|this, _, _, cx| this.close_popover(cx)))));
+        for (index, alert) in active.into_iter().enumerate() {
             let tint = match alert.severity {
                 AlertSeverity::Critical => danger_color(),
                 AlertSeverity::Warning => AMBER,
@@ -153,7 +179,7 @@ impl MainScreen {
             };
             let key = alert.key.clone();
             let page = alert.action_url.clone().filter(|url| alert.kind == SecurityAlertKind::TwoFaAvailable && url.starts_with("https://"));
-            section = section.child(div().flex().flex_col().gap(px(8.)).rounded(px(10.)).p(px(12.)).bg(rgba_hex(tint, 0.1))
+            section = section.child(div().flex_none().flex().flex_col().gap(px(8.)).rounded(px(10.)).p(px(12.)).bg(rgba_hex(tint, 0.1))
                 .child(div().flex().gap(px(8.)).child(icon(paths::SHIELD, 16., tint))
                     .child(div().flex_1().min_w_0().text_size(px(13.)).child(alert.detail.clone())))
                 .child(div().flex().flex_wrap().justify_end().gap(px(8.))
@@ -162,17 +188,14 @@ impl MainScreen {
                     .child(button(("ignore-alert", index), "Ignorer", ButtonTone::Secondary, true)
                         .on_click(cx.listener(move |this, _, window, cx| this.change_alerts(vec![key.clone()], false, window, cx))))));
         }
-        let ignored: Vec<_> = self.audit.dismissed.iter()
-            .filter(|key| key.split_once(':').is_some_and(|(_, target)| target == id)).cloned().collect();
         if !ignored.is_empty() {
-            any = true;
             let count = ignored.len();
             let plural = if count > 1 { "s" } else { "" };
             section = section.child(div().flex().child(button("restore-entry-alerts",
                 format!("Réafficher {count} alerte{plural} ignorée{plural}"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(move |this, _, window, cx| this.change_alerts(ignored.clone(), true, window, cx)))));
         }
-        any.then_some(section)
+        Some(bell.child(deferred(section).with_priority(1)))
     }
 }
 
@@ -226,6 +249,12 @@ mod tests {
             let key = format!("weak_password:{}", entry.id);
             let unrelated = format!("weak_password:{other}");
             assert!(screen.entry_alerts(&entry, cx).is_some());
+            let alert_menu = super::Popover::Alerts(entry.id);
+            screen.toggle_popover(alert_menu, cx);
+            assert!(screen.entry_alerts(&entry, cx).is_some());
+            screen.select_item(other, cx);
+            assert!(screen.popover.is_none());
+            screen.select_item(entry.id, cx);
             screen.check_health = false;
             assert!(screen.entry_alerts(&entry, cx).is_none());
             screen.check_health = true;

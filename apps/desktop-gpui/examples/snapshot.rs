@@ -122,7 +122,9 @@ pub(super) fn run() {
     }
     if insights {
         click(&mut cx, 382., 159.);
+        click(&mut cx, 1089., 111.);
         shoot(&mut cx, "entry-alerts.png");
+        click(&mut cx, 1089., 111.);
         scroll(&mut cx, 740., 500., 900.);
         click(&mut cx, 603., 697.);
         scroll(&mut cx, 740., 500., 900.);
@@ -140,8 +142,17 @@ pub(super) fn run() {
     if std::env::args().nth(2).as_deref() == Some("--navigation") {
         click(&mut cx, 382., 159.);
         shoot(&mut cx, "detail.png");
+        click(&mut cx, 1089., 111.);
+        shoot(&mut cx, "notifications.png");
+        click(&mut cx, 1089., 111.);
         click(&mut cx, 345., 75.);
         shoot(&mut cx, "menu-categories.png");
+        click(&mut cx, 350., 335.);
+        shoot(&mut cx, "files.png");
+        click(&mut cx, 320., 75.);
+        click(&mut cx, 350., 371.);
+        shoot(&mut cx, "media.png");
+        click(&mut cx, 345., 75.);
         click(&mut cx, 350., 119.);
         click(&mut cx, 515., 24.);
         cx.simulate_input(window.into(), "INSTA");

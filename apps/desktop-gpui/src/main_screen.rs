@@ -17,6 +17,7 @@ use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, lis
 use zeroize::Zeroizing;
 
 mod attachments;
+mod media;
 mod welcome;
 mod tutorials;
 mod history;
@@ -422,6 +423,7 @@ impl SortMode {
 /// The menu open over the screen, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popover {
+    Alerts(Uuid),
     Categories,
     Sort,
     Account,
@@ -475,6 +477,7 @@ struct ItemRow {
 
 /// The window shown over the main screen to add or change an entry.
 enum Modal {
+    Media(Box<media::MediaImport>),
     Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
     Transfer(Box<transfer::Transfer>),
@@ -984,6 +987,7 @@ impl MainScreen {
     }
 
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if matches!(self.popover, Some(Popover::Alerts(_))) { self.popover = None }
         self.revealed.clear();
         self.passkey_to_remove = None;
         self.journal = insights::Journal::Closed;
@@ -1078,6 +1082,7 @@ impl MainScreen {
     }
 
     fn close_entry(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.popover, Some(Popover::Alerts(_))) { self.popover = None }
         self.attachment_preview = None;
         self.close_large_type(cx);
         self.passkey_to_remove = None;
@@ -1175,6 +1180,7 @@ impl MainScreen {
         let picker = cx.new(|cx| ItemPicker::new(window, cx));
         self._modal = Some(cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             match event {
+                PickerEvent::Choose(Template::Media) => this.open_media(vec![], window, cx),
                 PickerEvent::Choose(kind) => this.open_editor(*kind, None, window, cx),
                 PickerEvent::Close => this.close_modal(window, cx),
                 PickerEvent::Import => {
@@ -1287,8 +1293,8 @@ impl MainScreen {
     /// Opens the settings over the screen; they close by their own back button.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        // Leave the current draft and its keyboard focus in front.
-        if self.modal.is_some() || self.collections.is_open() {
+        // Leave the current draft or tour and its keyboard focus in front.
+        if self.welcome.is_some() || self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.settings.is_none() {
@@ -1318,14 +1324,23 @@ impl MainScreen {
     /// Opens the devices of the account over the screen: its pairing code, its sync folder and
     /// its guardians.
     fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.present_devices(false, window, cx);
+    }
+
+    fn present_devices(&mut self, onboarding: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.devices.is_none() {
-            let page = cx.new(|cx| DevicesPage::new(self.engine.clone(), self.account_id.clone(), window, cx));
+            let page = cx.new(|cx| DevicesPage::with_pairing(self.engine.clone(), self.account_id.clone(), onboarding, window, cx));
             page.update(cx, |page, cx| page.focus(window, cx));
             let watch = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+                DevicesEvent::ContinueTour => {
+                    this.devices = None;
+                    window.focus(&this.focus, cx);
+                    this.advance_welcome(cx);
+                }
                 DevicesEvent::Close => {
                     this.devices = None;
                     window.focus(&this.focus, cx);
@@ -1334,9 +1349,10 @@ impl MainScreen {
                 DevicesEvent::Toast(text) => this.show_toast(text.clone(), cx),
                 DevicesEvent::OpenSecuritySettings => {
                     this.devices = None;
+                    this.welcome = None;
                     this.open_settings(window, cx);
                     if let Some((settings, _)) = &this.settings {
-                        settings.update(cx, |settings, cx| settings.show(crate::settings_page::Pane::Security, cx));
+                        settings.update(cx, |settings, cx| settings.show(crate::settings_page::Pane::Account, cx));
                     }
                 }
             });
@@ -2266,7 +2282,7 @@ impl MainScreen {
         let filter = self.filter_query(cx);
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
-            None => (icon(paths::GRID, 15., accent_color()), "Toutes les catégories"),
+            None => (crate::templates::all_art(17.), "Toutes les catégories"),
             Some(kind) => (kind.art(17.), kind.plural()),
         };
         let categories = div()
@@ -2295,13 +2311,13 @@ impl MainScreen {
                 let mut menu = Self::column_popover("categories-menu").left_0().w(px(279.)).max_h(px(424.));
                 menu = menu.child(
                     Self::column_popover_item("category-all")
-                        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., accent_color())))
+                        .child(crate::templates::all_art(20.))
                         .child(div().flex_1().min_w_0().truncate().child("Toutes les catégories"))
                         .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                         .on_click(cx.listener(|this, _, _, cx| this.choose_category(None, cx))),
                 );
                 for (index, kind) in ALL.into_iter().enumerate() {
-                    if index == 6 {
+                    if index > 0 && ALL[index - 1].primary() && !kind.primary() {
                         menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)));
                     }
                     menu = menu.child(
@@ -2762,7 +2778,11 @@ impl MainScreen {
             .pt(px(26.))
             .px(px(32.))
             .pb(px(48.));
+        let media = self.category == Some(Template::Media) && !matches!(self.nav, Nav::Archived | Nav::Trash);
         let Some(item) = &self.detail else {
+            if media {
+                return column.child(div().max_w(px(480.)).mx_auto().pt(px(48.)).child(self.media_zone(false, cx)));
+            }
             // `.empty-state`: the drawing sits in the middle of the window height less 140 px.
             let height = (window.viewport_size().height - px(140.)).max(px(240.));
             return column.child(
@@ -2780,13 +2800,13 @@ impl MainScreen {
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
             .child(self.detail_head(item, cx))
-            .when_some(self.entry_alerts(item, cx), |column, alerts| column.child(alerts))
             .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
         let template = Template::of(item);
-        if template == Template::Document && (!item.attachments.is_empty() || !item.deleted) {
+        if matches!(template, Template::Document | Template::Media) && (!item.attachments.is_empty() || !item.deleted) {
             inner = inner.child(self.attachments_card(item, cx));
+            if media { inner = inner.child(self.media_zone(false, cx)); }
         }
         if !item.username.is_empty() || template == Template::Native(ItemKind::Login) {
             card.push(self.value_row("username", "Nom d'utilisateur", &item.username, RowKind::Plain, cx));
@@ -2864,7 +2884,7 @@ impl MainScreen {
         {
             inner = inner.child(card);
         }
-        if template != Template::Document && (!item.attachments.is_empty() || !item.deleted) {
+        if !matches!(template, Template::Document | Template::Media) && (!item.attachments.is_empty() || !item.deleted) {
             inner = inner.child(self.attachments_card(item, cx));
         }
         if !item.tags.is_empty() && !item.deleted {
@@ -2955,6 +2975,7 @@ impl MainScreen {
             .unwrap_or_else(|| Template::of(item).label().to_string());
         let vault = self.vaults.iter().find(|vault| vault.id == item.vault_id);
         let mut identity_text = div()
+            .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
@@ -3000,11 +3021,13 @@ impl MainScreen {
                     .items_center()
                     .gap(px(14.))
                     .min_w_0()
+                    .w_full()
                     .child(self.badge(item.id, item.kind, &item.title, &crate::site_icons::hosts(&item.urls), BadgeSize::Large).unwrap_or_else(|| match list_line(item).card_network {
                         Some(network) => card_network_badge(network, BadgeSize::Large),
                         None => item_badge(Template::of(item), &item.title, &first_url, BadgeSize::Large),
                     }))
-                    .child(identity_text),
+                    .child(identity_text)
+                    .when_some(self.entry_alerts(item, cx), |header, bell| header.child(bell)),
             )
             .when(!item.deleted && !item.archived, |head| {
                 head.child(
@@ -3236,7 +3259,7 @@ impl Render for MainScreen {
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
+                if event.keystroke.key == "escape" && !this.cancel_media(window, cx) && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
                     if this.devices.is_none() && !this.center.read(cx).is_open() && this.welcome.take().is_some() {
                         cx.notify();
                     }
@@ -3280,6 +3303,7 @@ impl Render for MainScreen {
             )
             .when(self.popover == Some(Popover::Account), |root| root.child(self.account_menu(cx)))
             .when_some(self.modal.as_ref(), |root, modal| match modal {
+                Modal::Media(form) => root.child(self.media_layer(form, cx)),
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
                 Modal::Transfer(dialog) => root.child(self.transfer_layer(dialog, cx)),
@@ -3631,6 +3655,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
         subtitle: match Template::of(&item) {
             Template::Password => chrono::DateTime::from_timestamp_millis(item.updated.ts as i64)
                 .map(|t| t.with_timezone(&Local).format("%d/%m/%Y %H:%M:%S").to_string()).unwrap_or_default(),
+            Template::Media => item.attachments.first().map(|a| attachments::format_size(a.size)).unwrap_or_default(),
             Template::Document => item.attachments.first().map(|a| a.name.clone()).unwrap_or_default(),
             Template::Passport => item.custom_fields.iter().find(|f| f.name == "Numéro" && f.kind == "text")
                 .map(|f| f.value.to_string()).unwrap_or_default(),
@@ -4201,6 +4226,45 @@ mod tests {
             for expected in ["ESSAI", "Exemple"] {
                 assert_eq!(item.custom_fields.iter().filter(|f| f.value.as_str() == expected).count(), 1);
             }
+        });
+        // A drop is staged until confirmed. A failed file must not create an empty entry.
+        let photo = dir.join("test.heic");
+        let movie = dir.join("test.mov");
+        let bad = dir.join("invalid.png");
+        std::fs::write(&photo, b"\0\0\0\x14ftypheicdemo").unwrap();
+        std::fs::write(&movie, b"\0\0\0\x14ftypqt  demo").unwrap();
+        std::fs::write(&bad, b"text").unwrap();
+        let before = screen.read_with(cx, |s, _| s.items.len());
+        screen.update_in(cx, |s, w, cx| {
+            s.open_media(vec![photo.clone()], w, cx);
+            assert!(s.cancel_media(w, cx));
+            assert_eq!(s.items.len(), before);
+            s.open_media(vec![photo.clone(), bad, movie.clone()], w, cx);
+            assert_eq!(s.items.len(), before);
+            s.secure_media(w, cx);
+        });
+        cx.run_until_parked();
+        screen.update_in(cx, |s, w, cx| {
+            assert_eq!(s.items.len(), before + 2);
+            assert_eq!(s.category, Some(Template::Media));
+            assert_eq!(s.visible_items(cx).len(), 2);
+            let item = s.detail.as_ref().unwrap();
+            assert!(s.vaults.iter().any(|v| v.personal && v.id == item.vault_id));
+            assert_eq!(item.attachments[0].decode_bytes().unwrap().as_slice(), std::fs::read(movie).unwrap());
+            assert!(photo.exists());
+            let vault = item.vault_id;
+            assert!(s.cancel_media(w, cx));
+            s.open_media(vec![photo], w, cx);
+            s.vault.store().set_vault_access(vault, vault_core::VaultAccess {
+                desktop: false, ..Default::default()
+            }).unwrap();
+            s.secure_media(w, cx);
+        });
+        cx.run_until_parked();
+        screen.update_in(cx, |s, w, cx| {
+            assert_eq!(s.vault.store().list_all_items().unwrap().iter()
+                .filter(|item| Template::of(item) == Template::Media).count(), 2);
+            assert!(s.cancel_media(w, cx));
         });
         // Windows keeps the database file locked until the window releases its store.
         drop((screen, slot, _root));

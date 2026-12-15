@@ -1,6 +1,6 @@
 //! Desktop templates use compatible base kinds plus a versioned encrypted custom field.
 use crate::ui::{icon, kind_art};
-use gpui_kit::Img;
+use gpui_kit::{img, px, Img, Styled};
 use vault_core::{CustomField, Item, ItemKind};
 use zeroize::Zeroizing;
 
@@ -10,6 +10,7 @@ pub enum Template {
     Native(ItemKind),
     Password,
     Document,
+    Media,
     Passport,
     Crypto,
     Driver,
@@ -22,15 +23,23 @@ pub enum Template {
 }
 
 use Template::*;
-pub const ALL: [Template; 22] = [
+pub const ALL: [Template; 23] = [
     Native(ItemKind::Login), Native(ItemKind::SecureNote), Native(ItemKind::Card), Native(ItemKind::Identity),
-    Password, Document, Native(ItemKind::Api), Passport, Native(ItemKind::Bank), Native(ItemKind::Ssh),
+    Password, Document, Media, Native(ItemKind::Api), Passport, Native(ItemKind::Bank), Native(ItemKind::Ssh),
     Native(ItemKind::Database), Email, Medical, Native(ItemKind::License), Membership, Social,
     Driver, Outdoor, Crypto, Rewards, Native(ItemKind::Wifi), Native(ItemKind::Server),
 ];
 
 impl From<ItemKind> for Template {
     fn from(value: ItemKind) -> Self { Native(value) }
+}
+
+fn illustration(svg: &'static str, size: f32) -> Img {
+    img(crate::share_ui::svg_picture(svg)).size(px(size)).flex_none()
+}
+
+pub fn all_art(size: f32) -> Img {
+    illustration(include_str!("../assets/categories/all.svg"), size)
 }
 
 impl Template {
@@ -40,7 +49,7 @@ impl Template {
             Password | Email => ItemKind::Login,
             Passport | Driver | Membership | Social | Rewards | Medical => ItemKind::Identity,
             Outdoor => ItemKind::License,
-            Document | Crypto => ItemKind::SecureNote,
+            Document | Media | Crypto => ItemKind::SecureNote,
         }
     }
 
@@ -61,7 +70,7 @@ impl Template {
     pub fn key(self) -> &'static str { self.info().0 }
     pub fn label(self) -> &'static str { self.info().1 }
     pub fn plural(self) -> &'static str { self.info().2 }
-    pub fn primary(self) -> bool { ALL[..6].contains(&self) }
+    pub fn primary(self) -> bool { ALL[..7].contains(&self) }
 
     fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
@@ -70,6 +79,7 @@ impl Template {
                 (kind.as_str(), meta.label, meta.plural)
             }
             Password => ("password", "Mot de passe", "Mots de passe"),
+            Media => ("media", "Photos et vidéos", "Photos et vidéos"),
             Document => ("document", "Document", "Documents"),
             Passport => ("passport", "Passeport", "Passeports"),
             Crypto => ("crypto", "Portefeuille crypto", "Portefeuilles crypto"),
@@ -85,10 +95,16 @@ impl Template {
 
     pub fn art(self, size: f32) -> Img {
         let (color, path) = match self {
+            Native(ItemKind::Login) => return illustration(include_str!("../assets/categories/login.svg"), size),
+            Native(ItemKind::SecureNote) => return illustration(include_str!("../assets/categories/note.svg"), size),
+            Native(ItemKind::Card) => return illustration(include_str!("../assets/categories/card.svg"), size),
+            Native(ItemKind::Identity) => return illustration(include_str!("../assets/categories/identity.svg"), size),
+            Native(ItemKind::Api) => return illustration(include_str!("../assets/categories/api.svg"), size),
             Native(kind) => return kind_art(kind, size),
-            Password => (0x4698ab, "M14 13a5 5 0 1 0-3-3L3 18v3h4v-3h3v-2l4-3Zm3-6h.01"),
-            Document => (0x328dfa, "M6 2h8l5 5v15H5V2zm8 0v6h5M8 12h8m-8 4h6"),
-            Passport => (0x2883ee, "M4 2h16v20H4zM7 2v20m2-12a4 4 0 1 0 8 0 4 4 0 1 0-8 0m0 0h8m-4-4v8m-2 4h4"),
+            Password => return illustration(include_str!("../assets/categories/password.svg"), size),
+            Media => return illustration(include_str!("../assets/categories/media.svg"), size),
+            Document => return illustration(include_str!("../assets/categories/document.svg"), size),
+            Passport => return illustration(include_str!("../assets/categories/passport.svg"), size),
             Crypto => (0xea9711, "M3 5h16v14H3zM2 5l14-3v3m5 5h-7v5h7zm-4 2.5h.1"),
             Email => (0x2d98e5, "M2 5h20v14H2zM2 5l10 8L22 5"),
             Medical => (0xef5260, "M3 6h18v15H3zM9 6V3h6v3m-3 4v7m-3.5-3.5h7"),
@@ -114,7 +130,7 @@ impl Template {
             Outdoor => &[("Activité", "text"), ("Titulaire", "text"), ("Numéro", "text"), ("Zone", "text"), ("Date d’expiration", "date")],
             Rewards => &[("Programme", "text"), ("Numéro de carte", "text"), ("Titulaire", "text"), ("Code PIN", "password")],
             Social => &[("Nom complet", "text"), ("Numéro de sécurité sociale", "password"), ("Pays", "text")],
-            Native(_) | Password | Document => &[],
+            Native(_) | Password | Document | Media => &[],
         }
     }
 }
@@ -123,9 +139,19 @@ impl Template {
 mod tests {
     use super::*;
     #[test]
+    fn the_filter_starts_with_seven_primary_categories_then_api_and_passports() {
+        let labels: Vec<_> = ALL.iter().take(9).map(|kind| kind.plural()).collect();
+        assert_eq!(labels, ["Identifiants", "Notes sécurisées", "Cartes de crédit", "Identités",
+            "Mots de passe", "Documents", "Photos et vidéos", "Identifiants de l'API", "Passeports"]);
+        assert_eq!(ALL[5], Document);
+        assert!(ALL[..7].iter().all(|kind| kind.primary()));
+        assert!(!ALL[7].primary());
+    }
+
+    #[test]
     fn every_template_is_unique_and_keeps_its_category_after_serialization() {
         let mut keys = std::collections::HashSet::new();
-        assert_eq!(ALL.len(), 22);
+        assert_eq!(ALL.len(), 23);
         for kind in ALL {
             assert!(keys.insert(kind.key()));
             assert!(!kind.label().is_empty() && !kind.plural().is_empty());
@@ -135,6 +161,6 @@ mod tests {
                 assert_eq!(decoded.value.as_str(), kind.key());
             }
         }
-        assert_eq!(ALL.iter().filter(|t| t.primary()).count(), 6);
+        assert_eq!(ALL.iter().filter(|t| t.primary()).count(), 7);
     }
 }

@@ -22,6 +22,16 @@ const SECTIONS: &[Section] = &[
             "Choisissez Personnel pour un accès privé. Saisissez un titre, le site, votre nom d’utilisateur et le mot de passe.",
             "Enregistrez la fiche. Pour la retrouver, tapez le début du nom du site dans la barre de recherche.",
         ]),
+        ("Comment conserver un fichier dans mon coffre ?", &[
+            "Cliquez sur « Nouvel élément » puis sur « Document ». Choisissez le coffre de destination et donnez un titre à la fiche.",
+            "Enregistrez la fiche, puis sélectionnez le fichier à joindre. Si vous avez fermé la fenêtre de sélection, cliquez sur « Joindre un fichier » dans la fiche.",
+            "Pour retrouver la fiche, ouvrez « Toutes les catégories » et sélectionnez « Documents ».",
+        ]),
+        ("Comment protéger des photos et des vidéos ?", &[
+            "Dans « Toutes les catégories », sélectionnez « Photos et vidéos ». Glissez les fichiers depuis votre ordinateur dans la zone de dépôt ou cliquez sur « Choisir des fichiers ».",
+            "Vérifiez les noms et le coffre de destination. Dans un coffre partagé, les personnes autorisées pourront consulter ces fichiers. Cliquez sur « Chiffrer et enregistrer ».",
+            "Chaque fichier de 25 Mo maximum est conservé dans sa propre fiche. Les originaux restent sur votre ordinateur. Vérifiez la copie chiffrée avant de supprimer un original.",
+        ]),
         ("Comment retrouver une fiche ?", &[
             "Saisissez quelques lettres du titre, du domaine ou du nom d’utilisateur. Par exemple, « insta » retrouve Instagram.",
             "Si une fiche manque, vérifiez le compte actif, le coffre et le menu « Toutes les catégories ». Effacez le filtre de liste si nécessaire.",
@@ -34,7 +44,7 @@ const SECTIONS: &[Section] = &[
         ]),
         ("Comment associer mon iPhone ?", &[
             "Dans « Revoir la visite », scannez le code QR pour télécharger l’application sur l’iPhone.",
-            "Cliquez ensuite sur « Associer un appareil » et suivez les indications sur vos deux appareils.",
+            "Cliquez sur « Associer mon iPhone ». Après la vérification éventuelle, scannez le second code QR depuis LocalVault sur l’iPhone.",
             "Vérifiez que la demande correspond bien à votre appareil avant de l’approuver.",
         ]),
     ]},
@@ -110,8 +120,8 @@ const SECTIONS: &[Section] = &[
 
 impl MainScreen {
     pub(super) fn open_tutorials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy_with_form(cx) { return }
         self.popover = None;
-        self.welcome = None;
         self.remember_place(cx);
         self.close_entry(cx);
         self.tutorials = Some(Guide::default());

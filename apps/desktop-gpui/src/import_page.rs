@@ -39,15 +39,30 @@ pub(crate) enum Source {
     Cxf,
 }
 
-/// `IMPORT_SOURCE_CARDS`.
+impl Source {
+    /// Fixed local illustrations. Selecting a source does not fetch its icon over the network.
+    pub(crate) fn logo(self, size: f32) -> Img {
+        let artwork = match self {
+            Self::Chrome => include_str!("../assets/import/chrome.svg"),
+            Self::Apple => include_str!("../assets/import/safari.svg"),
+            Self::Firefox => include_str!("../assets/import/firefox.svg"),
+            Self::OnePassword => include_str!("../assets/import/onepassword.svg"),
+            Self::Authenticator => include_str!("../assets/import/authenticator.svg"),
+            Self::Managers => include_str!("../assets/import/files.svg"),
+            Self::Cxf => include_str!("../assets/import/passkey.svg"),
+        };
+        img(crate::share_ui::svg_picture(artwork)).size(px(size)).flex_none()
+    }
+}
+
 const SOURCES: [(Source, &str, &str); 7] = [
-    (Source::Chrome, "Chrome & Chromium", "Chrome, Brave, Edge, Arc"),
-    (Source::Apple, "Safari & Apple", "Apple Mots de passe (CSV / CXF)"),
-    (Source::Firefox, "Firefox", "Export about:logins"),
-    (Source::OnePassword, "1Password", ".1pux complet ou CSV"),
-    (Source::Managers, "Autres gestionnaires", "Bitwarden, Proton, KeePass, Dashlane"),
-    (Source::Cxf, "Passkeys (CXF)", "FIDO / Apple / 1Password"),
-    (Source::Authenticator, "Google Authenticator", "Transférer mes codes 2FA par QR"),
+    (Source::Chrome, "Google Chrome", "Brave, Edge, Arc"),
+    (Source::Apple, "Safari", "Mots de passe Apple"),
+    (Source::Firefox, "Firefox", "Mots de passe"),
+    (Source::OnePassword, "1Password", "Archive .1pux ou CSV"),
+    (Source::Managers, "Autres sources", "CSV ou archive ZIP"),
+    (Source::Cxf, "Clés d’accès", "Fichier CXF"),
+    (Source::Authenticator, "Google Authenticator", "Transférer mes codes de vérification par QR"),
 ];
 
 /// `CHROMIUM_VARIANTS`: what the backend calls the browser, its name, the page of its exports.
@@ -979,11 +994,11 @@ impl ImportPage {
             Source::Apple => {
                 guide = guide.child(Self::guide_head(
                     Self::guide(
-                        "Importer depuis Safari et Apple Mots de passe (2 étapes)",
+                        "Importer depuis Safari et Mots de passe Apple (2 étapes)",
                         "Dans Mots de passe, choisissez Fichier › Exporter tous les mots de passe vers un fichier. Confirmez puis enregistrez le CSV dans Téléchargements. Revenez ici pour vérifier l’aperçu.",
                     ),
-                    button("open-browser", "Ouvrir Apple Mots de passe", ButtonTone::Primary, true).on_click(cx.listener(|this, _, window, cx| {
-                        this.open_source("apple", "", "Apple Mots de passe ouvert : menu Fichier > Exporter.".into(), window, cx)
+                    button("open-browser", "Ouvrir Mots de passe Apple", ButtonTone::Primary, true).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_source("apple", "", "Mots de passe Apple ouvert : menu Fichier > Exporter.".into(), window, cx)
                     })),
                 ));
             }
@@ -1159,24 +1174,20 @@ impl Render for ImportPage {
                 row = row.child(
                     div()
                         .id(("import-source", row_index * 3 + column))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .py(px(10.))
-                        .px(px(12.))
-                        .rounded(px(10.))
-                        .border_1()
+                        .flex_1().min_w_0().flex().items_center().gap(px(10.))
+                        .py(px(11.)).px(px(12.)).rounded(px(13.)).border_1()
+                        .cursor_pointer().bg(rgb(surface_color()))
                         .map(|card| {
                             if active {
-                                card.bg(rgb(surface_color())).border_color(rgb(accent_color()))
+                                card.bg(rgba_hex(accent_color(), 0.075)).border_color(rgb(accent_color()))
                             } else {
-                                card.bg(rgb(subtle_color())).border_color(neutral_tint(BORDER_ALPHA)).hover(|style| style.border_color(neutral_tint(BORDER_STRONG_ALPHA)))
+                                card.border_color(neutral_tint(BORDER_ALPHA)).hover(|style| style.border_color(rgba_hex(accent_color(), 0.48)))
                             }
                         })
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(label))
-                        .child(div().text_size(px(11.5)).text_color(rgb(secondary_color())).child(detail))
+                        .child(source.logo(34.))
+                        .child(div().min_w_0().flex_1().flex().flex_col().gap(px(1.))
+                            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(label))
+                            .child(div().text_size(px(11.5)).text_color(rgb(secondary_color())).child(detail)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !this.importing && !this.loading {
                                 this.begin(source, window, cx);

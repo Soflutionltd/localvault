@@ -183,10 +183,10 @@ impl MainScreen {
                     ),
                 );
             }
-            if crate::templates::Template::of(item) == crate::templates::Template::Document {
+            if matches!(Template::of(item), Template::Document | Template::Media) {
                 card = card.child(
                     div().flex().flex_col().items_center().gap(px(8.)).py(px(12.))
-                        .child(crate::templates::Template::Document.art(42.))
+                        .child(Template::of(item).art(42.))
                         .child(div().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                         .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(detail))
                         .child(actions.flex_wrap().justify_center()),
