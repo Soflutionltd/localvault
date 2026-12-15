@@ -500,7 +500,15 @@ pub enum Command {
         #[serde(default)]
         totp_code: Option<String>,
     },
+    RestoreOnNewDevice {
+        totp_code: String,
+        path: String,
+        password: String,
+        recovery: String,
+    },
     RecoverWithCode {
+        #[serde(default)]
+        recovery_totp: Option<String>,
         #[serde(default)]
         account_id: Option<String>,
         #[serde(default)]
@@ -1005,6 +1013,8 @@ pub enum Command {
         owner_ed25519_hex: String,
     },
     RestoreFromGuardianQr {
+        #[serde(default)]
+        totp_code: Option<String>,
         restore_qr: String,
         #[serde(default)]
         passphrase: Option<String>,
@@ -1014,6 +1024,11 @@ pub enum Command {
         new_master_password: Option<String>,
         #[serde(default)]
         target_path: Option<String>,
+    },
+    SaveEmergencyKit {
+        account_id: String,
+        current_password: String,
+        totp_code: Option<String>,
     },
     ExportEmergencyKit {
         #[serde(default)]
@@ -1518,6 +1533,7 @@ pub async fn dispatch(
                 );
                 Ok(ts)
             })?;
+            if let Ok(node) = node_for_account(state, Some(&acc_id)) { node.schedule_credential_backup(); }
             Ok(json!({
                 "ok": true,
                 "account_id": acc_id,
@@ -1548,6 +1564,7 @@ pub async fn dispatch(
             });
             match res {
                 Ok(()) => {
+                    if let Ok(node) = node_for_account(state, Some(&acc_id)) { node.schedule_credential_backup(); }
                     clear_totp_guard_failures(state, &acc_id);
                     Ok(json!({ "ok": true, "account_id": acc_id }))
                 }
@@ -1631,10 +1648,22 @@ pub async fn dispatch(
                     None,
                     None,
                 );
-                Ok(json!({ "ok": true }))
-            })
+                Ok(())
+            })?;
+            if let Ok(node) = node_for_account(state, Some(&acc_id)) { node.schedule_credential_backup(); }
+            Ok(json!({ "ok": true }))
+        }
+        Command::RestoreOnNewDevice { path, password, recovery, totp_code } => {
+            let password = Zeroizing::new(password);
+            let dest = resolve_account_path(state, PRIMARY_ACCOUNT_ID, None);
+            check_totp_guard_rate_limit(state, PRIMARY_ACCOUNT_ID)?;
+            let result = restore_on_new_device(&dest, Path::new(&path), &password, recovery, &this_device_id()?, &totp_code);
+            if result.is_err() { record_totp_guard_failure(state, PRIMARY_ACCOUNT_ID); }
+            result?;
+            Ok(json!({ "restored": true }))
         }
         Command::RecoverWithCode {
+            recovery_totp,
             account_id,
             path,
             recovery_code,
@@ -1650,11 +1679,17 @@ pub async fn dispatch(
             let recovery_code = Zeroizing::new(recovery_code);
             let new_password = Zeroizing::new(new_password);
             let generation = state.generation();
-            let store = ui(Store::recover_with_code(
-                &resolved_path,
-                &recovery_code,
-                &new_password,
-            ))?;
+            if cfg!(feature = "gpui-unlock") && (recovery_totp.is_none() || new_password.chars().count() < 12) {
+                return Err("Choisissez au moins 12 caractères et confirmez votre identité.".into());
+            }
+            check_totp_guard_rate_limit(state, &acc_id)?;
+            let device = this_device_id()?;
+            let result = Store::recover_with_authenticator(
+                &resolved_path, &recovery_code, &new_password,
+                recovery_totp.as_deref().map(|code| (device.as_str(), code)),
+            );
+            if result.is_err() { record_totp_guard_failure(state, &acc_id); }
+            let store = ui(result)?;
             // Recovery has already replaced the master password. Never leave a session
             // open behind an error, or invite the user to repeat a completed recovery.
             let remembered = if remember_touch_id {
@@ -4121,12 +4156,12 @@ pub async fn dispatch(
             let peers = node
                 .trusted_peer_summaries()
                 .map_err(|err| err.to_string())?;
-            let has_recovery_code = {
+            let (has_recovery_code, has_totp_guard) = {
                 let store = node.store().lock().unwrap_or_else(|err| err.into_inner());
-                store.has_recovery_code().ok().flatten().is_some()
+                (ui(store.has_recovery_code())?.is_some(), ui(store.has_account_totp())?.is_some())
             };
-            let has_folder_backup = !sync_folder_path.trim().is_empty() && auto_backup_enabled;
-            let has_active_guardian = guardians.iter().any(|g| g.last_pushed_unix.is_some());
+            let has_folder_backup = !snapshots.is_empty() && auto_backup_enabled;
+            let has_active_guardian = guardians.iter().any(|g| g.last_error.is_none() && g.last_blob_bytes.is_some_and(|size| size > 0) && g.last_pushed_unix.is_some_and(|at| now_epoch_secs().saturating_sub(at) < 86400));
             Ok(json!({
                 "sync_folder_path": sync_folder_path,
                 "auto_backup_enabled": auto_backup_enabled,
@@ -4135,7 +4170,10 @@ pub async fn dispatch(
                 "guarded_vaults": guarded_vaults,
                 "peers_count": peers.len(),
                 "has_recovery_code": has_recovery_code,
+                "has_totp_guard": has_totp_guard,
                 "protected": has_folder_backup || has_active_guardian,
+                "local_snapshot": has_folder_backup,
+                "remote_confirmed": has_active_guardian,
             }))
         }
         Command::RunAutoBackup { account_id } => {
@@ -4175,11 +4213,14 @@ pub async fn dispatch(
             new_master_password,
             target_path,
         } => {
+            if cfg!(feature = "gpui-unlock") {
+                return Err("Utilisez « Restaurer mon coffre » avec la clé et le code 2FA.".into());
+            }
             let generation = state.generation();
             let bytes = std::fs::read(path.trim()).map_err(|err| err.to_string())?;
             restore_vault_bytes_and_open(
                 state,
-                generation,
+                (generation, None),
                 &bytes,
                 passphrase,
                 recovery_code,
@@ -4241,6 +4282,7 @@ pub async fn dispatch(
             Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
         }
         Command::RestoreFromGuardianQr {
+            totp_code,
             restore_qr,
             passphrase,
             recovery_code,
@@ -4253,7 +4295,7 @@ pub async fn dispatch(
                 .map_err(|err| err.to_string())?;
             restore_vault_bytes_and_open(
                 state,
-                generation,
+                (generation, totp_code.as_deref()),
                 &bytes,
                 passphrase,
                 recovery_code,
@@ -4261,6 +4303,61 @@ pub async fn dispatch(
                 target_path,
             )
             .await
+        }
+        Command::SaveEmergencyKit { account_id, current_password, totp_code } => {
+            let password = Zeroizing::new(current_password);
+            let generation = state.generation();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            host.save_file(
+                FileDialog::titled("Conserver le kit séparément des sauvegardes")
+                    .file_name("LocalVault-Kit-Urgence.pdf")
+                    .filter("Document PDF", &["pdf"]),
+                Box::new(move |picked| { let _ = tx.send(picked); }),
+            );
+            let Some(path) = rx.await.ok().flatten() else { return Ok(json!({ "cancelled": true })) };
+            let (profile_name, profile_email, sync_folder_path) = state.settings.lock()
+                .unwrap_or_else(|e| e.into_inner()).account_identity(&account_id);
+            let parent = path.parent().ok_or("Emplacement du kit invalide.")?
+                .canonicalize().map_err(|e| e.to_string())?;
+            let in_folder = |folder: &str| !folder.is_empty() &&
+                Path::new(folder).canonicalize().is_ok_and(|base| parent.starts_with(base));
+            if in_folder(&sync_folder_path) || detect_cloud_sync_folders().iter()
+                .any(|cloud| cloud["root"].as_str().is_some_and(in_folder)) {
+                return Err("Conservez le kit hors du Drive et du dossier de sauvegarde, sur un support séparé.".into());
+            }
+            if state.generation() != generation { return Err("Compte verrouillé.".into()) }
+            verify_sensitive_action(state, &account_id, &password, totp_code.as_deref())?;
+            let vault_path = resolve_account_path(state, &account_id, None).display().to_string();
+            let (year, month, day) = civil_date_from_unix(now_epoch_secs());
+            let created_date_fr = format!("{day:02}/{month:02}/{year:04}");
+            let node = node_for_account(state, Some(&account_id))?;
+            let guardians = node.list_guardians().unwrap_or_default().into_iter()
+                .map(|g| (g.label, g.device_name)).collect::<Vec<_>>();
+            with_account_store_mut(state, &account_id, |store| {
+                ui(store.save_recovery_code(|recovery_code| {
+                    use std::io::Write;
+                    let pdf = Zeroizing::new(emergency_kit_pdf::build_emergency_kit_pdf(
+                        &emergency_kit_pdf::EmergencyKitData {
+                            profile_name: &profile_name, profile_email: &profile_email, recovery_code,
+                            created_date_fr: &created_date_fr, vault_path: &vault_path,
+                            sync_folder_path: &sync_folder_path, guardians: &guardians,
+                        }).map_err(vault_core::Error::Message)?);
+                    let mut options = std::fs::OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        options.mode(0o600);
+                    }
+                    let mut file = options.open(&path).map_err(|_| vault_core::Error::Message(
+                        "Choisissez un nouveau nom de fichier dans un dossier accessible.".into()))?;
+                    file.write_all(&pdf).and_then(|_| file.sync_all())
+                        .map_err(|_| vault_core::Error::Message("Échec de l’enregistrement du kit. La clé précédente reste valide.".into()))
+                }))?;
+                Ok(())
+            })?;
+            if let Ok(node) = node_for_account(state, Some(&account_id)) { node.schedule_credential_backup(); }
+            Ok(json!({ "path": path.display().to_string() }))
         }
         Command::ExportEmergencyKit {
             account_id,
@@ -8159,9 +8256,47 @@ pub fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> 
     }
 }
 
+/// Keep the restored vault closed. Only publish a complete database, without
+/// replacing a local account, even if another registration won the race.
+fn restore_on_new_device(
+    dest: &Path,
+    source: &Path,
+    password: &str,
+    recovery: String,
+    device: &str,
+    totp_code: &str,
+) -> Result<(), String> {
+    use std::fs;
+    let io = |error: std::io::Error| error.to_string();
+    if dest.try_exists().map_err(io)? {
+        return Err("Un coffre existe déjà sur cet appareil. Il a été conservé.".into());
+    }
+    let base = dest.parent().ok_or("Emplacement du coffre introuvable.")?;
+    fs::create_dir_all(base).map_err(io)?;
+    let dir = base.join(format!(".restore-{}", Uuid::new_v4()));
+    fs::create_dir(&dir).map_err(io)?;
+    let staged = dir.join("vault.db");
+    let result = (|| {
+        let bytes = fs::read(source).map_err(io)?;
+        let key = Zeroizing::new(recovery);
+        if password.chars().count() < 12 {
+            return Err("Utilisez au moins 12 caractères.".into());
+        }
+        ui(Store::restore_kit_snapshot(&staged, &key, password, &bytes, totp_code))?;
+        {
+            let mut store = ui(Store::open(&staged, password))?;
+            ui(store.set_device_id(device))?;
+            ui(store.trust_this_device())?;
+        }
+        fs::hard_link(&staged, dest).map_err(io)
+    })();
+    let _ = fs::remove_dir_all(dir);
+    result
+}
+
 async fn restore_vault_bytes_and_open(
     state: &Arc<AppState>,
-    generation: u64,
+    (generation, proof): (u64, Option<&str>),
     bytes: &[u8],
     passphrase: Option<String>,
     recovery_code: Option<String>,
@@ -8170,6 +8305,12 @@ async fn restore_vault_bytes_and_open(
 ) -> Result<Value, String> {
     if state.generation() != generation {
         return Err("coffre verrouillé".into());
+    }
+    if cfg!(feature = "gpui-unlock") && proof.is_none() {
+        return Err("Code 2FA du compte requis.".into());
+    }
+    if proof.is_some() {
+        check_totp_guard_rate_limit(state, PRIMARY_ACCOUNT_ID)?;
     }
     let dest = resolve_account_path(state, PRIMARY_ACCOUNT_ID, target_path.as_deref());
 
@@ -8192,8 +8333,16 @@ async fn restore_vault_bytes_and_open(
             .as_deref()
             .unwrap_or("")
             .to_string();
-        let res = Store::restore_backup_with_recovery_code(&staging, code, &new_pw, bytes);
+        let res = if let Some(otp) = proof {
+            if new_pw.chars().count() < 12 {
+                return Err("Utilisez au moins 12 caractères.".into());
+            }
+            Store::restore_kit_snapshot(&staging, code, &new_pw, bytes, otp)
+        } else {
+            Store::restore_backup_with_recovery_code(&staging, code, &new_pw, bytes)
+        };
         if let Err(err) = res {
+            if proof.is_some() { record_totp_guard_failure(state, PRIMARY_ACCOUNT_ID); }
             let _ = std::fs::remove_file(&staging);
             return Err(ui::<()>(Err(err)).unwrap_err());
         }
@@ -8205,12 +8354,30 @@ async fn restore_vault_bytes_and_open(
         }
         let res = Store::restore_backup(&staging, &pass, bytes);
         if let Err(err) = res {
+            if proof.is_some() { record_totp_guard_failure(state, PRIMARY_ACCOUNT_ID); }
             let _ = std::fs::remove_file(&staging);
             return Err(ui::<()>(Err(err)).unwrap_err());
         }
         unlock_password = Zeroizing::new(pass);
     }
 
+    if let Some(otp) = proof {
+        let checked = (|| -> Result<(), String> {
+            let mut store = ui(Store::open(&staging, &unlock_password))?;
+            ui(store.set_device_id(&this_device_id()?))?;
+            // The kit path already consumed this code before writing the staged database.
+            if recovery_code.as_deref().is_none_or(|key| key.trim().is_empty())
+                && (ui(store.has_account_totp())?.is_none() || !ui(store.verify_account_totp(otp))?) {
+                return Err("Code 2FA incorrect, expiré ou indisponible.".into());
+            }
+            ui(store.trust_this_device())
+        })();
+        if let Err(error) = checked {
+            record_totp_guard_failure(state, PRIMARY_ACCOUNT_ID);
+            let _ = std::fs::remove_file(&staging);
+            return Err(error);
+        }
+    }
     if state.generation() != generation {
         let _ = std::fs::remove_file(&staging);
         return Err("coffre verrouillé".into());
@@ -9664,7 +9831,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("lv-restore-{}.db", Uuid::new_v4()));
         lock_account(&state, None).await;
         let result = restore_vault_bytes_and_open(
-            &state, generation, &[], None, None, None, Some(path.display().to_string()),
+            &state, (generation, None), &[], None, None, None, Some(path.display().to_string()),
         ).await;
         assert_eq!(result, Err("coffre verrouillé".into()));
         assert!(!path.exists());
@@ -10282,5 +10449,58 @@ mod tests {
         assert!(mcp_tools::touch_reason("mcp_move_item", &trash_now).is_some());
         assert!(mcp_tools::touch_reason("mcp_get_attachment", &json!({})).is_some());
         assert!(mcp_tools::touch_reason("mcp_create_item", &trash_now).is_none());
+    }
+}
+
+#[cfg(test)]
+mod protected_restore_tests {
+    use super::*;
+
+    #[test]
+    fn new_device_validates_before_publication_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("lv-restore-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("source.db");
+        let file = dir.join("external.lvbk");
+        let dest = dir.join("new.db");
+        let password = "test-only-password";
+        let secret = generate_totp_secret().unwrap();
+        let mut store = Store::create(&db, password, &KdfParams::testing()).unwrap();
+        let past = now_epoch_secs() - 90;
+        store.set_time_ms(past * 1000);
+        let otp = vault_core::totp_for_base32_at(&secret, past).unwrap();
+        store.enable_account_totp(password, &secret, &otp).unwrap();
+        store.ensure_personal_vault().unwrap();
+        let key = store.create_recovery_code().unwrap();
+        std::fs::write(&file, store.export_auto_backup().unwrap()).unwrap();
+        drop(store);
+        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", "").is_err());
+        assert!(!dest.exists());
+        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &otp).is_err());
+        assert!(!dest.exists());
+        let current = totp_now(&secret).unwrap().code;
+        let other = loop {
+            let candidate = totp_now(&generate_totp_secret().unwrap()).unwrap().code;
+            if (-1..=1).all(|offset| vault_core::totp_for_base32_at(&secret, now_epoch_secs().saturating_add_signed(offset * 30)).unwrap() != candidate) {
+                break candidate;
+            }
+        };
+        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &other).is_err());
+        assert!(!dest.exists());
+        assert!(restore_on_new_device(&dest, &file, password, "invalid".into(), "new", &current).is_err());
+        assert!(!dest.exists());
+        let new_password = "new-password-only-for-test";
+        restore_on_new_device(&dest, &file, new_password, key.to_string(), "new", &current).unwrap();
+        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &current).is_err());
+        assert!(Store::open(&dest, password).is_err());
+        let mut restored = Store::open(&dest, new_password).unwrap();
+        assert!(!restored.verify_account_totp(&current).unwrap());
+        let next = now_epoch_secs() + 90;
+        restored.set_time_ms(next * 1000);
+        assert!(restored.verify_account_totp(&vault_core::totp_for_base32_at(&secret, next).unwrap()).unwrap());
+        assert!(restored.has_account_totp().unwrap().is_some());
+        assert_eq!(restored.member_vaults().unwrap().len(), 1);
+        drop(restored);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

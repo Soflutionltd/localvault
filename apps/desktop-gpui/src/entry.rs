@@ -164,11 +164,11 @@ impl UnlockScreen {
         let email = self.entry.email.read(cx).value().trim().to_owned();
         let password = Zeroizing::new(self.password.read(cx).value().to_string());
         let confirm = Zeroizing::new(self.entry.confirm.read(cx).value().to_string());
-        if let Some(message) = create_problem("LocalVault", &email, &password, &confirm) {
-            return self.menu_error(message.into(), cx);
-        }
         if !matching(&self.choices, &Settings::load(), &email).is_empty() {
             return self.menu_error("Cette adresse est déjà utilisée sur cet appareil. Déverrouillez votre compte.".into(), cx);
+        }
+        if let Some(message) = create_problem("LocalVault", &email, &password, &confirm) {
+            return self.menu_error(message.into(), cx);
         }
         if let Err(message) = self.start_engine(window, cx) { return self.menu_error(message, cx) }
         let Some(engine) = self.engine.clone() else { return };
@@ -372,7 +372,7 @@ impl UnlockScreen {
             if pairing { body = body.child(self.line(&self.entry.pairing, window, cx)) }
             body = body.child(self.unlock_row(window, cx));
             if !login { body = body.child(self.line(&self.entry.confirm, window, cx)) }
-            if signup && !self.password.read(cx).value().is_empty() {
+            if signup {
                 body = body.child(localvault_gpui::accounts_page::strength_block(
                     &self.password.read(cx).value(), &self.entry.confirm.read(cx).value(),
                 ));
@@ -390,6 +390,8 @@ impl UnlockScreen {
             } else { link("signup", "S’inscrire") };
             body = body.child(signup.on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Signup, window, cx))));
             if matches!(self.target, Target::Empty) {
+                body = body.child(link("restore-file", "Restaurer mon coffre depuis une sauvegarde")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_recovery(window, cx))));
                 body = body.child(link("pair", "J’ai déjà LocalVault sur un autre appareil")
                     .on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Pair, window, cx))));
             } else if self.choices.len() > 1 && !email {

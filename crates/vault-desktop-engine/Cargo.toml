@@ -46,5 +46,8 @@ security-framework = "3"
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = "4.2"
 
+[dev-dependencies]
+vault-core = { path = "../vault-core", features = ["test-utils"] }
+
 [lints]
 workspace = true

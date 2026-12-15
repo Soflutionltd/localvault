@@ -129,3 +129,6 @@ pub fn decode_public_key(text: &str) -> Result<[u8; 32]> {
 mod tests;
 #[cfg(test)]
 mod admin_tests;
+
+#[cfg(feature = "test-utils")]
+pub use totp::totp_for_base32_at;

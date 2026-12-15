@@ -361,6 +361,11 @@ impl Store {
     }
 
     pub fn create_recovery_code(&mut self) -> Result<Zeroizing<String>> {
+        self.save_recovery_code(|_| Ok(()))
+    }
+
+    /// Keep the previous slot valid until the replacement has been saved.
+    pub fn save_recovery_code(&mut self, save: impl FnOnce(&str) -> Result<()>) -> Result<Zeroizing<String>> {
         ensure_recovery_slot(&self.conn)?;
         let unlocked = self.unlocked()?;
         let mut identity = [0u8; 64];
@@ -375,6 +380,7 @@ impl Store {
         let code = Zeroizing::new(encode_recovery_code(&raw));
         raw.zeroize();
         let identity_ct = identity_ct?;
+        save(&code)?;
         let now = self.now();
         self.conn.execute(
             "INSERT OR REPLACE INTO recovery_slot (id, nonce, identity_ct, created_at)
@@ -1112,6 +1118,17 @@ impl Store {
         recovery_code: &str,
         new_master_password: &str,
     ) -> Result<Self> {
+        Self::recover_with_authenticator(path, recovery_code, new_master_password, None)
+    }
+
+    /// The desktop preserves the enrolled authenticator. A failed proof
+    /// rolls back the password change and preserves the previous authenticator.
+    pub fn recover_with_authenticator(
+        path: &Path,
+        recovery_code: &str,
+        new_master_password: &str,
+        proof: Option<(&str, &str)>,
+    ) -> Result<Self> {
         if new_master_password.chars().count() < 8 {
             return Err(Error::Message(
                 "le nouveau mot de passe doit contenir au moins 8 caractères".into(),
@@ -1168,19 +1185,18 @@ impl Store {
         let new_ct = aead_encrypt(&kek, &new_nonce, b"localvault-identity-v1", &plain);
         zeroize_key(&mut kek);
         let new_ct = new_ct?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
         conn.execute(
             "UPDATE meta SET salt = ?1, identity_nonce = ?2, identity_ct = ?3 WHERE id = 1",
             params![salt.as_slice(), new_nonce.as_slice(), new_ct],
         )?;
         salt.zeroize();
-        // Reset account-level TOTP guard on Emergency Kit recovery (matches 1Password recovery behavior)
-        ensure_totp_guard(&conn)?;
-        conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
-        let reset_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Corrupt)?
-            .as_millis() as u64;
-        set_totp_guard_updated_at(&conn, reset_at)?;
+        if proof.is_none() {
+            ensure_totp_guard(&conn)?;
+            conn.execute("DELETE FROM totp_guard WHERE id = 1", [])?;
+            let reset_at = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Corrupt)?.as_millis() as u64;
+            set_totp_guard_updated_at(&conn, reset_at)?;
+        }
 
         let mut signing_seed = [0u8; 32];
         let mut exchange_seed = [0u8; 32];
@@ -1208,6 +1224,15 @@ impl Store {
             hlc_counter,
         };
         exchange_seed.zeroize();
+        if let Some((device, code)) = proof {
+            ensure_device_trust(&store.conn)?;
+            store.conn.execute("DELETE FROM device_trust", [])?;
+            store.set_device_id(device)?;
+            if !store.confirm_device_with_totp(code)? {
+                return Err(Error::Totp("code 2FA incorrect ou expiré".into()));
+            }
+        }
+        store.conn.execute_batch("COMMIT")?;
         store.observe_own_history()?;
         store.refresh_deks()?;
         store.protect_created_vaults()?;
@@ -4771,6 +4796,28 @@ impl Store {
         new_master_password: &str,
         bytes: &[u8],
     ) -> Result<()> {
+        Self::restore_kit_inner(path, recovery_code, new_master_password, bytes, None)
+    }
+
+    /// Validate the authenticator saved in this snapshot before writing any database.
+    /// No new secret can be supplied by the caller.
+    pub fn restore_kit_snapshot(
+        path: &Path,
+        recovery_code: &str,
+        new_master_password: &str,
+        bytes: &[u8],
+        code: &str,
+    ) -> Result<()> {
+        Self::restore_kit_inner(path, recovery_code, new_master_password, bytes, Some(code))
+    }
+
+    fn restore_kit_inner(
+        path: &Path,
+        recovery_code: &str,
+        new_master_password: &str,
+        bytes: &[u8],
+        proof: Option<&str>,
+    ) -> Result<()> {
         if path.exists() {
             return Err(Error::AlreadyExists);
         }
@@ -4802,11 +4849,22 @@ impl Store {
             identity_vec.zeroize();
             return Err(Error::BadBackup);
         }
-        let mut identity = [0u8; 64];
+        let mut identity = Zeroizing::new([0u8; 64]);
         identity.copy_from_slice(&identity_vec);
         identity_vec.zeroize();
 
         let mut snapshot = decrypt_backup_v2_payload(&identity, &header, header_bytes, cipher)?;
+        if let Some(code) = proof {
+            let guard = snapshot.totp_guard.as_mut().ok_or_else(|| Error::Message(
+                "Cette sauvegarde ne contient pas la double authentification du compte.".into()))?;
+            let key = Zeroizing::new(derive_totp_guard_key(&identity)?);
+            let nonce = as_array::<24>(guard.nonce.clone())?;
+            let plain = Zeroizing::new(aead_decrypt(&key, &nonce, b"localvault-totp-guard-v1", &guard.secret_ct)?);
+            let secret = std::str::from_utf8(&plain).map_err(|_| Error::Corrupt)?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Clock)?.as_secs();
+            guard.last_used_step = crate::totp::verify_totp_code(secret, code, now, Some(guard.last_used_step))?
+                .ok_or_else(|| Error::Totp("code 2FA incorrect, expiré ou déjà utilisé".into()))?;
+        }
         let kdf = KdfParams {
             memory_kib: snapshot.memory_kib,
             iterations: snapshot.iterations,
@@ -4815,13 +4873,16 @@ impl Store {
         let new_salt = random_bytes::<16>()?;
         let mut new_kek = kdf.derive(new_master_password, &new_salt)?;
         let new_nonce = random_bytes::<24>()?;
-        let new_ct = aead_encrypt(&new_kek, &new_nonce, b"localvault-identity-v1", &identity)?;
+        let new_ct = aead_encrypt(&new_kek, &new_nonce, b"localvault-identity-v1", &identity[..])?;
         identity.zeroize();
         zeroize_key(&mut new_kek);
 
         snapshot.salt = new_salt.to_vec();
         snapshot.identity_nonce = new_nonce.to_vec();
         snapshot.identity_ct = new_ct;
+        if proof.is_some() {
+            return write_restored_snapshot(path, &snapshot);
+        }
         // As with an Emergency Kit recovery on this device, the recovery code also resets the
         // account's two-factor code, on every device of the account.
         snapshot.totp_guard = None;

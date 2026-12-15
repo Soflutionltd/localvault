@@ -231,6 +231,7 @@ fn open_with_clock(
     clock: impl FnOnce() -> Instant,
 ) -> Result<Store, OpenError> {
     let mut store = Store::open(&account.db_path, password).map_err(|err| match err {
+        vault_core::Error::ShortPassword => "Mot de passe invalide.".to_string(),
         vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
         other => other.to_string(),
     })?;

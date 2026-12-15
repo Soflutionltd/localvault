@@ -109,7 +109,7 @@ enum Target {
 /// `showNewDeviceCodePrompt()`: what the card says while it asks for the two-factor code.
 const AWAITING_CODE_TTL: Duration = Duration::from_secs(120);
 
-const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
+const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Gardez ce code pour vous.";
 
 struct UnlockScreen {
     entry: Entry,
@@ -831,8 +831,9 @@ impl UnlockScreen {
 
     /// Resolve the typed address before offering a recovery code. Keep the profile private.
     fn open_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pick_login(cx) { return }
-        if !self.has_recovery_code {
+        let restore = matches!(self.target, Target::Empty);
+        if !restore && !self.pick_login(cx) { return }
+        if !restore && !self.has_recovery_code {
             return self.menu_error("Aucun code de récupération n’est configuré pour ce compte.".into(), cx);
         }
         if let Err(message) = self.start_engine(window, cx) {
@@ -844,10 +845,11 @@ impl UnlockScreen {
         };
         let account = match &self.target {
             Target::Account(account) => Some((account.id.clone(), "mon compte".into())),
+            Target::Empty => None,
             _ => return,
         };
         self.stop_touch();
-        let modal = cx.new(|cx| RecoveryModal::new(engine, account, None, false, Way::Code, window, cx));
+        let modal = cx.new(|cx| RecoveryModal::new(engine, account, None, false, if restore { Way::File } else { Way::Code }, window, cx));
         modal.update(cx, |modal, cx| modal.focus(window, cx));
         let generation = self.unlock_generation;
         let watch = cx.subscribe_in(&modal, window, move |this, _, event, window, cx| {
@@ -1275,7 +1277,7 @@ impl Render for UnlockScreen {
                 match self.entry.form {
                     Form::Login => self.head("LocalVault", "Votre coffre-fort universel local."),
                     Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
-                    Form::Verify => self.head("Double authentification", "Scannez ce code QR avec une application d’authentification autre que LocalVault, puis saisissez le code à six chiffres qu’elle affiche."),
+                    Form::Verify => self.head("Double authentification", "Scannez ce QR avec une autre application d’authentification. Saisissez les six chiffres affichés. Ce code est personnel, même si vous êtes invité."),
                     Form::Pair => self.head("Associer cet appareil", "Collez le code de votre autre appareil et choisissez un mot de passe local."),
                 }
             });

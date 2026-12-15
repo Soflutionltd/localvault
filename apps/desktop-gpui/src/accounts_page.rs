@@ -192,8 +192,8 @@ pub fn edit_problem(name: &str, email: &str) -> Option<&'static str> {
 pub fn recovery_problem(code: &str, password: &str, confirm: &str) -> Option<&'static str> {
     if code.trim().is_empty() {
         Some("Saisissez votre code de récupération.")
-    } else if password.chars().count() < 8 {
-        Some("Le nouveau mot de passe doit contenir au moins 8 caractères.")
+    } else if password.chars().count() < 12 {
+        Some("Le nouveau mot de passe doit contenir au moins 12 caractères.")
     } else if password != confirm {
         Some("Les deux mots de passe ne correspondent pas.")
     } else {
@@ -338,6 +338,7 @@ pub enum Way {
     Code,
     /// A guardian hands back the encrypted copy they keep.
     Guardian,
+    File,
 }
 
 /// The shipped app's recovery form of the lock screen, and the guardian half of its restore
@@ -348,6 +349,8 @@ pub struct RecoveryModal {
     keep: Option<String>,
     guardian: bool,
     way: Way,
+    file: Option<(String, bool)>,
+    verification: Entity<InputState>,
     code: Entity<InputState>,
     new_password: Entity<InputState>,
     confirm: Entity<InputState>,
@@ -383,17 +386,19 @@ impl RecoveryModal {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
         };
         let modal = Self {
-            way: if account.is_none() { Way::Guardian } else { way },
-            code: line("LV-XXXX-XXXX-XXXX-…", false, window, cx),
-            new_password: line("8 caractères minimum", true, window, cx),
+            way: if account.is_none() && way == Way::Code { Way::Guardian } else { way },
+            file: None,
+            verification: line("Code à 6 chiffres", false, window, cx),
+            code: line("LV-XXXX-XXXX-XXXX-…", true, window, cx),
+            new_password: line("12 caractères minimum", true, window, cx),
             confirm: line("Confirmer", true, window, cx),
             restore_code: cx.new(|cx| {
                 TextareaState::new(window, cx).rows(3).placeholder("Collez ici le code de restauration affiché par votre proche gardien…")
             }),
             with_kit: false,
             passphrase: line("Mot de passe (ou phrase de sauvegarde)", true, window, cx),
-            kit_code: line("Code de récupération (LV-XXXX-XXXX-…)", false, window, cx),
-            kit_password: line("Nouveau mot de passe (8 caractères min.)", true, window, cx),
+            kit_code: line("Code de récupération (LV-XXXX-XXXX-…)", true, window, cx),
+            kit_password: line("Nouveau mot de passe (12 caractères min.)", true, window, cx),
             remember: false,
             biometric: false,
             biometric_label: "Touch ID".into(),
@@ -428,6 +433,7 @@ impl RecoveryModal {
     /// Gives the keyboard to the first field.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         match self.way {
+            Way::File => self.code.update(cx, |state, cx| state.focus(window, cx)),
             Way::Code => self.code.update(cx, |state, cx| state.focus(window, cx)),
             Way::Guardian => self.restore_code.update(cx, |state, cx| state.focus(window, cx)),
         }
@@ -445,21 +451,71 @@ impl RecoveryModal {
         cx.notify();
     }
 
+    fn pick_backup(&mut self, cx: &mut Context<Self>) {
+        if self.busy { return }
+        self.busy = true;
+        self.error = None;
+        self.file = None;
+        self.with_kit = false;
+        cx.notify();
+        let engine = self.engine.clone();
+        let job = cx.background_spawn(async move { engine.run(Command::PickBackupFile) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(info) if info["path"].is_null() => {}
+                    Ok(info) if info["version"] == 2 => {
+                        this.file = info["path"].as_str().map(|p| (p.to_owned(), info["has_recovery_slot"] == true));
+                    }
+                    Ok(_) => this.error = Some("Choisissez une sauvegarde automatique .lvbk version 2.".into()),
+                    Err(error) => this.error = Some(error.into()),
+                }
+                cx.notify();
+            })
+        }).detach();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.error = None;
         let read = |state: &Entity<InputState>, cx: &App| Zeroizing::new(state.read(cx).value().to_string());
+        if self.way == Way::File && !matches!(self.file, Some((_, true))) {
+            return self.refuse("Choisissez une sauvegarde automatique .lvbk.", cx);
+        }
+        if self.way != Way::Guardian {
+            let (key, password, confirm) = (read(&self.code, cx), read(&self.new_password, cx), read(&self.confirm, cx));
+            if let Some(message) = recovery_problem(&key, &password, &confirm) {
+                return self.refuse(message, cx);
+            }
+            if !is_solid_master_password(&password) {
+                return self.refuse("Choisissez un mot de passe solide d’au moins 12 caractères.", cx);
+            }
+        }
+        let otp = self.verification.read(cx).value().trim().to_owned();
         let keep = self.keep.clone();
         // What is asked of the backend, the account it gives back and the password that opens it.
         let (command, account_id, password) = match (self.way, &self.account) {
+            (Way::File, _) => {
+                let Some((path, _)) = &self.file else { return };
+                if otp.len() != 6 || !otp.bytes().all(|b| b.is_ascii_digit()) {
+                    return self.refuse("Saisissez le code à six chiffres de votre application d’authentification.", cx);
+                }
+                let password = read(&self.new_password, cx);
+                let recovery = self.code.read(cx).value().trim().to_owned();
+                let command = Command::RestoreOnNewDevice { totp_code: otp, path: path.clone(), password: password.to_string(), recovery };
+                (command, PRIMARY_ACCOUNT_ID.to_string(), password)
+            }
             (Way::Code, Some((account_id, _))) => {
                 let (code, password, confirm) = (read(&self.code, cx), read(&self.new_password, cx), read(&self.confirm, cx));
                 if let Some(message) = recovery_problem(&code, &password, &confirm) {
                     return self.refuse(message, cx);
                 }
                 let command = Command::RecoverWithCode {
+                    recovery_totp: Some(otp),
                     account_id: Some(account_id.clone()),
                     path: None,
                     recovery_code: code.trim().to_string(),
@@ -480,7 +536,7 @@ impl RecoveryModal {
                     let password = read(&self.passphrase, cx);
                     (Some(password.to_string()), None, None, password)
                 };
-                let command = Command::RestoreFromGuardianQr { restore_qr, passphrase, recovery_code, new_master_password, target_path: None };
+                let command = Command::RestoreFromGuardianQr { totp_code: Some(otp), restore_qr, passphrase, recovery_code, new_master_password, target_path: None };
                 (command, PRIMARY_ACCOUNT_ID.to_string(), password)
             }
         };
@@ -522,11 +578,14 @@ impl RecoveryModal {
             .gap(px(8.))
             .child(field_label("Code de récupération"))
             .child(field(&self.code).font_family(FONT_MONO))
+            .child(field_label(if self.way == Way::File { "Code 2FA du compte LocalVault" } else { "Code 2FA du compte, si activé" }))
+            .when(self.way == Way::File, |form| form.child(note("Dans votre application d’authentification, ouvrez l’entrée LocalVault créée à l’inscription et saisissez les six chiffres affichés maintenant.")))
+            .child(field(&self.verification))
             .child(field_label("Nouveau mot de passe"))
             .child(field(&self.new_password))
             .child(field_label("Confirmer le nouveau mot de passe"))
             .child(field(&self.confirm))
-            .when(self.biometric, |form| {
+            .when(self.biometric && self.way == Way::Code, |form| {
                 form.child(
                     check("recovery-remember", self.remember, format!("Déverrouiller avec {}", self.biometric_label))
                         .mt(px(4.))
@@ -558,7 +617,8 @@ impl RecoveryModal {
             form.child(field(&self.kit_code).font_family(FONT_MONO)).child(field(&self.kit_password))
         } else {
             form.child(field(&self.passphrase))
-        }
+        }.child(field_label("Code 2FA actuel de l’entrée LocalVault dans votre authentificateur"))
+            .child(field(&self.verification))
     }
 }
 
@@ -578,6 +638,7 @@ impl Render for RecoveryModal {
         };
         let (submit, working) = match self.way {
             Way::Code => ("Réinitialiser et ouvrir", "Récupération…"),
+            Way::File => ("Restaurer mon coffre", "Restauration…"),
             Way::Guardian => ("Restaurer et ouvrir le coffre", "Restauration en cours…"),
         };
         let body = div()
@@ -594,6 +655,20 @@ impl Render for RecoveryModal {
                 )
             })
             .child(match self.way {
+                Way::File => {
+                    let mut form = div().flex().flex_col().gap(px(10.))
+                        .child(note("Choisissez le fichier .lvbk de votre Drive ou support externe. Après la restauration, renseignez votre e-mail dans Réglages > Mon compte."))
+                        .child(button("pick-backup", "Choisir la sauvegarde…", ButtonTone::Secondary, !self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_backup(cx))));
+                    if let Some((path, supports_key)) = &self.file {
+                        let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
+                        form = form.child(note(name));
+                        form = if *supports_key { form.child(self.code_form(cx)) } else {
+                            form.child(problem("Ce fichier a été créé sans clé de récupération. Choisissez une sauvegarde plus récente."))
+                        };
+                    }
+                    form
+                }
                 Way::Code => self.code_form(cx),
                 Way::Guardian => self.guardian_form(cx),
             })
@@ -603,7 +678,7 @@ impl Render for RecoveryModal {
                     .justify_end()
                     .child(button("recovery-cancel", "Annuler", ButtonTone::Ghost, !self.busy).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                     .child(
-                        button("recovery-submit", if self.busy { working } else { submit }, ButtonTone::Primary, !self.busy)
+                        button("recovery-submit", if self.busy { working } else { submit }, ButtonTone::Primary, !self.busy && (self.way != Way::File || matches!(self.file, Some((_, true)))))
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             );
@@ -1289,8 +1364,9 @@ mod tests {
         assert_eq!(edit_problem("Camille", "camille@exemple.fr"), None);
 
         assert_eq!(recovery_problem(" ", "12345678", "12345678"), Some("Saisissez votre code de récupération."));
-        assert_eq!(recovery_problem("LV-1", "1234567", "1234567"), Some("Le nouveau mot de passe doit contenir au moins 8 caractères."));
-        assert_eq!(recovery_problem("LV-1", "12345678", "12345679"), Some("Les deux mots de passe ne correspondent pas."));
-        assert_eq!(recovery_problem("LV-1", "12345678", "12345678"), None);
+        assert_eq!(recovery_problem("LV-1", "1234567", "1234567"), Some("Le nouveau mot de passe doit contenir au moins 12 caractères."));
+        assert_eq!(recovery_problem("LV-1", "123456789012", "123456789013"), Some("Les deux mots de passe ne correspondent pas."));
+        assert!(recovery_problem("LV-1", "12345678", "12345678").is_some());
+        assert_eq!(recovery_problem("LV-1", "123456789012", "123456789012"), None);
     }
 }

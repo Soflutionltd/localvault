@@ -121,7 +121,7 @@ impl MainScreen {
 
     pub(super) fn welcome_layer(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let state = self.welcome.as_ref()?;
-        if self.center.read(cx).is_open() || self.devices.is_some() { return None }
+        if self.settings.is_some() || self.center.read(cx).is_open() || self.devices.is_some() { return None }
         if state.offer_import { return Some(self.import_prompt(cx)) }
         let step = state.step;
         let next = if step == STEPS.len() { "Terminer" } else { "Suivant" };
@@ -150,7 +150,7 @@ impl MainScreen {
             };
             let panel = compact_modal(540.)
                 .child(div().text_size(px(23.)).font_weight(FontWeight::BOLD).child("Bienvenue dans LocalVault"))
-                .child(description("Ces deux étapes sont facultatives. Cliquez sur « Suivant » pour commencer la visite."))
+                .child(description("Ces étapes sont facultatives. Cliquez sur « Suivant » pour commencer la visite."))
                 .child(heading("1", "Utiliser LocalVault dans Chrome"))
                 .child(button("welcome-chrome", "Installer l’extension Chrome", ButtonTone::Secondary, false)
                     .on_click(|_, _, cx| cx.open_url(CHROME_WEB_STORE_URL)))
@@ -165,6 +165,18 @@ impl MainScreen {
                         }))
                         .child(button("welcome-pair", "Associer mon iPhone", ButtonTone::Secondary, false)
                             .on_click(cx.listener(|this, _, window, cx| this.present_devices(true, window, cx))))))
+                .child(heading("3", "Protéger mes données en cas de perte"))
+                .child(description("Choisissez un Drive ou un support externe pour vos sauvegardes chiffrées. Conservez votre kit d’urgence séparément."))
+                .child(button("welcome-backup", "Configurer ma sauvegarde", ButtonTone::Secondary, false)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let intro = this.welcome.take();
+                        this.open_settings(window, cx);
+                        if let Some((page, _)) = &this.settings {
+                            page.update(cx, |page, cx| page.show(crate::settings_page::Pane::Backup, cx));
+                        }
+                        this.welcome = intro;
+                        cx.notify();
+                    })))
                 .child(actions);
             return Some(backdrop("welcome").child(panel));
         }

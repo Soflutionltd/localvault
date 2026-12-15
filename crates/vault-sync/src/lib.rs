@@ -302,6 +302,13 @@ impl Node {
             .clone()
     }
 
+    pub fn schedule_credential_backup(&self) {
+        if self.auto_backup_enabled() && self.sync_folder().is_some() {
+            self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+            self.inner.poke.notify_one();
+        }
+    }
+
     pub fn set_auto_backup_enabled(&self, enabled: bool) {
         self.inner
             .auto_backup_enabled

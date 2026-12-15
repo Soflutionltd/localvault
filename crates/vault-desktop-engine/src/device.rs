@@ -2,11 +2,13 @@
 
 /// This computer's own hardware identifier, which a copied vault file does not carry along.
 pub fn this_device_id() -> Result<String, String> {
-    match machine_uid::get() {
+    let id = match machine_uid::get() {
         Ok(id) if !id.trim().is_empty() => Ok(id),
         Ok(_) => keychain_device_id("identifiant matériel vide".into()),
         Err(err) => keychain_device_id(err.to_string()),
-    }
+    }?;
+    // The Rust desktop requires its own first proof, even after a Tauri login.
+    Ok(if cfg!(feature = "gpui-unlock") { format!("gpui-v1:{id}") } else { id })
 }
 
 /// When the hardware identifier cannot be read (the Mac App Store sandbox may refuse it), a

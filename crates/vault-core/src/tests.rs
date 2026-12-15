@@ -2871,3 +2871,34 @@ fn cloud_envelope_hides_names_and_rejects_tampering_and_unrelated_devices() {
     *bytes.last_mut().unwrap() ^= 1;
     assert!(owner.open_folder_delta(&bytes).is_err());
 }
+
+#[test]
+fn recovery_does_not_change_the_password_until_the_existing_authenticator_is_verified() {
+    let (dir, mut store) = fresh("recovery-atomic.db");
+    let path = dir.path().join("recovery-atomic.db");
+    let code = store.create_recovery_code().unwrap();
+    let secret = crate::generate_totp_secret().unwrap();
+    let past = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 90;
+    store.set_time_ms(past * 1000);
+    let initial = crate::totp::totp_for_base32_at(&secret, past).unwrap();
+    store.enable_account_totp("correct-horse", &secret, &initial).unwrap();
+    drop(store);
+    let next = "new-password-recovery";
+    assert!(Store::recover_with_authenticator(&path, &code, next, Some(("new", "x"))).is_err());
+    assert!(Store::open(&path, next).is_err());
+    let otp = crate::totp_now(&secret).unwrap().code;
+    let mut store = Store::recover_with_authenticator(&path, &code, next, Some(("new", &otp))).unwrap();
+    assert!(store.has_account_totp().unwrap().is_some());
+    assert!(!store.needs_totp_on_this_device().unwrap());
+    store.set_device_id("another-device").unwrap();
+    assert!(store.needs_totp_on_this_device().unwrap());
+}
+
+#[test]
+fn failed_kit_write_preserves_the_previous_recovery_slot() {
+    let (dir, mut store) = fresh("kit.db");
+    let old = store.create_recovery_code().unwrap();
+    assert!(store.save_recovery_code(|_| Err(Error::Corrupt)).is_err());
+    drop(store);
+    assert!(Store::recover_with_code(&dir.path().join("kit.db"), &old, "after-recovery").is_ok());
+}

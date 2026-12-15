@@ -327,7 +327,7 @@ pub fn totp_at(secret_ascii: &str, digits: u8, timestamp: u64) -> Result<String>
     Ok(totp.generate(timestamp).to_string())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub fn totp_for_base32_at(secret_base32: &str, timestamp: u64) -> Result<String> {
     let secret_bytes = decode_base32_lenient(secret_base32)?;
     let totp = totp_rs::Builder::new()
