@@ -495,7 +495,7 @@ pub fn pending_of(answer: &Value) -> Result<Option<PendingInvitation>, String> {
 
 pub fn pending_text(pending: &PendingInvitation, until: &str) -> String {
     if pending.role == "coowner" {
-        return format!("{} vous invite à devenir propriétaire des coffres partagés de l’entreprise. Utilisez un compte dédié avec votre propre 2FA. Les futurs coffres partagés que vous créerez seront aussi accessibles aux autres propriétaires. Votre coffre Personnel reste privé. Invitation valable jusqu’au {until}.", pending.inviter_label);
+        return format!("{} vous invite à devenir propriétaire des coffres partagés de l’entreprise. Utilisez un compte dédié avec votre propre 2FA. Les futurs coffres partagés que vous créerez seront aussi accessibles aux autres propriétaires. Invitation valable jusqu’au {until}.", pending.inviter_label);
     }
     format!(
         "{} vous invite avec le rôle {}. Votre demande part vers son appareil « {} » : le coffre apparaîtra ici dès que votre demande sera acceptée. Invitation valable jusqu'au {until}.",
@@ -633,14 +633,19 @@ impl InvitationSender {
         }
     }
 
-    fn message(&self, french: bool, subject: String, content: String) -> EmailText {
-        let (greeting, closing) = if french { ("Bonjour,", "Bien à vous,") } else { ("Hello,", "Best regards,") };
-        let signature = if self.name.is_empty() || self.name == self.email {
-            self.email.clone()
+    // Leave the signature to the mail client, including when the draft is copied.
+    fn message(french: bool, subject: String, content: String) -> EmailText {
+        let greeting = if french { "Bonjour," } else { "Hello," };
+        EmailText { subject, body: format!("{greeting}\n\n{content}") }
+    }
+
+    fn download_step(french: bool) -> String {
+        let instruction = if french {
+            "1. Téléchargez LocalVault pour Windows, Mac ou Linux."
         } else {
-            format!("{}\n{}", self.name, self.email)
+            "1. Download LocalVault for Windows, Mac or Linux."
         };
-        EmailText { subject, body: format!("{greeting}\n\n{content}\n\n{closing}\n{signature}") }
+        format!("{instruction}\n{DOWNLOAD_PAGE}")
     }
 
     pub(crate) fn vault_email(&self, vault_name: &str, all_vaults: bool, french: bool, role: &str) -> EmailText {
@@ -655,11 +660,11 @@ impl InvitationSender {
                 (false, _) => format!("Vous aurez le niveau d’accès « {} » sur le coffre « {vault} ».", role_label(role)),
             };
             let scope = if all_vaults { "aux coffres partagés" } else { "à un coffre" };
-            return self.message(true, format!("Invitation LocalVault · {}", self.display_name()), [
+            return Self::message(true, format!("Invitation LocalVault · {}", self.display_name()), [
                 format!("Je vous invite à utiliser LocalVault pour accéder {scope} de {account}."),
-                format!("{access} Le coffre Personnel reste privé."),
+                access,
                 String::new(),
-                format!("1. Téléchargez LocalVault pour Windows, Mac ou Linux sur {DOWNLOAD_PAGE}"),
+                Self::download_step(true),
                 format!("2. Une fois LocalVault installé, double-cliquez sur le fichier joint « {file} »."),
                 "3. Connectez-vous ou créez votre compte avec cette adresse e-mail, puis cliquez sur « Envoyer ma demande ».".into(),
                 "4. Communiquez-moi par téléphone le code d’invitation à 12 chiffres affiché dans LocalVault pour que je confirme votre accès. Ne partagez jamais votre code 2FA.".into(),
@@ -677,11 +682,11 @@ impl InvitationSender {
             (false, _) => format!("You will have {access} access to the “{vault}” vault."),
         };
         let target = if all_vaults { "the shared vaults" } else { "a vault" };
-        self.message(false, format!("LocalVault invitation · {}", self.display_name()), [
+        Self::message(false, format!("LocalVault invitation · {}", self.display_name()), [
             format!("I'd like to invite you to use LocalVault to access {target} in {account}."),
-            format!("{scope} The Personal vault stays private."),
+            scope,
             String::new(),
-            format!("1. Download LocalVault for Windows, Mac or Linux at {DOWNLOAD_PAGE}"),
+            Self::download_step(false),
             format!("2. Once LocalVault is installed, double-click the attached file “{file}”."),
             "3. Sign in or create your account with this email address, then click “Envoyer ma demande” (Send my request).".into(),
             "4. Call me with the 12-digit invitation code shown in LocalVault so I can approve your access. Never share your 2FA code.".into(),
@@ -693,19 +698,19 @@ impl InvitationSender {
     pub(crate) fn app_email(&self, french: bool) -> EmailText {
         let account = self.account(french);
         if french {
-            return self.message(true, format!("Installer LocalVault · {}", self.display_name()), [
+            return Self::message(true, format!("Installer LocalVault · {}", self.display_name()), [
                 format!("Je vous invite à installer LocalVault pour que je puisse ensuite partager avec vous des coffres de {account}."),
                 "Cette invitation ne donne encore accès à aucun coffre.".into(),
                 String::new(),
-                format!("1. Téléchargez LocalVault pour Windows, Mac ou Linux sur {DOWNLOAD_PAGE}"),
+                Self::download_step(true),
                 "2. Créez votre compte avec cette adresse e-mail.".into(),
             ].join("\n"));
         }
-        self.message(false, format!("Install LocalVault · {}", self.display_name()), [
+        Self::message(false, format!("Install LocalVault · {}", self.display_name()), [
             format!("I'd like to invite you to install LocalVault so I can share vaults from {account} with you later."),
             "This invitation does not give you access to any vaults yet.".into(),
             String::new(),
-            format!("1. Download LocalVault for Windows, Mac or Linux at {DOWNLOAD_PAGE}"),
+            Self::download_step(false),
             "2. Create your account with this email address.".into(),
         ].join("\n"))
     }
@@ -1116,6 +1121,25 @@ mod tests {
     }
 
     #[test]
+    fn invitations_leave_signatures_to_the_mail_client_and_keep_a_plain_download_link() {
+        let sender = InvitationSender { name: "Studio".into(), email: "studio@example.org".into(), business: true };
+        for french in [true, false] {
+            for mail in [
+                sender.app_email(french),
+                sender.vault_email("Team", false, french, "editor"),
+                sender.vault_email("Team", true, french, "manager"),
+                sender.vault_email("Team", true, french, "coowner"),
+            ] {
+                assert_eq!(mail.body.matches("Studio").count(), 1);
+                assert_eq!(mail.body.lines().filter(|line| *line == super::DOWNLOAD_PAGE).count(), 1);
+                for unwanted in ["studio@example.org", "Bien à vous", "Best regards", "coffre Personnel", "Personal vault", "<a "] {
+                    assert!(!mail.body.contains(unwanted));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn business_invites_describe_the_actual_scope_and_separate_the_two_codes() {
         let sender = InvitationSender { name: "Atelier Horizon".into(), email: "equipe@example.org".into(), business: true };
         for french in [true, false] {
@@ -1130,7 +1154,7 @@ mod tests {
                 assert!(!text.body.contains("Internal anchor"));
                 assert_eq!(text.body.matches("{file}").count(), 1);
                 assert!(text.body.contains("12") && text.body.contains("2FA"));
-                assert!(text.body.ends_with("Atelier Horizon\nequipe@example.org"));
+                assert!(text.body.ends_with(if french { "7 jours après sa création." } else { "7 days after its creation." }));
                 assert_eq!(text.body.contains(if french { "actuels et futurs" } else { "current and future" }), matches!(role, "manager" | "coowner"));
                 assert_eq!(text.body.contains(if french { "votre propre application" } else { "your own authenticator" }), role == "coowner");
             }
@@ -1169,7 +1193,7 @@ mod tests {
         let blank = vaults_of(&json!([{"account_id":"empty"}]));
         let fallback = status.invitation_sender(None, &blank).unwrap().app_email(true);
         assert!(fallback.subject.contains("guest@example.org"));
-        assert!(!fallback.body.ends_with("guest@example.org\nguest@example.org"));
+        assert_eq!(fallback.body.matches("guest@example.org").count(), 1);
     }
 
     #[test]
@@ -1180,7 +1204,7 @@ mod tests {
         assert!(french.body.contains("à un coffre de mon compte personnel « Camille »."));
         assert!(french.body.contains("« Administrateur » sur le coffre « Famille »."));
         assert!(french.body.contains("double-cliquez sur le fichier joint « {file} »"));
-        assert!(french.body.ends_with("Bien à vous,\nCamille\ncamille@exemple.fr"));
+        assert!(french.body.ends_with("L’invitation expire 7 jours après sa création."));
         let english = sender.vault_email("Famille", true, false, "manager");
         assert!(english.body.contains("Envoyer ma demande"));
         assert!(english.body.contains("7 days after its creation"));

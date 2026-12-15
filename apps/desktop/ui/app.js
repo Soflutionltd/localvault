@@ -6719,14 +6719,12 @@ function invitationEmailText(vaultName, inviter, fileName, allVaults = false) {
         "",
         `Je vous invite à utiliser LocalVault pour sécuriser vos mots de passe. C'est un gestionnaire de mots de passe gratuit qui garde tout sur vos propres appareils, sans serveur. ${allVaults ? "Je vous nomme administrateur de tous mes coffres partagés." : `Je partage avec vous le coffre « ${vaultName} ».`}`,
         "",
-        `1. Téléchargez l'application (Windows, Mac ou Linux) : ${LOCALVAULT_DOWNLOAD_PAGE}`,
+        "1. Téléchargez LocalVault pour Windows, Mac ou Linux.",
+        LOCALVAULT_DOWNLOAD_PAGE,
         `2. Une fois LocalVault installé, double-cliquez sur le fichier joint « ${fileName} » : l'application s'ouvre sur l'invitation.`,
         "3. Créez votre compte avec cette adresse e-mail, puis cliquez sur « Envoyer ma demande ». Je confirmerai de mon côté.",
         "",
         "L'invitation est valable 7 jours.",
-        "",
-        "Bien à vous,",
-        inviter,
       ].join("\n"),
     };
   }
@@ -6737,14 +6735,12 @@ function invitationEmailText(vaultName, inviter, fileName, allVaults = false) {
       "",
       `I'd like you to use LocalVault to keep your passwords safe. It's a free password manager that keeps everything on your own devices, with no server. ${allVaults ? "I'm making you an administrator of all my shared vaults." : `I'm sharing the “${vaultName}” vault with you.`}`,
       "",
-      `1. Download the app (Windows, Mac or Linux): ${LOCALVAULT_DOWNLOAD_PAGE}`,
+      "1. Download LocalVault for Windows, Mac or Linux.",
+      LOCALVAULT_DOWNLOAD_PAGE,
       `2. Once LocalVault is installed, double-click the attached file “${fileName}”: the app opens on the invitation.`,
       "3. Create your account with this email address, then click “Send my request”. I'll confirm on my side.",
       "",
       "This invitation is valid for 7 days.",
-      "",
-      "Best regards,",
-      inviter,
     ].join("\n"),
   };
 }
@@ -6762,12 +6758,10 @@ function appInvitationEmailText(inviter) {
         "",
         "Je vous invite à utiliser LocalVault pour sécuriser vos mots de passe. C'est un gestionnaire de mots de passe gratuit qui garde tout sur vos propres appareils, sans serveur.",
         "",
-        `1. Téléchargez l'application (Windows, Mac ou Linux) : ${LOCALVAULT_DOWNLOAD_PAGE}`,
+        "1. Téléchargez LocalVault pour Windows, Mac ou Linux.",
+        LOCALVAULT_DOWNLOAD_PAGE,
         "2. Créez votre compte avec cette adresse e-mail.",
         "3. Je pourrai ensuite partager des coffres avec vous.",
-        "",
-        "Bien à vous,",
-        inviter,
       ].join("\n"),
     };
   }
@@ -6778,12 +6772,10 @@ function appInvitationEmailText(inviter) {
       "",
       "I'd like you to use LocalVault to keep your passwords safe. It's a free password manager that keeps everything on your own devices, with no server.",
       "",
-      `1. Download the app (Windows, Mac or Linux): ${LOCALVAULT_DOWNLOAD_PAGE}`,
+      "1. Download LocalVault for Windows, Mac or Linux.",
+      LOCALVAULT_DOWNLOAD_PAGE,
       "2. Create your account with this email address.",
       "3. I'll then be able to share vaults with you.",
-      "",
-      "Best regards,",
-      inviter,
     ].join("\n"),
   };
 }
@@ -6813,7 +6805,7 @@ async function drawPeopleSettings(pane, status, vaults) {
     el("h3", "Inviter une personne"),
     el(
       "p",
-      "Invitez-la sur un coffre pour partager ses entrées, ou seulement sur l'application : vous partagerez des coffres plus tard, depuis cette page ou celle du coffre. Un administrateur de tous les coffres reçoit d'un coup tous vos coffres partagés, et ceux que vous créerez ensuite. Le coffre Personnel n'est jamais partagé.",
+      "Invitez-la sur un coffre pour partager ses entrées, ou seulement sur l'application : vous partagerez des coffres plus tard, depuis cette page ou celle du coffre. Un administrateur de tous les coffres reçoit d'un coup tous vos coffres partagés, et ceux que vous créerez ensuite.",
       "section-desc",
     ),
   );
@@ -6973,7 +6965,7 @@ async function drawPeopleSettings(pane, status, vaults) {
     inviteGrp.append(
       el(
         "p",
-        "Pour partager un coffre, créez d'abord un coffre autre que Personnel : le coffre Personnel n'est jamais partagé.",
+        "Créez un coffre partagé pour y inviter des personnes.",
         "section-desc",
       ),
     );

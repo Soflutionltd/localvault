@@ -852,7 +852,7 @@ mod tests {
                 }
                 Command::CreateEmailInvitation { vault_id, email, role, all_vaults, totp_code, current_password, prepare_only, subject, body, .. } => {
                     assert!(subject.contains("Camille Martin") && body.contains("Camille Martin"));
-                    assert!(body.contains("camille@exemple.fr") && body.contains("{file}"));
+                    assert!(!body.contains("camille@exemple.fr") && body.contains("{file}"));
                     assert!(prepare_only, "retain a signed receipt before opening the draft");
                     note(format!("invite {email} to {vault_id} as {role} all={all_vaults} code={totp_code:?} password={}", current_password.is_some()));
                     if totp_code.as_deref() == Some("000000") { return Err("Code incorrect.".into()); }

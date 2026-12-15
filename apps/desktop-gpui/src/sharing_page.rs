@@ -1440,9 +1440,9 @@ impl SharingPage {
             .child(card_title("Inviter une personne"))
             .child(description(
                 if targets.iter().any(|(target, _)| matches!(target, InviteTarget::AllVaults(_))) {
-                    "Pour inviter un propriétaire, choisissez « Tous les coffres partagés » puis « Propriétaire ». Le coffre Personnel reste privé."
+                    "Pour inviter un propriétaire, choisissez « Tous les coffres partagés » puis « Propriétaire »."
                 } else {
-                    "Choisissez un coffre ou invitez la personne à utiliser l’application seule. Le coffre Personnel reste privé."
+                    "Choisissez un coffre ou invitez la personne à utiliser l’application seule."
                 },
             ))
             .child(field_label("Adresse e-mail"))
@@ -1473,7 +1473,7 @@ impl SharingPage {
             } else if self.role == "manager" {
                 "Ce rôle inclut aussi vos futurs coffres partagés."
             } else {
-                "Ce droit couvre vos coffres partagés actuels uniquement. Personnel reste privé."
+                "Ce droit couvre vos coffres partagés actuels uniquement."
             })),
             InviteTarget::Vault(_) => card.child(self.role_buttons(cx)),
             InviteTarget::AppOnly => card,
