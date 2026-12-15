@@ -84,7 +84,18 @@ pub fn register_browser(engine: &crate::engine::Engine) -> Result<(), String> {
         home.join(".config/google-chrome/NativeMessagingHosts")
     }.join("com.localvault.host.json");
     let extension_id = match std::fs::read_to_string(manifest) {
-        Ok(previous) => preferred_id(&previous),
+        Ok(previous) => {
+            // Do not replace a working, manually selected host or copy its path to another browser.
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&previous)
+                && let Some(path) = json["path"].as_str().map(Path::new)
+                && path != host && path.is_absolute() && path.is_file()
+                && path != exe.with_file_name("vault-native-host")
+                && preferred_id(&previous).is_some()
+            {
+                return Ok(());
+            }
+            preferred_id(&previous)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err("Impossible de lire la configuration du navigateur.".into()),
     }.unwrap_or_else(|| vault_native_host::CHROME_STORE_EXTENSION_ID.to_owned());

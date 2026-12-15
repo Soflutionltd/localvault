@@ -15,6 +15,13 @@ VIAddVersionKey "LegalCopyright" "Soflution"
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
+!macro CheckClosed filename
+  IfFileExists "$INSTDIR\${filename}" 0 +5
+  ClearErrors
+  FileOpen $0 "$INSTDIR\${filename}" a
+  IfErrors locked
+  FileClose $0
+!macroend
 Function .onInit
   StrCpy $INSTDIR "$LOCALAPPDATA\LocalVault"
   IfFileExists "$INSTDIR\installed-by-msi" 0 ready
@@ -22,14 +29,13 @@ Function .onInit
   Abort
   ready:
   SetRegView 64
-  IfFileExists "$INSTDIR\localvault.exe" 0 done
-  ClearErrors
-  FileOpen $0 "$INSTDIR\localvault.exe" a
-  IfErrors locked
-  FileClose $0
+  !insertmacro CheckClosed "localvault.exe"
+  !insertmacro CheckClosed "vault-native-host.exe"
+  !insertmacro CheckClosed "vault-mcp.exe"
+  !insertmacro CheckClosed "vault-cli.exe"
   Goto done
   locked:
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Quittez LocalVault avant de continuer, puis cliquez sur Réessayer." /SD IDCANCEL IDRETRY ready
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Fermez LocalVault et ses outils en cours d’utilisation, puis cliquez sur Réessayer." /SD IDCANCEL IDRETRY ready
   Abort
   done:
 FunctionEnd

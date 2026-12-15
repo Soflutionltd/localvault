@@ -193,7 +193,11 @@ fn sections(pane: Pane) -> Vec<Section> {
                     toggle(
                         "keep_in_menu_bar",
                         "Conserver LocalVault dans la barre de menus",
-                        "Cette option est nécessaire pour déverrouiller l'appareil à l'aide de Touch ID et pour accéder rapidement au coffre et à l'intégration MCP.",
+                        if cfg!(target_os = "macos") {
+                            "Cette option est nécessaire pour déverrouiller l'appareil à l'aide de Touch ID et pour accéder rapidement au coffre et à l'intégration MCP."
+                        } else {
+                            "Accédez rapidement au coffre et à l’intégration MCP depuis la zone de notification, si votre bureau la prend en charge."
+                        },
                     ),
                     choice_needing(
                         "menu_bar_click_action",
@@ -204,7 +208,11 @@ fn sections(pane: Pane) -> Vec<Section> {
                     toggle(
                         "launch_at_login",
                         "Ouvrir avec la session",
-                        "LocalVault démarre avec votre ordinateur, discrètement dans la barre des menus, sans ouvrir de fenêtre.",
+                        if cfg!(target_os = "linux") {
+                            "LocalVault démarre avec votre ordinateur. Si la zone de notification est indisponible, la fenêtre reste visible."
+                        } else {
+                            "LocalVault démarre avec votre ordinateur, discrètement dans la barre des menus, sans ouvrir de fenêtre."
+                        },
                     ),
                     toggle(
                         "auto_update",
