@@ -74,8 +74,9 @@ impl Host for WindowHost {
         let _ = self.ask(Request::ShowWindow);
     }
 
-    /// This window has no menu bar icon whose menu lists the accounts.
-    fn refresh_app_menu(&self, _state: &AppState) {}
+    fn refresh_app_menu(&self, _state: &AppState) {
+        self.emit("refresh-app-menu", Value::Null);
+    }
 
     /// This window has no menu bar icon to keep or to remove.
     fn apply_menu_bar_settings(&self, _keep_in_menu_bar: bool, _menu_on_left_click: bool) {}

@@ -26,7 +26,9 @@ use localvault_gpui::accounts_page::{RecoveryEvent, RecoveryModal, Way};
 use localvault_gpui::demo::{demo_vault_path, open_demo_vault};
 use localvault_gpui::engine::{Engine, Request};
 use vault_desktop_engine::host::PathChosen;
-use localvault_gpui::main_screen::{LockVault, MainEvent, MainScreen, OpenSettings, Snapshot};
+use localvault_gpui::main_screen::{MainEvent, MainScreen, Snapshot};
+
+mod window_menu;
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
     ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, DANGER, FONT_SANS, INK,
@@ -104,6 +106,7 @@ const AWAITING_CODE_TTL: Duration = Duration::from_secs(120);
 const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
 
 struct UnlockScreen {
+    gate_text: f32,
     password: Entity<InputState>,
     /// The two-factor code of an account this computer opens for the first time.
     code: Entity<InputState>,
@@ -187,6 +190,7 @@ impl UnlockScreen {
         .detach();
         let (choices, has_recovery_code) = accounts_to_choose(&target);
         let mut screen = Self {
+            gate_text: 14.,
             choices,
             has_recovery_code,
             recovery: None,
@@ -584,6 +588,7 @@ impl UnlockScreen {
                     MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));
                 self.phase = Phase::Open(screen);
+                self.refresh_menu(cx);
             }
             Err(message) => {
                 self.password.update(cx, |state, cx| state.focus(window, cx));
@@ -665,6 +670,7 @@ impl UnlockScreen {
         self.hold = None;
         (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
         self.phase = Phase::Locked { error: reason.map(SharedString::from) };
+        self.refresh_menu(cx);
         self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -1051,6 +1057,7 @@ impl UnlockScreen {
     fn serve(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         match request {
             Request::Event(event, payload) => match event.as_str() {
+                "refresh-app-menu" => self.refresh_menu(cx),
                 "vault-unlocked" => self.show_opened_by_engine(window, cx),
                 "vault-locked" if matches!(self.phase, Phase::Open(_)) && matches!(self.target, Target::Account(_)) => {
                     self.lock(window, cx);
@@ -1198,7 +1205,7 @@ impl Render for UnlockScreen {
             .flex()
             .flex_col()
             .font_family(FONT_SANS)
-            .text_size(px(14.))
+            .text_size(px(self.gate_text))
             .line_height(relative(1.45))
             .relative()
             .bg(rgb(BG_WINDOW))
@@ -1267,9 +1274,9 @@ fn main() {
             Target::Demo(demo_vault_path())
         }
     };
-    gpui_kit::application().run(|cx| {
+    gpui_kit::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx| {
         gpui_kit::init(cx);
-        cx.bind_keys([KeyBinding::new("cmd-shift-l", LockVault, None), KeyBinding::new("cmd-,", OpenSettings, None)]);
+        cx.bind_keys(localvault_gpui::app_menu::key_bindings());
         // Same window as apps/desktop/src-tauri/tauri.conf.json: 1140 x 760, at least 900 wide,
         // its own title bar under the traffic lights.
         let bounds = Bounds::centered(None, size(px(1140.), px(760.)), cx);
@@ -1285,6 +1292,7 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             let screen = cx.new(|cx| UnlockScreen::new(target, window, cx));
+            UnlockScreen::install_menu(&screen, window, cx);
             cx.new(|cx| Root::new(screen, window, cx))
         })
         .detach_and_log_err(cx);

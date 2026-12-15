@@ -784,6 +784,11 @@ impl SettingsPage {
         self.account.as_ref().map(|account| logic::account_state(&self.status, &account.id)).unwrap_or_default()
     }
 
+    pub(crate) fn update_zoom(&mut self, percent: u16, cx: &mut Context<Self>) {
+        self.values["ui_zoom"] = json!(percent);
+        cx.notify();
+    }
+
     /// Reads from the backend what the panes show: the accounts, the settings, the backups.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else { return };

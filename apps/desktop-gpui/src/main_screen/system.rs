@@ -57,9 +57,20 @@ impl MainScreen {
         cx.notify();
     }
 
+    pub fn apply_zoom(&mut self, percent: u16, cx: &mut Context<Self>) {
+        self.look.zoom = f32::from(percent) / 100.;
+        if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| page.update_zoom(percent, cx));
+        }
+        cx.notify();
+    }
+
     /// Does what an entry of the application menu asks, as `handleMenuAction` of the web build.
     /// Returns false for what the window itself has to do.
     pub fn menu(&mut self, command: &MenuCommand, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.busy_with_form(cx) {
+            return true;
+        }
         match command {
             MenuCommand::Settings | MenuCommand::About | MenuCommand::Shortcuts => {
                 self.open_settings(window, cx);
@@ -112,10 +123,17 @@ impl MainScreen {
         true
     }
 
+    pub fn busy_with_form(&self, cx: &App) -> bool {
+        self.modal.is_some() || self.otp_link.is_some() || self.center.read(cx).is_open()
+            || self.center.read(cx).new_vault_form().is_some()
+            || self.settings.is_some() || self.accounts.is_some() || self.devices.is_some()
+            || self.large_type.is_some() || self.attachment_preview.is_some() || self.passkey_to_remove.is_some()
+    }
+
     /// Closes the pages shown over the screen so what the menu opens is seen. False while an
     /// entry is being written: its window keeps the screen.
     fn leave_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.modal.is_some() {
+        if self.busy_with_form(cx) {
             return false;
         }
         self.popover = None;
@@ -129,9 +147,18 @@ impl MainScreen {
 
     /// The entries of the menu that act on the entry shown.
     fn item_menu(&mut self, command: &MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
+        // Never act on the entry hidden behind another page.
+        if self.settings.is_some() || self.accounts.is_some() || self.devices.is_some() || self.large_type.is_some()
+            || self.attachment_preview.is_some() || self.passkey_to_remove.is_some()
+        {
+            return;
+        }
         let Some(item) = self.detail.clone() else {
             return self.show_toast("Sélectionnez d'abord un élément.".into(), cx);
         };
+        if item.deleted {
+            return;
+        }
         match command {
             MenuCommand::CopyPassword if item.password.is_empty() => {
                 self.show_toast("Aucun mot de passe sur cette fiche.".into(), cx);
@@ -150,10 +177,7 @@ impl MainScreen {
                     self.open_editor(item.kind, Some(item), window, cx);
                 }
             }
-            MenuCommand::ToggleFavorite => {
-                self.toggle_favorite(item.id, !item.favorite, cx);
-                self.show_toast(if item.favorite { "Retiré des favoris." } else { "Ajouté aux favoris." }.into(), cx);
-            }
+            MenuCommand::ToggleFavorite => self.toggle_favorite(item.id, !item.favorite, cx),
             MenuCommand::ToggleArchive => self.set_archived(item.id, !item.archived, cx),
             MenuCommand::DeleteItem if !item.deleted => self.move_to_trash(item.id, cx),
             _ => {}
