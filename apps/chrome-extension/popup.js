@@ -407,12 +407,53 @@ function isMicrosoftLogin(item) {
   });
 }
 
-// Query only the browser's local icon cache. A vault URL must never become
+// Query the local browser cache first. A vault URL must never become
 // the src of an image request or be sent to a third-party favicon service.
 const canReadFavicons = ext.runtime.getManifest().permissions.includes("favicon");
 const faviconCache = new Map();
 const faviconCandidates = new WeakMap();
 let defaultFavicon;
+const iconLabels = {
+  en: { fetch: "Get site icon", saved: "Icon saved", unavailable: "Icon unavailable" },
+  fr: { fetch: "Récupérer l’icône du site", saved: "Icône enregistrée", unavailable: "Icône indisponible" },
+};
+const iconText = iconLabels[document.documentElement.lang.split("-")[0]] || iconLabels.en;
+let faviconExclusions = [];
+let allowSiteIcons = false;
+let iconController = new AbortController();
+const iconDownloads = new Map();
+
+function iconPage(pages) {
+  if (!allowSiteIcons || pageInfo.incognito || ext.extension?.inIncognitoContext) return null;
+  // Only use URLs already parsed by faviconPages. Prefer an exact origin
+  // match for entries with multiple sign-in addresses.
+  const active = pageInfo.url ? new URL(pageInfo.url) : null;
+  const raw = (active && Array.from(pages).find(url => url.startsWith(active.origin + "/"))) ||
+    pages.values().next().value;
+  if (!raw) return null;
+  const page = new URL(raw);
+  const host = page.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    page.protocol !== "https:" || page.port || page.username || page.password ||
+    !host.includes(".") || host.includes(":") || /^\d+(?:\.\d+){3}$/.test(host) ||
+    /(?:^|\.)(?:localhost|local|lan|internal|home|invalid|onion|arpa)$/.test(host) ||
+    faviconExclusions.some((domain) => host === domain || host.endsWith("." + domain))
+  ) return null;
+  return page;
+}
+
+async function fallbackIcon(page, force = false) {
+  if (!page || !statusState.unlocked) return null;
+  const signal = iconController.signal;
+  const active = pageInfo.url ? new URL(pageInfo.url) : null;
+  try {
+    const { siteIcon } = await import("./popup-favicons.js");
+    if (signal.aborted) return null;
+    return await siteIcon(page, { active, iconUrl: pageInfo.iconUrl, force, signal, downloads: iconDownloads });
+  } catch {
+    return null;
+  }
+}
 
 async function readBrowserIcon(page) {
   const local = new URL(ext.runtime.getURL("/_favicon/"));
@@ -459,14 +500,23 @@ function faviconPages(item) {
   return pages;
 }
 
-async function showFavicon(avatar) {
-  for (const page of faviconCandidates.get(avatar)) {
+async function* faviconSources(avatar) {
+  const pages = faviconCandidates.get(avatar);
+  for (const page of pages) {
+    if (!canReadFavicons) break;
     if (!avatar.isConnected) return;
     if (!faviconCache.has(page)) {
       faviconCache.set(page, lookupFavicon(page).catch(() => null));
     }
     const icon = await faviconCache.get(page);
-    if (!icon || !avatar.isConnected) continue;
+    if (icon) yield icon;
+  }
+  if (avatar.isConnected) yield await fallbackIcon(iconPage(pages));
+}
+
+async function showFavicon(avatar) {
+  for await (const icon of faviconSources(avatar)) {
+    if (!icon || !avatar.isConnected) return;
     const image = new Image();
     image.alt = "";
     const src = URL.createObjectURL(icon);
@@ -510,7 +560,7 @@ function buildPopupAvatar(item, isDetail = false) {
     av.append(logo);
   } else {
     av.append(document.createTextNode(initials(item?.title)));
-    if (kind === "login" && canReadFavicons) {
+    if (kind === "login") {
       const pages = faviconPages(item);
       if (pages.size) {
         faviconCandidates.set(av, pages);
@@ -686,9 +736,11 @@ async function resolveActiveTabInfo() {
       url: tab.url,
       domain: parsed.hostname.replace(/^www\./, ""),
       title: tab.title || parsed.hostname,
+      iconUrl: tab.favIconUrl || "",
+      incognito: Boolean(tab.incognito),
     };
   } else {
-    pageInfo = { url: "", domain: "", title: "" };
+    pageInfo = { url: "", domain: "", title: "", incognito: Boolean(tab?.incognito) };
   }
 }
 
@@ -998,6 +1050,8 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     browserOverrideState = overrideRes;
   }
 
+  faviconExclusions = Array.isArray(prefsRes?.excludedDomains) ? prefsRes.excludedDomains : [];
+  allowSiteIcons = prefsRes?.desktopIntegration === true;
   enabledVaultIds =
     prefsRes && Array.isArray(prefsRes.enabledVaultIds) ? prefsRes.enabledVaultIds : [];
 
@@ -2369,6 +2423,17 @@ function buildItemActionsMenu(item) {
   });
 
   if (isLogin) {
+    const page = !isMicrosoftLogin(item) && iconPage(faviconPages(item));
+    if (page && (!pageInfo.url || page.origin !== new URL(pageInfo.url).origin)) {
+      addMenuItem("↓", iconText.fetch, async () => {
+        const signal = iconController.signal;
+        renderPanesOnly();
+        const icon = await fallbackIcon(page, true);
+        if (signal.aborted || !statusState.unlocked) return;
+        if (icon) renderPanesOnly();
+        showToast(icon ? iconText.saved : iconText.unavailable);
+      });
+    }
     addDivider();
     if (pageInfo.url) {
       addMenuItem("⊞", "Scanner le code QR de l'authentification à deux facteurs", async () => {
@@ -3918,7 +3983,12 @@ function renderDefaultManagerBanner() {
 function draw() {
   if (!root) return;
   faviconObserver.disconnect();
-  if (!statusState.unlocked) faviconCache.clear();
+  if (!statusState.unlocked) {
+    faviconCache.clear();
+    iconController.abort();
+    iconController = new AbortController();
+    iconDownloads.clear();
+  }
   root.replaceChildren();
   root.append(renderTopbar());
 

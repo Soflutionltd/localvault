@@ -22,6 +22,27 @@ before(async () => {
     .slice(0, 32).replace(/./g, (c) => String.fromCharCode(97 + parseInt(c, 16)));
   // Simulate a Mac in CI too, independently of the test browser's host.
   writeFileSync(file('popup-boot.js'), `Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    // No test may contact a saved site. Mock only remote icon requests and
+    // the test tab's metadata, leaving Chromium's local icon cache intact.
+    window.iconCalls = [];
+    const localFetch = globalThis.fetch;
+    globalThis.fetch = async (input, options) => {
+      if (!String(input).startsWith('https:')) return localFetch(input, options);
+      const {credentials, referrerPolicy, redirect, cache} = options;
+      window.iconCalls.push({url:String(input), credentials, referrerPolicy, redirect, cache});
+      if (String(input).endsWith('/bad.png')) return new Response('error', {headers:{'Content-Type':'text/html'}});
+      return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><circle cx="24" cy="24" r="20" fill="#2770ff"/></svg>',
+        {headers:{'Content-Type':'image/svg+xml'}});
+    };
+    const tabsQuery = chrome.tabs.query.bind(chrome.tabs);
+    chrome.tabs.query = async (args) => {
+      const tabs = await tabsQuery(args);
+      if (tabs[0]?.url.includes('22-admin-icon.html?remote')) {
+        const {iconTab} = await chrome.storage.local.get('iconTab');
+        if (iconTab) Object.assign(tabs[0], iconTab);
+      }
+      return tabs;
+    };
     window.addEventListener('load', () => {
       window.lightweightBoot = !document.querySelector('script[src="popup.js"],script[src="detect.js"],link[href="popup.css"]');
     });\n`
@@ -452,5 +473,62 @@ test('the browser favicon appears in suggestions and the detail without a remote
     await popup('view.close()');
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('direct site favicon is fetched once without cookies and reused locally, even away from the site', async () => {
+  const page = await session.open('22-admin-icon.html?remote');
+  const url = 'https://portal.example.org/admin/login';
+  const iconTab = {url:url+'?ticket=private', favIconUrl:'https://portal.example.org/assets/logo.svg?v=42#hash'};
+  const items = ['Workspace admin', 'Second user', 'Other site'].map((title, i) => ({
+    account_id:'demo', vault_id:'v', id:'site'+i, title, kind:'login', username:'demo'+i+'@example.org',
+    urls:[i === 2 ? 'https://other.example.org/login?ticket=private' : url], has_totp:true,
+  }));
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items, preview:true};
+  const policy = {credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', cache:'no-store'};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, iconTab:${JSON.stringify(iconTab)}})`);
+    await open('open');
+    await until("view.document.querySelectorAll('.list-row .site-icon img').length === 2");
+    assert.deepEqual(await popup('view.iconCalls'), [{url:'https://portal.example.org/assets/logo.svg', ...policy}]);
+    const stored = await control.evaluate(`const cache = await caches.open('localvault-site-icons-v1');
+      return Promise.all((await cache.keys()).map(async k => [k.url, (await cache.match(k)).headers.get('Content-Type')]));`);
+    assert.equal(stored.length, 1);
+    assert.match(stored[0][0], /^https:\/\/localvault\.invalid\/icons\/[a-f0-9]{64}$/);
+    assert.equal(stored[0][1], 'image/png');
+    await control.evaluate("return chrome.storage.local.remove('iconTab')");
+    await open('open');
+    await until("view.document.querySelectorAll('.list-row .site-icon img').length === 2");
+    assert.deepEqual(await popup('view.iconCalls'), []);
+    await popup("Array.from(view.document.querySelectorAll('.list-row')).find(row => row.textContent.includes('Other site')).click()");
+    await until("view.document.querySelector('.detail-title')?.textContent === 'Other site'");
+    await popup("view.document.querySelector('.menu-wrap button').click()");
+    await popup("Array.from(view.document.querySelectorAll('.menu-item')).find(b => b.textContent.includes('Récupérer l’icône')).click()");
+    await until("view.document.querySelectorAll('.list-row .site-icon img').length === 3 && view.document.querySelector('.detail-avatar.site-icon img')?.naturalWidth === 64");
+    assert.deepEqual(await popup('view.iconCalls'), [{url:'https://other.example.org/favicon.ico', ...policy}]);
+    // A manual download must not report success when the local write fails.
+    await popup("view.Cache.prototype.put = async () => { throw new Error('Storage unavailable'); }");
+    assert.equal(await popup("view.fallbackIcon(new URL('https://full.example.org/'), true)"), null);
+    // Exercise same-origin fallback with an empty icon cache.
+    for (const [favIconUrl, expected] of [
+      ['https://tracker.example.net/foreign.ico', ['/favicon.ico']],
+      ['https://portal.example.org/bad.png', ['/bad.png', '/favicon.ico']],
+      [url + '?ticket=private', ['/favicon.ico']],
+    ]) {
+      await control.evaluate("return caches.delete('localvault-site-icons-v1')");
+      await control.evaluate(`return chrome.storage.local.set({iconTab:${JSON.stringify({url, favIconUrl})}})`);
+      await open('open');
+      await until("view.document.querySelectorAll('.list-row .site-icon img').length === 2");
+      assert.deepEqual(await popup('view.iconCalls'), expected.map(path => ({url:'https://portal.example.org' + path, ...policy})));
+    }
+    for (const blocked of ['http://example.org/', 'https://127.0.0.1/', 'https://printer.local/', 'https://[::1]/', 'https://user:pass@example.org/']) {
+      assert.equal(await popup(`view.iconPage(new Set([${JSON.stringify(blocked)}]))`), null);
+    }
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture', 'iconTab'])");
+    await control.evaluate("return caches.delete('localvault-site-icons-v1')");
   }
 });
