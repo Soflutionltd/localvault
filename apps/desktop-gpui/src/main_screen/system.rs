@@ -412,6 +412,10 @@ mod tests {
             screen.close_modal(window, cx);
             assert_eq!(screen.vault.store().list_all_items().unwrap().len(), initial);
         });
+        // Windows keeps the database file locked until the window releases its store.
+        drop((screen, slot, _root));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

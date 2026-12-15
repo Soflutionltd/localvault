@@ -3810,6 +3810,10 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(screen.read_with(cx, |screen, _| screen.settings.is_none()), "Escape closes the settings");
+        // Windows keeps the database file locked until the window releases its store.
+        drop((screen, slot, _root));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3882,6 +3886,10 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(screen.read_with(cx, |screen, _| screen.accounts.is_none() && screen.devices.is_none()), "Escape closes the accounts");
+        // Windows keeps the database file locked until the window releases its store.
+        drop((screen, slot, _root));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4093,6 +4101,10 @@ mod tests {
             let field = &saved.custom_fields[0];
             assert_eq!((field.name.as_str(), field.value.as_str(), field.section.as_str()), ("Banque émettrice", "Banque Démo", "Coordonnées"));
         });
+        // Windows keeps the database file locked until the window releases its store.
+        drop((screen, slot, _root));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4273,6 +4285,10 @@ mod tests {
             screen.read_with(cx, |screen, _| screen.toast.clone().unwrap_or_default().to_string()),
             "Corbeille vidée définitivement."
         );
+        // Windows keeps the database file locked until the window releases its store.
+        drop((screen, slot, _root));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4357,6 +4373,7 @@ mod tests {
         // One score a day: the recorded readings of today left one line.
         assert_eq!(leaked.history.len(), 1);
         assert_eq!(leaked.history[0].1, leaked.report.score);
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4373,6 +4390,7 @@ mod tests {
         // A login keeps its user name, and no entry but a card names a network.
         assert!(rows.iter().filter(|row| row.kind != super::ItemKind::Card).all(|row| row.card_network.is_none()));
         assert!(rows.iter().any(|row| row.kind == super::ItemKind::Login && row.subtitle == "camille@exemple.fr"));
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

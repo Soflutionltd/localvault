@@ -273,6 +273,10 @@ mod tests {
             screen.open_journal(window, cx);
             assert!(matches!(&screen.journal, Journal::Open(Ok(events)) if events.is_empty()));
         });
+        // Windows keeps the database file locked until the window releases its store.
+        drop((screen, slot, _root));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
