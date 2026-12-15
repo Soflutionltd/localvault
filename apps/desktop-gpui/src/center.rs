@@ -45,7 +45,8 @@ enum Dialog {
     /// "Supprimer le coffre…", waiting for its confirmation.
     Delete(VaultInfo),
     /// An invitation file was opened: send the request to join, later, or never.
-    Join(PendingInvitation),
+    Join(PendingInvitation, Option<ProofRequest>),
+    Company(Entity<ProofDialog>),
     /// Someone opened an invitation that was sent: let them in, with the proof.
     LetIn(Entity<ProofDialog>, SentInvitation, String),
 }
@@ -98,7 +99,7 @@ pub fn menu_entries(vault: &VaultInfo) -> Vec<MenuEntry> {
         entries.push(MenuEntry::PersonalNote);
     } else {
         entries.push(MenuEntry::Share);
-        if vault.can_manage {
+        if vault.can_manage && vault.role != "coowner" {
             entries.push(MenuEntry::Delete);
         }
     }
@@ -450,7 +451,18 @@ impl Center {
         match look.pending {
             Ok(Some(pending)) if self.later.as_ref() != Some(&pending) => {
                 self.menu = None;
-                self.dialog = Some((Dialog::Join(pending), None));
+                let proof = (pending.role == "coowner").then(|| {
+                    let account = look.status.account(&pending.screen_account_id);
+                    ProofRequest {
+                        title: "Devenir copropriétaire".into(),
+                        detail: "Confirmez avec le code 2FA de votre compte. La personne qui vous invite validera ensuite votre demande avec son propre code.".into(),
+                        needs_totp: true,
+                        has_totp: account.is_some_and(|a| a.has_totp),
+                        biometric: look.status.biometric && account.is_some_and(|a| a.touch_id),
+                        biometric_label: look.status.biometric_label.clone(),
+                    }
+                });
+                self.dialog = Some((Dialog::Join(pending, proof), None));
                 window.focus(&self.focus, cx);
                 cx.notify();
                 return;
@@ -517,10 +529,44 @@ impl Center {
     /// The answer to an opened invitation file: `join` sends the request, `drop` forgets the
     /// file, neither leaves it for later.
     pub(crate) fn answer_invitation(&mut self, join: bool, drop: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((Dialog::Join(pending), _)) = self.dialog.take() else {
+        let Some((Dialog::Join(pending, proof), _)) = self.dialog.take() else {
             return;
         };
         self.file_revision = self.file_revision.wrapping_add(1);
+        if join && let Some(request) = proof {
+            let dialog = cx.new(|cx| ProofDialog::new(request, window, cx));
+            let watch = cx.subscribe_in(&dialog, window, move |this, _, event: &ProofEvent, window, cx| {
+                this.close_dialog(window, cx);
+                if let ProofEvent::Confirmed(proof) = event {
+                    let command = Command::JoinCompanyInvitation {
+                        signature: pending.signature.clone(),
+                        totp_code: proof.totp_code.clone().unwrap_or_default(),
+                        current_password: proof.current_password.clone(),
+                    };
+                    this.file_busy = true;
+                    let invitation = pending.clone();
+                    in_background(this.backend.clone(), window, cx, move |backend| backend(command), move |this, reply, _, cx| {
+                        this.file_busy = false;
+                        match reply {
+                            Ok(_) => {
+                                this.later = Some(invitation);
+                                this.toast("Demande envoyée. En attente de la confirmation du propriétaire.", cx);
+                            }
+                            Err(message) => {
+                                this.later = None;
+                                this.toast(message, cx);
+                            }
+                        }
+                        cx.emit(CenterEvent::Changed);
+                    });
+                } else {
+                    this.later = Some(pending.clone());
+                }
+            });
+            self.dialog = Some((Dialog::Company(dialog), Some(watch)));
+            cx.notify();
+            return;
+        }
         if join || drop {
             let (command, done) = if join {
                 let done = format!("Demande envoyée à {}. « {} » apparaîtra dès qu'elle sera acceptée.", pending.inviter_label, pending.vault_name);
@@ -559,7 +605,7 @@ impl Center {
 
     pub(crate) fn asks_to_join(&self) -> Option<&PendingInvitation> {
         match &self.dialog {
-            Some((Dialog::Join(pending), _)) => Some(pending),
+            Some((Dialog::Join(pending, _), _)) => Some(pending),
             _ => None,
         }
     }
@@ -638,7 +684,7 @@ impl Center {
     fn draw_dialog(&self, dialog: &Dialog, cx: &mut Context<Self>) -> AnyElement {
         match dialog {
             Dialog::Edit(editor) => editor.clone().into_any_element(),
-            Dialog::LetIn(proof, ..) => proof.clone().into_any_element(),
+            Dialog::LetIn(proof, ..) | Dialog::Company(proof) => proof.clone().into_any_element(),
             Dialog::Delete(vault) => self
                 .small_dialog("delete-vault-backdrop", cx)
                 .child(
@@ -661,7 +707,7 @@ impl Center {
                         .on_click(|_, _, cx| cx.stop_propagation()),
                 )
                 .into_any_element(),
-            Dialog::Join(pending) => self
+            Dialog::Join(pending, _) => self
                 .small_dialog("join-backdrop", cx)
                 .child(
                     compact_modal(460.)
@@ -967,6 +1013,20 @@ mod tests {
         cx.run_until_parked();
         assert!(center.read_with(cx, |center, _| center.asks_to_join().is_some()));
         assert_eq!(*asked.lock().unwrap(), ["reopen true"]);
+    }
+
+    #[gpui_kit::test]
+    fn company_join_needs_a_separate_proof_before_sending(cx: &mut gpui_kit::TestAppContext) {
+        let pending = json!({
+            "vault_name": "Entreprise", "inviter_label": "direction@example.com",
+            "role": "coowner", "screen_account_id": "primary", "signature": "fixture",
+            "expires_unix": 1_900_000_000,
+        });
+        let Bench { center, asked, cx, _watch, .. } = bench(cx, true, pending);
+        center.update_in(cx, |center, window, cx| center.answer_invitation(true, false, window, cx));
+        cx.run_until_parked();
+        assert!(center.read_with(cx, |center, _| matches!(&center.dialog, Some((super::Dialog::Company(_), _)))));
+        assert!(asked.lock().unwrap().is_empty());
     }
 
     #[gpui_kit::test]

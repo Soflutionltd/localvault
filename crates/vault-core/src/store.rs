@@ -1,3 +1,6 @@
+#[path = "enterprise.rs"]
+mod enterprise;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1271,6 +1274,7 @@ impl Store {
         {
             return Err(Error::Message("un coffre Personnel existe déjà".into()));
         }
+        let owners = if kind == VaultKind::Shared { self.company_roster()? } else { Vec::new() };
         let actor = self.actor()?;
         let x25519 = self.x25519()?;
         let id = random_uuid();
@@ -1285,12 +1289,15 @@ impl Store {
             signer_ed25519: actor,
             signature: [0; 64],
         })?;
+        let own_keys = self.own_devices()?;
         let mut member = MemberRecord {
             vault_id: id,
             x25519,
             ed25519: actor,
             role: if kind == VaultKind::Personal {
                 Role::Owner
+            } else if !owners.is_empty() && !owners.iter().any(|m| own_keys.contains(&m.ed25519)) {
+                Role::CoOwner
             } else {
                 Role::Admin
             },
@@ -1303,8 +1310,14 @@ impl Store {
         self.stamp_member(&mut member)?;
         let member = self.sign_member(member)?;
         let wrapped = self.sign_wrap(id, version, x25519, &dek)?;
+        let grants = self.company_grants(id, version, &dek, &owners)?;
         let tx = self.conn.transaction()?;
         insert_vault(&tx, &record)?;
+        for (person, key, label) in grants {
+            insert_member(&tx, &person)?;
+            insert_wrap(&tx, &key)?;
+            if let Some(label) = label { insert_label(&tx, &label)?; }
+        }
         insert_member(&tx, &member)?;
         insert_wrap(&tx, &wrapped)?;
         tx.commit()?;
@@ -1673,7 +1686,7 @@ impl Store {
                 .filter(|record| !record.removed);
             if let Some(record) = active {
                 // The owner's own device always shares the owner's role.
-                if self.is_protected(vault_id)? && record.role != Role::Admin {
+                if self.is_protected(vault_id)? && !record.role.is_principal() {
                     let mut record = record;
                     record.role = Role::Admin;
                     record.signer_ed25519 = actor;
@@ -1705,6 +1718,11 @@ impl Store {
         if member.removed {
             return Err(Error::MemberNotFound);
         }
+        if member.role == Role::CoOwner
+            || (member.role == Role::Admin && self.has_coowners(vault_id)? && !self.is_own_device(member_ed25519)?)
+        {
+            return Err(owner_untouchable());
+        }
         let owners = self.owner_count(vault_id)?;
         if member.role.is_owner() && owners <= 1 {
             return Err(Error::LastOwner);
@@ -1713,7 +1731,7 @@ impl Store {
             return Err(last_admin());
         }
         // The owner's devices are the owner: only the owner removes one of them (a lost device).
-        if member.role == Role::Admin && self.role_of(vault_id)? != Role::Admin {
+        if member.role == Role::Admin && !self.role_of(vault_id)?.is_principal() {
             return Err(owner_untouchable());
         }
         if self.is_protected(vault_id)? && self.role_of(vault_id)? == Role::Manager {
@@ -1885,7 +1903,7 @@ impl Store {
                 "dans un coffre protégé, choisissez administrateur ou un rôle limité".into(),
             ));
         }
-        if protected && member.role == Role::Admin {
+        if protected && member.role.is_principal() {
             return Err(owner_untouchable());
         }
         self.require_rank(vault_id, Some(member.role), role)?;
@@ -1956,6 +1974,7 @@ impl Store {
     /// never stands in the way of those: what cannot be done now (a vault whose key has not
     /// arrived yet, for instance) is done at the next opening or sync.
     fn reconcile_full_access(&mut self) {
+        let _ = self.reconcile_coowners();
         let _ = self.prune_full_access();
         let _ = self.extend_full_access();
     }
@@ -2012,12 +2031,7 @@ impl Store {
 
     /// The shared vaults this device owns: the ones a person with full access administers.
     pub fn full_access_vaults(&self) -> Result<Vec<uuid::Uuid>> {
-        Ok(self
-            .member_vaults()?
-            .into_iter()
-            .filter(|vault| vault.kind != VaultKind::Personal && vault.role == Role::Admin)
-            .map(|vault| vault.id)
-            .collect())
+        self.scoped_company_vaults()
     }
 
     /// Adds the people with full access, as administrators, to each shared vault this device
@@ -2087,7 +2101,7 @@ impl Store {
     pub fn can_manage(&self, vault_id: uuid::Uuid) -> Result<bool> {
         let role = self.role_of(vault_id)?;
         Ok(if self.is_protected(vault_id)? {
-            matches!(role, Role::Admin | Role::Manager)
+            role.is_principal() || role == Role::Manager
         } else {
             role.is_owner()
         })
@@ -2098,7 +2112,7 @@ impl Store {
     /// the same proof as naming an administrator.
     pub fn administers_protected_vault(&self) -> Result<bool> {
         for vault_id in self.vault_ids()? {
-            if self.is_protected(vault_id)? && self.role_of(vault_id)? == Role::Admin {
+            if self.is_protected(vault_id)? && self.role_of(vault_id)?.is_principal() {
                 return Ok(true);
             }
         }
@@ -2116,6 +2130,10 @@ impl Store {
     /// changes by a transfer), only the owner names or changes an administrator, and an
     /// administrator only handles the limited roles.
     fn require_rank(&self, vault_id: uuid::Uuid, current: Option<Role>, role: Role) -> Result<()> {
+        // Co-ownership always requires the separate, account-wide ceremony.
+        if role == Role::CoOwner {
+            return Err(Error::AccessDenied);
+        }
         if !self.is_protected(vault_id)? {
             if role == Role::Manager {
                 return Err(Error::Message(
@@ -2210,7 +2228,7 @@ impl Store {
     fn renew_keys_after_removals(&mut self) -> Result<()> {
         let me = self.actor()?;
         for vault in self.member_vaults()? {
-            if vault.role != Role::Admin {
+            if !vault.role.is_principal() {
                 continue;
             }
             let version = self.vault_version(vault.id)?;
@@ -2314,12 +2332,12 @@ impl Store {
         let mut labels = Vec::new();
         let mut details_records = Vec::new();
         for vault in self.member_vaults()? {
-            if vault.role != Role::Admin {
+            if !vault.role.is_principal() {
                 continue;
             }
             let admins = db_admins(&self.conn, vault.id)?;
             for member in self.all_members(vault.id)? {
-                let appointment = member.role == Role::Admin && !member.removed;
+                let appointment = member.role.is_principal() && !member.removed;
                 if !appointment && !admins.contains(&member.signer_ed25519) {
                     let mut record = member;
                     record.signer_ed25519 = me;
@@ -2403,6 +2421,9 @@ impl Store {
         vault_id: uuid::Uuid,
         to_ed25519: &[u8; 32],
     ) -> Result<VaultTransfer> {
+        if self.has_coowners(vault_id)? {
+            return Err(owner_untouchable());
+        }
         if self.role_of(vault_id)? != Role::Admin {
             return Err(Error::Message(
                 "seul le propriétaire peut transférer ce coffre".into(),
@@ -2534,7 +2555,7 @@ impl Store {
             let recipient = self
                 .member_record(vault_id, &record.to_ed25519)?
                 .filter(|member| !member.removed);
-            let still_admin = self
+            let still_admin = !self.has_coowners(vault_id)? && self
                 .member_record(vault_id, &me)?
                 .is_some_and(|member| !member.removed && member.role == Role::Admin);
             let Some(recipient) = recipient.filter(|_| still_admin) else {
@@ -2644,7 +2665,7 @@ impl Store {
         for admin in self
             .active_members(vault.id)?
             .into_iter()
-            .filter(|member| member.role == Role::Admin)
+            .filter(|member| member.role.is_principal())
         {
             push_member(&mut members, admin);
         }
@@ -4475,7 +4496,7 @@ impl Store {
         let (appointments, changes): (Vec<&MemberRecord>, Vec<&MemberRecord>) = bundle
             .members
             .iter()
-            .partition(|member| member.role == Role::Admin && !member.removed);
+            .partition(|member| member.role.is_principal() && !member.removed);
         for member in appointments {
             verify(
                 &member.signer_ed25519,
@@ -4503,7 +4524,7 @@ impl Store {
                         && creator == Some(member.signer_ed25519)
                 }
             };
-            if !allowed || stale_reactivation(&tx, bundle, member)? {
+            if !allowed || stale_reactivation(&tx, bundle, member)? || x25519_taken(&tx, member)? {
                 continue;
             }
             insert_member(&tx, member)?;
@@ -5361,7 +5382,7 @@ impl Store {
 
     fn owner_count(&self, vault_id: uuid::Uuid) -> Result<i64> {
         self.conn.query_row(
-            "SELECT COUNT(*) FROM members WHERE vault_id = ?1 AND role IN ('owner', 'admin') AND removed = 0",
+            "SELECT COUNT(*) FROM members WHERE vault_id = ?1 AND role IN ('owner', 'admin', 'coowner') AND removed = 0",
             params![vault_id.as_bytes().as_slice()],
             |row| row.get(0),
         ).map_err(Error::from)
@@ -6123,7 +6144,7 @@ fn op_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SignedOp> {
 
 fn db_owners(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]>> {
     let mut stmt = conn.prepare(
-        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role IN ('owner', 'admin') AND removed = 0",
+        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role IN ('owner', 'admin', 'coowner') AND removed = 0",
     )?;
     let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], |row| {
         row.get::<_, Vec<u8>>(0)
@@ -6183,7 +6204,7 @@ fn bundled_admins(bundle: &SyncBundle, vault: &VaultRecord) -> Result<Option<Has
         .members
         .iter()
         .filter(|member| {
-            member.vault_id == vault.id && member.role == Role::Admin && !member.removed
+            member.vault_id == vault.id && member.role.is_principal() && !member.removed
         })
         .collect();
     if named.is_empty() {
@@ -6242,6 +6263,11 @@ fn newer_member(
     let Some(stored) = load_member(tx, member.vault_id, &member.ed25519)? else {
         return Ok(true);
     };
+    // A replay, a demotion or a device-removal operation must not replace
+    // an independent principal, even if signed by another owner.
+    if stored.role == Role::CoOwner && !stored.removed {
+        return Ok(false);
+    }
     let incoming = (member.removal_ts, member.removal_counter);
     let current = (stored.removal_ts, stored.removal_counter);
     if incoming != current {
@@ -6348,7 +6374,7 @@ fn admitted(
 
 fn db_admins(conn: &Connection, vault_id: uuid::Uuid) -> Result<HashSet<[u8; 32]>> {
     let mut stmt = conn.prepare(
-        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role = 'admin' AND removed = 0",
+        "SELECT ed25519_pub FROM members WHERE vault_id = ?1 AND role IN ('admin', 'coowner') AND removed = 0",
     )?;
     let rows = stmt.query_map(params![vault_id.as_bytes().as_slice()], |row| {
         row.get::<_, Vec<u8>>(0)

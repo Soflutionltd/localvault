@@ -105,6 +105,15 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if std::env::args().nth(2).as_deref() == Some("--company") {
+        show(&mut cx, Pane::Organisation);
+        click(&mut cx, 973., 317.);
+        shoot(&mut cx, "company-menu.png");
+        click(&mut cx, 590., 458.);
+        click(&mut cx, 857., 362.);
+        shoot(&mut cx, "company.png");
+        return;
+    }
     if std::env::args().nth(2).as_deref() == Some("--profiles") {
         show(&mut cx, Pane::Account);
         shoot(&mut cx, "profile-personal.png");

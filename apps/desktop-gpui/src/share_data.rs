@@ -56,7 +56,7 @@ pub struct VaultInfo {
 
 impl VaultInfo {
     pub fn is_owner(&self) -> bool {
-        self.role == "admin"
+        matches!(self.role.as_str(), "admin" | "coowner")
     }
 }
 
@@ -141,9 +141,10 @@ pub fn members_of(answer: &Value) -> MemberList {
     }
 }
 
-/// `roleLabel()` and `invitationRoleLabel()`: one owner, then administrators, then the rest.
+/// `roleLabel()` and `invitationRoleLabel()`: owners, then administrators, then the rest.
 pub fn role_label(role: &str) -> &'static str {
     match role {
+        "coowner" => "Copropriétaire",
         "admin" | "owner" => "Propriétaire",
         "manager" => "Administrateur",
         "editor" => "Édition",
@@ -153,7 +154,7 @@ pub fn role_label(role: &str) -> &'static str {
 }
 
 fn rank(role: &str) -> usize {
-    ["admin", "owner", "manager", "editor", "readonly", "autofill"].iter().position(|known| *known == role).unwrap_or(usize::MAX)
+    ["admin", "coowner", "owner", "manager", "editor", "readonly", "autofill"].iter().position(|known| *known == role).unwrap_or(usize::MAX)
 }
 
 /// The members still in the vault, the owner first.
@@ -188,9 +189,13 @@ pub enum MemberActions {
 }
 
 /// The rules of `renderMembers()`: the owner is untouchable, an administrator manages the
-/// roles below its own, and no second owner is ever named.
+/// roles below its own. Co-ownership is never assigned from a single vault.
 pub fn member_actions(list: &MemberList, is_owner: bool, member: &Member) -> MemberActions {
     if !list.can_manage || member.me {
+        return MemberActions::None;
+    }
+    let company = list.members.iter().any(|m| !m.removed && m.role == "coowner");
+    if member.role == "coowner" || (company && member.role == "admin" && !member.own) {
         return MemberActions::None;
     }
     if list.protected && member.role == "admin" {
@@ -205,7 +210,7 @@ pub fn member_actions(list: &MemberList, is_owner: bool, member: &Member) -> Mem
     if !choices.contains(&member.role.as_str()) {
         roles.insert(0, member.role.clone());
     }
-    MemberActions::Manage { roles, transfer: list.protected && is_owner && member.role == "manager" }
+    MemberActions::Manage { roles, transfer: list.protected && !company && is_owner && member.role == "manager" }
 }
 
 /// The roles an invitation can give: administrator only from the owner.
@@ -284,6 +289,7 @@ const FULL_ACCESS_ROLE: &str = "Administrateur de tous les coffres partagés";
 pub fn invitation_gives(invite: &SentInvitation) -> &'static str {
     if !invite.full_access { return role_label(&invite.role); }
     match invite.role.as_str() {
+        "coowner" => "Copropriétaire de tous les coffres partagés actuels et futurs",
         "manager" => FULL_ACCESS_ROLE,
         "editor" => "Édition sur tous les coffres partagés de l’invitation",
         "autofill" => "Remplissage seul sur tous les coffres partagés de l’invitation",
@@ -305,7 +311,9 @@ pub fn sent_invitation_line(invite: &SentInvitation, until: &str) -> String {
 
 /// What the person who invited reads before letting someone in from the list of a vault.
 pub fn let_in_detail(invite: &SentInvitation, request: &JoinRequest, vault_name: &str) -> String {
-    let outcome = if invite.full_access && invite.role != "manager" {
+    let outcome = if invite.role == "coowner" {
+        "deviendra copropriétaire de tous les coffres partagés actuels et futurs. Aucun propriétaire ne pourra retirer un autre propriétaire".to_string()
+    } else if invite.full_access && invite.role != "manager" {
         format!("aura le droit « {} » sur les coffres partagés à la date de l’invitation", role_label(&invite.role))
     } else if invite.full_access {
         "administrera tous vos coffres partagés, y compris ceux que vous créerez ensuite".to_string()
@@ -326,7 +334,9 @@ pub fn join_request_detail(invite: &SentInvitation, request: &JoinRequest, vault
     } else {
         format!("sur l'appareil « {} »", request.device_name)
     };
-    let purpose = if invite.full_access && invite.role != "manager" {
+    let purpose = if invite.role == "coowner" {
+        "pour devenir copropriétaire de tous les coffres partagés actuels et futurs, avec son propre 2FA. Aucun propriétaire ne pourra en retirer un autre".to_string()
+    } else if invite.full_access && invite.role != "manager" {
         format!("pour accéder aux coffres partagés à la date de l’invitation avec le droit « {} »", role_label(&invite.role))
     } else if invite.full_access {
         "pour administrer tous vos coffres partagés, y compris ceux que vous créerez ensuite (là où elle avait un rôle plus bas ou avait été retirée, elle devient administratrice)".to_string()
@@ -446,6 +456,8 @@ pub struct PendingInvitation {
     pub vault_name: String,
     pub inviter_label: String,
     pub inviter_device_name: String,
+    pub signature: String,
+    pub screen_account_id: String,
     pub role: String,
     pub expires_unix: i64,
 }
@@ -462,12 +474,17 @@ pub fn pending_of(answer: &Value) -> Result<Option<PendingInvitation>, String> {
         vault_name: text(answer, "vault_name"),
         inviter_label: text(answer, "inviter_label"),
         inviter_device_name: text(answer, "inviter_device_name"),
+        signature: text(answer, "signature"),
+        screen_account_id: text(answer, "screen_account_id"),
         role: text(answer, "role"),
         expires_unix: answer["expires_unix"].as_i64().unwrap_or(0),
     }))
 }
 
 pub fn pending_text(pending: &PendingInvitation, until: &str) -> String {
+    if pending.role == "coowner" {
+        return format!("{} vous invite à devenir copropriétaire des coffres partagés de l’entreprise. Utilisez un compte dédié avec votre propre 2FA. Les futurs coffres partagés que vous créerez seront aussi accessibles aux autres propriétaires. Votre coffre Personnel reste privé. Invitation valable jusqu’au {until}.", pending.inviter_label);
+    }
     format!(
         "{} vous invite avec le rôle {}. Votre demande part vers son appareil « {} » : le coffre apparaîtra ici dès que votre demande sera acceptée. Invitation valable jusqu'au {until}.",
         pending.inviter_label,
@@ -574,7 +591,9 @@ pub fn invitation_email_text(vault_name: &str, inviter: &str, all_vaults: bool, 
 pub fn scoped_email_text(vault_name: &str, inviter: &str, all_vaults: bool, french: bool, role: &str) -> EmailText {
     let file = "{file}";
     if french {
-        let shares = if all_vaults && role != "manager" {
+        let shares = if role == "coowner" {
+            "Je vous invite à devenir copropriétaire de tous les coffres partagés actuels et futurs de l’entreprise. Utilisez un compte dédié à cette entreprise et votre propre application 2FA. Ne communiquez jamais votre code 2FA.".to_string()
+        } else if all_vaults && role != "manager" {
             format!("Je vous donne accès à mes coffres partagés actuels avec le droit « {} ».", role_label(role))
         } else if all_vaults {
             "Je vous nomme administrateur de tous mes coffres partagés.".to_string()
@@ -600,7 +619,9 @@ pub fn scoped_email_text(vault_name: &str, inviter: &str, all_vaults: bool, fren
             .join("\n"),
         };
     }
-    let shares = if all_vaults && role != "manager" {
+    let shares = if role == "coowner" {
+        "You are invited to co-own all current and future shared company vaults. Use a dedicated account for this company and your own authenticator. Never share your 2FA code.".to_string()
+    } else if all_vaults && role != "manager" {
         let access = match role { "editor" => "edit", "autofill" => "autofill-only", _ => "read-only" };
         format!("I am giving you {access} access to my current shared vaults.")
     } else if all_vaults {

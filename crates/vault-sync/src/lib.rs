@@ -1063,7 +1063,7 @@ fn authorize(inner: &Inner, remote: &EndpointId, hello: &Hello) -> Result<Identi
     let pairing_token = hello.pairing_token.as_ref().filter(|token| !is_invitation(token));
     let invitation_recorded = match invitation_token {
         Some(token) => lock_peers(inner).record_invitation_request(
-            token,
+            invitation::checked_token(token, &hello.endpoint_id, &identity)?,
             now,
             &crate::peers::InvitationRequestUpsert {
                 endpoint_id: &hello.endpoint_id,

@@ -170,7 +170,7 @@ impl PreparedInvitation {
         let field = |key: &str| answer[key].as_str().ok_or_else(missing);
         let role = field("role")?;
         let scope = match (answer["all_vaults"].as_bool().ok_or_else(missing)?, role) {
-            (true, "manager") => "Tous les coffres partagés actuels et futurs",
+            (true, "manager" | "coowner") => "Tous les coffres partagés actuels et futurs",
             (true, _) => "Tous les coffres partagés actuels",
             _ => field("vault_name")?,
         };
@@ -338,6 +338,9 @@ impl SharingPage {
         };
         match self.mode {
             Mode::Organisation => match invited_vault(&data.vaults, &self.target) {
+                Some(vault) if matches!(self.target, InviteTarget::AllVaults(_)) && vault.is_owner() => {
+                    &["manager", "editor", "readonly", "autofill", "coowner"]
+                }
                 Some(vault) => invitation_roles(vault.is_owner()),
                 None => &[],
             },
@@ -524,7 +527,10 @@ impl SharingPage {
         };
         let organisation = self.mode == Mode::Organisation;
         let all_vaults = organisation && matches!(self.target, InviteTarget::AllVaults(_));
-        let vault = if organisation && let InviteTarget::AllVaults(account) = &self.target {
+        let vault = if self.role == "coowner" {
+            if !all_vaults || !self.offered_roles().contains(&"coowner") { return; }
+            invited_vault(&data.vaults, &self.target).cloned()
+        } else if organisation && let InviteTarget::AllVaults(account) = &self.target {
             let Some(anchor) = crate::share_data::shared_invitation_anchor(&data.vaults, &data.all_members, account, &address) else {
                 self.invite_error = Some("Aucun nouveau coffre à partager avec cette adresse. Vérifiez les accès dans Personnes de vos coffres.".into());
                 return;
@@ -552,7 +558,7 @@ impl SharingPage {
             return;
         };
         let scope = match (all_vaults, self.role.as_str()) {
-            (true, "manager") => "tous vos coffres partagés actuels et futurs".to_string(),
+            (true, "manager" | "coowner") => "tous vos coffres partagés actuels et futurs".to_string(),
             (true, _) => "vos coffres partagés actuels".to_string(),
             _ => format!("le coffre « {} »", vault.name),
         };
@@ -560,6 +566,9 @@ impl SharingPage {
             "Après votre accord, {address} aura le droit « {} » sur {scope}. L’invitation sera valable 7 jours. Vous choisirez comment la transmettre.",
             role_label(&self.role),
         );
+        let detail = if self.role == "coowner" {
+            format!("{detail} Chaque propriétaire utilise son propre 2FA. Une fois l’accès accordé, vous ne pourrez plus retirer cette personne ni réduire ses droits.")
+        } else { detail };
         let text = scoped_email_text(&vault.name, &inviter, all_vaults, french, &self.role);
         let (vault_id, role) = (vault.id.clone(), self.role.clone());
         let pending = Pending {
@@ -880,7 +889,7 @@ impl SharingPage {
     }
 
     fn role_buttons(&self, cx: &mut Context<Self>) -> Div {
-        let mut roles = segmented().self_start();
+        let mut roles = segmented().self_start().flex_wrap();
         for (index, role) in self.offered_roles().iter().enumerate() {
             roles = roles.child(segment(("invite-role", index), role_label(role), self.role == *role).on_click(cx.listener(move |this, _, _, cx| {
                 this.role = role.to_string();
@@ -1087,7 +1096,7 @@ impl SharingPage {
         let mut card = section_card().child(card_title("Membres, rôles et transfert"));
         if data.members.protected {
             card = card.child(description(
-                "Le propriétaire gère tout. Les administrateurs gèrent les personnes en dessous d'eux. Personne ne peut retirer le propriétaire : il ne change que par un transfert. Chaque changement demande le code 2FA du compte puis la confirmation sur l'ordinateur.",
+                "Les propriétaires gèrent les administrateurs et les membres. Les administrateurs gèrent uniquement les membres. Chaque propriétaire confirme les changements avec son propre 2FA.",
             ));
         }
         let Some(vault) = self.vault() else {
@@ -1402,7 +1411,11 @@ impl SharingPage {
         let mut card = section_card()
             .child(card_title("Inviter une personne"))
             .child(description(
-                "Invitez-la sur un coffre pour partager ses entrées, ou seulement sur l'application : vous partagerez des coffres plus tard, depuis cette page ou celle du coffre. Un administrateur de tous les coffres reçoit d'un coup tous vos coffres partagés, et ceux que vous créerez ensuite. Le coffre Personnel n'est jamais partagé.",
+                if targets.iter().any(|(target, _)| matches!(target, InviteTarget::AllVaults(_))) {
+                    "Pour ajouter un copropriétaire à votre entreprise, choisissez « Tous les coffres partagés » puis « Copropriétaire ». Le coffre Personnel reste privé."
+                } else {
+                    "Choisissez un coffre ou invitez la personne à utiliser l’application seule. Le coffre Personnel reste privé."
+                },
             ))
             .child(field_label("Adresse e-mail"))
             .child(input_box("invite-email", &self.email, false))
@@ -1427,7 +1440,9 @@ impl SharingPage {
             card = card.child(list);
         }
         card = match &self.target {
-            InviteTarget::AllVaults(_) => card.child(self.role_buttons(cx)).child(note(if self.role == "manager" {
+            InviteTarget::AllVaults(_) => card.child(self.role_buttons(cx)).child(note(if self.role == "coowner" {
+                "Entreprise · Accès à tous les coffres partagés actuels et futurs avec son propre 2FA. Aucun propriétaire ne peut en retirer un autre."
+            } else if self.role == "manager" {
                 "Ce rôle inclut aussi vos futurs coffres partagés."
             } else {
                 "Ce droit couvre vos coffres partagés actuels uniquement. Personnel reste privé."

@@ -952,6 +952,88 @@ fn an_unlocked_account_derives_the_same_link_key_every_time_and_only_it_opens_it
     assert!(crate::open_local(&bob.account_link_key().unwrap(), b"context", &sealed).is_err());
 }
 
+fn company_factor(store: &mut Store) -> String {
+    let secret = crate::generate_totp_secret().unwrap();
+    let first = crate::totp::totp_for_base32_at(&secret, START_MS / 1000).unwrap();
+    store
+        .enable_account_totp("correct-horse", &secret, &first)
+        .unwrap();
+    store.set_time_ms(START_MS + 30_000);
+    crate::totp::totp_for_base32_at(&secret, START_MS / 1000 + 30).unwrap()
+}
+
+#[test]
+fn company_consent_is_exclusive_and_can_be_cancelled_before_approval() {
+    let (_a, a) = fresh("a.db");
+    let (_b, mut b) = fresh("b.db");
+    let inviter = a.identity().unwrap();
+    let first = uuid::Uuid::new_v4();
+    let second = uuid::Uuid::new_v4();
+    let code = company_factor(&mut b);
+    b.consent_to_company(first, &inviter.ed25519, &code)
+        .unwrap();
+    assert!(
+        b.consent_to_company(second, &inviter.ed25519, &code)
+            .is_err()
+    );
+    b.cancel_company_consent(second).unwrap();
+    assert!(b.create_vault("Pending", VaultKind::Shared).is_err());
+    b.cancel_company_consent(first).unwrap();
+    b.create_vault("Independent", VaultKind::Shared).unwrap();
+}
+
+#[test]
+fn company_devices_share_future_vaults_without_pairing_the_other_owner() {
+    let (_a, mut a) = fresh("a.db");
+    let (_b, mut b) = fresh("b.db");
+    let (_c, mut linked) = fresh("linked.db");
+    let a_id = a.identity().unwrap();
+    let b_id = b.identity().unwrap();
+    let linked_id = linked.identity().unwrap();
+    company_factor(&mut a);
+    company_factor(&mut linked);
+    let anchor = a.create_vault("Office", VaultKind::Shared).unwrap();
+    let code = company_factor(&mut b);
+    b.consent_to_company(anchor, &a_id.ed25519, &code).unwrap();
+    a.grant_company_ownership(anchor, &b_id, "b@example.com", "a@example.com")
+        .unwrap();
+    a.mark_own_device(&linked_id, true).unwrap();
+    linked.mark_own_device(&a_id, false).unwrap();
+    a.enroll_own_device(&linked_id).unwrap();
+    push(&a, anchor, &mut linked);
+    let new_id = linked.create_vault("Warehouse", VaultKind::Shared).unwrap();
+    assert!(
+        linked
+            .list_members(new_id)
+            .unwrap()
+            .iter()
+            .any(|m| m.ed25519 == b_id.ed25519 && m.role == Role::CoOwner)
+    );
+    assert!(!linked.is_own_device(&b_id.ed25519).unwrap());
+    assert!(linked.revoke(anchor, &b_id.ed25519).is_err());
+    assert!(
+        linked
+            .set_member_role(anchor, &b_id.ed25519, Role::Editor)
+            .is_err()
+    );
+    assert!(a.offer_vault_transfer(anchor, &b_id.ed25519).is_err());
+
+    // A different owner can invite a third person even to the linked device's vault.
+    push(&a, anchor, &mut b);
+    push(&linked, new_id, &mut b);
+    let (_d, mut third) = fresh("third.db");
+    let third_id = third.identity().unwrap();
+    let code = company_factor(&mut third);
+    third.consent_to_company(anchor, &b_id.ed25519, &code).unwrap();
+    b.grant_company_ownership(anchor, &third_id, "c@example.com", "b@example.com")
+        .unwrap();
+    for id in [anchor, new_id] {
+        push(&b, id, &mut third);
+        assert!(third.can_manage(id).unwrap());
+    }
+    assert!(!third.is_own_device(&linked_id.ed25519).unwrap());
+}
+
 #[test]
 fn a_person_with_full_access_administers_every_shared_vault_now_and_later() {
     let (_a, mut alice) = fresh("alice.db");

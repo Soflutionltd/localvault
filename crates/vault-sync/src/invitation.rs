@@ -23,6 +23,24 @@ pub const INVITATION_TTL_SECS: u64 = 7 * 24 * 3600;
 /// Invitation tokens start with this, so they are never mistaken for a pairing token (which
 /// would make the other device one of ours).
 pub(crate) const INVITATION_TOKEN_PREFIX: &str = "inv-";
+const COMPANY_PREFIX: &str = "inv-co.";
+
+// Only a signed, challenge-bound response is a company request. The code and the
+// authenticator secret never leave the invitee's account. This is a client assertion,
+// not remote attestation of an unmodified application.
+fn owner_response(token: &str, endpoint: &str, x: &[u8;32]) -> Vec<u8> {
+    [b"localvault-company-join-v1\0".as_slice(), token.as_bytes(), b"\0", endpoint.as_bytes(), x].concat()
+}
+
+pub(crate) fn checked_token<'a>(token: &'a str, endpoint: &str, id: &IdentityPublic) -> Result<&'a str> {
+    if !token.starts_with(COMPANY_PREFIX) { return Ok(token) }
+    let (challenge, proof) = token.rsplit_once('.').ok_or(Error::Untrusted)?;
+    if !challenge.starts_with(COMPANY_PREFIX) { return Err(Error::Untrusted) }
+    let signature = decode_signature(proof).map_err(|_| Error::Untrusted)?;
+    verify_signature(&id.ed25519, &owner_response(challenge, endpoint, &id.x25519), &signature)
+        .map_err(|_| Error::Untrusted)?;
+    Ok(challenge)
+}
 
 /// The content of an invitation file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,6 +161,7 @@ pub fn parse_invitation(text: &str) -> Result<InvitationFile> {
     let file: InvitationFile = serde_json::from_str(text.trim()).map_err(|_| bad_file())?;
     if file.kind != INVITATION_KIND
         || !file.token.starts_with(INVITATION_TOKEN_PREFIX)
+        || file.token.starts_with(COMPANY_PREFIX) != (file.role == "coowner")
         || file.inviter_endpoint_id.is_empty()
         || Uuid::parse_str(&file.vault_id).is_err()
         || Role::parse(&file.role).is_none_or(|role| role == Role::Admin)
@@ -212,6 +231,13 @@ impl Node {
     pub fn create_shared_invitation(
         &self, vault_id: Uuid, email: &str, role: Role, inviter_label: &str,
     ) -> Result<String> {
+        if role == Role::CoOwner {
+            if email.trim().eq_ignore_ascii_case(inviter_label.trim()) {
+                return Err(Error::Core(vault_core::Error::Message("Invitez une autre personne.".into())));
+            }
+            let anchor = lock_store(&self.inner).company_invitation_anchor(vault_id)?;
+            return self.make_invitation(anchor, email, role, inviter_label, true, None);
+        }
         if role == Role::Manager {
             return self.create_full_access_invitation(vault_id, email, inviter_label);
         }
@@ -246,7 +272,13 @@ impl Node {
         })?;
         let (identity, vault_name, endpoint_signature, selection) = {
             let store = lock_store(&self.inner);
-            store.check_invite(vault_id, role)?;
+            if role == Role::CoOwner {
+                if !full_access || store.company_invitation_anchor(vault_id)? != vault_id {
+                    return Err(Error::Protocol);
+                }
+            } else {
+                store.check_invite(vault_id, role)?;
+            }
             let vault_name = store
                 .member_vaults()?
                 .into_iter()
@@ -264,10 +296,11 @@ impl Node {
             let name = if full_access { "Tous les coffres partagés".to_string() } else { vault_name };
             (store.identity()?, name, signature, selection)
         };
+        let prefix = if role == Role::CoOwner { COMPANY_PREFIX } else { INVITATION_TOKEN_PREFIX };
         let (token, expires) = match retry {
             Some((token, expires)) if expires > unix_now()? => (token.to_owned(), expires),
             Some(_) => return Err(Error::Protocol),
-            None => (format!("{INVITATION_TOKEN_PREFIX}{}", random_token()?),
+            None => (format!("{prefix}{}", random_token()?),
                 unix_now()?.saturating_add(INVITATION_TTL_SECS)),
         };
         let mut file = InvitationFile {
@@ -299,7 +332,7 @@ impl Node {
             &email,
             expires,
             // Older clients must never interpret a limited grant as an administrator.
-            (full_access && role == Role::Manager, selection.as_deref()),
+            (full_access && matches!(role, Role::CoOwner | Role::Manager), selection.as_deref()),
         )?;
         serde_json::to_string_pretty(&file).map_err(|_| Error::Protocol)
     }
@@ -351,6 +384,14 @@ impl Node {
     /// Lets in the person who opened the invitation: they join the vault with the invited
     /// role and receive it at their next sync, which starts right away.
     pub fn accept_invitation(&self, token: &str) -> Result<()> {
+        self.approve_invitation(token, None)
+    }
+
+    pub fn accept_company_invitation(&self, token: &str, inviter: &str) -> Result<()> {
+        self.approve_invitation(token, Some(inviter))
+    }
+
+    fn approve_invitation(&self, token: &str, inviter: Option<&str>) -> Result<()> {
         let now = unix_now()?;
         let row = lock_peers(&self.inner)
             .sent_invitations()?
@@ -382,7 +423,13 @@ impl Node {
             .unwrap_or_default();
         {
             let mut store = lock_store(&self.inner);
-            if let Some(selected) = row.selected_vaults {
+            if (role == Role::CoOwner) != inviter.is_some() { return Err(Error::Protocol) }
+            if let Some(inviter) = inviter {
+                if !row.full_access || row.selected_vaults.is_some() || !token.starts_with(COMPANY_PREFIX) {
+                    return Err(Error::Protocol);
+                }
+                store.grant_company_ownership(vault_id, &IdentityPublic { x25519, ed25519 }, &row.email, inviter)?;
+            } else if let Some(selected) = row.selected_vaults {
                 let ids: Vec<Uuid> = serde_json::from_str(&selected).map_err(|_| Error::Protocol)?;
                 if row.full_access || !ids.contains(&vault_id) { return Err(Error::Protocol); }
                 store.grant_shared_selection(&ids, &IdentityPublic { x25519, ed25519 }, &row.email, role)?;
@@ -437,6 +484,14 @@ impl Node {
     /// Opens an invitation file on the invited person's device: their app starts asking the
     /// inviter's device to be let in, and keeps asking at each sync until it is.
     pub fn join_invitation(&self, text: &str) -> Result<InvitationFile> {
+        self.join_checked(text, None)
+    }
+
+    pub fn join_company_invitation(&self, text: &str, code: &str) -> Result<InvitationFile> {
+        self.join_checked(text, Some(code))
+    }
+
+    fn join_checked(&self, text: &str, code: Option<&str>) -> Result<InvitationFile> {
         let file = parse_invitation(text)?;
         if file.inviter_endpoint_id == self.endpoint_id() {
             return Err(Error::Core(vault_core::Error::Message(
@@ -444,7 +499,8 @@ impl Node {
             )));
         }
         let vault_id = parse_vault(&file.vault_id)?;
-        if lock_store(&self.inner)
+        if (file.role == "coowner") != code.is_some() { return Err(Error::Protocol) }
+        if code.is_none() && lock_store(&self.inner)
             .member_vaults()?
             .iter()
             .any(|vault| vault.id == vault_id)
@@ -460,15 +516,24 @@ impl Node {
         }
         let x25519 = decode_public_key(&file.inviter_x25519).map_err(|_| bad_file())?;
         let ed25519 = decode_public_key(&file.inviter_ed25519).map_err(|_| bad_file())?;
-        {
+        let response = if let Some(code) = code {
+            let mut store = lock_store(&self.inner);
+            if store.is_own_device(&ed25519)? { return Err(Error::Untrusted) }
+            let challenge = owner_response(&file.token, &self.endpoint_id(), &store.identity()?.x25519);
+            let signature = encode_signature(&store.sign_message(&challenge)?);
+            store.consent_to_company(vault_id, &ed25519, code)?;
+            format!("{}.{signature}", file.token)
+        } else { file.token.clone() };
+        let persisted = (|| -> Result<()> {
             let peers = lock_peers(&self.inner);
+            let tx = peers.begin_join()?;
             let added_peer = peers.get(&file.inviter_endpoint_id)?.is_none();
             peers.upsert(PeerUpsert {
                 endpoint_id: &file.inviter_endpoint_id,
                 device_name: &file.inviter_device_name,
                 x25519: &x25519,
                 ed25519: &ed25519,
-                present_token: Some(&file.token),
+                present_token: Some(&response),
                 addrs: (!file.inviter_addrs.is_empty()).then_some(file.inviter_addrs.as_slice()),
                 endpoint_signature: Some(&file.inviter_endpoint_signature),
             })?;
@@ -481,6 +546,13 @@ impl Node {
                 joined_unix: unix_now()?,
                 added_peer,
             })?;
+            tx.commit().map_err(|err| Error::Db(err.to_string()))
+        })();
+        if let Err(err) = persisted {
+            if code.is_some() {
+                lock_store(&self.inner).cancel_company_consent(vault_id)?;
+            }
+            return Err(err);
         }
         if let Ok(addr) = build_endpoint_addr(&file.inviter_endpoint_id, &file.inviter_addrs) {
             let node = self.clone();
@@ -495,11 +567,7 @@ impl Node {
     /// The invitations this device opened whose vault has not arrived yet. Those that arrived
     /// are forgotten here.
     pub fn joined_invitations(&self) -> Result<Vec<JoinedInvitation>> {
-        let known: Vec<Uuid> = lock_store(&self.inner)
-            .member_vaults()?
-            .into_iter()
-            .map(|vault| vault.id)
-            .collect();
+        let known = lock_store(&self.inner).member_vaults()?;
         let me = lock_store(&self.inner).identity()?;
         let code = verification_code(&me.ed25519, &me.x25519, &self.endpoint_id());
         let now = unix_now()?;
@@ -507,7 +575,7 @@ impl Node {
         let rows = lock_peers(&self.inner).joined_invitations()?;
         for row in rows {
             let vault_id = parse_vault(&row.vault_id)?;
-            if known.contains(&vault_id) {
+            if known.iter().any(|v| v.id == vault_id && (!row.token.starts_with(COMPANY_PREFIX) || v.role == Role::CoOwner)) {
                 lock_peers(&self.inner).delete_joined_invitation(&row.token)?;
                 continue;
             }
@@ -533,13 +601,14 @@ impl Node {
         let arrived = lock_store(&self.inner)
             .member_vaults()?
             .iter()
-            .any(|vault| vault.id == vault_id);
+            .find(|vault| vault.id == vault_id)
+            .map(|vault| vault.role);
         let rows = lock_peers(&self.inner).joined_invitations()?;
         for row in rows {
             if parse_vault(&row.vault_id)? != vault_id {
                 continue;
             }
-            if arrived {
+            if arrived.is_some_and(|role| !row.token.starts_with(COMPANY_PREFIX) || role == Role::CoOwner) {
                 lock_peers(&self.inner).delete_joined_invitation(&row.token)?;
             } else {
                 self.forget_joined_invitation(&row)?;
@@ -549,10 +618,14 @@ impl Node {
     }
 
     fn forget_joined_invitation(&self, row: &JoinedInvitationRow) -> Result<()> {
+        if row.token.starts_with(COMPANY_PREFIX) {
+            lock_store(&self.inner).cancel_company_consent(parse_vault(&row.vault_id)?)?;
+        }
         let peers = lock_peers(&self.inner);
         if row.added_peer {
             peers.remove_peer(&row.inviter_endpoint_id)?;
-        } else if peers.present_token(&row.inviter_endpoint_id)?.as_deref() == Some(row.token.as_str()) {
+        } else if peers.present_token(&row.inviter_endpoint_id)?.is_some_and(|value|
+            value == row.token || value.strip_prefix(&row.token).is_some_and(|suffix| suffix.starts_with('.'))) {
             peers.clear_present_token(&row.inviter_endpoint_id)?;
         }
         peers.delete_joined_invitation(&row.token)?;

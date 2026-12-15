@@ -830,7 +830,8 @@ impl PeerDb {
                    req_device_name = ?3, req_x25519 = ?4, req_ed25519 = ?5,
                    req_addrs_json = ?6, req_signature = ?7, req_unix = ?8
                  WHERE token = ?1 AND expires_unix >= ?8
-                   AND (state = 'sent' OR (state = 'requested' AND req_endpoint_id = ?2))",
+                   AND (state = 'sent' OR (state = 'requested' AND req_endpoint_id = ?2
+                     AND req_x25519 = ?4 AND req_ed25519 = ?5))",
                 params![
                     token,
                     request.endpoint_id,
@@ -896,6 +897,10 @@ impl PeerDb {
             .execute("DELETE FROM sent_invitations WHERE token = ?1", params![token])
             .map_err(|err| Error::Db(err.to_string()))?;
         Ok(())
+    }
+
+    pub(crate) fn begin_join(&self) -> Result<rusqlite::Transaction<'_>> {
+        self.conn.unchecked_transaction().map_err(|err| Error::Db(err.to_string()))
     }
 
     pub(crate) fn add_joined_invitation(&self, row: &JoinedInvitationRow) -> Result<()> {

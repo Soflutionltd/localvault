@@ -850,6 +850,12 @@ pub enum Command {
     ReceiveInvitationFile { path: std::path::PathBuf, replace_later: bool },
     PendingInvitationFile,
     DismissInvitationFile,
+    #[serde(skip)]
+    JoinCompanyInvitation {
+        signature: String,
+        totp_code: String,
+        current_password: Option<String>,
+    },
     JoinInvitationFile {
         #[serde(default)]
         account_id: Option<String>,
@@ -3546,6 +3552,8 @@ pub async fn dispatch(
                     "vault_name": file.vault_name,
                     "inviter_label": file.inviter_label,
                     "inviter_device_name": file.inviter_device_name,
+                    "signature": file.signature,
+                    "screen_account_id": resolve_account_id(state, None),
                     "email": file.email,
                     "role": file.role,
                     "expires_unix": file.expires_unix,
@@ -3557,6 +3565,39 @@ pub async fn dispatch(
             }
         }
         Command::DismissInvitationFile => {
+            invitation_file::dismiss();
+            Ok(json!({ "ok": true }))
+        }
+        Command::JoinCompanyInvitation { signature, totp_code, current_password } => {
+            require_remote_sync(state)?;
+            let id = resolve_account_id(state, None);
+            let text = invitation_file::pending().ok_or("Aucune invitation à ouvrir.")?;
+            let file = vault_sync::parse_invitation(&text).map_err(|err| err.to_string())?;
+            if file.role != "coowner" || file.signature != signature {
+                return Err("L’invitation a changé. Ouvrez-la à nouveau.".into());
+            }
+            let email = {
+                let settings = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+                if id == settings::PRIMARY_ACCOUNT_ID { settings.profile_email.clone() }
+                else { settings.accounts.iter().find(|a| a.id == id).map(|a| a.email.clone()).unwrap_or_default() }
+            };
+            if email.trim().is_empty() || !email.trim().eq_ignore_ascii_case(file.email.trim()) {
+                return Err("Déverrouillez le compte correspondant à l’adresse invitée.".into());
+            }
+            check_totp_guard_rate_limit(state, &id)?;
+            // Presence here, single-use verification in the same store lock as the signed answer.
+            confirm_account_proof(state, &id, MemberChangeProof {
+                totp_code: None, current_password: current_password.as_deref(), require_totp: false,
+            }, "accepter la copropriété des coffres partagés").await?;
+            let node = node_for_account(state, Some(&id))?;
+            if invitation_file::pending().as_deref() != Some(text.as_str()) {
+                return Err("L’invitation a changé. Ouvrez-la à nouveau.".into());
+            }
+            if let Err(err) = node.join_company_invitation(&text, totp_code.trim()) {
+                record_totp_guard_failure(state, &id);
+                return Err(err.to_string());
+            }
+            clear_totp_guard_failures(state, &id);
             invitation_file::dismiss();
             Ok(json!({ "ok": true }))
         }
@@ -3713,11 +3754,13 @@ pub async fn dispatch(
         } => {
             let vid = parse_uuid(&vault_id)?;
             require_invitation_of_vault(state, vid, &token)?;
-            let all_vaults = node_for_vault(state, vid)?
+            let invitation = node_for_vault(state, vid)?
                 .sent_invitations()
                 .map_err(|err| err.to_string())?
-                .iter()
-                .any(|invite| invite.token == token && invite.full_access);
+                .into_iter()
+                .find(|invite| invite.token == token && invite.vault_id == vid)
+                .ok_or("Invitation introuvable.")?;
+            let all_vaults = invitation.full_access;
             confirm_member_change(
                 state,
                 vid,
@@ -3733,9 +3776,13 @@ pub async fn dispatch(
                 },
             )
             .await?;
-            node_for_vault(state, vid)?
-                .accept_invitation(&token)
-                .map_err(|err| err.to_string())?;
+            let node = node_for_vault(state, vid)?;
+            if invitation.role == Role::CoOwner {
+                let inviter = account_email_for_vault(state, vid)?;
+                node.accept_company_invitation(&token, &inviter)
+            } else {
+                node.accept_invitation(&token)
+            }.map_err(|err| err.to_string())?;
             Ok(json!({ "ok": true }))
         }
         Command::CancelEmailInvitation { vault_id, token } => {

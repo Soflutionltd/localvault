@@ -45,6 +45,9 @@ pub enum Role {
     /// (edit, read-only, autofill), never the owner nor another administrator. Kept last for the
     /// same reason as `Admin`.
     Manager,
+    /// Independent owner of a business account. Never a paired device.
+    /// Appended for postcard compatibility. Old clients reject unknown roles.
+    CoOwner,
 }
 
 impl Role {
@@ -56,6 +59,7 @@ impl Role {
             Self::Autofill => "autofill",
             Self::Admin => "admin",
             Self::Manager => "manager",
+            Self::CoOwner => "coowner",
         }
     }
 
@@ -67,12 +71,13 @@ impl Role {
             "autofill" => Some(Self::Autofill),
             "admin" => Some(Self::Admin),
             "manager" => Some(Self::Manager),
+            "coowner" => Some(Self::CoOwner),
             _ => None,
         }
     }
 
     pub fn can_write(self) -> bool {
-        matches!(self, Self::Owner | Self::Editor | Self::Admin | Self::Manager)
+        matches!(self, Self::Owner | Self::Editor | Self::Admin | Self::Manager | Self::CoOwner)
     }
 
     /// The roles an administrator of a protected vault may give, change or remove.
@@ -82,7 +87,11 @@ impl Role {
 
     /// Owner rights over the vault's items and, in a vault without administrator, its members.
     pub fn is_owner(self) -> bool {
-        matches!(self, Self::Owner | Self::Admin)
+        self == Self::Owner || self.is_principal()
+    }
+
+    pub fn is_principal(self) -> bool {
+        matches!(self, Self::Admin | Self::CoOwner)
     }
 
     pub fn can_reveal_secret(self) -> bool {

@@ -834,6 +834,150 @@ async fn an_invitation_file_lets_someone_in_only_once_the_inviter_accepts() {
     carol.shutdown().await;
 }
 
+fn owner_factor(node: &Node) -> String {
+    let now = 1_900_000_000;
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let code = vault_core::totp_for_base32_at(&secret, now).unwrap();
+    let mut store = node.store().lock().unwrap();
+    store.set_time_ms(now * 1000);
+    store.enable_account_totp(PASSWORD, &secret, &code).unwrap();
+    store.set_time_ms((now + 30) * 1000);
+    vault_core::totp_for_base32_at(&secret, now + 30).unwrap()
+}
+
+#[tokio::test]
+async fn company_owners_use_independent_factors_and_share_only_business_vaults() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let c = tempfile::tempdir().unwrap();
+    let alice = bind_node(a.path(), "a.db", "Alice").await;
+    let bob = bind_node(b.path(), "b.db", "Bob").await;
+    let carol = bind_node(c.path(), "c.db", "Carol").await;
+    let first = alice
+        .store()
+        .lock()
+        .unwrap()
+        .create_vault("Office", VaultKind::Shared)
+        .unwrap();
+    let other = alice
+        .store()
+        .lock()
+        .unwrap()
+        .create_vault("Shop", VaultKind::Shared)
+        .unwrap();
+    let private = alice
+        .store()
+        .lock()
+        .unwrap()
+        .ensure_personal_vault()
+        .unwrap();
+    let personal = bob.store().lock().unwrap().ensure_personal_vault().unwrap();
+    let invite =
+        |id| alice.create_shared_invitation(id, "b@example.com", Role::CoOwner, "a@example.com");
+    assert!(invite(first).is_err());
+    let alice_code = owner_factor(&alice);
+    assert!(invite(private).is_err());
+    assert!(
+        alice
+            .create_invitation(first, "b@example.com", Role::CoOwner, "a@example.com")
+            .is_err()
+    );
+    let file = invite(first).unwrap();
+    assert!(bob.join_invitation(&file).is_err());
+    assert!(bob.join_company_invitation(&file, "000000").is_err());
+    let bob_code = owner_factor(&bob);
+    assert!(bob.join_company_invitation(&file, "invalid").is_err());
+    bob.join_company_invitation(&file, &bob_code).unwrap();
+    assert!(
+        !bob.store()
+            .lock()
+            .unwrap()
+            .verify_account_totp(&bob_code)
+            .unwrap()
+    );
+    assert!(bob.sync_with(alice.endpoint_addr()).await.is_err());
+    assert!(!knows_vault(&bob, first));
+    let token = alice.sent_invitations().unwrap()[0].token.clone();
+    assert!(alice.accept_invitation(&token).is_err());
+    assert!(
+        alice
+            .store()
+            .lock()
+            .unwrap()
+            .verify_account_totp(&alice_code)
+            .unwrap()
+    );
+    alice
+        .accept_company_invitation(&token, "a@example.com")
+        .unwrap();
+    assert!(
+        alice
+            .accept_company_invitation(&token, "a@example.com")
+            .is_err()
+    );
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
+    let alice_id = alice.store().lock().unwrap().identity().unwrap();
+    let bob_id = bob.store().lock().unwrap().identity().unwrap();
+    for (node, peer) in [(&alice, &bob_id), (&bob, &alice_id)] {
+        let mut store = node.store().lock().unwrap();
+        assert!(!store.is_own_device(&peer.ed25519).unwrap());
+        assert!(store.account_guards_for_own_devices().unwrap().is_empty());
+        for id in [first, other] {
+            assert!(store.can_manage(id).unwrap());
+            assert_eq!(
+                store
+                    .list_members(id)
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m.role == Role::CoOwner)
+                    .count(),
+                2
+            );
+            assert!(store.revoke(id, &peer.ed25519).is_err());
+            assert!(
+                store
+                    .set_member_role(id, &peer.ed25519, Role::Manager)
+                    .is_err()
+            );
+        }
+    }
+    let from_b = bob
+        .store()
+        .lock()
+        .unwrap()
+        .create_vault("Warehouse", VaultKind::Shared)
+        .unwrap();
+    let from_a = alice
+        .store()
+        .lock()
+        .unwrap()
+        .create_vault("Store", VaultKind::Shared)
+        .unwrap();
+    bob.sync_with(alice.endpoint_addr()).await.unwrap();
+    assert!(knows_vault(&alice, from_b));
+    assert!(knows_vault(&bob, from_a));
+    assert!(!knows_vault(&alice, personal));
+    assert!(!knows_vault(&bob, private));
+    let third = bob
+        .create_shared_invitation(other, "c@example.com", Role::CoOwner, "b@example.com")
+        .unwrap();
+    let code = owner_factor(&carol);
+    carol.join_company_invitation(&third, &code).unwrap();
+    assert!(carol.sync_with(bob.endpoint_addr()).await.is_err());
+    let token = bob.sent_invitations().unwrap()[0].token.clone();
+    bob.accept_company_invitation(&token, "b@example.com")
+        .unwrap();
+    carol.sync_with(bob.endpoint_addr()).await.unwrap();
+    for id in [first, other, from_a, from_b] {
+        assert!(knows_vault(&carol, id));
+    }
+    assert!(!knows_vault(&carol, private));
+    assert!(!knows_vault(&carol, personal));
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_full_access_invitation_hands_over_every_shared_vault_and_the_next_ones() {
     let alice_dir = tempfile::tempdir().unwrap();
