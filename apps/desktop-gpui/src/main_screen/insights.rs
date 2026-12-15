@@ -145,8 +145,9 @@ impl MainScreen {
             .collect();
         let ignored: Vec<_> = self.audit.dismissed.iter()
             .filter(|key| key.split_once(':').is_some_and(|(_, target)| target == id)).cloned().collect();
-        if active.is_empty() && ignored.is_empty() { return None }
-        let count = active.len();
+        let incident = self.watch.feeds.incidents.incident(&item.urls);
+        if active.is_empty() && ignored.is_empty() && incident.is_none() { return None }
+        let count = active.len() + usize::from(incident.is_some());
         let critical = active.iter().any(|a| a.severity == AlertSeverity::Critical);
         let color = if critical { danger_color() } else { accent_color() };
         let target = Popover::Alerts(item.id);
@@ -171,6 +172,12 @@ impl MainScreen {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Sécurité de cette fiche"))
                 .child(icon_button("close-entry-alerts", paths::CLOSE, 14., secondary_color())
                     .on_click(cx.listener(|this, _, _, cx| this.close_popover(cx)))));
+        if let Some(date) = incident {
+            let when = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+                .map(|day| day.format("%d/%m/%Y").to_string()).unwrap_or(date);
+            section = section.child(div().flex_none().rounded(px(10.)).p(px(12.)).bg(rgba_hex(AMBER, 0.1))
+                .text_size(px(13.)).child(format!("Fuite de données du {when} sur un site associé à cette fiche. Vérifiez votre compte. Cette alerte ne confirme pas que votre mot de passe a fuité.")));
+        }
         for (index, alert) in active.into_iter().enumerate() {
             let tint = match alert.severity {
                 AlertSeverity::Critical => danger_color(),
@@ -284,6 +291,7 @@ mod tests {
             screen.checked_revisions.clear();
             screen.finish_check(request, [(entry.id, older)].into(), Ok([(entry.id, 4)].into()), cx);
             assert!(screen.breached.is_empty() && screen.leaks == super::Leaks::Ready);
+            assert!(!screen.watch.password_check_recorded());
             screen.leak_request = Some(request);
             screen.leaks = super::Leaks::Checking;
             screen.set_leak_check(false, cx);

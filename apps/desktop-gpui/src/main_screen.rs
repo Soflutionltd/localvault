@@ -13,10 +13,11 @@ use gpui_kit::*;
 use include_dir::{Dir, include_dir};
 use uuid::Uuid;
 use vault_core::security::SecurityAuditReport;
-use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, list_line, lookup_passkey_support, totp_now};
+use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, list_line, totp_now};
 use zeroize::Zeroizing;
 
 mod account_scope;
+mod watch;
 mod attachments;
 mod media;
 mod welcome;
@@ -97,6 +98,7 @@ const SHORTCUTS: [(&str, &str); 2] = [("Verrouiller", "⇧⌘L"), ("Fermer un me
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Issue {
     Leaked,
+    Incident,
     Reused,
     Weak,
     TwoFactor,
@@ -105,13 +107,14 @@ enum Issue {
     Passkey,
 }
 
-const ISSUES: [Issue; 7] =
-    [Issue::Leaked, Issue::Reused, Issue::Weak, Issue::Old, Issue::TwoFactor, Issue::Passkey, Issue::Http];
+const ISSUES: [Issue; 8] =
+    [Issue::Leaked, Issue::Incident, Issue::Reused, Issue::Weak, Issue::Old, Issue::TwoFactor, Issue::Passkey, Issue::Http];
 
 impl Issue {
     fn title(self) -> &'static str {
         match self {
-            Self::Leaked => "Fuites",
+            Self::Leaked => "Mots de passe divulgués",
+            Self::Incident => "Comptes à vérifier",
             Self::Reused => "Réutilisés",
             Self::Weak => "Faibles",
             Self::TwoFactor => "2FA disponible",
@@ -124,6 +127,7 @@ impl Issue {
     fn icon(self) -> &'static str {
         match self {
             Self::Leaked => paths::MINUS_CIRCLE,
+            Self::Incident => paths::SHIELD,
             Self::Reused => paths::USERS,
             Self::Weak => paths::LOCK,
             Self::TwoFactor => paths::SHIELD,
@@ -137,7 +141,7 @@ impl Issue {
         match self {
             Self::Leaked | Self::Reused | Self::Weak => 0xff3b30,
             Self::TwoFactor => 0x8e5cf6,
-            Self::Http | Self::Old => AMBER,
+            Self::Http | Self::Old | Self::Incident => AMBER,
             Self::Passkey => accent_color(),
         }
     }
@@ -172,6 +176,8 @@ struct Audit {
     old_ids: Vec<String>,
     /// Logins without a passkey on a site the Passkeys Directory lists.
     passkey_ids: Vec<String>,
+    incident_ids: Vec<String>,
+    incidents: HashMap<Uuid, String>,
     /// The score of each vault that holds a login.
     vault_scores: Vec<(Uuid, u32)>,
     /// The three things that give the most back to the score.
@@ -195,6 +201,7 @@ impl Audit {
     fn ids(&self, issue: Issue) -> &[String] {
         match issue {
             Issue::Leaked => &self.report.breached_ids,
+            Issue::Incident => &self.incident_ids,
             Issue::Reused => &self.report.reused_ids,
             Issue::Weak => &self.report.weak_ids,
             Issue::TwoFactor => &self.report.two_fa_available_ids,
@@ -222,11 +229,15 @@ fn score_loss(total: u32, breached: usize, weak: usize, reused: usize, two_facto
 /// in the history: left out while the leaks are still unknown, so a day never holds a score
 /// counted without them next to days counted with them.
 fn read_audit(store: &Store, breached: &HashMap<Uuid, u64>, record: bool) -> Result<Audit, String> {
+    read_audit_with(store, breached, record, &watch::Feeds::default())
+}
+
+fn read_audit_with(store: &Store, breached: &HashMap<Uuid, u64>, record: bool, feeds: &watch::Feeds) -> Result<Audit, String> {
     let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
     let items = store.list_all_items().map_err(unreadable)?;
     let dismissed: HashSet<String> = store.list_dismissed_alerts().map_err(unreadable)?.into_iter().collect();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let mut audit = audit_of(&items, now, breached, &dismissed);
+    let mut audit = audit_of(&items, now, breached, &dismissed, feeds);
     if record {
         // The history is local and secondary: a vault that cannot be written today (full disk,
         // file in use) still opens and still shows the days it already holds.
@@ -236,8 +247,8 @@ fn read_audit(store: &Store, breached: &HashMap<Uuid, u64>, record: bool) -> Res
     Ok(audit)
 }
 
-fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: &HashSet<String>) -> Audit {
-    let report = audit_items(items, breached, None, dismissed);
+fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: &HashSet<String>, feeds: &watch::Feeds) -> Audit {
+    let report = audit_items(items, breached, Some(&feeds.totp.sites), dismissed);
     let secrets: Vec<&Item> = items.iter().filter(|item| !item.archived && !item.deleted && !item.password.is_empty()).collect();
 
     let mut strengths = [0usize; 4];
@@ -350,12 +361,18 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
         .into_iter()
         .filter_map(|vault| {
             let own: Vec<Item> = items.iter().filter(|item| item.vault_id == vault).cloned().collect();
-            let report = audit_items(&own, &HashMap::new(), None, &HashSet::new());
+            let report = audit_items(&own, breached, Some(&feeds.totp.sites), dismissed);
             (report.total_logins > 0).then_some((vault, report.score))
         })
         .collect();
 
+    let incidents: HashMap<_,_> = logins.iter().filter_map(|item| {
+        if feeds.incidents.sites.is_empty() { return None; }
+        feeds.incidents.incident(&item.urls).map(|date| (item.id, date))
+    }).collect();
     Audit {
+        incident_ids: incidents.keys().map(Uuid::to_string).collect(),
+        incidents,
         strengths,
         unique_percent: percent(groups.values().filter(|group| group.len() == 1).count(), secrets.len()),
         two_factor_percent: percent(logins.iter().filter(|item| item.totp_uri.is_some()).count(), logins.len()),
@@ -363,7 +380,7 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
         old_ids,
         passkey_ids: logins
             .iter()
-            .filter(|item| item.passkeys.is_empty() && item.urls.iter().any(|url| lookup_passkey_support(url).is_some()))
+            .filter(|item| item.passkeys.is_empty() && item.urls.iter().any(|url| vault_core::tfa_directory::lookup_passkey_with_overlay(url, Some(&feeds.passkeys.sites)).is_some()))
             .map(|item| item.id.to_string())
             .collect(),
         vault_scores,
@@ -576,6 +593,7 @@ pub struct MainScreen {
     /// How many times each password was seen in known leaks, as the last search told.
     breached: HashMap<Uuid, u64>,
     checked_revisions: HashMap<Uuid, Revision>,
+    watch: watch::Watch,
     leak_request: Option<Uuid>,
     leaks: Leaks,
     vaults: Vec<VaultRow>,
@@ -725,6 +743,7 @@ impl MainScreen {
             audit: snapshot.audit,
             breached: HashMap::new(),
             checked_revisions: HashMap::new(),
+            watch: watch::Watch::default(),
             leak_request: None,
             leaks: if settings.hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
@@ -790,6 +809,7 @@ impl MainScreen {
                 }
             }).detach();
         }
+        screen.configure_watch(&settings, cx);
         screen.load_icons(settings.show_website_icons, cx);
         screen
     }
@@ -809,28 +829,19 @@ impl MainScreen {
         if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
             self.close_entry(cx);
         }
-        if nav == Nav::Watchtower && self.leaks == Leaks::Ready {
-            self.check_leaks(cx);
+        if nav == Nav::Watchtower {
+            self.watch_refresh(false, cx);
+        } else if self.nav == Nav::Watchtower {
+            self.watch.notice = None;
         }
         self.nav = nav;
         cx.notify();
     }
 
-    /// Turns the search for leaked passwords on, for this time and the next ones, then runs it.
-    fn enable_leaks(&mut self, cx: &mut Context<Self>) {
-        let mut settings = Settings::load();
-        settings.hibp_breach_check_enabled = true;
-        if let Err(message) = settings.save() {
-            self.show_toast(message.into(), cx);
-            return;
-        }
-        self.check_leaks(cx);
-    }
-
     /// Asks the public list of leaked passwords about each password in use, off the window's
     /// thread. Only the first five characters of each fingerprint leave this computer.
     fn check_leaks(&mut self, cx: &mut Context<Self>) {
-        if self.leaks == Leaks::Checking {
+        if matches!(self.leaks, Leaks::Checking | Leaks::Off) || !self.watch.passwords_enabled() {
             return;
         }
         let listed = if self.all_accounts {
@@ -839,28 +850,39 @@ impl MainScreen {
             self.vault.store().list_all_items().map_err(|err| err.to_string())
         };
         let mut revisions = HashMap::new();
-        let candidates: Vec<(Uuid, String)> = match listed {
-            Ok(items) => items
-                .iter()
-                .filter_map(|item| {
-                    revisions.insert(item.id, password_revision(item)?);
-                    Some((item.id, item.password.to_string()))
-                })
-                .collect(),
-            Err(err) => {
-                self.leaks = Leaks::Failed(format!("Coffre illisible : {err}").into());
+        let mut ranges = crate::watchtower::PasswordRanges::default();
+        match listed {
+            Ok(items) => {
+                for item in &items {
+                    if let Some(rev) = password_revision(item) {
+                        revisions.insert(item.id, rev);
+                        ranges.add(item.id, &item.password);
+                    }
+                }
+            }
+            Err(_) => {
+                self.leaks = Leaks::Failed("coffre illisible".into());
+                self.passwords_done(Some("coffre illisible".into()), cx);
                 cx.notify();
                 return;
             }
-        };
+        }
         let request = Uuid::new_v4();
+        let cancelled = self.begin_passwords(request);
         self.leak_request = Some(request);
+        self.watch_status(cx);
         self.leaks = Leaks::Checking;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
-                    crate::vault::runtime()?.block_on(crate::watchtower::check_passwords_hibp(candidates))
+                    crate::vault::runtime()?.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = cancelled => Err("annulé".into()),
+                            result = ranges.check() => result,
+                        }
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| this.finish_check(request, revisions, found, cx)).ok();
@@ -879,8 +901,10 @@ impl MainScreen {
                 self.breached = hits;
                 self.leaks = Leaks::Checked;
                 self.reload(cx);
+                self.passwords_done(None, cx);
             }
             Err(message) => {
+                self.passwords_done(Some(message.clone()), cx);
                 self.leaks = Leaks::Failed(message.into());
                 cx.notify();
             }
@@ -904,6 +928,11 @@ impl MainScreen {
             self.all_accounts = all;
             self.reset_scope(cx);
             self.reload(cx);
+            if self.leaks != Leaks::Off {
+                self.restore_checks();
+                self.reload(cx);
+            }
+            self.watch_refresh(false, cx);
         }
         self.popover = None;
         self.close_entry(cx);
@@ -1066,9 +1095,9 @@ impl MainScreen {
         let audit = if let Some((live, dismissed)) = combined {
             // A combined score must never be written to one account's history.
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
-            audit_of(&live, now, &self.breached, &dismissed)
+            audit_of(&live, now, &self.breached, &dismissed, &self.watch.feeds)
         } else {
-            read_audit(&self.vault.store(), &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?
+            read_audit_with(&self.vault.store(), &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked), &self.watch.feeds)?
         };
         Ok((vaults, items, audit, origins))
     }
@@ -1094,6 +1123,9 @@ impl MainScreen {
                 self.close_entry(cx);
                 self.items.clear();
                 self.vaults.clear();
+                if self.leaks == Leaks::Checked {
+                    self.leaks = Leaks::Ready;
+                }
                 self.origins = Default::default();
                 self.show_toast(message.into(), cx);
             }
@@ -1367,6 +1399,12 @@ impl MainScreen {
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }
+                SettingsEvent::WatchOff(key) => {
+                    let mut settings = Settings::load();
+                    this.watch.withdraw(key, &mut settings);
+                    this.configure_watch(&settings, cx);
+                }
+                SettingsEvent::RefreshWatchtower => this.watch_refresh(true, cx),
                 SettingsEvent::Saved => this.settings_saved(window, cx),
                 SettingsEvent::VaultsChanged => this.saved(cx),
                 SettingsEvent::ShowVault(id) => {
@@ -1375,6 +1413,7 @@ impl MainScreen {
                 }
             });
             self.settings = Some((page, watch));
+            self.watch_status(cx);
         }
         cx.notify();
     }
@@ -1464,9 +1503,10 @@ impl MainScreen {
         cx.notify();
     }
 
-    /// Follows the one setting this screen keeps in memory: the search of known leaks.
+    /// Apply saved preferences, including network consent changes.
     fn settings_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
+        self.watch.respect_withdrawals(&mut settings);
         crate::ui::apply(&settings.theme, window, cx);
         if let Some(id) = &self.account_id { self.avatar = crate::avatar::Avatar::load(id); }
         self.account_rows = account_scope::rows(self.account_id.as_deref(), &settings);
@@ -1474,7 +1514,7 @@ impl MainScreen {
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
         self.load_icons(settings.show_website_icons, cx);
-        self.set_leak_check(settings.hibp_breach_check_enabled, cx);
+        self.configure_watch(&settings, cx);
     }
 
     fn set_leak_check(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1482,6 +1522,7 @@ impl MainScreen {
             self.leaks = Leaks::Ready;
         } else if !enabled && self.leaks != Leaks::Off {
             self.leaks = Leaks::Off;
+            self.watch.reset_passwords();
             self.leak_request = None;
             self.checked_revisions.clear();
             self.breached.clear();
@@ -2097,8 +2138,8 @@ impl MainScreen {
                     .gap(px(6.))
                     .flex_1()
                     .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Sécurité de vos comptes"))
-                    .child(div().text_size(px(13.5)).text_color(rgb(secondary_color())).child(match report.alerts.len() {
-                        0 => "Rien à corriger. Analysé à l'instant, sur cet ordinateur.".to_string(),
+                    .child(div().text_size(px(13.5)).text_color(rgb(secondary_color())).child(match report.alerts.len() + audit.incidents.len() {
+                        0 => "Aucune alerte dans les contrôles effectués.".to_string(),
                         1 => "1 alerte à traiter. Analysé à l'instant, sur cet ordinateur.".to_string(),
                         count => format!("{count} alertes à traiter. Analysé à l'instant, sur cet ordinateur."),
                     }))
@@ -2257,12 +2298,15 @@ impl MainScreen {
         let mut counters = div().flex().flex_wrap().gap(px(12.));
         for (index, issue) in ISSUES.into_iter().enumerate() {
             let count = audit.ids(issue).len();
-            let unknown = issue == Issue::Leaked && self.leaks != Leaks::Checked;
+            let disabled = (issue == Issue::Leaked && self.leaks == Leaks::Off)
+                || (issue == Issue::Incident && !self.watch.incidents_enabled());
+            let unknown = (issue == Issue::Leaked && self.leaks != Leaks::Checked)
+                || (issue == Issue::Incident && !self.watch.incidents_available());
             counters = counters.child(
                 card_shell()
                     .id(("issue", index))
                     .flex_1()
-                    .min_w(px(108.))
+                    .min_w(px(170.))
                     .py(px(14.))
                     .px(px(16.))
                     .gap(px(2.))
@@ -2271,7 +2315,7 @@ impl MainScreen {
                             .text_size(px(24.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(if count == 0 { secondary_color() } else { issue.tint() }))
-                            .child(if unknown { "?".to_string() } else { count.to_string() }),
+                            .child(if disabled { "—".to_owned() } else if unknown { "?".to_string() } else { count.to_string() }),
                     )
                     .child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(issue.title()))
                     .when(count > 0, |card| {
@@ -2293,11 +2337,15 @@ impl MainScreen {
                 .child(first)
                 .child(div().flex().flex_wrap().gap(px(14.)).child(strength).child(by_vault))
                 .child(counters)
+                .when_some(self.watch.notice.clone(), |d, text| d.child(div().text_size(px(13.)).child(text)))
+                .when(self.watch.incidents_enabled(), |d| d.child(div().text_size(px(12.5)).text_color(rgb(secondary_color()))
+                    .child("Comptes à vérifier · Une fuite sur un site ne signifie pas que votre compte a été touché.")))
+                .children(self.watch.summary().into_iter().map(|line| div().text_size(px(12.)).text_color(rgb(secondary_color())).child(line)))
                 .child(
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(secondary_color()))
-                        .child("Sites à clés d'accès : Passkeys Directory, par 2factorauth (CC BY 4.0). Sites à 2FA : 2FA Directory, par 2factorauth (licence MIT)."),
+                        .child("Fuites : Have I Been Pwned (haveibeenpwned.com). Sites à clés d'accès : Passkeys Directory, par 2factorauth (CC BY 4.0). Sites à 2FA : 2FA Directory, par 2factorauth (licence MIT)."),
                 ),
         )
     }
@@ -2306,12 +2354,12 @@ impl MainScreen {
     fn leaks_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (text, action): (SharedString, Option<&'static str>) = match &self.leaks {
             Leaks::Off => (
-                "Recherche de fuites désactivée. Activée, elle envoie les 5 premiers caractères de l'empreinte de chaque mot de passe à Have I Been Pwned, jamais le mot de passe.".into(),
-                Some("Activer"),
+                "Recherche de mots de passe divulgués désactivée dans Réglages › Confidentialité.".into(),
+                Some("Réglages"),
             ),
             Leaks::Ready => ("Recherche de fuites prête.".into(), Some("Vérifier")),
             Leaks::Checking => ("Recherche de fuites en cours…".into(), None),
-            Leaks::Checked => ("Fuites vérifiées à l'instant.".into(), Some("Vérifier à nouveau")),
+            Leaks::Checked => ("Recherche de mots de passe divulgués terminée.".into(), Some("Vérifier à nouveau")),
             Leaks::Failed(message) => (format!("Fuites non vérifiées : {message}").into(), Some("Réessayer")),
         };
         let off = self.leaks == Leaks::Off;
@@ -2334,7 +2382,16 @@ impl MainScreen {
                         .text_size(px(13.))
                         .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                         .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| if off { this.enable_leaks(cx) } else { this.check_leaks(cx) })),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if off {
+                                this.open_settings(window, cx);
+                                if let Some((page, _)) = &this.settings {
+                                    page.update(cx, |page, cx| page.show(crate::settings_page::Pane::Privacy, cx));
+                                }
+                            } else {
+                                this.check_leaks(cx);
+                            }
+                        })),
                 )
             })
     }
@@ -4626,6 +4683,17 @@ mod tests {
         assert_eq!(audit.ids(super::Issue::Weak).len(), 2);
         assert_eq!(audit.ids(super::Issue::Reused).len(), 2);
         assert_eq!(audit.ids(super::Issue::Http).len(), 1);
+        let mut feeds = super::watch::Feeds::default();
+        feeds.totp.sites.insert("forum.exemple.fr".into(), String::new());
+        feeds.passkeys.sites.insert("journal.exemple.fr".into(), String::new());
+        for domain in ["forum.exemple.fr", "journal.exemple.fr"] {
+            feeds.incidents.sites.insert(domain.into(), "2025-03-10".into());
+        }
+        let refreshed = super::read_audit_with(&store, &super::HashMap::new(), false, &feeds).unwrap();
+        assert_eq!(refreshed.ids(super::Issue::Incident).len(), 2);
+        assert_eq!(refreshed.ids(super::Issue::Passkey).len(), 1);
+        assert_eq!(refreshed.ids(super::Issue::TwoFactor).len(), 1);
+        assert!(refreshed.ids(super::Issue::Leaked).is_empty());
         assert_eq!(audit.strengths[3], clean.strengths[3] + 2);
         assert!(audit.report.score < 100);
         // The two entries share one password: one thing to do, which gives points back.

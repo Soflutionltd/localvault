@@ -177,7 +177,7 @@ pub fn sha1_hex_upper(secret: &str) -> String {
 }
 
 pub fn hibp_prefix_and_suffix(secret: &str) -> (String, String) {
-    let full = sha1_hex_upper(secret);
+    let full = zeroize::Zeroizing::new(sha1_hex_upper(secret));
     let (prefix, suffix) = full.split_at(5);
     (prefix.to_string(), suffix.to_string())
 }

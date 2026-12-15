@@ -122,6 +122,8 @@ impl MainScreen {
         self.breached.clear();
         self.checked_revisions.clear();
         self.leak_request = None;
+        self.watch.reset_passwords();
+        self.watch.notice = None;
         if self.leaks != Leaks::Off {
             self.leaks = Leaks::Ready;
         }
@@ -185,7 +187,7 @@ impl MainScreen {
         id.is_some_and(|id| self.session(id).is_some())
     }
 
-    fn session(&self, id: &str) -> Option<Vault> {
+    pub(super) fn session(&self, id: &str) -> Option<Vault> {
         self.sessions.get(id)?;
         self.engine.as_ref()?.opened_vault(id)
     }

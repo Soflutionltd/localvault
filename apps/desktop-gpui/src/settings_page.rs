@@ -35,6 +35,8 @@ pub enum SettingsEvent {
     Close,
     /// A change was saved: what the window reads from the settings may have moved.
     Saved,
+    RefreshWatchtower,
+    WatchOff(&'static str),
     VaultsChanged,
     ShowVault(uuid::Uuid),
 }
@@ -154,8 +156,8 @@ enum After {
     RecoveryLink,
     /// What the confirmation of the agents' actions protects, in its current state.
     AgentNote,
-    /// The refresh of the 2FA directory and where its data comes from.
-    TfaDirectory,
+    /// Dates, partial failures and manual refresh for consented sources.
+    Watchtower,
 }
 
 struct Section {
@@ -387,21 +389,23 @@ fn sections(pane: Pane) -> Vec<Section> {
                 ],
             ),
             Section {
-                after: Some(After::TfaDirectory),
+                after: Some(After::Watchtower),
                 ..section(
-                    Some("Alertes sécurité & annuaire 2FA (opt-in)"),
-                    Some("Par défaut, LocalVault fonctionne 100 % hors ligne grâce à l'annuaire 2FA Directory embarqué. Les options ci-dessous sont désactivées par défaut et respectent la vie privée."),
+                    Some("Watchtower"),
+                    Some("Hors ligne par défaut. Choisissez les sources autorisées, puis actualisez les données manuellement ou automatiquement. Les services contactés voient votre adresse IP."),
                     vec![
-                        toggle(
-                            "hibp_breach_check_enabled",
-                            "Autoriser la vérification des fuites de mots de passe (Have I Been Pwned)",
-                            "Utilise le protocole anonyme k-anonymity : seuls les 5 premiers caractères d'une empreinte SHA-1 locale sont envoyés. Aucun mot de passe, site ni e-mail ne quitte cet appareil.",
-                        ),
-                        toggle(
-                            "tfa_directory_auto_refresh",
-                            "Actualiser automatiquement l'annuaire 2FA Directory chaque semaine",
-                            "Télécharge uniquement la liste publique des sites compatibles 2FA (sans jamais envoyer vos sites) pour détecter dès qu'un service ajoute la double authentification.",
-                        ),
+                        toggle("watchtower_auto_refresh", "Actualiser automatiquement",
+                            "Uniquement pour les sources activées, pendant que LocalVault est déverrouillé."),
+                        toggle("hibp_breach_check_enabled", "Rechercher les mots de passe divulgués",
+                            "Chaque jour en mode automatique. Have I Been Pwned reçoit les cinq premiers caractères d’une empreinte calculée sur cet appareil. Le mot de passe et son empreinte complète restent ici."),
+                        toggle("watchtower_site_breaches", "Surveiller les fuites de données des sites",
+                            "Chaque jour en mode automatique. La liste publique de Have I Been Pwned est comparée à vos sites sur cet appareil."),
+                        toggle("tfa_directory_auto_refresh", "Actualiser l’annuaire 2FA",
+                            "Chaque semaine en mode automatique. 2FA Directory recense les sites qui acceptent les codes temporaires."),
+                        toggle("watchtower_passkeys", "Actualiser l’annuaire des clés d’accès",
+                            "Chaque semaine en mode automatique. Passkeys Directory recense les sites compatibles."),
+                        toggle("watchtower_notify", "Me prévenir des nouvelles menaces",
+                            "Dans LocalVault, uniquement pour une nouvelle alerte de fuite, sans afficher vos identifiants."),
                     ],
                 )
             },
@@ -608,8 +612,9 @@ pub struct SettingsPage {
     cloud: Value,
     /// The backend's `list_vaults`: who may read each vault.
     engine_vaults: Value,
-    /// How many sites the 2FA directory lists since its last refresh in this run.
-    tfa_sites: Option<u64>,
+    watch_summary: Vec<String>,
+    watch_busy: bool,
+    watch_notice: Option<SharedString>,
     pane: Pane,
     /// The list of choices that is unfolded, by the name of its setting.
     open: Option<&'static str>,
@@ -742,7 +747,9 @@ impl SettingsPage {
             backup: None,
             cloud: Value::Null,
             engine_vaults: Value::Null,
-            tfa_sites: None,
+            watch_summary: Vec::new(),
+            watch_busy: false,
+            watch_notice: None,
             pane: Pane::General,
             open: None,
             problem: None,
@@ -773,6 +780,13 @@ impl SettingsPage {
     /// Gives the keyboard to the settings.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
+    }
+
+    pub(crate) fn watch_status(&mut self, summary: Vec<String>, busy: bool, notice: Option<SharedString>, cx: &mut Context<Self>) {
+        self.watch_summary = summary;
+        self.watch_busy = busy;
+        self.watch_notice = notice;
+        cx.notify();
     }
 
     pub fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
@@ -1083,6 +1097,10 @@ impl SettingsPage {
     }
 
     fn set(&mut self, key: &'static str, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        // Withdraw consent before disk I/O, even if this pane is closed during the save.
+        if value == false && (key.starts_with("watchtower_") || matches!(key, "hibp_breach_check_enabled" | "tfa_directory_auto_refresh")) {
+            cx.emit(SettingsEvent::WatchOff(key));
+        }
         self.save(json!({ key: value }), None, window, cx);
     }
 
@@ -1446,42 +1464,16 @@ impl SettingsPage {
                 "Moins sûr : un agent, ou un programme qui se fait passer pour lui, peut supprimer, déplacer ou lire une pièce jointe sans vous. Le plan avant chaque modification reste demandé."
             })
             .into_any_element(),
-            After::TfaDirectory => {
-                let refreshing = self.busy == Some("tfa");
-                let sites = self.tfa_sites.unwrap_or_else(|| vault_core::tfa_directory::bundled_domain_count() as u64);
-                let last = self.values["tfa_directory_last_refresh_epoch"].as_u64().unwrap_or(0);
-                let now = chrono::Local::now().timestamp().max(0) as u64;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().flex().child(self.armed(
-                        button("tfa-refresh", if refreshing { "Actualisation…" } else { "Actualiser l'annuaire 2FA" }, ButtonTone::Secondary),
-                        true,
-                        cx,
-                        |this, window, cx| {
-                            this.run(
-                                "tfa",
-                                |engine| engine.run(Command::RefreshTfaDirectory),
-                                |this, answer, window, cx| match answer {
-                                    Ok(answer) => {
-                                        let sites = answer["domain_count"].as_u64().unwrap_or(0);
-                                        this.tfa_sites = Some(sites);
-                                        this.say(format!("Annuaire 2FA actualisé ({} sites).", logic::french_count(sites)), cx);
-                                        this.load(window, cx);
-                                    }
-                                    Err(message) => this.problem = Some(message.into()),
-                                },
-                                window,
-                                cx,
-                            );
-                        },
-                    )))
-                    .child(note(format!(
-                        "Annuaire intégré : {} sites TOTP · Dernière actualisation : {} · Données 2FA Directory (2factorauth, licence MIT).",
-                        logic::french_count(sites),
-                        logic::format_relative(last, now, &chrono::Local),
-                    )))
+            After::Watchtower => {
+                let ready = !self.watch_summary.is_empty() && !self.watch_busy;
+                div().flex().flex_col().gap(px(7.))
+                    .child(div().flex().child(
+                        button("watch-refresh", if self.watch_busy { "Actualisation…" } else { "Actualiser maintenant" }, ButtonTone::Secondary)
+                            .when(!ready, |b| b.opacity(0.5))
+                            .when(ready, |b| b.on_click(cx.listener(|_,_,_,cx| cx.emit(SettingsEvent::RefreshWatchtower))))))
+                    .when_some(self.watch_notice.clone(), |d, text| d.child(note(text)))
+                    .child(note(if self.watch_summary.is_empty() { "Aucune source en ligne activée." } else { "Dernière actualisation réussie" }))
+                    .children(self.watch_summary.iter().cloned().map(note))
                     .into_any_element()
             }
         }

@@ -1013,6 +1013,40 @@ impl Store {
         Ok(out)
     }
 
+    // Local to this store, never part of a sync event. Separate associated data
+    // prevents substitution of an activity record for a Watchtower result.
+    fn watchtower_key(&self) -> Result<Zeroizing<[u8; 32]>> {
+        let unlocked = self.unlocked()?;
+        let mut identity = Zeroizing::new([0u8; 64]);
+        identity[..32].copy_from_slice(&*unlocked.signing_seed);
+        identity[32..].copy_from_slice(&*unlocked.exchange_seed);
+        let key = Zeroizing::new(derive_activity_log_key(&identity)?);
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS watchtower_local (
+                id INTEGER PRIMARY KEY CHECK(id = 1), sealed BLOB NOT NULL
+            )", [],
+        )?;
+        Ok(key)
+    }
+
+    /// Encrypted check times, entry revisions and alert states. No passwords or hashes.
+    pub fn watchtower_state(&self) -> Result<Option<Vec<u8>>> {
+        let key = self.watchtower_key()?;
+        let row: Option<Vec<u8>> = self.conn.query_row(
+            "SELECT sealed FROM watchtower_local WHERE id = 1", [], |row| row.get(0),
+        ).optional()?;
+        row.map(|bytes| crate::open_local(&key, b"localvault-watchtower-v1", &bytes)).transpose()
+    }
+
+    pub fn save_watchtower_state(&self, bytes: &[u8]) -> Result<()> {
+        let key = self.watchtower_key()?;
+        let sealed = crate::seal_local(&key, b"localvault-watchtower-v1", bytes)?;
+        self.conn.execute(
+            "INSERT OR REPLACE INTO watchtower_local (id, sealed) VALUES (1, ?1)", params![sealed],
+        )?;
+        Ok(())
+    }
+
     pub fn clear_activity(&self) -> Result<()> {
         let _ = self.unlocked()?;
         ensure_activity_and_alerts_tables(&self.conn)?;

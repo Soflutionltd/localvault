@@ -95,9 +95,17 @@ static BUNDLED_PASSKEYS: OnceLock<HashMap<String, String>> = OnceLock::new();
 /// Check whether a URL or host accepts passkeys according to Passkeys Directory, from the copy
 /// shipped with the app: nothing is asked over the network.
 pub fn lookup_passkey_support(url_or_host: &str) -> Option<TfaDirectoryMatch> {
+    lookup_passkey_with_overlay(url_or_host, None)
+}
+
+/// The downloaded directory supplies capabilities, never navigation targets.
+pub fn lookup_passkey_with_overlay(
+    url_or_host: &str,
+    overlay: Option<&HashMap<String, String>>,
+) -> Option<TfaDirectoryMatch> {
     let map = BUNDLED_PASSKEYS.get_or_init(|| serde_json::from_str(BUNDLED_PASSKEYS_JSON).unwrap_or_default());
     lookup_walking_up(url_or_host, &|candidate| {
-        map.get(candidate).map(|doc| TfaDirectoryMatch {
+        overlay.and_then(|m| m.get(candidate)).or_else(|| map.get(candidate)).map(|doc| TfaDirectoryMatch {
             domain: candidate.to_string(),
             documentation_url: (!doc.is_empty()).then(|| doc.clone()),
         })

@@ -293,6 +293,14 @@ pub struct Settings {
     #[serde(default)]
     pub hibp_breach_check_enabled: bool,
     #[serde(default)]
+    pub watchtower_auto_refresh: bool,
+    #[serde(default)]
+    pub watchtower_site_breaches: bool,
+    #[serde(default)]
+    pub watchtower_passkeys: bool,
+    #[serde(default)]
+    pub watchtower_notify: bool,
+    #[serde(default)]
     pub tfa_directory_auto_refresh: bool,
     #[serde(default)]
     pub tfa_directory_last_refresh_epoch: u64,
@@ -366,6 +374,10 @@ impl Default for Settings {
             sync_folder_path: String::new(),
             auto_backup_enabled: true,
             hibp_breach_check_enabled: false,
+            watchtower_auto_refresh: false,
+            watchtower_site_breaches: false,
+            watchtower_passkeys: false,
+            watchtower_notify: false,
             tfa_directory_auto_refresh: false,
             tfa_directory_last_refresh_epoch: 0,
         }
