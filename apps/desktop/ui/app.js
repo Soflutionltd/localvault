@@ -9422,7 +9422,10 @@ function drawItemModal(vaults) {
         moreBtn.append(el("span", "Plus de catégories"));
         const iconsPreview = el("span", "", "more-cats-icons");
         for (const extra of CATEGORIES.filter((c) => !c.primary)) {
-          iconsPreview.append(icon(extra.icon, 15));
+          const art = kindArt(extra.id);
+          art.width = 17;
+          art.height = 17;
+          iconsPreview.append(art);
         }
         moreBtn.append(iconsPreview);
         moreBtn.addEventListener("click", () => {
