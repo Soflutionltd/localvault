@@ -65,7 +65,7 @@ impl UnlockScreen {
         if id.is_empty() || account.is_empty() {
             return;
         }
-        if self.browser_busy() || self.recovery.is_some() || self.awaiting_code.is_some() {
+        if self.form_active() || self.browser_busy() || self.recovery.is_some() || self.awaiting_code.is_some() {
             self.deny_request(id.to_owned(), cx);
             return;
         }

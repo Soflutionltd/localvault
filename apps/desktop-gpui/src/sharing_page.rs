@@ -60,7 +60,7 @@ pub enum SharingEvent {
 const SHARE_LINKS: [(&str, &str, &str, &str); 4] = [
     ("Ordinateur", "Mac, Windows et Linux", DOWNLOAD_PAGE, ""),
     ("Extension Chrome", "Chrome, Brave et Edge", CHROME_WEB_STORE_URL, ""),
-    ("iPhone", "App Store", "https://apps.apple.com/app/id6846352307", "En cours de validation par Apple."),
+    ("iPhone", "App Store", crate::share_data::IPHONE_URL, ""),
     ("Android", "Google Play", "https://play.google.com/store/apps/details?id=com.soflution.localvault", "En cours de publication sur Google Play."),
 ];
 

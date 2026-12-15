@@ -17,6 +17,8 @@ pub mod settings;
 pub mod touch;
 pub mod touch_embedded;
 pub mod unlock_policy;
+#[cfg(feature = "gpui-unlock")]
+mod registration;
 pub mod watchtower;
 
 use std::collections::{HashMap, HashSet};
@@ -408,6 +410,13 @@ pub enum Command {
         allowed_vault_ids: Vec<String>,
         autofill_only: bool,
         hide_page_eye: bool,
+    },
+    #[cfg(feature = "gpui-unlock")]
+    RegisterAccount {
+        email: String,
+        password: String,
+        secret: String,
+        code: String,
     },
     AddAccount {
         name: String,
@@ -1157,6 +1166,10 @@ pub async fn dispatch(
                 next
             };
             Ok(json!(normalized))
+        }
+        #[cfg(feature = "gpui-unlock")]
+        Command::RegisterAccount { email, password, secret, code } => {
+            registration::register(state, email, Zeroizing::new(password), Zeroizing::new(secret), code)
         }
         Command::AddAccount {
             name,
@@ -3460,6 +3473,15 @@ pub async fn dispatch(
             require_remote_sync(state)?;
             let node = node_for_account(state, account_id.as_deref())?;
             let text = invitation_file::pending().ok_or("Aucune invitation à ouvrir.")?;
+            #[cfg(feature = "gpui-unlock")]
+            {
+                let invitation = vault_sync::parse_invitation(&text).map_err(|err| err.to_string())?;
+                let id = resolve_account_id(state, account_id.as_deref());
+                let (_, email, _) = state.settings.lock().unwrap_or_else(|e| e.into_inner()).account_identity(&id);
+                if email.trim().is_empty() || !email.trim().eq_ignore_ascii_case(invitation.email.trim()) {
+                    return Err("Déverrouillez le compte correspondant à l’adresse invitée.".into());
+                }
+            }
             let file = node.join_invitation(&text).map_err(|err| err.to_string())?;
             invitation_file::dismiss();
             Ok(json!({

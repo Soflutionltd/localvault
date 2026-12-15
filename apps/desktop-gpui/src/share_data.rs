@@ -540,6 +540,7 @@ pub fn is_valid_email(raw: &str) -> bool {
 }
 
 /// The LocalVault page of the Lobby Suite site, with every download.
+pub const IPHONE_URL: &str = "https://apps.apple.com/app/id6846352307";
 pub const DOWNLOAD_PAGE: &str = "https://lobby.antoinep-templates.workers.dev/apps/localvault";
 /// The LocalVault extension on the Chrome Web Store, for Chrome, Brave and Edge.
 pub const CHROME_WEB_STORE_URL: &str = "https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb";

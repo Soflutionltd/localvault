@@ -1,9 +1,4 @@
-//! Pilot of the LocalVault desktop interface in Rust with GPUI: the unlock screen, then the main
-//! screen (sidebar, list, detail) in a first step that only reads the vault.
-//!
-//! It opens the account of this computer that was used last, with its password, once the
-//! shipped app is closed. Started with `--demo`, or on a computer without any account, it opens
-//! a demo vault of its own, filled with made-up entries.
+//! LocalVault desktop. Only an explicit --demo launch opens sample data.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -37,6 +32,8 @@ mod window_menu;
 mod tray;
 mod approvals;
 mod incoming;
+mod entry;
+use entry::{Entry, Form};
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
     accent_color, accent_hover_color, surface_color, subtle_color, window_color, danger_color, FONT_SANS, ink_color,
@@ -102,6 +99,7 @@ enum Phase {
 /// What this window unlocks.
 #[derive(Clone)]
 enum Target {
+    Empty,
     /// The pilot's own vault of made-up entries, which Touch ID opens too.
     Demo(PathBuf),
     /// An account of this computer, opened with its password.
@@ -114,6 +112,7 @@ const AWAITING_CODE_TTL: Duration = Duration::from_secs(120);
 const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre sur cet ordinateur. Saisissez le code à 6 chiffres de votre application d'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.";
 
 struct UnlockScreen {
+    entry: Entry,
     tray: tray::Tray,
     unlock_generation: u64,
     gate_text: f32,
@@ -170,6 +169,7 @@ impl UnlockScreen {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code 2FA à 6 chiffres"));
         let code_subscription = cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| {
             match event {
+                InputEvent::PressEnter { .. } if this.entry.form == Form::Verify => this.unlock(window, cx),
                 InputEvent::PressEnter { .. } => this.submit_code(window, cx),
                 _ => cx.notify(),
             }
@@ -209,6 +209,7 @@ impl UnlockScreen {
         .detach();
         let (choices, has_recovery_code) = accounts_to_choose(&target);
         let mut screen = Self {
+            entry: Entry::new(window, cx),
             gate_text: 14.,
             tray: tray::Tray::default(),
             unlock_generation: 0,
@@ -241,9 +242,10 @@ impl UnlockScreen {
         };
         // The backend starts with the window for an account, so the browser extension finds
         // LocalVault even while it is locked. A start that fails is tried again at the opening.
-        if matches!(screen.target, Target::Account(_)) && !accounts::shipped_app_running() {
+        if !matches!(screen.target, Target::Demo(_)) && !accounts::shipped_app_running() {
             let _ = screen.start_engine(window, cx);
         }
+        screen.focus_entry(window, cx);
         screen
     }
 
@@ -261,6 +263,10 @@ impl UnlockScreen {
         if matches!(self.phase, Phase::Opening | Phase::Open(_)) {
             return;
         }
+        if self.entry.form != Form::Login {
+            return self.entry_submit(window, cx);
+        }
+        if !self.pick_login(cx) { return }
         let password = Zeroizing::new(self.password.read(cx).value().to_string());
         if password.is_empty() {
             self.phase = Phase::Locked {
@@ -273,6 +279,7 @@ impl UnlockScreen {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.stop_touch();
         let path = match self.target.clone() {
+            Target::Empty => return,
             Target::Account(account) => return self.open_account(account, password, Proof::Password, None, window, cx),
             Target::Demo(path) => path,
         };
@@ -349,6 +356,10 @@ impl UnlockScreen {
                     this.last_activity.set(Instant::now());
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
+                    if proof == Proof::Password { entry::remember(&opened) }
+                    let welcome = std::mem::take(&mut this.entry.welcome);
+                    this.entry.clear(window, cx);
+                    this.entry.welcome = welcome;
                     this.show_vault(Ok(vault), window, cx);
                     // A vault that could not be shown is closed for the backend as well.
                     if !matches!(this.phase, Phase::Open(_)) {
@@ -379,7 +390,7 @@ impl UnlockScreen {
             .detach();
             // The browser extension and the agents talk to the accounts of this computer: the
             // demo vault is none of theirs.
-            if matches!(self.target, Target::Account(_)) && engine.serve_extension() {
+            if !matches!(self.target, Target::Demo(_)) && !cfg!(test) && engine.serve_extension() {
                 let backend = engine.clone();
                 let registration = cx.background_spawn(async move { localvault_gpui::login::register_browser(&backend) });
                 cx.spawn(async move |this, cx| {
@@ -575,6 +586,7 @@ impl UnlockScreen {
         cx.notify();
         let generation = self.unlock_generation;
         let path = match self.target.clone() {
+            Target::Empty => return,
             Target::Demo(path) => path,
             Target::Account(account) => {
                 // Nothing is read from the Keychain for an account the shipped app holds.
@@ -622,12 +634,12 @@ impl UnlockScreen {
             .and_then(Snapshot::of)
             .map(|snapshot| match &self.target {
                 Target::Account(account) => snapshot.named(&account.name).identified(&account.id),
-                Target::Demo(_) => snapshot,
+                Target::Empty | Target::Demo(_) => snapshot,
             })
             .map(|snapshot| match self.engine.clone() {
                 Some(engine) => match &self.target {
                     Target::Account(account) => snapshot.with_engine(engine.for_account(&account.id)),
-                    Target::Demo(_) => snapshot.with_engine(engine),
+                    Target::Empty | Target::Demo(_) => snapshot.with_engine(engine),
                 },
                 None => snapshot,
             })
@@ -639,6 +651,9 @@ impl UnlockScreen {
                     MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));
                 self.approvals.browser_opened();
+                if std::mem::take(&mut self.entry.welcome) {
+                    screen.update(cx, |screen, cx| screen.start_welcome(window, cx));
+                }
                 self.phase = Phase::Open(screen);
                 self.refresh_menu(cx);
                 self.deliver_external(window, cx);
@@ -656,7 +671,7 @@ impl UnlockScreen {
     fn touch_marker(&self) -> Option<PathBuf> {
         match &self.target {
             Target::Demo(path) => Some(path.with_file_name("touchid.enabled")),
-            Target::Account(_) => None,
+            Target::Empty | Target::Account(_) => None,
         }
     }
 
@@ -664,7 +679,9 @@ impl UnlockScreen {
     /// and, for an account, this desktop's unlock settings allow it now.
     #[cfg(target_os = "macos")]
     fn touch_ready(&self) -> bool {
+        if self.form_active() || self.email_needed() { return false }
         match &self.target {
+            Target::Empty => false,
             Target::Demo(_) => self.touch_marker().is_some_and(|marker| marker.exists()),
             Target::Account(account) => {
                 let policy = accounts::touch_policy(account, self.password_given);
@@ -684,7 +701,7 @@ impl UnlockScreen {
         const NOTHING_REMEMBERED: &str =
             "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe.";
         match &self.target {
-            Target::Demo(_) => NOTHING_REMEMBERED.into(),
+            Target::Empty | Target::Demo(_) => NOTHING_REMEMBERED.into(),
             Target::Account(account) => {
                 let policy = accounts::touch_policy(account, self.password_given);
                 match policy.reason {
@@ -704,6 +721,11 @@ impl UnlockScreen {
         // Looked at on every round, open or not, so the gap is always one round long.
         let now = SystemTime::now();
         let slept = accounts::slept_since(self.last_look.replace(now), now);
+        if self.form_active() && accounts::locks_with_the_screen() && (slept || accounts::screen_locked()) {
+            self.lock(window, cx);
+            return;
+        }
+        self.expire_signup(window, cx);
         if self.holds.is_empty() {
             return;
         }
@@ -738,6 +760,7 @@ impl UnlockScreen {
         self.unlock_generation = self.unlock_generation.wrapping_add(1);
         self.recovery = None;
         self.awaiting_code = None;
+        self.entry.clear(window, cx);
         self.reset_inputs(window, cx);
         if let Some(engine) = &self.engine {
             engine.lock_all();
@@ -748,7 +771,7 @@ impl UnlockScreen {
         (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
         self.phase = Phase::Locked { error: reason.map(SharedString::from) };
         self.refresh_menu(cx);
-        self.password.update(cx, |state, cx| state.focus(window, cx));
+        self.focus_entry(window, cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
@@ -775,6 +798,7 @@ impl UnlockScreen {
         self.unlock_generation = self.unlock_generation.wrapping_add(1);
         self._main = None;
         self.phase = Phase::Locked { error: None };
+        self.entry.clear(window, cx);
         self.reset_inputs(window, cx);
         self.awaiting_code = None;
         self.password_given = false;
@@ -795,13 +819,16 @@ impl UnlockScreen {
             self.holds.remove(account_id);
             self.refresh_menu(cx);
         }
-        self.password.update(cx, |state, cx| state.focus(window, cx));
+        self.focus_entry(window, cx);
         cx.notify();
     }
 
-    /// Opens the window that gives an account back: with its recovery code, or from the copy a
-    /// guardian keeps.
-    fn open_recovery(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+    /// Resolve the typed address before offering a recovery code. Keep the profile private.
+    fn open_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.pick_login(cx) { return }
+        if !self.has_recovery_code {
+            return self.menu_error("Aucun code de récupération n’est configuré pour ce compte.".into(), cx);
+        }
         if let Err(message) = self.start_engine(window, cx) {
             self.phase = Phase::Locked { error: Some(message.into()) };
             return cx.notify();
@@ -810,11 +837,11 @@ impl UnlockScreen {
             return;
         };
         let account = match &self.target {
-            Target::Account(account) if self.has_recovery_code => Some((account.id.clone(), SharedString::from(account.name.clone()))),
-            _ => None,
+            Target::Account(account) => Some((account.id.clone(), "mon compte".into())),
+            _ => return,
         };
         self.stop_touch();
-        let modal = cx.new(|cx| RecoveryModal::new(engine, account, None, true, way, window, cx));
+        let modal = cx.new(|cx| RecoveryModal::new(engine, account, None, false, Way::Code, window, cx));
         modal.update(cx, |modal, cx| modal.focus(window, cx));
         let generation = self.unlock_generation;
         let watch = cx.subscribe_in(&modal, window, move |this, _, event, window, cx| {
@@ -838,55 +865,6 @@ impl UnlockScreen {
         });
         self.recovery = Some((modal, watch));
         cx.notify();
-    }
-
-    /// Under the password: the other accounts of this computer, then the ways to get an account
-    /// back without its password.
-    fn gate_links(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let link = |id: &'static str, text: &'static str, way: Way| {
-            div()
-                .id(id)
-                .text_size(px(12.5))
-                .text_color(rgb(secondary_color()))
-                .text_center()
-                .hover(|style| style.text_color(rgb(accent_color())))
-                .child(text)
-                .on_click(cx.listener(move |this, _, window, cx| this.open_recovery(way, window, cx)))
-        };
-        let shown = match &self.target {
-            Target::Account(account) => account.id.as_str(),
-            Target::Demo(_) => "",
-        };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .when(self.choices.len() > 1, |links| {
-                links.child(div().flex().flex_wrap().justify_center().gap(px(6.)).children(self.choices.iter().enumerate().map(
-                    |(index, account)| {
-                        let (chosen, account_id) = (account.id == shown, account.id.clone());
-                        div()
-                            .id(("gate-account", index))
-                            .px(px(11.))
-                            .py(px(5.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if chosen { rgb(accent_color()).into() } else { rgba_hex(0x000000, 0.16) })
-                            .bg(rgb(if chosen { surface_color() } else { subtle_color() }))
-                            .text_size(px(12.5))
-                            .font_weight(if chosen { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                            .text_color(rgb(if chosen { accent_color() } else { secondary_color() }))
-                            .child(SharedString::from(account.name.clone()))
-                            .on_click(cx.listener(move |this, _, window, cx| this.show_account(&account_id, window, cx)))
-                    },
-                )))
-            })
-            .when(self.has_recovery_code, |links| {
-                links.child(link("gate-recover", "Mot de passe oublié ? Utiliser un code de récupération", Way::Code))
-            })
-            .child(link("gate-restore", "Restaurer une sauvegarde (proche gardien)", Way::Guardian))
     }
 
     /// The strip under the traffic lights: empty, so the window is one surface, and it drags the
@@ -1105,7 +1083,7 @@ impl UnlockScreen {
             .flex()
             .items_center()
             .pl(px(11.))
-            .pr(px(76.))
+            .pr(px(if self.entry.form == Form::Login { 76. } else { 42. }))
             .text_size(px(13.5))
             .text_color(rgb(ink_color()))
             .child(Input::new(&self.password).appearance(false).w_full());
@@ -1121,7 +1099,7 @@ impl UnlockScreen {
         let eye = div()
             .id("eye")
             .absolute()
-            .right(px(40.))
+            .right(px(if self.entry.form == Form::Login { 40. } else { 6. }))
             .size(px(30.))
             .rounded(px(8.))
             .flex()
@@ -1154,7 +1132,7 @@ impl UnlockScreen {
                 if has_value { 0xffffff } else { secondary_color() },
             ))
             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx)));
-        div().w_full().flex().items_center().gap(px(8.)).child(field.child(eye).child(arrow))
+        div().w_full().flex().items_center().gap(px(8.)).child(field.child(eye).when(self.entry.form == Form::Login, |field| field.child(arrow)))
     }
 }
 
@@ -1194,6 +1172,10 @@ impl UnlockScreen {
         let Target::Account(current) = &self.target else { return };
         let Some(engine) = self.engine.clone() else { return };
         let id = opened.unwrap_or(&current.id);
+        if self.form_active() && !self.holds.contains_key(id) {
+            engine.lock(id);
+            return;
+        }
         if self.holds.contains_key(id) {
             return;
         }
@@ -1232,7 +1214,7 @@ impl UnlockScreen {
     /// Turns the locked window to the account the browser asks to open.
     fn turn_to(&mut self, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_it = matches!(&self.target, Target::Account(account) if account.id == account_id);
-        if on_it || !matches!(self.phase, Phase::Locked { .. }) || self.awaiting_code.is_some()
+        if self.form_active() || on_it || !matches!(self.phase, Phase::Locked { .. }) || self.awaiting_code.is_some()
             || self.browser_busy() || self.recovery.is_some() || !self.password.read(cx).value().is_empty()
         {
             return;
@@ -1284,7 +1266,12 @@ impl Render for UnlockScreen {
             .child(if self.awaiting_code.is_some() {
                 self.head("Nouvel appareil", NEW_DEVICE_INTRO)
             } else {
-                self.head("LocalVault", "Votre coffre-fort universel local.")
+                match self.entry.form {
+                    Form::Login => self.head("LocalVault", "Votre coffre-fort universel local."),
+                    Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
+                    Form::Verify => self.head("Double authentification", "Scannez ce code QR avec une application d’authentification autre que LocalVault, puis saisissez le code à six chiffres qu’elle affiche."),
+                    Form::Pair => self.head("Associer cet appareil", "Collez le code de votre autre appareil et choisissez un mot de passe local."),
+                }
             });
         if let Some(request) = self.gate_request(cx) {
             card = card.child(request);
@@ -1294,7 +1281,7 @@ impl Render for UnlockScreen {
                 card = card.child(self.code_step(window, cx));
             }
             Phase::Locked { error } => {
-                card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx)).child(self.gate_links(cx));
+                card = card.child(self.entry_body(window, cx));
                 if let Some(error) = error {
                     card = card.child(
                         div()
@@ -1311,7 +1298,7 @@ impl Render for UnlockScreen {
                 }
             }
             Phase::Opening => {
-                card = card.child(self.touch_panel(cx)).child(self.unlock_row(window, cx));
+                card = card.child(div().text_center().child("Veuillez patienter…"));
             }
             Phase::Open(screen) => {
                 let (moved, pressed, typed) = (self.last_activity.clone(), self.last_activity.clone(), self.last_activity.clone());
@@ -1355,7 +1342,8 @@ impl Render for UnlockScreen {
                             .justify_center()
                             .child(img(self.background.clone()).w(px(1800.)).h(px(760.)).flex_none().opacity(if localvault_gpui::ui::is_dark() { 0.09 } else { 1. })),
                     )
-                    .child(card),
+                    .child(div().id("entry-scroll").size_full().overflow_y_scroll()
+                        .child(div().w_full().min_h_full().flex().flex_col().items_center().justify_center().child(card.flex_none()))),
             )
             .child(self.titlebar())
             .when_some(self.recovery.as_ref(), |gate, (modal, _)| gate.child(modal.clone()))
@@ -1368,7 +1356,7 @@ impl Render for UnlockScreen {
 fn accounts_to_choose(target: &Target) -> (Vec<Account>, bool) {
     match target {
         Target::Account(account) => (accounts::accounts(), Store::has_recovery_code_on_disk(&account.db_path)),
-        Target::Demo(_) => (Vec::new(), false),
+        Target::Empty | Target::Demo(_) => (Vec::new(), false),
     }
 }
 
@@ -1395,9 +1383,11 @@ fn main() {
     if std::env::args_os().any(|arg| arg == localvault_gpui::login::HIDDEN) && accounts::shipped_app_running() {
         return;
     }
-    let account = if std::env::args_os().any(|arg| arg == "--demo") { None } else { accounts::accounts().into_iter().next() };
+    let demo = std::env::args_os().any(|arg| arg == "--demo");
+    let account = if demo { None } else { accounts::accounts().into_iter().next() };
     let target = match account {
         Some(account) => Target::Account(account),
+        None if !demo => Target::Empty,
         None => {
             #[cfg(target_os = "macos")]
             if let Err(message) = prepare_demo_vault(&demo_vault_path()) {

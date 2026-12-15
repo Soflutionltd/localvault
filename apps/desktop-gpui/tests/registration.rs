@@ -1,0 +1,54 @@
+//! Only a synthetic account tree is reachable from this test process.
+use localvault_gpui::{accounts, engine::Engine, settings::Settings, vault::Vault};
+use vault_core::{Store, VaultKind, Role, build_totp_otpauth_uri, generate_totp_secret, totp_now};
+use vault_desktop_engine::Command;
+
+#[test]
+fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
+    let dir = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("HOME", dir.path()) };
+    let path = localvault_gpui::settings::settings_path();
+    assert!(path.starts_with(dir.path()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, r#"{"remote_relay_sync":false,"labs_lan_auto_sync":false}"#).unwrap();
+    let engine = Engine::start("0.0.0-test").unwrap();
+    let secret = generate_totp_secret().unwrap();
+    let password = uuid::Uuid::new_v4().to_string();
+    let first = "camille@exemple.fr";
+    let second = "autre@exemple.fr";
+    let register = |email: &str, valid: bool| {
+        let uri = build_totp_otpauth_uri("LocalVault", email, &secret);
+        let code = if valid { totp_now(&uri).unwrap().code.to_string() } else { "invalid".to_owned() };
+        engine.run(Command::RegisterAccount { email: email.into(), password: password.clone(), secret: secret.to_string(), code })
+    };
+    assert!(register(first, false).is_err());
+    assert!(accounts::accounts().is_empty());
+    assert_eq!(register(first, true).unwrap()["created_account_id"], "primary");
+    let primary = accounts::accounts().remove(0);
+    assert_eq!(Settings::load().account_identity("primary").1, first);
+    assert!(register("CAMILLE@exemple.fr", true).is_err());
+    assert!(Store::open(&primary.db_path, "wrong").is_err());
+    let mut store = Store::open(&primary.db_path, &password).unwrap();
+    assert!(store.has_account_totp().unwrap().is_some());
+    store.set_device_id("another-device").unwrap();
+    assert!(store.needs_totp_on_this_device().unwrap());
+    store.set_device_id(&localvault_gpui::device::this_device_id().unwrap()).unwrap();
+    assert!(!store.needs_totp_on_this_device().unwrap());
+    let id = store.create_vault("Projet", VaultKind::Shared).unwrap();
+    let vault = Vault::synced(&primary, store).unwrap();
+    let invitation = vault.node().unwrap().create_invitation(id, second, Role::Editor, "Camille").unwrap();
+    let path = dir.path().join("invite.localvault");
+    let stage = || engine.run(Command::ReceiveInvitationFile { path: path.clone(), replace_later: false });
+    std::fs::write(&path, invitation.replace(second, first)).unwrap();
+    assert!(stage().is_err());
+    assert!(engine.run(Command::PendingInvitationFile).unwrap().is_null());
+    std::fs::write(&path, invitation).unwrap();
+    stage().unwrap();
+    assert_eq!(engine.run(Command::PendingInvitationFile).unwrap()["email"], second);
+    let account = register(second, true).unwrap();
+    assert_ne!(account["created_account_id"], "primary");
+    assert_eq!(accounts::accounts().len(), 2);
+    assert_eq!(Settings::load().account_identity("primary").1, first);
+    engine.run(Command::DismissInvitationFile).unwrap();
+    assert!(engine.run(Command::PendingInvitationFile).unwrap().is_null());
+}

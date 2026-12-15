@@ -124,7 +124,7 @@ impl MainScreen {
     }
 
     pub fn busy_with_form(&self, cx: &App) -> bool {
-        self.modal.is_some() || self.collections.is_open() || self.otp_link.is_some() || self.center.read(cx).is_open()
+        self.welcome.is_some() || self.modal.is_some() || self.collections.is_open() || self.otp_link.is_some() || self.center.read(cx).is_open()
             || self.center.read(cx).new_vault_form().is_some()
             || self.settings.is_some() || self.accounts.is_some() || self.devices.is_some()
             || self.large_type.is_some() || self.attachment_preview.is_some() || self.passkey_to_remove.is_some()

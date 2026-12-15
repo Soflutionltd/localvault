@@ -17,6 +17,7 @@ use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, lis
 use zeroize::Zeroizing;
 
 mod attachments;
+mod welcome;
 mod collections;
 mod entry_views;
 mod insights;
@@ -599,6 +600,7 @@ pub struct MainScreen {
     devices: Option<(Entity<DevicesPage>, Subscription)>,
     accounts: Option<(Entity<AccountsPage>, Subscription)>,
     /// The vaults' own windows, sharing and import, shown over the screen while they are open.
+    welcome: Option<welcome::Welcome>,
     center: Entity<Center>,
     _center: Subscription,
     _modal: Option<Subscription>,
@@ -717,6 +719,7 @@ impl MainScreen {
             center,
             _center: center_events,
             _modal: None,
+            welcome: None,
             category: None,
             sort: SortMode::UpdatedDesc,
             filter,
@@ -3173,6 +3176,9 @@ impl Render for MainScreen {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
+                    if this.devices.is_none() && !this.center.read(cx).is_open() && this.welcome.take().is_some() {
+                        cx.notify();
+                    }
                     this.close_popover(cx);
                 }
             }))
@@ -3215,6 +3221,7 @@ impl Render for MainScreen {
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
             .when_some(self.otp_link_layer(cx), |root, layer| root.child(layer))
             .when_some(self.collections_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.welcome_layer(cx), |root, layer| root.child(layer))
             .child(self.center.clone())
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))

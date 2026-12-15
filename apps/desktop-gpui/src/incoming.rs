@@ -68,6 +68,11 @@ impl UnlockScreen {
     }
 
     pub(super) fn deliver_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Locked { .. }) && !matches!(self.target, Target::Demo(_))
+            && let Some(path) = self.incoming.invitation.take() {
+            crate::tray::show(window, cx);
+            return self.receive_invite(path, window, cx);
+        }
         let Phase::Open(screen) = &self.phase else { return };
         if let Some(raw) = self.incoming.link.take() {
             screen.update(cx, |screen, cx| match parse_otpauth_link(&raw) {

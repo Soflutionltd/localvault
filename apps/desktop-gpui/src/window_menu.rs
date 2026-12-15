@@ -69,7 +69,7 @@ impl UnlockScreen {
         if matches!(self.target, Target::Account(_)) {
             self.choices = accounts::accounts();
         }
-        let accounts: Vec<_> = self.choices.iter().map(|account| MenuAccount {
+        let accounts: Vec<_> = self.choices.iter().filter(|_| matches!(self.phase, Phase::Open(_))).map(|account| MenuAccount {
             id: account.id.clone(),
             name: account.name.clone(),
             unlocked: self.holds.contains_key(&account.id),
