@@ -431,7 +431,7 @@ mod tests {
             subtitle: String::new(),
             card_network: None,
             first_url: url.into(),
-            search_text: title.to_lowercase(),
+            search: super::super::search::Search::new(title, "", url),
             filter_text: format!("{} {url}", title.to_lowercase()),
             tags: Vec::new(),
             favorite: false,

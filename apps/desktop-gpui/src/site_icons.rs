@@ -54,7 +54,10 @@ pub(crate) fn normalize_host(url: &str) -> Option<String> {
         Some(_) => return None,
         None => url,
     };
-    vault_desktop_engine::favicons::normalize_host(host)
+    // Bound the authority itself, not an OAuth URL with a long query string.
+    let authority = host.split(['/', '?', '#']).next()?;
+    if authority.contains(['\\', '@']) { return None }
+    vault_desktop_engine::favicons::normalize_host(authority)
 }
 
 pub(crate) fn hosts(urls: &[String]) -> Vec<String> {
@@ -301,6 +304,23 @@ mod tests {
         assert_eq!(brand_for("Microsoft", &hosts(&["https://exemple.fr".into(), "HTTPS://MAIL.GOOGLE.COM/inbox".into()])), Some(google));
         assert_eq!(brand_for("nongoogle", &["notgoogle.com".into()]), None);
         assert_eq!(brand_for("", &["google.com.exemple.fr".into()]), None);
+    }
+
+    #[test]
+    fn long_sign_in_urls_keep_their_brand_without_trusting_redirects() {
+        let query = "x".repeat(1500);
+        for (index, (brand, _)) in BRANDS.iter().enumerate() {
+            for domain in &brand.domains {
+                let url = format!("https://login.{domain}/authorize?client={query}");
+                assert_eq!(brand_for("", &hosts(&[url])), Some(index), "{domain}");
+            }
+        }
+        let url = format!("https://login.microsoftonline.com/common/oauth2?client={query}");
+        assert_eq!(brand_for("Microsoftonline", &hosts(&[url])), brand_for("Microsoft", &[]));
+        for url in ["https://login.microsoftonline.com.exemple.fr/", "https://exemple.fr/?site=google.com",
+                    "https://exemple.fr@google.com/", "https://faux-google.com"] {
+            assert_eq!(brand_for("", &hosts(&[url.into()])), None);
+        }
     }
 
     #[test]

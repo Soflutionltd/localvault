@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 mod attachments;
 mod welcome;
 mod history;
+mod search;
 use crate::templates::{Template, ALL, MARKER};
 mod collections;
 mod entry_views;
@@ -456,7 +457,7 @@ struct ItemRow {
     /// The payment network of a card whose number names one.
     card_network: Option<CardNetwork>,
     first_url: String,
-    search_text: String,
+    search: search::Search,
     /// What the filter of the list reads: title, identifier, sites and tags, in lower case.
     filter_text: String,
     tags: Vec<String>,
@@ -1415,7 +1416,7 @@ impl MainScreen {
         self.items
             .iter()
             .filter(|item| {
-                if !query.is_empty() && !item.search_text.contains(&query) {
+                if !query.is_empty() && item.search.rank(&query).is_none() {
                     return false;
                 }
                 let live = !item.archived && !item.deleted;
@@ -1437,18 +1438,20 @@ impl MainScreen {
         self.filter.read(cx).value().trim().to_lowercase()
     }
 
-    /// The entries of the list, in its order: the chosen one, or the most recent first for the
-    /// results of a search.
+    /// Relevance first during search. Recency only breaks ties.
     fn visible_items(&self, cx: &App) -> Vec<&ItemRow> {
-        let searching = !self.search.read(cx).value().trim().is_empty();
+        let query = fold(&self.search.read(cx).value());
         let filter = self.filter_query(cx);
         let mut rows = self.scope_items(cx);
         rows.retain(|item| {
             self.category.is_none_or(|kind| item.template == kind)
                 && (filter.is_empty() || item.filter_text.contains(&filter))
         });
-        let sort = if searching { SortMode::UpdatedDesc } else { self.sort };
-        rows.sort_by(|a, b| sort.compare(a, b));
+        if query.is_empty() {
+            rows.sort_by(|a, b| self.sort.compare(a, b));
+        } else {
+            rows.sort_by_cached_key(|row| (row.search.rank(&query), std::cmp::Reverse(row.updated_at)));
+        }
         rows
     }
 
@@ -2915,11 +2918,8 @@ impl MainScreen {
         let favorite = item.favorite;
         let kind = item.kind;
         let first_url = item.urls.first().cloned().unwrap_or_default();
-        let subtitle = if first_url.is_empty() {
-            Template::of(item).label().to_string()
-        } else {
-            first_url.clone()
-        };
+        let subtitle = crate::site_icons::normalize_host(&first_url)
+            .unwrap_or_else(|| Template::of(item).label().to_string());
         let vault = self.vaults.iter().find(|vault| vault.id == item.vault_id);
         let mut identity_text = div()
             .min_w_0()
@@ -3605,13 +3605,7 @@ pub(crate) fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<I
 fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let line = list_line(&item);
     let first_url = item.urls.first().cloned().unwrap_or_default();
-    let search_text = fold(&format!(
-        "{} {} {} {}",
-        item.title,
-        item.username,
-        item.urls.join(" "),
-        item.tags.join(" ")
-    ));
+    let search = search::Search::new(&item.title, &item.username, &first_url);
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
@@ -3636,7 +3630,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
         has_totp: item.totp_uri.is_some(),
         title: item.title,
         first_url,
-        search_text,
+        search,
         favorite: item.favorite,
         archived: item.archived,
         deleted: item.deleted,
