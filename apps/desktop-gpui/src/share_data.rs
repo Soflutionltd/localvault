@@ -357,12 +357,12 @@ pub fn invitation_sent_toast(answer: &Value) -> String {
     }
     let file = answer["file_name"].as_str().unwrap_or_default();
     if flag(answer, "composed") && flag(answer, "attached") {
-        "Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.".into()
+        "Vérifiez le destinataire et la pièce jointe dans votre messagerie avant l’envoi.".into()
     } else if flag(answer, "composed") {
-        format!("Message prêt : glissez-y le fichier « {file} » affiché à l'écran, puis envoyez-le.")
+        format!("Glissez le fichier « {file} » dans le brouillon avant l’envoi.")
     } else {
-        let problem = answer["error"].as_str().filter(|problem| !problem.is_empty()).unwrap_or("Messagerie indisponible");
-        format!("{problem}. Joignez à un e-mail le fichier « {file} », affiché à l'écran.")
+        answer["error"].as_str().filter(|problem| !problem.is_empty())
+            .unwrap_or("Messagerie indisponible. Vérifiez votre application de messagerie par défaut.").into()
     }
 }
 
@@ -1069,11 +1069,11 @@ mod tests {
         assert!(english.body.contains("I'm making you an administrator of all my shared vaults."));
         assert_eq!(
             invitation_sent_toast(&json!({ "composed": true, "attached": false, "file_name": "Famille.lvinvite" })),
-            "Message prêt : glissez-y le fichier « Famille.lvinvite » affiché à l'écran, puis envoyez-le."
+            "Glissez le fichier « Famille.lvinvite » dans le brouillon avant l’envoi."
         );
         assert_eq!(
             invitation_sent_toast(&json!({ "composed": false, "file_name": "Famille.lvinvite" })),
-            "Messagerie indisponible. Joignez à un e-mail le fichier « Famille.lvinvite », affiché à l'écran."
+            "Messagerie indisponible. Vérifiez votre application de messagerie par défaut."
         );
     }
 

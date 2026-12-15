@@ -87,6 +87,7 @@ const SECTIONS: &[Section] = &[
         ("Comment inviter une personne ?", &[
             "Ouvrez Réglages, puis Organisation sous Mon compte. Choisissez l’invitation et indiquez l’adresse e-mail de la personne.",
             "Vérifiez le coffre et les droits proposés. Accordez uniquement les accès nécessaires à son travail.",
+            "Confirmez l’invitation. Vérifiez le brouillon et la pièce jointe avant l’envoi. Si rien ne s’ouvre, copiez le message dans un nouvel e-mail. Cliquez sur « Afficher le fichier », puis glissez-le dans votre e-mail.",
             "Après sa réponse, vérifiez son identité avant d’approuver la demande d’accès.",
         ]),
         ("Comment accepter une invitation ?", &[

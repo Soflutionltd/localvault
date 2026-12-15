@@ -3708,11 +3708,11 @@ pub async fn dispatch(
             .map_err(|err| err.to_string())?;
             let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
             if prepare_only {
-                // Keep the signed file in the native page until the user chooses a destination.
+                // Retain the signed file for manual delivery even if opening the draft fails.
                 return Ok(json!({
                     "contents": contents, "token": file.token, "email": file.email, "vault_name": file.vault_name,
                     "role": file.role, "expires_unix": file.expires_unix, "all_vaults": all_vaults,
-                    "subject": subject, "body": body,
+                    "subject": subject, "body": body, "file_name": invitation_file::file_name_for(&file.vault_name),
                 }));
             }
             compose_vault_invitation(state, &file, &contents, subject, body)
@@ -6780,7 +6780,7 @@ fn compose_vault_invitation(
         return Ok(match result {
             Ok(()) => json!({"composed":true, "attached":true, "file_name":file_name}),
             Err(_) => json!({"composed":false, "attached":false, "retry":true,
-                "error":"Courly n’a pas confirmé l’ouverture du brouillon. Vérifiez la fenêtre et la version de Courly, puis cliquez sur « Rouvrir » dans les invitations en attente."}),
+                "error":"Courly n’a pas confirmé l’ouverture du brouillon. Vérifiez si une fenêtre est déjà ouverte."}),
         });
     }
     let path = invitation_file::write_outgoing(&file.vault_name, &file.token, contents)?;
@@ -6791,6 +6791,8 @@ fn compose_vault_invitation(
         .clone()
         .ok_or("Fenêtre LocalVault indisponible.")?;
     let composed = invitation_file::compose_email(handle.as_ref(), &file.email, &subject, &body, &path);
+    // GPUI keeps the invitation and manual delivery actions visible on failure.
+    #[cfg(not(feature = "gpui-unlock"))]
     if composed.is_err() {
         let _ = open_path_in_os(&path, true);
     }

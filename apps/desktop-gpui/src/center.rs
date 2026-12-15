@@ -851,22 +851,37 @@ mod tests {
                     json!({})
                 }
                 Command::CreateEmailInvitation { vault_id, email, role, all_vaults, totp_code, current_password, prepare_only, .. } => {
-                    assert!(prepare_only, "confirmation must not open another app");
+                    assert!(prepare_only, "retain a signed receipt before opening the draft");
                     note(format!("invite {email} to {vault_id} as {role} all={all_vaults} code={totp_code:?} password={}", current_password.is_some()));
+                    if totp_code.as_deref() == Some("000000") { return Err("Code incorrect.".into()); }
                     invitations.lock().unwrap().push(json!({
                         "email": email, "role": role, "full_access": all_vaults,
                         "vault_id": vault_id, "token": "test-invitation", "expires_unix": 1900000000,
                     }));
                     json!({ "email": email, "role": role, "all_vaults": all_vaults, "vault_name": "Famille", "token": "test-invitation",
-                        "expires_unix": 1900000000, "contents": "signed-file", "subject": "Invitation", "body": "Hello" })
+                        "expires_unix": 1900000000, "contents": "signed-file", "subject": "Invitation", "body": "Hello, open {file}", "file_name": "Invitation Famille.localvault" })
                 }
                 Command::PresentPreparedInvitation { contents, draft } => {
                     assert_eq!(contents, "signed-file");
-                    note(if draft.is_some() { "draft".into() } else { "file".into() });
+                    if let Some((subject, body)) = draft {
+                        assert_eq!(subject, "Invitation");
+                        assert_eq!(body, "Hello, open {file}");
+                        note("draft".into());
+                        if invitations.lock().unwrap().iter().any(|invite| invite["email"] == "offline@example.org") {
+                            return Ok(json!({ "composed": false, "retry": true, "error": "Courly indisponible." }));
+                        }
+                    } else {
+                        note("file".into());
+                    }
                     json!({ "composed": true, "attached": true })
+                }
+                Command::Copy { text } => {
+                    note(format!("copy {text}"));
+                    json!({ "ok": true })
                 }
                 Command::ComposeAppInvitation { email, .. } => {
                     note(format!("app {email}"));
+                    if email == "offline@example.org" { return Err("Aucune messagerie.".into()); }
                     json!({ "ok": true })
                 }
                 Command::PreviewCsv { .. } => json!({ "source_label": "Google Chrome", "total_items": 3, "with_totp": 1 }),
@@ -1086,7 +1101,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *asked.lock().unwrap(),
-            [format!("invite dominique@exemple.fr to {FAMILY} as editor all=false code=Some(\"123456\") password=true")]
+            [format!("invite dominique@exemple.fr to {FAMILY} as editor all=false code=Some(\"123456\") password=true"), "draft".into()]
         );
         assert!(!said.borrow().iter().any(|text| text.contains("messagerie")));
         page.read_with(cx, |page, _| {
@@ -1098,7 +1113,7 @@ mod tests {
         cx.run_until_parked();
         page.update_in(cx, |page, window, cx| page.present_prepared(true, window, cx));
         cx.run_until_parked();
-        assert_eq!(&asked.lock().unwrap()[1..], ["file", "draft"]);
+        assert_eq!(&asked.lock().unwrap()[1..], ["draft", "file", "draft"]);
         page.update_in(cx, |page, window, cx| {
             assert!(page.prepared_summary().is_some());
             page.invite_another(window, cx);
@@ -1108,7 +1123,93 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn organisation_prepares_an_app_link_without_opening_mail(cx: &mut gpui_kit::TestAppContext) {
+    fn a_rejected_proof_never_starts_the_mail_client(cx: &mut gpui_kit::TestAppContext) {
+        let Bench { center, asked, cx, _watch, .. } = bench(cx, true, Value::Null);
+        let family = Uuid::parse_str(FAMILY).unwrap();
+        center.update_in(cx, |center, window, cx| center.open_vault_page(family, Tab::People, window, cx));
+        cx.run_until_parked();
+        let page = center.read_with(cx, |center, _| center.sharing_page()).unwrap();
+        page.update_in(cx, |page, window, cx| {
+            page.type_email("contact@example.org", window, cx);
+            page.invite_by_email(window, cx);
+        });
+        let proof = page.read_with(cx, |page, _| page.proof_dialog()).unwrap();
+        proof.update_in(cx, |proof, window, cx| {
+            proof.type_in("000000", "correct horse", window, cx);
+            proof.confirm(cx);
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.prepared_summary().is_none());
+            assert_eq!(page.shown_invite_error().unwrap().as_str(), "Code incorrect.");
+        });
+        let calls = asked.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].starts_with("invite contact@example.org"));
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_mail_client_keeps_the_same_signed_invitation_and_copyable_body(cx: &mut gpui_kit::TestAppContext) {
+        let Bench { center, asked, cx, _watch, .. } = bench(cx, true, Value::Null);
+        let family = Uuid::parse_str(FAMILY).unwrap();
+        center.update_in(cx, |center, window, cx| center.open_vault_page(family, Tab::People, window, cx));
+        cx.run_until_parked();
+        let page = center.read_with(cx, |center, _| center.sharing_page()).unwrap();
+        page.update_in(cx, |page, window, cx| {
+            page.type_email("offline@example.org", window, cx);
+            page.invite_by_email(window, cx);
+        });
+        let proof = page.read_with(cx, |page, _| page.proof_dialog()).unwrap();
+        proof.update_in(cx, |proof, window, cx| {
+            proof.type_in("123456", "correct horse", window, cx);
+            proof.confirm(cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| {
+            assert_eq!(page.shown_invite_error().unwrap().as_str(), "Courly indisponible.");
+            assert_eq!(page.prepared_summary().unwrap().0, "offline@example.org");
+            page.copy_message(window, cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| {
+            page.present_prepared(true, window, cx);
+            page.present_prepared(true, window, cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| page.present_prepared(false, window, cx));
+        cx.run_until_parked();
+        {
+            let calls = asked.lock().unwrap();
+            assert!(calls[0].starts_with("invite offline@example.org"));
+            assert_eq!(&calls[1..], ["draft", "copy Hello, open Invitation Famille.localvault", "draft", "file"]);
+        }
+
+        // Reopening another recipient with a rejected proof must detach the first receipt.
+        let other = crate::share_data::SentInvitation {
+            token: "other".into(), vault_id: FAMILY.into(), email: "other@example.org".into(),
+            role: "editor".into(), expires_unix: 1900000000, full_access: false, requested: None,
+        };
+        page.update_in(cx, |page, window, cx| page.reopen_mail(&other, window, cx));
+        let proof = page.read_with(cx, |page, _| page.proof_dialog()).unwrap();
+        proof.update_in(cx, |proof, window, cx| {
+            proof.type_in("000000", "correct horse", window, cx);
+            proof.confirm(cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| {
+            assert_eq!(page.shown_invite_error().unwrap().as_str(), "Code incorrect.");
+            assert!(page.prepared_summary().is_none());
+            page.present_prepared(true, window, cx);
+            page.copy_message(window, cx);
+        });
+        cx.run_until_parked();
+        let calls = asked.lock().unwrap();
+        assert_eq!(calls.len(), 6);
+        assert!(calls[5].starts_with("invite other@example.org"));
+    }
+
+    #[gpui_kit::test]
+    fn organisation_opens_an_app_draft_once_without_a_file(cx: &mut gpui_kit::TestAppContext) {
         let Bench { center, asked, cx, _watch, .. } = bench(cx, true, Value::Null);
         center.update_in(cx, |center, window, cx| center.open_organisation(window, cx));
         cx.run_until_parked();
@@ -1121,10 +1222,18 @@ mod tests {
             page.present_prepared(false, window, cx);
         });
         cx.run_until_parked();
-        assert!(asked.lock().unwrap().is_empty());
-        page.update_in(cx, |page, window, cx| page.present_prepared(true, window, cx));
-        cx.run_until_parked();
         assert_eq!(*asked.lock().unwrap(), ["app contact@example.org"]);
+        page.update_in(cx, |page, window, cx| {
+            page.invite_another(window, cx);
+            page.type_email("offline@example.org", window, cx);
+            page.invite_by_email(window, cx);
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.prepared_summary().unwrap().0, "offline@example.org");
+            assert_eq!(page.shown_invite_error().unwrap().as_str(), "Aucune messagerie.");
+        });
+        assert_eq!(*asked.lock().unwrap(), ["app contact@example.org", "app offline@example.org"]);
     }
 
     #[gpui_kit::test]

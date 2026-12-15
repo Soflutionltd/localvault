@@ -160,6 +160,7 @@ struct PreparedInvitation {
 }
 
 struct PreparedFile {
+    name: String,
     token: String,
     contents: String,
 }
@@ -178,7 +179,9 @@ impl PreparedInvitation {
         Ok(Self {
             email: field("email")?.into(),
             detail: format!("{scope} · {} · Valable jusqu’au {}", role_label(role), local_moment(expiry)),
-            file: Some(PreparedFile { token: field("token")?.into(), contents: field("contents")?.into() }),
+            file: Some(PreparedFile {
+                name: field("file_name")?.into(), token: field("token")?.into(), contents: field("contents")?.into(),
+            }),
             subject: field("subject")?.into(),
             body: field("body")?.into(),
         })
@@ -452,6 +455,11 @@ impl SharingPage {
         let Pending { command, completion, .. } = pending;
         let mail = matches!(completion, Completion::NewInvitation | Completion::ReopenedInvitation);
         let shows_invitation = matches!(completion, Completion::CopyInvitation);
+        // A failed proof for another invitation must never offer to retry the previous draft.
+        if matches!(completion, Completion::ReopenedInvitation) && self.prepared.is_some() {
+            self.reset_invitation();
+            self.email.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        }
         if mail { self.composing = true; }
         in_background(
             self.backend.clone(),
@@ -472,9 +480,8 @@ impl SharingPage {
                             match PreparedInvitation::from_answer(&answer) {
                                 Ok(prepared) => {
                                     this.prepared = Some(prepared);
-                                    this.delivery_note = None;
-                                    this.invite_error = None;
                                     this.select = None;
+                                    this.present_prepared(true, window, cx);
                                 }
                                 Err(message) => this.invite_error = Some(message.into()),
                             }
@@ -510,8 +517,7 @@ impl SharingPage {
         self.invite_error.clone()
     }
 
-    /// Prepare a signed file for to the vault of the page, or to what "Coffre" names on the
-    /// Organisation page. File and mail actions require a separate click.
+    /// Open a draft after preparation. Sending remains a separate action in the mail client.
     pub fn invite_by_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.composing || self.proof.is_some() || self.prepared.is_some() { return; }
         self.invite_error = None;
@@ -554,8 +560,7 @@ impl SharingPage {
                 email: address, subject: text.subject, body: text.body,
                 detail: "Application uniquement · Aucun coffre partagé".into(), file: None,
             });
-            self.delivery_note = None;
-            return;
+            return self.present_prepared(true, window, cx);
         };
         let scope = match (all_vaults, self.role.as_str()) {
             (true, "manager" | "coowner") => "tous vos coffres partagés actuels et futurs".to_string(),
@@ -563,7 +568,7 @@ impl SharingPage {
             _ => format!("le coffre « {} »", vault.name),
         };
         let detail = format!(
-            "Après votre accord, {address} aura le droit « {} » sur {scope}. L’invitation sera valable 7 jours. Vous choisirez comment la transmettre.",
+            "Après votre accord, {address} aura le droit « {} » sur {scope}. L’invitation sera valable 7 jours. Un brouillon s’ouvrira dans votre messagerie. Vous déciderez de l’envoyer.",
             role_label(&self.role),
         );
         let detail = if self.role == "coowner" {
@@ -590,14 +595,14 @@ impl SharingPage {
         self.ask("Préparer l’invitation".into(), detail, &vault.account_id, pending, window, cx);
     }
 
-    fn reopen_mail(&mut self, invite: &SentInvitation, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reopen_mail(&mut self, invite: &SentInvitation, window: &mut Window, cx: &mut Context<Self>) {
         if self.composing || self.proof.is_some() { return; }
         let Some(data) = self.data.as_ref() else { return };
         let Some(vault) = data.vaults.iter().find(|v| v.id == invite.vault_id) else { return };
         let account = vault.account_id.clone();
         let inviter = data.status.email_of(&account);
         let text = scoped_email_text(&vault.name, &inviter, invite.full_access, system_is_french(), &invite.role);
-        let detail = format!("Retrouvez l’invitation de {} et choisissez comment la transmettre. Sa date d’expiration reste inchangée.", invite.email);
+        let detail = format!("Un brouillon s’ouvrira pour {}. La date d’expiration de l’invitation reste inchangée.", invite.email);
         let invite = invite.clone();
         self.invite_error = None;
         let pending = Pending {
@@ -914,14 +919,24 @@ impl SharingPage {
         cx.notify();
         in_background(self.backend.clone(), window, cx, move |backend| backend(command), move |this, result, _, _| {
             this.composing = false;
+            if this.prepared.is_none() { return; }
             match result {
                 Err(message) => this.invite_error = Some(message.into()),
                 Ok(_) if !mail => this.delivery_note = Some("Fichier affiché. Transmettez-le en privé à la personne invitée.".into()),
-                Ok(_) if app_only => this.delivery_note = Some("Brouillon ouvert. Vérifiez le message avant de l’envoyer.".into()),
+                Ok(_) if app_only => this.delivery_note = Some("Vérifiez le brouillon dans votre messagerie avant de l’envoyer.".into()),
                 Ok(answer) if answer["composed"] == true => this.delivery_note = Some(invitation_sent_toast(&answer).into()),
                 Ok(answer) => this.invite_error = Some(invitation_sent_toast(&answer).into()),
             }
         });
+    }
+
+    pub(crate) fn copy_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(invite) = &self.prepared else { return };
+        let body = match &invite.file {
+            Some(file) => invite.body.replace("{file}", &file.name),
+            None => invite.body.clone(),
+        };
+        self.copy(body, "Message copié.", window, cx);
     }
 
     fn reset_invitation(&mut self) {
@@ -952,26 +967,38 @@ impl SharingPage {
                 .child(card_title("Invitation préparée"))
                 .child(div().text_size(px(14.)).child(prepared.email.clone())));
         let actions = actions_row()
-            .when(has_file, |row| row.child(
-                button("invite-show-file", "Afficher le fichier", ButtonTone::Primary, false)
+            .child(button("invite-copy-email", "Copier l’adresse", ButtonTone::Secondary, true)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(invite) = &this.prepared { this.copy(invite.email.clone(), "Adresse copiée.", window, cx); }
+                })))
+            .child(button("invite-copy-subject", "Copier l’objet", ButtonTone::Secondary, true)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(invite) = &this.prepared { this.copy(invite.subject.clone(), "Objet copié.", window, cx); }
+                })))
+            .child(button("invite-copy-body", "Copier le message", ButtonTone::Secondary, true)
+                .on_click(cx.listener(|this, _, window, cx| this.copy_message(window, cx))))
+            .when(has_file && !self.composing, |row| row.child(
+                button("invite-show-file", "Afficher le fichier", ButtonTone::Secondary, true)
                     .on_click(cx.listener(|this, _, window, cx| this.present_prepared(false, window, cx))),
-            ))
-            .child(button("invite-draft", "Ouvrir un brouillon", if has_file { ButtonTone::Secondary } else { ButtonTone::Primary }, false)
-                .on_click(cx.listener(|this, _, window, cx| this.present_prepared(true, window, cx))))
-            .child(button("invite-next", "Inviter une autre personne", ButtonTone::Ghost, false)
-                .on_click(cx.listener(|this, _, window, cx| this.invite_another(window, cx))));
+            ));
         section_card().child(header)
             .child(description(prepared.detail.clone()))
-            .when(self.delivery_note.is_none() && self.invite_error.is_none(), |card| card.child(note(if self.composing {
-                "Ouverture…"
-            } else if has_file {
-                "Aucun e-mail envoyé. Transmettez l’invitation en privé, puis validez la demande d’accès dans LocalVault."
-            } else {
-                "Aucun e-mail envoyé. Ouvrez un brouillon pour transmettre le lien de téléchargement."
-            })))
+            .when(self.composing, |card| card.child(note("Ouverture en cours…")))
             .when_some(self.delivery_note.clone(), |card, message| card.child(note(message)))
             .when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
+            .child(note(if has_file {
+                "Si le brouillon ne s’ouvre pas, copiez ces éléments dans un nouvel e-mail et joignez le fichier d’invitation."
+            } else {
+                "Si le brouillon ne s’ouvre pas, copiez ces éléments dans un nouvel e-mail."
+            }))
             .child(actions)
+            .when(!self.composing, |card| card.child(actions_row()
+                .when(self.invite_error.is_some(), |row| row.child(
+                    button("invite-retry", "Réessayer d’ouvrir le brouillon", ButtonTone::Secondary, true)
+                        .on_click(cx.listener(|this, _, window, cx| this.present_prepared(true, window, cx))),
+                ))
+                .child(button("invite-next", "Inviter une autre personne", ButtonTone::Ghost, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.invite_another(window, cx))))))
     }
 
     /// "Inviter une personne": on the page of a vault (`embedded`) the vault is not asked.
@@ -982,9 +1009,9 @@ impl SharingPage {
         let mut card = section_card()
             .child(card_title(if embedded { "Inviter une personne" } else { "2. Inviter une personne sur un coffre" }))
             .child(description(if embedded {
-                "Indiquez l’adresse et le niveau d’accès. Vous pourrez ensuite transmettre le fichier ou ouvrir un brouillon."
+                "Indiquez l’adresse et le niveau d’accès. Après confirmation, un brouillon s’ouvrira dans votre messagerie."
             } else {
-                "Choisissez le coffre, l’adresse et les droits. Vous pourrez ensuite transmettre le fichier ou ouvrir un brouillon."
+                "Choisissez le coffre, l’adresse et les droits. Après confirmation, un brouillon s’ouvrira dans votre messagerie."
             }));
         let shareable: Vec<&VaultInfo> = data.vaults.iter().filter(|vault| !vault.personal).collect();
         if shareable.is_empty() {
