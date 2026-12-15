@@ -125,6 +125,8 @@ before(async () => {
     globalThis.fieldMenu = {
       open() { openSuggestionsForField(document.querySelector('#otp'), {userAsked:true, forceOpen:true}); },
       text() { return popupShadow.textContent; },
+      password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
+      banner() { return quickShadow.textContent; },
       choose() { chooseSuggestion(getFilteredPopupSuggestions()[0]); }
     };
   `));
@@ -530,5 +532,44 @@ test('direct site favicon is fetched once without cookies and reused locally, ev
     await page.close();
     await control.evaluate("return chrome.storage.local.remove(['fixture', 'iconTab'])");
     await control.evaluate("return caches.delete('localvault-site-icons-v1')");
+  }
+});
+
+test('Google password step restricts both the field and the quick sign-in banner to the selected address', async () => {
+  const items = Array.from({length:15}, (_, i) => ({
+    account_id:'demo', vault_id:'v', id:'user'+i, title:'Login', kind:'login', username:'demo'+i+'@example.org',
+    urls:['https://accounts.google.com'], has_password:true, favorite:i === 0,
+  }));
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('23-google-password.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const texts = () => run('return [fieldMenu.text(), fieldMenu.banner()]');
+  async function check(expected) {
+    for (let i = 0; i < 80; i++) {
+      const both = await texts();
+      if (expected ? both.every(text => text.includes(expected)) : both[0].includes('Aucun') && !both[1]) {
+        for (const text of both) assert.deepEqual(text.match(/demo\d+@example.org/g) || [], expected ? [expected] : []);
+        return;
+      }
+      await wait(35);
+    }
+    assert.fail('Unexpected account suggestions: ' + JSON.stringify(await texts()));
+  }
+  try {
+    await run('fieldMenu.password()');
+    await check('demo2@example.org');
+    await run(`const link = document.querySelector('[role=link]');
+      link.textContent = 'Changer de compte';
+      link.setAttribute('aria-label', 'Selected account: DEMO8@EXAMPLE.ORG. Switch account');`);
+    await check('demo8@example.org');
+    await run(`document.querySelector('[role=link]').setAttribute('aria-label', 'Selected account: missing@example.org');`);
+    await check(null);
+    await run(`document.querySelector('[role=link]').setAttribute('aria-label', 'Selected account: demo1@example.org');`);
+    await check('demo1@example.org');
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });

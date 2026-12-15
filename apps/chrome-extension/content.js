@@ -1091,6 +1091,11 @@ function isForeignFrame(rulesText = "") {
     }
   });
 
+  const accountChanges = {
+    subtree: true, childList: true, characterData: true,
+    attributeFilter: ["hidden", "aria-hidden", "aria-label", "data-email", "data-identifier", "value"],
+  };
+
   // "" means no account is shown. null means conflicting identities: never guess.
   function detectDisplayedAccountEmail(field) {
     if (!(field instanceof HTMLElement)) return "";
@@ -1098,7 +1103,7 @@ function isForeignFrame(rulesText = "") {
     const scope = accountPanel(field);
     const emails = new Set();
     const extract = (value) => {
-      const text = String(value || "").trim();
+      const text = String(value || "").replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
       if (text.length > 254) return;
       const matches = text.match(/[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[a-z]{2,}\b/gi);
       for (const match of matches || []) emails.add(match.toLowerCase());
@@ -1111,12 +1116,26 @@ function isForeignFrame(rulesText = "") {
     // The account header often sits above the form. Hidden inputs can still
     // contain the previous account after switching on the same page.
     for (const node of scope.querySelectorAll(
-      '#displayName, #userDisplayName, #profileIdentifier, [data-identifier], [data-email], [data-testid="username"]',
+      '#displayName, #userDisplayName, #profileIdentifier, #identifierDisplay, [data-identifier], [data-email], [data-testid="username"]',
     )) {
       if (!belongsToStep(node)) continue;
       extract(node.innerText);
       extract(node.dataset.identifier);
       extract(node.dataset.email);
+    }
+    // Google's selected account is a change-account link in the other
+    // column, outside the password form. Its accessible label can be the
+    // only place where the complete address is available.
+    for (const link of scope.querySelectorAll(
+      'a[aria-label*="@"], [role="link"][aria-label*="@"], [role="button"][aria-label*="@"], button[aria-label*="@"]',
+    )) {
+      if (!belongsToStep(link) || link.closest('footer, nav, aside, [role="navigation"], [role="contentinfo"]') ||
+          link.matches('a[href^="mailto:" i]')) continue;
+      const label = link.getAttribute("aria-label");
+      if (link.innerText.includes("@") || /account|compte|identifier|identifiant/i.test(label)) {
+        extract(link.innerText);
+        extract(label);
+      }
     }
     for (const node of (form || scope).querySelectorAll(
       'input[name="loginfmt"], input[name="login"], input[name="username"], input[name="email"], input[type="email"]',
@@ -1534,10 +1553,7 @@ function isForeignFrame(rulesText = "") {
     accountObserver.disconnect();
     if (currentField?.isConnected && (currentDetailedKind === "password" || currentGroup === "totp")) {
       popupAccountEmail = detectDisplayedAccountEmail(currentField);
-      accountObserver.observe(accountPanel(currentField), {
-        subtree: true, childList: true, characterData: true,
-        attributeFilter: ["hidden", "aria-hidden", "data-email", "data-identifier", "value"],
-      });
+      accountObserver.observe(accountPanel(currentField), accountChanges);
     }
     const visibleSuggestions = getFilteredPopupSuggestions();
     headCount.textContent = visibleSuggestions.length ? String(visibleSuggestions.length) : "";
@@ -4810,7 +4826,20 @@ function isForeignFrame(rulesText = "") {
     return { primaryField, usernameField: user, passwordField: pw };
   }
 
+  // A provider can switch accounts without navigating, even while the
+  // expanded banner is open. Invalidate the old choices immediately.
+  let quickAccountField = null;
+  let quickAccountEmail = "";
+  const quickAccountObserver = new MutationObserver(() => {
+    if (!quickAccountField?.isConnected || quickAccountEmail !== detectDisplayedAccountEmail(quickAccountField)) {
+      closeQuickSignIn(false);
+      scheduleQuickSignInCheck();
+    }
+  });
+
   function closeQuickSignIn(rememberDismiss) {
+    quickAccountObserver.disconnect();
+    quickAccountField = null;
     if (rememberDismiss) {
       quickDismissedKey = `${location.origin}${location.pathname}`;
       sendRuntimeMessage({ cmd: "clear-login-flow" });
@@ -4835,7 +4864,7 @@ function isForeignFrame(rulesText = "") {
   function triggerQuickSignIn(item) {
     const ctx = detectLoginPageContext();
     const target = ctx?.primaryField || findPreferredField("login");
-    if (!target) {
+    if (!target || (ctx?.passwordField && !accountMatches(detectDisplayedAccountEmail(ctx.passwordField), item.username))) {
       closeQuickSignIn(false);
       return;
     }
@@ -5278,12 +5307,18 @@ function isForeignFrame(rulesText = "") {
       const nextTyped =
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
       sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
+        if (!ctx.primaryField.isConnected) return;
         const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";
+        quickAccountObserver.disconnect();
+        quickAccountField = ctx.passwordField;
+        quickAccountEmail = email;
+        if (quickAccountField) quickAccountObserver.observe(accountPanel(quickAccountField), accountChanges);
         const list = Array.isArray(response?.matches)
           ? response.matches.filter((item) => accountMatches(email, item.username))
           : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
+          quickMatches = [];
           // The other accounts are still opening after an unlock: look again once they are open.
           if (response?.accounts_opening === true && quickOpeningRetries < 20) {
             quickOpeningRetries += 1;
@@ -5301,7 +5336,7 @@ function isForeignFrame(rulesText = "") {
           quickTypedQuery === nextTyped &&
           quickPreferredUsername === nextPreferred &&
           quickMatches.length === list.length &&
-          quickMatches[0]?.id === list[0]?.id;
+          quickMatches.every((previous, i) => previous.id === list[i].id && previous.username === list[i].username);
         quickMatches = list;
         quickTypedQuery = nextTyped;
         quickPreferredUsername = nextPreferred;
