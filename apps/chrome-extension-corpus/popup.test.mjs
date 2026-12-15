@@ -573,3 +573,46 @@ test('Google password step restricts both the field and the quick sign-in banner
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });
+
+test('Google logins use one bundled icon across domains, generic titles and cached suggestions', async () => {
+  const page = await session.open('22-admin-icon.html?remote');
+  const iconTab = {url:'https://accounts.google.com/signin', favIconUrl:'https://accounts.google.com/different.ico'};
+  const items = [
+    ['accounts.google.com', 'https://accounts.google.com/signin'],
+    ['Connexion', 'https://GOOGLE.COM./'],
+    ['google.com', 'google.com'],
+    ['Google', 'https://mail.google.fr/'],
+    ['Gmail', 'https://gmail.com'],
+    ['Connexion', null],
+    ['Google Workspace', 'https://admin.google.co.uk/'],
+  ].map(([title, url], i) => ({
+    account_id:'demo', vault_id:'v', id:'g'+i, title, kind:'login', username:'demo'+i+'@example.org',
+    urls:url ? [url] : [], has_totp:i !== 6, favorite:i === 0,
+  }));
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items, preview:true};
+  const rows = ".list-row .brand-logo img[src='icons/google.svg']";
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, iconTab:${JSON.stringify(iconTab)}})`);
+    await open('open');
+    await until(`view.document.querySelectorAll("${rows}").length === ${items.length}`);
+    await until(`Array.from(view.document.querySelectorAll("${rows}")).every(img => img.complete && img.naturalWidth)`);
+    assert.equal(await popup("view.document.querySelectorAll('.list-row .row-2fa').length"), 6);
+    await popup("Array.from(view.document.querySelectorAll('.list-row')).find(row => row.textContent.includes('demo5@')).click()");
+    await until(`view.document.querySelector(".detail-avatar.brand-logo img[src='icons/google.svg']")?.naturalWidth > 0`);
+    assert.deepEqual(await popup('view.iconCalls'), []);
+    const cached = await control.evaluate("return chrome.storage.session.get('lv_popup_snapshot').then(x => x.lv_popup_snapshot?.siteMatchesByDomain?.['accounts.google.com'])");
+    assert.equal(cached.length, items.length);
+    assert.ok(cached.every(item => item.brandIcon === 'icons/google.svg' && !item.urls));
+    for (const url of ['https://notgoogle.com', 'https://accounts.google.com.example.org', 'https://example.org/?next=google.com', 'https://user@google.com']) {
+      const row = {title:'Google', username:'demo@gmail.com', urls:[url]};
+      assert.equal(await popup(`view.buildPopupAvatar(${JSON.stringify(row)}).querySelector('img') === null`), true);
+    }
+    assert.equal(await popup("view.buildPopupAvatar({title:'Google',kind:'note'}).classList.contains('brand-logo')"), false);
+    assert.equal(await page.inExtension('LocalVault', "return LocalVaultBrandIcon.forHost('accounts.google.com')", 8000), 'icons/google.svg');
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture', 'iconTab'])");
+  }
+});

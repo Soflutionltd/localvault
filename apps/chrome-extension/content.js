@@ -4888,13 +4888,17 @@ function isForeignFrame(rulesText = "") {
       `background:${dark ? "rgba(255,255,255,0.1)" : "rgba(26,109,255,0.08)"}`,
     ].join(";");
     const img = document.createElement("img");
-    const faviconLink = document.querySelector('link[rel~="icon"]');
-    img.src =
-      faviconLink && faviconLink instanceof HTMLLinkElement && faviconLink.href
-        ? faviconLink.href
-        : ICON_URL;
+    const logoPath = globalThis.LocalVaultBrandIcon.forHost(location.hostname);
+    if (logoPath) {
+      wrap.style.background = "#fff";
+      img.src = ext.runtime.getURL(logoPath);
+    } else {
+      const link = document.querySelector('link[rel~="icon"]');
+      img.src = link instanceof HTMLLinkElement && link.href ? link.href : ICON_URL;
+    }
     img.alt = "";
-    img.style.cssText = `width:${Math.round(size * 0.72)}px;height:${Math.round(size * 0.72)}px;object-fit:contain;`;
+    const iconSize = logoPath ? size : Math.round(size * 0.72);
+    img.style.cssText = `width:${iconSize}px;height:${iconSize}px;object-fit:contain;`;
     img.addEventListener("error", () => {
       img.src = ICON_URL;
     });

@@ -384,28 +384,7 @@ function popupFilterMeta(filterId) {
   );
 }
 
-// Use the bundled desktop artwork. No vault URL is sent to an icon service.
-const microsoftDomains = [
-  "microsoft.com", "microsoftonline.com", "live.com", "outlook.com", "office.com",
-  "office365.com", "xbox.com", "azure.com", "bing.com", "msn.com", "skype.com",
-  "onedrive.com", "hotmail.com", "hotmail.fr", "cloud.microsoft",
-];
-
-function isMicrosoftLogin(item) {
-  const urls = Array.isArray(item.urls) ? item.urls.filter(Boolean) : [];
-  const title = String(item.title || "").trim();
-  if (!urls.length && typeof item.microsoft === "boolean") return item.microsoft;
-  if (!urls.length && /^microsoft(?:\s?(?:online|365))?$/i.test(title)) return true;
-  return (urls.length ? urls : [title]).some((raw) => {
-    try {
-      const url = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw);
-      const host = url.hostname.replace(/\.$/, "");
-      return microsoftDomains.some((domain) => host === domain || host.endsWith("." + domain));
-    } catch {
-      return false;
-    }
-  });
-}
+const brandIcon = globalThis.LocalVaultBrandIcon;
 
 // Query the local browser cache first. A vault URL must never become
 // the src of an image request or be sent to a third-party favicon service.
@@ -547,13 +526,14 @@ const faviconObserver = new IntersectionObserver((entries) => {
 function buildPopupAvatar(item, isDetail = false) {
   const kind = item?.kind || "login";
   const cat = popupCategoryMeta(kind);
+  const logoPath = kind === "login" && brandIcon.forLogin(item);
   const av = el("div", "", `row-avatar${isDetail ? " detail-avatar" : ""} ${kind}`);
   if (kind !== "login" && cat) {
     av.classList.add(cat.tone);
     av.append(svgIcon(cat.icon, isDetail ? 22 : 17));
-  } else if (kind === "login" && isMicrosoftLogin(item)) {
+  } else if (logoPath) {
     const logo = document.createElement("img");
-    logo.src = "icons/microsoft.svg";
+    logo.src = logoPath;
     logo.alt = "";
     logo.width = logo.height = isDetail ? 38 : 30;
     av.classList.add("brand-logo");
@@ -819,7 +799,7 @@ function persistPopupSnapshot() {
       favorite: Boolean(m.favorite),
       vault_id: m.vault_id,
       has_totp: Boolean(m.has_totp),
-      microsoft: isMicrosoftLogin(m),
+      brandIcon: brandIcon.forLogin({ ...m, sitePage: pageInfo.url }),
       _recentScore: Number(m._recentScore) || 0,
     }));
     const domainKeys = Object.keys(siteMatchesByDomain);
@@ -1266,6 +1246,9 @@ async function selectItem(itemId, redraw = true, options = {}) {
     detail && detail.ok !== false
       ? {
           ...detail,
+          brandIcon: siteMatches.some(m => m.id === itemId)
+            ? brandIcon.forLogin({ ...detail, sitePage: pageInfo.url })
+            : undefined,
           id: detail.item_id || itemId,
           _totpExpiresAt: detail.totp
             ? Date.now() + Math.max(1, Number(detail.totp_seconds || 30)) * 1000
@@ -1365,7 +1348,7 @@ function getVisibleList() {
       urls: m.urls,
       sitePage: pageInfo.url,
       has_totp: m.has_totp,
-      microsoft: m.microsoft,
+      brandIcon: m.brandIcon,
       subtitle: m.username || pageInfo.domain,
       favorite: Boolean(m.favorite),
     });
@@ -2423,7 +2406,7 @@ function buildItemActionsMenu(item) {
   });
 
   if (isLogin) {
-    const page = !isMicrosoftLogin(item) && iconPage(faviconPages(item));
+    const page = !brandIcon.forLogin(item) && iconPage(faviconPages(item));
     if (page && (!pageInfo.url || page.origin !== new URL(pageInfo.url).origin)) {
       addMenuItem("↓", iconText.fetch, async () => {
         const signal = iconController.signal;

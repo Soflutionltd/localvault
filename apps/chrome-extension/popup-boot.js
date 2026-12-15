@@ -23,6 +23,11 @@
     detectScript.async = false;
     document.body.appendChild(detectScript);
 
+    const brandScript = document.createElement("script");
+    brandScript.async = false;
+    brandScript.src = "site-brands.js";
+    document.body.appendChild(brandScript);
+
     const appScript = document.createElement("script");
     appScript.async = false;
     appScript.src = "popup.js";
