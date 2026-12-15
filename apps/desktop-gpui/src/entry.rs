@@ -107,7 +107,7 @@ impl UnlockScreen {
         field.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    fn change_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn change_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Locked { .. }) || self.browser_busy() { return }
         self.stop_touch();
         self.unlock_generation = self.unlock_generation.wrapping_add(1);
@@ -370,6 +370,11 @@ impl UnlockScreen {
             if pairing { body = body.child(self.line(&self.entry.pairing, window, cx)) }
             body = body.child(self.unlock_row(window, cx));
             if !login { body = body.child(self.line(&self.entry.confirm, window, cx)) }
+            if signup && !self.password.read(cx).value().is_empty() {
+                body = body.child(localvault_gpui::accounts_page::strength_block(
+                    &self.password.read(cx).value(), &self.entry.confirm.read(cx).value(),
+                ));
+            }
         }
         if !login {
             let label = if verifying { "Valider et créer mon compte" } else if signup { "Continuer" } else { "Associer cet appareil" };

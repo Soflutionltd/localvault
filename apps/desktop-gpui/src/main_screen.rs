@@ -61,6 +61,7 @@ const TRASH_DAYS: u64 = 30;
 const MASK: &str = "••••••••••••";
 
 pub enum MainEvent {
+    Signup,
     Lock,
     /// Another account of this computer is to be shown: this one closes, that one is unlocked.
     ShowAccount(String),
@@ -1343,6 +1344,7 @@ impl MainScreen {
         let page = cx.new(|cx| AccountsPage::new(self.engine.clone(), self.account_id.clone(), start, window, cx));
         page.update(cx, |page, cx| page.focus(window, cx));
         let watch = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+            AccountsEvent::Signup => cx.emit(MainEvent::Signup),
             AccountsEvent::Close => {
                 this.accounts = None;
                 window.focus(&this.focus, cx);
@@ -3833,7 +3835,7 @@ mod tests {
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&screen, move |_, event: &MainEvent, _| match event {
                 MainEvent::Lock => locked_by_event.set(true),
-                MainEvent::ShowAccount(_) => {}
+                MainEvent::ShowAccount(_) | MainEvent::Signup => {}
             })
         });
         cx.dispatch_action(LockVault);
@@ -3918,12 +3920,16 @@ mod tests {
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&screen, move |_, event: &MainEvent, _| match event {
                 MainEvent::ShowAccount(account_id) => *shown_by_event.borrow_mut() = Some(account_id.clone()),
+                MainEvent::Signup => *shown_by_event.borrow_mut() = Some("signup".into()),
                 MainEvent::Lock => {}
             })
         });
         screen.update_in(cx, |screen, window, cx| screen.open_accounts(Start::List, window, cx));
         cx.run_until_parked();
         let accounts = screen.read_with(cx, |screen, _| screen.accounts.as_ref().map(|(page, _)| page.clone())).unwrap();
+        accounts.update(cx, |_, cx| cx.emit(AccountsEvent::Signup));
+        cx.run_until_parked();
+        assert_eq!(shown.borrow().as_deref(), Some("signup"));
         accounts.update(cx, |_, cx| cx.emit(AccountsEvent::ShowAccount("acc-1".into())));
         cx.run_until_parked();
         assert_eq!(shown.borrow().as_deref(), Some("acc-1"));

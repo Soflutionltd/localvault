@@ -647,6 +647,12 @@ impl UnlockScreen {
         match built {
             Ok(screen) => {
                 self._main = Some(cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
+                    MainEvent::Signup => {
+                        if !this.browser_busy() {
+                            this.lock(window, cx);
+                            this.change_form(Form::Signup, window, cx);
+                        }
+                    }
                     MainEvent::Lock => this.lock(window, cx),
                     MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));

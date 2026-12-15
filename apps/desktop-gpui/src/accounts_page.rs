@@ -26,7 +26,7 @@ use crate::engine::Engine;
 use crate::avatar::Avatar;
 use crate::settings::PRIMARY_ACCOUNT_ID;
 use crate::ui::{
-    accent_color, surface_color, subtle_color, window_color, BORDER_ALPHA, ButtonTone, danger_color, FONT_MONO, FONT_SANS, ink_color,
+    accent_color, surface_color, subtle_color, window_color, BORDER_ALPHA, ButtonTone, FONT_MONO, FONT_SANS, ink_color,
     secondary_color, neutral_tint, icon, icon_button, paths, rgba_hex, shadow,
 };
 
@@ -269,7 +269,7 @@ fn check(id: &'static str, on: bool, label: impl Into<SharedString>) -> Stateful
 }
 
 /// `.pwd-meter-wrap`: the bar, what it says, then the rules met or not.
-fn strength_block(password: &str, confirm: &str) -> Div {
+pub fn strength_block(password: &str, confirm: &str) -> Div {
     let found = strength(password);
     let said: SharedString = match found {
         None => "12 caractères min. recommandés".into(),
@@ -624,6 +624,7 @@ impl Render for RecoveryModal {
 // ---- The page ------------------------------------------------------------------------------
 
 pub enum AccountsEvent {
+    Signup,
     /// The person leaves the page.
     Close,
     /// Something was done: the screen underneath says it.
@@ -675,10 +676,6 @@ pub struct AccountsPage {
     color: String,
     hint: Option<(SharedString, Hint)>,
     joining: bool,
-    create_name: Entity<InputState>,
-    create_email: Entity<InputState>,
-    create_password: Entity<InputState>,
-    create_confirm: Entity<InputState>,
     join_name: Entity<InputState>,
     join_email: Entity<InputState>,
     join_code: Entity<TextareaState>,
@@ -692,7 +689,7 @@ pub struct AccountsPage {
     focus: FocusHandle,
     /// Held by each command while it runs: two of them never cross.
     turn: Arc<Mutex<()>>,
-    _typing: Vec<Subscription>,
+    _typing: Subscription,
 }
 
 impl EventEmitter<AccountsEvent> for AccountsPage {}
@@ -703,15 +700,7 @@ impl AccountsPage {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(masked))
         };
         let name = line("Ex. Compte personnel, Mon entreprise…", false, window, cx);
-        let create_name = line("Ex. Entreprise, Équipe, Perso 2…", false, window, cx);
-        let create_email = line("equipe@exemple.fr", false, window, cx);
-        let create_password = line("Choisir un mot de passe solide (12+ caractères)", true, window, cx);
-        let create_confirm = line("Répéter le mot de passe", true, window, cx);
-        // What is typed moves the avatar, the strength of the password and the button.
-        let typing = [&name, &create_name, &create_email, &create_password, &create_confirm]
-            .into_iter()
-            .map(|state| cx.subscribe(state, |_, _, _: &InputEvent, cx| cx.notify()))
-            .collect();
+        let typing = cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify());
         let mut page = Self {
             engine,
             open_id,
@@ -726,10 +715,6 @@ impl AccountsPage {
             color: "blue".into(),
             hint: None,
             joining: false,
-            create_name,
-            create_email,
-            create_password,
-            create_confirm,
             join_name: line("Ex. Compte Équipe…", false, window, cx),
             join_email: line("contact@exemple.fr (optionnel)", false, window, cx),
             join_code: cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("Coller le code d'appairage du compte à rejoindre…")),
@@ -912,32 +897,22 @@ impl AccountsPage {
         );
     }
 
-    /// Creates an account, or joins one with the pairing code of another device.
+    /// Pair an existing account. All new accounts go through the shared signup flow.
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.add_error = None;
         let read = |state: &Entity<InputState>, cx: &App| state.read(cx).value().to_string();
-        let (color, remember_touch_id, joining) = (self.new_color.clone(), self.biometric && self.remember, self.joining);
-        let (command, name) = if joining {
-            let (name, email, password) = (read(&self.join_name, cx).trim().to_string(), read(&self.join_email, cx), read(&self.join_password, cx));
-            let payload = self.join_code.read(cx).value().trim().to_string();
-            if self.has_primary {
-                (Command::JoinAccount { name: name.clone(), email, color, password, payload, remember_touch_id }, name)
-            } else {
-                // The first account of this computer: it becomes its main account.
-                let name = if name.is_empty() { "Compte partagé".to_string() } else { name };
-                (Command::JoinInitialAccount { name: name.clone(), email, password, payload, remember_touch_id }, name)
-            }
+        if !self.joining { return }
+        let (color, remember_touch_id) = (self.new_color.clone(), self.biometric && self.remember);
+        let (name, email, password) = (read(&self.join_name, cx).trim().to_string(), read(&self.join_email, cx), read(&self.join_password, cx));
+        let payload = self.join_code.read(cx).value().trim().to_string();
+        let (command, name) = if self.has_primary {
+            (Command::JoinAccount { name: name.clone(), email, color, password, payload, remember_touch_id }, name)
         } else {
-            let (name, email) = (read(&self.create_name, cx).trim().to_string(), read(&self.create_email, cx).trim().to_string());
-            let (password, confirm) = (Zeroizing::new(read(&self.create_password, cx)), Zeroizing::new(read(&self.create_confirm, cx)));
-            if let Some(message) = create_problem(&name, &email, &password, &confirm) {
-                self.add_error = Some(message.into());
-                return cx.notify();
-            }
-            (Command::AddAccount { name: name.clone(), email, color, password: password.to_string(), remember_touch_id }, name)
+            let name = if name.is_empty() { "Compte partagé".to_string() } else { name };
+            (Command::JoinInitialAccount { name: name.clone(), email, password, payload, remember_touch_id }, name)
         };
         self.busy = true;
         let keep = self.open_id.clone();
@@ -962,19 +937,14 @@ impl AccountsPage {
                 this.busy = false;
                 match outcome {
                     Ok((added, applied_ops, status)) => {
-                        for state in [&this.create_name, &this.create_email, &this.create_password, &this.create_confirm, &this.join_name, &this.join_email, &this.join_password] {
+                        for state in [&this.join_name, &this.join_email, &this.join_password] {
                             state.update(cx, |state, cx| state.set_value("", window, cx));
                         }
                         this.join_code.update(cx, |state, cx| state.set_value("", window, cx));
                         this.shown = Shown::Account(added.clone());
                         this.show_status(Ok(status), window, cx);
                         cx.emit(AccountsEvent::Toast(
-                            if joining {
-                                format!("Compte « {name} » rejoint ({applied_ops} opération(s) synchronisée(s)).")
-                            } else {
-                                format!("Compte « {name} » créé.")
-                            }
-                            .into(),
+                            format!("Compte « {name} » rejoint ({applied_ops} opération(s) synchronisée(s)).").into(),
                         ));
                         cx.emit(AccountsEvent::Changed);
                         // Over the demo vault no account is shown yet: the new one is.
@@ -991,9 +961,7 @@ impl AccountsPage {
     fn toggle_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.revealed = !self.revealed;
         let masked = !self.revealed;
-        for state in [&self.create_password, &self.create_confirm, &self.join_password] {
-            state.update(cx, |state, cx| state.set_masked(masked, window, cx));
-        }
+        self.join_password.update(cx, |state, cx| state.set_masked(masked, window, cx));
         cx.notify();
     }
 
@@ -1168,51 +1136,28 @@ impl AccountsPage {
                 ),
             );
         }
-        form = form.child(note(if joining {
-            "Rejoignez un compte existant (par exemple celui d'une entreprise ou d'un partenaire) en collant le code d'appairage affiché dans « Configurer un autre appareil » sur l'autre appareil."
-        } else {
-            "Crée un compte isolé avec sa propre base chiffrée, sa clé de secours PDF et son propre dossier Drive de synchro (partageable à distance)."
-        }));
-        let ready;
-        if joining {
-            ready = true;
-            form = form
-                .child(field_label("Nom du compte"))
-                .child(field(&self.join_name))
-                .child(field_label("Email (optionnel)"))
-                .child(field(&self.join_email))
-                .child(field_label("Couleur"))
-                .child(swatches)
-                .child(field_label("Code d'appairage"))
-                .child(code_area(&self.join_code))
-                .child(field_label("Mot de passe local"))
-                .child(eye("join-eye", &self.join_password));
-        } else {
-            let (email, password, confirm) =
-                (self.create_email.read(cx).value(), self.create_password.read(cx).value(), self.create_confirm.read(cx).value());
-            ready = create_problem(&self.create_name.read(cx).value(), &email, &password, &confirm).is_none();
-            let email = email.trim();
-            form = form
-                .child(field_label("Nom du compte"))
-                .child(field(&self.create_name))
-                .child(field_label("Adresse e-mail"))
-                .child(field(&self.create_email))
-                .child(if email.is_empty() {
-                    note("Utilisée localement et inscrite sur le Kit d'urgence PDF du compte. Aucun e-mail envoyé.")
-                } else if is_valid_email(email) {
-                    note("Adresse valide (stockée localement et sur le Kit d'urgence PDF).").text_color(rgb(OK_GREEN))
-                } else {
-                    note("Format d'adresse e-mail invalide (ex. nom@domaine.fr).").text_color(rgb(danger_color()))
-                })
-                .child(field_label("Couleur"))
-                .child(swatches)
-                .child(field_label("Mot de passe"))
-                .child(eye("create-eye", &self.create_password))
-                .child(strength_block(&password, &confirm))
-                .child(field_label("Confirmer le mot de passe"))
-                .child(eye("confirm-eye", &self.create_confirm));
+        if !joining {
+            return form
+                .child(note("Votre compte actuel sera verrouillé. Pour créer le suivant, choisissez un mot de passe puis validez un code dans une autre application d’authentification."))
+                .child(actions().justify_end().child(
+                    button("start-signup", "S’inscrire", ButtonTone::Primary, !self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.busy { cx.emit(AccountsEvent::Signup); }
+                        })),
+                ));
         }
-        let (label, working) = if joining { ("Rejoindre et synchroniser", "Connexion…") } else { ("Créer et sécuriser le compte →", "Création du compte…") };
+        let form = form
+            .child(note("Collez le code d’appairage affiché dans « Configurer un autre appareil » sur votre autre appareil."))
+            .child(field_label("Nom du compte"))
+            .child(field(&self.join_name))
+            .child(field_label("Adresse e-mail (facultatif)"))
+            .child(field(&self.join_email))
+            .child(field_label("Couleur"))
+            .child(swatches)
+            .child(field_label("Code d’appairage"))
+            .child(code_area(&self.join_code))
+            .child(field_label("Mot de passe local"))
+            .child(eye("join-eye", &self.join_password));
         form.when(self.biometric, |form| {
             form.child(check("add-remember", self.remember, format!("Mémoriser avec {}", self.biometric_label)).mt(px(4.)).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -1224,7 +1169,7 @@ impl AccountsPage {
         .when_some(self.add_error.clone(), |form, message| form.child(problem(message)))
         .child(
             actions().mt(px(6.)).justify_end().child(
-                button("add-submit", if self.busy { working } else { label }, ButtonTone::Primary, ready && !self.busy)
+                button("add-submit", if self.busy { "Connexion…" } else { "Rejoindre et synchroniser" }, ButtonTone::Primary, !self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             ),
         )
