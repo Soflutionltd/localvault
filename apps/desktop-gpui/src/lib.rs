@@ -15,6 +15,7 @@ pub mod login;
 pub mod main_screen;
 pub mod otpauth_link;
 mod site_icons;
+pub mod templates;
 pub mod ui;
 pub mod updater;
 pub mod settings_page;

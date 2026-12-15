@@ -757,6 +757,15 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
         }
     }
 
+    // Keep the original specialization without changing the wire kind understood by older clients.
+    if let Some(key) = category_template(category) {
+        custom_fields.push(CustomField {
+            kind: "localvault_category_v1".into(),
+            name: "Catégorie".into(),
+            section: String::new(),
+            value: Zeroizing::new(key.into()),
+        });
+    }
     let draft = ItemDraft {
         id: None,
         kind,
@@ -776,11 +785,28 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
     (draft, pending_files)
 }
 
+fn category_template(category: &str) -> Option<&'static str> {
+    Some(match category.trim() {
+        "005" => "password",
+        "006" => "document",
+        "103" => "driver",
+        "104" => "outdoor",
+        "105" => "membership",
+        "106" => "passport",
+        "107" => "reward",
+        "108" => "social",
+        "111" => "email",
+        "113" => "medical",
+        "115" => "crypto",
+        _ => return None,
+    })
+}
+
 fn map_category(category_uuid: &str) -> ItemKind {
     match category_uuid.trim() {
         "001" | "005" | "111" => ItemKind::Login,
         "002" => ItemKind::Card,
-        "003" | "006" => ItemKind::SecureNote,
+        "003" | "006" | "115" => ItemKind::SecureNote,
         "004" | "103" | "105" | "106" | "107" | "108" | "113" => ItemKind::Identity,
         "100" | "104" => ItemKind::License,
         "101" => ItemKind::Bank,
@@ -1065,4 +1091,19 @@ pub(crate) fn normalize_totp(raw: &str, title: &str, username: &str) -> String {
         })
         .collect();
     format!("otpauth://totp/{encoded_label}?secret={clean_secret}")
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    #[test]
+    fn specialization_survives_conversion_without_changing_plain_logins() {
+        for (id, expected) in [("001", None), ("005", Some("password")), ("006", Some("document")),
+            ("106", Some("passport")), ("111", Some("email")), ("115", Some("crypto"))] {
+            let item = serde_json::from_value(serde_json::json!({"categoryUuid": id})).unwrap();
+            let (draft, _) = convert_item(item);
+            let marker = draft.custom_fields.iter().find(|f| f.kind == "localvault_category_v1");
+            assert_eq!(marker.map(|f| f.value.as_str()), expected);
+        }
+    }
 }

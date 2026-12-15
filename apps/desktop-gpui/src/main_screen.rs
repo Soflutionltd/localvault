@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 
 mod attachments;
 mod welcome;
+mod history;
+use crate::templates::{Template, ALL, MARKER};
 mod collections;
 mod entry_views;
 mod insights;
@@ -43,7 +45,7 @@ use crate::ui::{
     accent_color, accent_hover_color, ACTIVE_ALPHA, AMBER, detail_color, surface_color, subtle_color, window_color,
     BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, danger_color, FONT_MONO, FONT_SANS, HOVER_ALPHA, ink_color,
     secondary_color, tertiary_color, SLATE, neutral_tint, column_popover_shadow, icon, icon_button, paths,
-    card_discs, kind_art, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
+    card_discs, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
 };
 
 static VAULT_ICONS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../desktop/ui/icons/fluent");
@@ -445,6 +447,7 @@ struct ItemRow {
     password_revision: Option<Revision>,
     id: Uuid,
     vault_id: Uuid,
+    template: Template,
     kind: ItemKind,
     title: String,
     /// What the list shows under the title, as every app of LocalVault tells it; empty when
@@ -604,7 +607,8 @@ pub struct MainScreen {
     center: Entity<Center>,
     _center: Subscription,
     _modal: Option<Subscription>,
-    category: Option<ItemKind>,
+    history: history::History,
+    category: Option<Template>,
     sort: SortMode,
     filter: Entity<InputState>,
     filter_open: bool,
@@ -720,6 +724,7 @@ impl MainScreen {
             _center: center_events,
             _modal: None,
             welcome: None,
+            history: history::History::default(),
             category: None,
             sort: SortMode::UpdatedDesc,
             filter,
@@ -756,6 +761,7 @@ impl MainScreen {
     /// A click in the sidebar: it ends the search, and a vault, the archive or the bin also
     /// close the entry that was open, as the web build does.
     fn select_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nav != nav || !self.search.read(cx).value().is_empty() { self.remember_place(cx) }
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
         if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
@@ -838,6 +844,7 @@ impl MainScreen {
     /// A tag of the open entry: the list shows the entries that carry it; the entry stays open
     /// and the search stays as it is.
     fn show_tag(&mut self, tag: SharedString, cx: &mut Context<Self>) {
+        if self.nav != Nav::Tag(tag.clone()) { self.remember_place(cx) }
         self.nav = if self.tags().iter().any(|(known, _)| *known == tag) { Nav::Tag(tag) } else { Nav::All };
         self.popover = None;
         cx.notify();
@@ -846,6 +853,7 @@ impl MainScreen {
     /// A choice in the menu of the account: the open entry closes and the view of a vault or of
     /// a tag goes back to everything; the search stays.
     fn choose_account(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.history = history::History::default();
         self.all_accounts = all;
         self.popover = None;
         self.close_entry(cx);
@@ -866,13 +874,18 @@ impl MainScreen {
         }
     }
 
-    fn choose_category(&mut self, category: Option<ItemKind>, cx: &mut Context<Self>) {
+    fn choose_category(&mut self, category: Option<Template>, cx: &mut Context<Self>) {
+        if self.category != category {
+            self.remember_place(cx);
+            self.close_entry(cx);
+        }
         self.category = category;
         self.popover = None;
         cx.notify();
     }
 
     fn choose_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
+        if self.sort != sort { self.remember_place(cx) }
         self.sort = sort;
         self.popover = None;
         cx.notify();
@@ -1149,7 +1162,7 @@ impl MainScreen {
 
     /// A new entry goes to the personal vault unless another is chosen in the editor; an entry
     /// that exists stays in its vault.
-    fn open_editor(&mut self, kind: ItemKind, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_editor(&mut self, kind: impl Into<Template>, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         if existing.as_ref().is_some_and(|item| self.icons.saving.contains(&item.id)) {
             self.show_toast("Enregistrement du logo…".into(), cx);
@@ -1170,7 +1183,7 @@ impl MainScreen {
             return;
         };
         let editor = cx.new(|cx| {
-            let mut editor = ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx);
+            let mut editor = ItemEditor::new(kind.into(), existing.as_ref(), vaults, home, window, cx);
             editor.set_icons(self.icons.cache.clone(), self.icons.enabled, self.engine.clone());
             editor
         });
@@ -1187,16 +1200,23 @@ impl MainScreen {
 
     fn save_editor(&mut self, editor: Entity<ItemEditor>, window: &mut Window, cx: &mut Context<Self>) {
         let request = editor.read(cx).request(cx);
+        let attach = !request.is_edit && request.draft.custom_fields.iter().any(|field| {
+            field.kind == MARKER && field.value.as_str() == Template::Document.key()
+        });
         let outcome = self.vault.store().put_item(request.vault_id, request.draft);
         match outcome {
             Ok(saved) => {
                 self.close_modal(window, cx);
+                if self.category.is_some() && self.category != Some(Template::of(&saved)) {
+                    self.category = Some(Template::of(&saved));
+                }
                 self.selected = Some(saved.id);
                 self.persist_logo(saved.id, editor.read(cx).logo_edit(), cx);
                 self.revealed.clear();
                 self.saved(cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
+                if attach && self.engine.is_some() { self.pick_document(saved.id, cx) }
                 self.record_change(saved.id, if request.is_edit { "item_updated" } else { "item_created" }, done, cx);
             }
             Err(err) => editor.update(cx, |editor, cx| editor.fail(err.to_string(), cx)),
@@ -1424,7 +1444,7 @@ impl MainScreen {
         let filter = self.filter_query(cx);
         let mut rows = self.scope_items(cx);
         rows.retain(|item| {
-            self.category.is_none_or(|kind| item.kind == kind)
+            self.category.is_none_or(|kind| item.template == kind)
                 && (filter.is_empty() || item.filter_text.contains(&filter))
         });
         let sort = if searching { SortMode::UpdatedDesc } else { self.sort };
@@ -1790,6 +1810,7 @@ impl MainScreen {
             .border_b_1()
             .border_color(neutral_tint(BORDER_ALPHA))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .child(self.arrows(cx))
             .child(
                 div()
                     .flex_1()
@@ -2207,12 +2228,11 @@ impl MainScreen {
 
     fn items_column(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.visible_items(cx);
-        let scope = self.scope_items(cx);
         let filter = self.filter_query(cx);
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
             None => (icon(paths::GRID, 15., accent_color()), "Toutes les catégories"),
-            Some(kind) => (kind_art(kind, 17.), category(kind).plural),
+            Some(kind) => (kind.art(17.), kind.plural()),
         };
         let categories = div()
             .relative()
@@ -2227,15 +2247,17 @@ impl MainScreen {
                     .flex()
                     .items_center()
                     .bg(rgba_hex(0x1a6dff, 0.08))
-                    .hover(|style| style.bg(rgba_hex(0x1a6dff, 0.14)))
+                    .map(|trigger| if self.category.is_some() {
+                        trigger.bg(rgb(0x6754d9)).text_color(rgb(0xffffff))
+                    } else { trigger.hover(|style| style.bg(rgba_hex(0x1a6dff, 0.14))) })
                     .child(trigger_icon)
                     .child(div().min_w_0().truncate().text_size(px(13.5)).child(trigger_label))
-                    .child(icon(paths::CHEVRON_DOWN, 13., secondary_color()))
+                    .child(icon(paths::CHEVRON_DOWN, 13., if self.category.is_some() { 0xffffff } else { secondary_color() }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Categories, cx))),
             )
             .when(self.popover == Some(Popover::Categories), |wrap| {
-                let mut menu = Self::column_popover("categories-menu").left_0().w(px(264.)).max_h(px(520.));
+                let mut menu = Self::column_popover("categories-menu").left_0().w(px(279.)).max_h(px(424.));
                 menu = menu.child(
                     Self::column_popover_item("category-all")
                         .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., accent_color())))
@@ -2243,20 +2265,14 @@ impl MainScreen {
                         .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                         .on_click(cx.listener(|this, _, _, cx| this.choose_category(None, cx))),
                 );
-                // Only the kinds this list holds, the everyday ones first, the others under a line.
-                let present = |kind: &ItemKind| self.category == Some(*kind) || scope.iter().any(|item| item.kind == *kind);
-                let mut ruled = false;
-                for (index, kind) in KINDS.iter().filter(|kind| present(kind)).enumerate() {
-                    let kind = *kind;
-                    let meta = category(kind);
-                    if !meta.primary && !ruled {
-                        ruled = true;
+                for (index, kind) in ALL.into_iter().enumerate() {
+                    if index == 6 {
                         menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)));
                     }
                     menu = menu.child(
                         Self::column_popover_item(("category", index))
-                            .child(kind_art(kind, 20.))
-                            .child(div().flex_1().min_w_0().truncate().child(meta.plural))
+                            .child(kind.art(20.))
+                            .child(div().flex_1().min_w_0().truncate().child(kind.plural()))
                             .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_category(Some(kind), cx))),
                     );
@@ -2399,6 +2415,7 @@ impl MainScreen {
                     }),
             );
         }
+        let total = rows.len();
         let mut last_month = None;
         for row in rows {
             if !searching && self.sort.groups_by_month() {
@@ -2420,6 +2437,10 @@ impl MainScreen {
                 }
             }
             list = list.child(self.item_row(row, cx));
+        }
+        if total > 0 {
+            let count = if total == 1 { "1 élément".into() } else { format!("{total} éléments") };
+            list = list.child(div().flex_none().py(px(14.)).text_center().text_size(px(12.)).text_color(rgb(secondary_color())).child(count));
         }
         div()
             .w(px(304.))
@@ -2609,7 +2630,7 @@ impl MainScreen {
         } else if !row.subtitle.is_empty() {
             row.subtitle.clone()
         } else {
-            category(row.kind).label.to_string()
+            String::new()
         };
         let title = if row.title.is_empty() { "Sans titre".to_string() } else { row.title.clone() };
         let mut trailing = div().flex_none().flex().items_center().gap(px(5.));
@@ -2656,7 +2677,7 @@ impl MainScreen {
             })
             .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::of_row(self.look)).unwrap_or_else(|| match row.card_network {
                 Some(network) => card_network_badge(network, BadgeSize::of_row(self.look)),
-                None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::of_row(self.look)),
+                None => item_badge(row.template, &row.title, &row.first_url, BadgeSize::of_row(self.look)),
             }))
             .child(
                 div()
@@ -2673,7 +2694,7 @@ impl MainScreen {
                             .text_color(rgb(if active { 0xffffff } else { ink_color() }))
                             .child(title),
                     )
-                    .child(
+                    .when(!subtitle.is_empty(), |labels| labels.child(
                         div()
                             .truncate()
                             .text_size(px(12.))
@@ -2683,10 +2704,13 @@ impl MainScreen {
                                 rgb(secondary_color()).into()
                             })
                             .child(subtitle),
-                    ),
+                    )),
             )
             .when(has_trailing, |line| line.child(trailing))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_item(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.selected != Some(id) { this.remember_place(cx) }
+                this.select_item(id, cx);
+            }))
     }
 
     // ---- Detail ----------------------------------------------------------------------------
@@ -2724,7 +2748,11 @@ impl MainScreen {
             .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
-        if !item.username.is_empty() || item.kind == ItemKind::Login {
+        let template = Template::of(item);
+        if template == Template::Document && (!item.attachments.is_empty() || !item.deleted) {
+            inner = inner.child(self.attachments_card(item, cx));
+        }
+        if !item.username.is_empty() || template == Template::Native(ItemKind::Login) {
             card.push(self.value_row("username", "Nom d'utilisateur", &item.username, RowKind::Plain, cx));
         }
         for (index, passkey) in item.passkeys.iter().enumerate() {
@@ -2742,7 +2770,7 @@ impl MainScreen {
         }
         let mut sections: Vec<(&str, Card)> = Vec::new();
         for (index, field) in item.custom_fields.iter().enumerate() {
-            if field.kind == "strict_host_match" || (field.name.is_empty() && field.value.is_empty()) {
+            if field.kind == MARKER || field.kind == "strict_host_match" || (field.name.is_empty() && field.value.is_empty()) {
                 continue;
             }
             let secret = matches!(field.kind.as_str(), "password" | "security" | "recovery_codes");
@@ -2800,7 +2828,7 @@ impl MainScreen {
         {
             inner = inner.child(card);
         }
-        if !item.attachments.is_empty() || !item.deleted {
+        if template != Template::Document && (!item.attachments.is_empty() || !item.deleted) {
             inner = inner.child(self.attachments_card(item, cx));
         }
         if !item.tags.is_empty() && !item.deleted {
@@ -2888,7 +2916,7 @@ impl MainScreen {
         let kind = item.kind;
         let first_url = item.urls.first().cloned().unwrap_or_default();
         let subtitle = if first_url.is_empty() {
-            category(item.kind).label.to_string()
+            Template::of(item).label().to_string()
         } else {
             first_url.clone()
         };
@@ -2941,7 +2969,7 @@ impl MainScreen {
                     .min_w_0()
                     .child(self.badge(item.id, item.kind, &item.title, &crate::site_icons::hosts(&item.urls), BadgeSize::Large).unwrap_or_else(|| match list_line(item).card_network {
                         Some(network) => card_network_badge(network, BadgeSize::Large),
-                        None => item_badge(item.kind, &item.title, &first_url, BadgeSize::Large),
+                        None => item_badge(Template::of(item), &item.title, &first_url, BadgeSize::Large),
                     }))
                     .child(identity_text),
             )
@@ -3385,41 +3413,24 @@ fn section_heading(text: &str) -> Div {
 pub(crate) struct Category {
     pub label: &'static str,
     pub plural: &'static str,
-    /// Shown at once when adding an entry; the others wait behind "Plus de catégories".
-    pub primary: bool,
 }
-
-/// The kinds in the order of the web build's `CATEGORIES`.
-pub(crate) const KINDS: [ItemKind; 11] = [
-    ItemKind::Login,
-    ItemKind::SecureNote,
-    ItemKind::Card,
-    ItemKind::Identity,
-    ItemKind::Api,
-    ItemKind::Ssh,
-    ItemKind::Server,
-    ItemKind::Database,
-    ItemKind::Wifi,
-    ItemKind::Bank,
-    ItemKind::License,
-];
 
 /// `CATEGORIES`.
 pub(crate) fn category(kind: ItemKind) -> Category {
-    let (label, plural, primary) = match kind {
-        ItemKind::Login => ("Connexion", "Connexions", true),
-        ItemKind::SecureNote => ("Note sécurisée", "Notes sécurisées", true),
-        ItemKind::Card => ("Carte de crédit", "Cartes de crédit", true),
-        ItemKind::Identity => ("Identité", "Identités", true),
-        ItemKind::Api => ("Identifiants de l'API", "Identifiants de l'API", true),
-        ItemKind::Ssh => ("Clé SSH", "Clés SSH", true),
-        ItemKind::Server => ("Serveur", "Serveurs", false),
-        ItemKind::Database => ("Base de données", "Bases de données", false),
-        ItemKind::Wifi => ("Routeur Wi-Fi", "Routeurs Wi-Fi", false),
-        ItemKind::Bank => ("Compte bancaire", "Comptes bancaires", false),
-        ItemKind::License => ("Licence logicielle", "Licences logicielles", false),
+    let (label, plural) = match kind {
+        ItemKind::Login => ("Identifiant", "Identifiants"),
+        ItemKind::SecureNote => ("Note sécurisée", "Notes sécurisées"),
+        ItemKind::Card => ("Carte de crédit", "Cartes de crédit"),
+        ItemKind::Identity => ("Identité", "Identités"),
+        ItemKind::Api => ("Identifiants de l'API", "Identifiants de l'API"),
+        ItemKind::Ssh => ("Clé SSH", "Clés SSH"),
+        ItemKind::Server => ("Serveur", "Serveurs"),
+        ItemKind::Database => ("Base de données", "Bases de données"),
+        ItemKind::Wifi => ("Routeur Wi-Fi", "Routeurs Wi-Fi"),
+        ItemKind::Bank => ("Compte bancaire", "Comptes bancaires"),
+        ItemKind::License => ("Licence logicielle", "Licences logicielles"),
     };
-    Category { label, plural, primary }
+    Category { label, plural }
 }
 
 #[derive(Clone, Copy)]
@@ -3439,15 +3450,16 @@ impl BadgeSize {
 
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
 /// picture of its category.
-pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
+pub(crate) fn item_badge(kind: impl Into<Template>, title: &str, first_url: &str, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
         BadgeSize::Compact => (28., 8., 12.5),
         BadgeSize::Medium => (34., 8., 12.5),
         BadgeSize::Large => (46., 12., 16.),
     };
     let badge = div().size(px(side)).flex_none().flex().items_center().justify_center();
-    if kind != ItemKind::Login {
-        return badge.child(kind_art(kind, side));
+    let template = kind.into();
+    if template != Template::Native(ItemKind::Login) {
+        return badge.child(template.art(side));
     }
     let label = if title.trim().is_empty() { "?" } else { title.trim() };
     let seed = if first_url.is_empty() { label } else { first_url };
@@ -3603,9 +3615,18 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        template: Template::of(&item),
         hosts: crate::site_icons::hosts(&item.urls),
         password_revision: password_revision(&item),
-        subtitle: line.subtitle,
+        subtitle: match Template::of(&item) {
+            Template::Password => chrono::DateTime::from_timestamp_millis(item.updated.ts as i64)
+                .map(|t| t.with_timezone(&Local).format("%d/%m/%Y %H:%M:%S").to_string()).unwrap_or_default(),
+            Template::Document => item.attachments.first().map(|a| a.name.clone()).unwrap_or_default(),
+            Template::Passport => item.custom_fields.iter().find(|f| f.name == "Numéro" && f.kind == "text")
+                .map(|f| f.value.to_string()).unwrap_or_default(),
+            Template::Native(ItemKind::SecureNote) => item.notes.lines().next().unwrap_or_default().chars().take(72).collect(),
+            _ => line.subtitle,
+        },
         card_network: line.card_network,
         filter_text,
         tags: item.tags,
@@ -4104,7 +4125,7 @@ mod tests {
             Some(Modal::Picker(picker)) => picker.clone(),
             _ => panic!("the choice of a kind is not open"),
         });
-        picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(ItemKind::Card)));
+        picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(ItemKind::Card.into())));
         cx.run_until_parked();
         let form = editor(cx);
         form.update_in(cx, |form, window, cx| {
@@ -4118,6 +4139,28 @@ mod tests {
             assert_eq!(saved.custom_fields.len(), 1, "empty fields are not stored");
             let field = &saved.custom_fields[0];
             assert_eq!((field.name.as_str(), field.value.as_str(), field.section.as_str()), ("Banque émettrice", "Banque Démo", "Coordonnées"));
+        });
+        use crate::templates::Template;
+        screen.update_in(cx, |s, w, cx| s.open_editor(Template::Passport, None, w, cx));
+        editor(cx).update_in(cx, |form, w, cx| {
+            form.type_in("Numéro", "ESSAI", w, cx);
+            form.submit(cx);
+        });
+        cx.run_until_parked();
+        let saved = screen.read_with(cx, |s, _| s.detail.clone().unwrap());
+        assert_eq!(Template::of(&saved), Template::Passport);
+        screen.update_in(cx, |s, w, cx| s.open_editor(ItemKind::Identity, Some(saved), w, cx));
+        editor(cx).update_in(cx, |form, w, cx| {
+            form.type_in("Nationalité", "Exemple", w, cx);
+            form.submit(cx);
+        });
+        cx.run_until_parked();
+        screen.read_with(cx, |s, _| {
+            let item = s.detail.as_ref().unwrap();
+            assert_eq!(Template::of(item), Template::Passport);
+            for expected in ["ESSAI", "Exemple"] {
+                assert_eq!(item.custom_fields.iter().filter(|f| f.value.as_str() == expected).count(), 1);
+            }
         });
         // Windows keeps the database file locked until the window releases its store.
         drop((screen, slot, _root));
@@ -4152,11 +4195,24 @@ mod tests {
         };
 
         // A category keeps its kind only; the menu counts the whole view, not what is left.
+        screen.update_in(cx, |s, w, cx| {
+            let id = s.visible_items(cx)[0].id;
+            s.select_item(id, cx);
+            let passport = Some(crate::templates::Template::Passport);
+            s.choose_category(passport, cx);
+            assert!(s.visible_items(cx).is_empty());
+            s.navigate(false, w, cx);
+            assert_eq!(s.selected, Some(id));
+            s.navigate(true, w, cx);
+            assert_eq!(s.category, passport);
+            s.navigate(false, w, cx);
+            s.close_entry(cx);
+        });
         let everything = titles(cx);
         assert_eq!(everything.len(), 8);
         screen.update(cx, |screen, cx| {
             screen.toggle_popover(Popover::Categories, cx);
-            screen.choose_category(Some(ItemKind::Login), cx);
+            screen.choose_category(Some(ItemKind::Login.into()), cx);
         });
         screen.read_with(cx, |screen, cx| {
             assert!(screen.popover.is_none(), "choosing closes the menu");

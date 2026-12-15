@@ -121,7 +121,7 @@ impl ItemEditor {
         let badge = Badge {
             custom: self.custom_logo(), sites: &self.logo.cache.sites, enabled: self.logo.show_sites,
             kind: self.kind, title, hosts: &hosts,
-        }.draw(BadgeSize::Large).unwrap_or_else(|| item_badge(self.kind, title, first_url, BadgeSize::Large));
+        }.draw(BadgeSize::Large).unwrap_or_else(|| item_badge(self.template, title, first_url, BadgeSize::Large));
         div().id("edit-logo").cursor_pointer().child(badge).on_click(cx.listener(|this, _, _, cx| {
             this.logo.menu = !this.logo.menu;
             cx.notify();

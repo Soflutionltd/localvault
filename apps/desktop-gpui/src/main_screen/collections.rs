@@ -273,6 +273,7 @@ impl MainScreen {
     pub(super) fn choose_collection(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         self.all_accounts = true;
+        self.history = Default::default();
         self.nav = Nav::All;
         cx.notify();
         self.change_collections(move |settings| settings.active_collection_id = id, |_, _, _| {}, window, cx);

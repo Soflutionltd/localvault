@@ -322,7 +322,7 @@ impl MainScreen {
             list = list.child(
                 option(("otp-link-entry", row.id.as_u128() as usize).into())
                     .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::Compact)
-                        .unwrap_or_else(|| item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Compact)))
+                        .unwrap_or_else(|| item_badge(row.template, &row.title, &row.first_url, BadgeSize::Compact)))
                     .child(meta(title.into(), sub.into()))
                     .on_click(cx.listener(move |this, _, window, cx| this.otp_link_to_entry(id, window, cx))),
             );
@@ -425,6 +425,7 @@ mod tests {
             password_revision: None,
             id: Uuid::new_v4(),
             vault_id: Uuid::nil(),
+            template: kind.into(),
             kind,
             title: title.into(),
             subtitle: String::new(),

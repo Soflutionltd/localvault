@@ -12,11 +12,12 @@ use uuid::Uuid;
 use vault_core::{CustomField, Item, ItemDraft, ItemKind, PasswordOptions, generate_password};
 use zeroize::Zeroizing;
 
-use crate::main_screen::{BadgeSize, KINDS, category, item_badge};
+use crate::main_screen::{BadgeSize, item_badge};
+use crate::templates::{ALL, MARKER, Template};
 use crate::ui::{
     accent_color, accent_hover_color, detail_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA,
     ButtonTone, danger_color, FONT_MONO, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint, icon,
-    icon_button, kind_art, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
+    icon_button, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
 };
 
 mod logos;
@@ -93,14 +94,14 @@ impl Kept {
     }
 }
 
-fn kind_badge(kind: ItemKind) -> Img {
-    kind_art(kind, 34.)
+fn kind_badge(kind: Template) -> Img {
+    kind.art(34.)
 }
 
 // ---- Choice of a kind ----------------------------------------------------------------------
 
 pub enum PickerEvent {
-    Choose(ItemKind),
+    Choose(Template),
     /// "Importer depuis un navigateur ou gestionnaire".
     Import,
     Close,
@@ -134,18 +135,18 @@ impl ItemPicker {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
-    fn shown(&self, cx: &App) -> Vec<ItemKind> {
+    fn shown(&self, cx: &App) -> Vec<Template> {
         let query = self.query(cx);
-        KINDS
+        ALL
             .into_iter()
             .filter(|kind| {
-                let meta = category(*kind);
                 if query.is_empty() {
-                    return self.more || meta.primary;
+                    return self.more || kind.primary();
                 }
-                meta.label.to_lowercase().contains(&query)
-                    || meta.plural.to_lowercase().contains(&query)
-                    || kind.as_str().contains(&query)
+                kind.label().to_lowercase().contains(&query)
+                    || kind.plural().to_lowercase().contains(&query)
+                    || kind.key().contains(&query)
+                    || (*kind == Template::Native(ItemKind::Login) && "connexion".contains(&query))
             })
             .collect()
     }
@@ -181,7 +182,7 @@ impl Render for ItemPicker {
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(ink_color()))
-                                .child(category(kind).label),
+                                .child(kind.label()),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(PickerEvent::Choose(kind)))),
                 );
@@ -203,8 +204,8 @@ impl Render for ItemPicker {
             );
         }
         let mut hidden = div().flex().gap(px(6.)).opacity(0.72);
-        for kind in KINDS.into_iter().filter(|kind| !category(*kind).primary) {
-            hidden = hidden.child(kind_art(kind, 17.));
+        for kind in ALL.into_iter().filter(|kind| !kind.primary()) {
+            hidden = hidden.child(kind.art(17.));
         }
         backdrop("picker-backdrop")
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PickerEvent::Close)))
@@ -404,6 +405,7 @@ enum MenuOwner {
 pub struct ItemEditor {
     logo: logos::LogoEditor,
     id: Option<Uuid>,
+    template: Template,
     kind: ItemKind,
     vault_id: Uuid,
     vaults: Vec<EditorVault>,
@@ -472,7 +474,11 @@ fn default_fields(kind: ItemKind) -> &'static [(&'static str, &'static str, &'st
             ("Nom", "", "text", "", ""),
             ("E-mail", "", "email", "Coordonnées", ""),
             ("Téléphone", "", "phone", "Coordonnées", ""),
-            ("Adresse", "", "text", "Coordonnées", ""),
+            ("Adresse", "", "text", "Adresse", ""),
+            ("Complément d’adresse", "", "text", "Adresse", ""),
+            ("Code postal", "", "text", "Adresse", ""),
+            ("Ville", "", "text", "Adresse", ""),
+            ("Pays", "", "text", "Adresse", ""),
             ("Date de naissance", "", "date", "Identification", ""),
             ("Organisation", "", "text", "Identification", ""),
         ],
@@ -539,18 +545,19 @@ fn truthy(value: &str) -> bool {
 
 impl ItemEditor {
     pub fn new(
-        kind: ItemKind,
+        template: Template,
         existing: Option<&Item>,
         vaults: Vec<EditorVault>,
         home: Uuid,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let kind = existing.map_or(kind, |item| item.kind);
+        let template = existing.map_or(template, Template::of);
+        let kind = template.base();
         let mut kept = Kept::default();
         let title = kept.line(
             existing.map_or("", |item| item.title.as_str()),
-            &format!("Titre ({})", category(kind).label),
+            &format!("Titre ({})", template.label()),
             false,
             window,
             cx,
@@ -580,12 +587,13 @@ impl ItemEditor {
         let mut editor = Self {
             logo: logos::LogoEditor::default(),
             id: existing.map(|item| item.id),
+            template,
             kind,
             vault_id: existing.map_or(home, |item| item.vault_id),
             vaults,
-            show_username: kind == ItemKind::Login || existing.is_some_and(|item| !item.username.is_empty()),
+            show_username: (kind == ItemKind::Login && template != Template::Password) || existing.is_some_and(|item| !item.username.is_empty()),
             show_password: kind == ItemKind::Login || existing.is_some_and(|item| !item.password.is_empty()),
-            show_totp: kind == ItemKind::Login || existing.is_some_and(|item| item.totp_uri.is_some()),
+            show_totp: template == Template::Native(ItemKind::Login) || existing.is_some_and(|item| item.totp_uri.is_some()),
             title,
             username,
             password,
@@ -617,7 +625,7 @@ impl ItemEditor {
                     editor.push_url(url, window, cx);
                 }
                 window.focus(&editor.focus, cx);
-                for field in item.custom_fields.iter().filter(|field| field.kind != STRICT_KIND) {
+                for field in item.custom_fields.iter().filter(|field| field.kind != STRICT_KIND && field.kind != MARKER) {
                     let kind = if field.kind.is_empty() { "text" } else { field.kind.as_str() };
                     let seed = FieldSeed { name: &field.name, value: &field.value, kind, placeholder: "" };
                     let section = editor.section_key(&field.section, window, cx);
@@ -625,11 +633,17 @@ impl ItemEditor {
                 }
             }
             None => {
-                for (name, value, kind, section, placeholder) in default_fields(kind) {
+                for (name, value, kind, section, placeholder) in default_fields(kind).iter().filter(|_| matches!(template, Template::Native(_))) {
                     let section = editor.section_key(section, window, cx);
                     editor.push_field(FieldSeed { name, value, kind, placeholder }, section, window, cx);
                 }
                 editor.title.update(cx, |state, cx| state.focus(window, cx));
+            }
+        }
+        // A sparse saved record still offers every empty slot when edited again.
+        for (name, kind) in template.fields() {
+            if existing.is_none_or(|item| !item.custom_fields.iter().any(|field| field.name == *name)) {
+                editor.push_field(FieldSeed { name, kind, value: "", placeholder: "" }, None, window, cx);
             }
         }
         if editor.urls.is_empty() {
@@ -768,7 +782,7 @@ impl ItemEditor {
         }
         self.commit_tag(cx);
         let has_site = self.urls.iter().any(|(_, url)| looks_like_a_site(url.read(cx).value().trim()));
-        if self.kind == ItemKind::Login && !has_site && !self.unfillable_confirmed {
+        if self.template == Template::Native(ItemKind::Login) && !has_site && !self.unfillable_confirmed {
             self.unfillable_confirmed = true;
             self.error = Some(
                 "Aucun site web renseigné : cet identifiant ne pourra pas être rempli automatiquement. Ajoutez une URL ou cliquez à nouveau sur Enregistrer pour confirmer."
@@ -813,7 +827,7 @@ impl ItemEditor {
     /// What was typed, cleaned as the web build does before `put_item`.
     pub fn request(&self, cx: &App) -> SaveRequest {
         let text = |state: &Entity<InputState>| self.kept.text(state, cx);
-        let mut custom_fields = Vec::new();
+        let mut custom_fields: Vec<_> = self.template.marker().into_iter().collect();
         for field in &self.fields {
             let value = match &field.value {
                 FieldValue::Line(state) => text(state).trim().to_string(),
@@ -857,7 +871,7 @@ impl ItemEditor {
             draft: ItemDraft {
                 id: self.id,
                 kind: self.kind,
-                title: if title.is_empty() { category(self.kind).label.to_string() } else { title },
+                title: if title.is_empty() { self.template.label().to_string() } else { title },
                 urls: self
                     .urls
                     .iter()
@@ -1004,7 +1018,7 @@ impl ItemEditor {
     }
 
     fn login_card(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let login = self.kind == ItemKind::Login;
+        let login = self.template == Template::Native(ItemKind::Login) || self.urls.iter().any(|(_, u)| !u.read(cx).value().is_empty());
         if !login && !self.show_username && !self.show_password && !self.show_totp {
             return None;
         }

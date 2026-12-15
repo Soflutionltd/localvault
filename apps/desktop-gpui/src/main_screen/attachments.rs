@@ -102,6 +102,14 @@ impl MainScreen {
     }
 
     /// The card of the entry's files, with what can be done to each.
+    pub(super) fn pick_document(&mut self, item_id: Uuid, cx: &mut Context<Self>) {
+        self.run_on_attachment(
+            Command::PickAttachment { item_id: item_id.to_string() },
+            |answer| (answer["cancelled"] != true).then(|| "Fichier chiffré ajouté à la fiche.".to_string()),
+            cx,
+        );
+    }
+
     pub(super) fn attachments_card(&self, item: &Item, cx: &mut Context<Self>) -> Div {
         let item_id = item.id;
         let title = if item.attachments.is_empty() {
@@ -113,11 +121,7 @@ impl MainScreen {
         if !item.deleted {
             head = head.child(small_button("attach", "+ Joindre un fichier", ButtonTone::Ghost).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    this.run_on_attachment(
-                        Command::PickAttachment { item_id: item_id.to_string() },
-                        |answer| (answer["cancelled"] != true).then(|| "Fichier chiffré ajouté à la fiche.".to_string()),
-                        cx,
-                    );
+                    this.pick_document(item_id, cx);
                 },
             )));
         }
@@ -178,6 +182,16 @@ impl MainScreen {
                         }),
                     ),
                 );
+            }
+            if crate::templates::Template::of(item) == crate::templates::Template::Document {
+                card = card.child(
+                    div().flex().flex_col().items_center().gap(px(8.)).py(px(12.))
+                        .child(crate::templates::Template::Document.art(42.))
+                        .child(div().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                        .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(detail))
+                        .child(actions.flex_wrap().justify_center()),
+                );
+                continue;
             }
             card = card.child(
                 div()
