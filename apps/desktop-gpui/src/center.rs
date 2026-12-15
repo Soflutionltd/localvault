@@ -454,7 +454,7 @@ impl Center {
                 let proof = (pending.role == "coowner").then(|| {
                     let account = look.status.account(&pending.screen_account_id);
                     ProofRequest {
-                        title: "Devenir copropriétaire".into(),
+                        title: "Devenir propriétaire".into(),
                         detail: "Confirmez avec le code 2FA de votre compte. La personne qui vous invite validera ensuite votre demande avec son propre code.".into(),
                         needs_totp: true,
                         has_totp: account.is_some_and(|a| a.has_totp),

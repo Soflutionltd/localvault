@@ -1,7 +1,7 @@
 //! Who has access to what, over the whole window: the page of a vault (`drawVaultPage()`), the
 //! sharing of vaults (`drawShareView()`) and the people of every vault (`drawPeopleSettings()`),
 //! as the shipped app draws them. Every change goes through the backend, which keeps the rules:
-//! one owner per vault, administrators under it, and the proof asked before a member change.
+//! owners above administrators, and the proof required before a member change.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -340,13 +340,7 @@ impl SharingPage {
             return invitation_roles(false);
         };
         match self.mode {
-            Mode::Organisation => match invited_vault(&data.vaults, &self.target) {
-                Some(vault) if matches!(self.target, InviteTarget::AllVaults(_)) && vault.is_owner() => {
-                    &["manager", "editor", "readonly", "autofill", "coowner"]
-                }
-                Some(vault) => invitation_roles(vault.is_owner()),
-                None => &[],
-            },
+            Mode::Organisation => crate::share_data::organisation_roles(&data.vaults, &self.target),
             // Only the owner of a protected vault names an administrator.
             _ => invitation_roles(data.members.protected && self.vault().is_some_and(VaultInfo::is_owner)),
         }
@@ -1126,7 +1120,7 @@ impl SharingPage {
         let mut card = section_card().child(card_title("Membres, rôles et transfert"));
         if data.members.protected {
             card = card.child(description(
-                "Les propriétaires gèrent les administrateurs et les membres. Les administrateurs gèrent uniquement les membres. Chaque propriétaire confirme les changements avec son propre 2FA.",
+                "Personne ne peut retirer un propriétaire ni réduire ses droits. Les propriétaires gèrent les administrateurs et les membres. Les administrateurs gèrent uniquement les membres. Chaque propriétaire utilise son propre 2FA.",
             ));
         }
         let Some(vault) = self.vault() else {
@@ -1446,7 +1440,7 @@ impl SharingPage {
             .child(card_title("Inviter une personne"))
             .child(description(
                 if targets.iter().any(|(target, _)| matches!(target, InviteTarget::AllVaults(_))) {
-                    "Pour ajouter un copropriétaire à votre entreprise, choisissez « Tous les coffres partagés » puis « Copropriétaire ». Le coffre Personnel reste privé."
+                    "Pour inviter un propriétaire, choisissez « Tous les coffres partagés » puis « Propriétaire ». Le coffre Personnel reste privé."
                 } else {
                     "Choisissez un coffre ou invitez la personne à utiliser l’application seule. Le coffre Personnel reste privé."
                 },

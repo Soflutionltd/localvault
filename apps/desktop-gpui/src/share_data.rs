@@ -144,8 +144,7 @@ pub fn members_of(answer: &Value) -> MemberList {
 /// `roleLabel()` and `invitationRoleLabel()`: owners, then administrators, then the rest.
 pub fn role_label(role: &str) -> &'static str {
     match role {
-        "coowner" => "Copropriétaire",
-        "admin" | "owner" => "Propriétaire",
+        "admin" | "coowner" | "owner" => "Propriétaire",
         "manager" => "Administrateur",
         "editor" => "Édition",
         "autofill" => "Remplissage seul",
@@ -195,11 +194,13 @@ pub fn member_actions(list: &MemberList, is_owner: bool, member: &Member) -> Mem
         return MemberActions::None;
     }
     let company = list.members.iter().any(|m| !m.removed && m.role == "coowner");
-    if member.role == "coowner" || (company && member.role == "admin" && !member.own) {
-        return MemberActions::None;
-    }
-    if list.protected && member.role == "admin" {
-        return if is_owner { MemberActions::DropDevice } else { MemberActions::None };
+    // Only a paired device can be detached. An independent owner is never a device to drop.
+    if matches!(member.role.as_str(), "admin" | "coowner" | "owner") {
+        return if is_owner && member.own && member.role != "coowner" {
+            MemberActions::DropDevice
+        } else {
+            MemberActions::None
+        };
     }
     let limited = LIMITED_ROLES.contains(&member.role.as_str());
     if list.protected && !is_owner && !limited {
@@ -216,6 +217,17 @@ pub fn member_actions(list: &MemberList, is_owner: bool, member: &Member) -> Mem
 /// The roles an invitation can give: administrator only from the owner.
 pub fn invitation_roles(may_name_admin: bool) -> &'static [&'static str] {
     if may_name_admin { &OWNER_ROLES } else { &LIMITED_ROLES }
+}
+
+/// Only an owner inviting across the entire account can offer ownership.
+pub fn organisation_roles(vaults: &[VaultInfo], target: &InviteTarget) -> &'static [&'static str] {
+    match invited_vault(vaults, target) {
+        Some(vault) if matches!(target, InviteTarget::AllVaults(_)) && vault.is_owner() => {
+            &["coowner", "manager", "editor", "readonly", "autofill"]
+        }
+        Some(vault) => invitation_roles(vault.is_owner()),
+        None => &[],
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,7 +301,7 @@ const FULL_ACCESS_ROLE: &str = "Administrateur de tous les coffres partagés";
 pub fn invitation_gives(invite: &SentInvitation) -> &'static str {
     if !invite.full_access { return role_label(&invite.role); }
     match invite.role.as_str() {
-        "coowner" => "Copropriétaire de tous les coffres partagés actuels et futurs",
+        "coowner" => "Propriétaire de tous les coffres partagés actuels et futurs",
         "manager" => FULL_ACCESS_ROLE,
         "editor" => "Édition sur tous les coffres partagés de l’invitation",
         "autofill" => "Remplissage seul sur tous les coffres partagés de l’invitation",
@@ -312,7 +324,7 @@ pub fn sent_invitation_line(invite: &SentInvitation, until: &str) -> String {
 /// What the person who invited reads before letting someone in from the list of a vault.
 pub fn let_in_detail(invite: &SentInvitation, request: &JoinRequest, vault_name: &str) -> String {
     let outcome = if invite.role == "coowner" {
-        "deviendra copropriétaire de tous les coffres partagés actuels et futurs. Aucun propriétaire ne pourra retirer un autre propriétaire".to_string()
+        "deviendra propriétaire de tous les coffres partagés actuels et futurs. Personne ne pourra lui retirer ce rôle".to_string()
     } else if invite.full_access && invite.role != "manager" {
         format!("aura le droit « {} » sur les coffres partagés à la date de l’invitation", role_label(&invite.role))
     } else if invite.full_access {
@@ -335,7 +347,7 @@ pub fn join_request_detail(invite: &SentInvitation, request: &JoinRequest, vault
         format!("sur l'appareil « {} »", request.device_name)
     };
     let purpose = if invite.role == "coowner" {
-        "pour devenir copropriétaire de tous les coffres partagés actuels et futurs, avec son propre 2FA. Aucun propriétaire ne pourra en retirer un autre".to_string()
+        "pour devenir propriétaire de tous les coffres partagés actuels et futurs, avec son propre 2FA. Aucun propriétaire ne pourra en retirer un autre".to_string()
     } else if invite.full_access && invite.role != "manager" {
         format!("pour accéder aux coffres partagés à la date de l’invitation avec le droit « {} »", role_label(&invite.role))
     } else if invite.full_access {
@@ -483,7 +495,7 @@ pub fn pending_of(answer: &Value) -> Result<Option<PendingInvitation>, String> {
 
 pub fn pending_text(pending: &PendingInvitation, until: &str) -> String {
     if pending.role == "coowner" {
-        return format!("{} vous invite à devenir copropriétaire des coffres partagés de l’entreprise. Utilisez un compte dédié avec votre propre 2FA. Les futurs coffres partagés que vous créerez seront aussi accessibles aux autres propriétaires. Votre coffre Personnel reste privé. Invitation valable jusqu’au {until}.", pending.inviter_label);
+        return format!("{} vous invite à devenir propriétaire des coffres partagés de l’entreprise. Utilisez un compte dédié avec votre propre 2FA. Les futurs coffres partagés que vous créerez seront aussi accessibles aux autres propriétaires. Votre coffre Personnel reste privé. Invitation valable jusqu’au {until}.", pending.inviter_label);
     }
     format!(
         "{} vous invite avec le rôle {}. Votre demande part vers son appareil « {} » : le coffre apparaîtra ici dès que votre demande sera acceptée. Invitation valable jusqu'au {until}.",
@@ -637,7 +649,7 @@ impl InvitationSender {
         let file = "{file}";
         if french {
             let access = match (all_vaults, role) {
-                (true, "coowner") => "Vous deviendrez copropriétaire de tous les coffres partagés actuels et futurs. Utilisez un compte dédié à ce partage avec votre propre application 2FA.".into(),
+                (true, "coowner") => "Vous deviendrez propriétaire de tous les coffres partagés actuels et futurs. Utilisez un compte dédié à ce partage avec votre propre application 2FA.".into(),
                 (true, "manager") => "Vous aurez le rôle d’administrateur sur tous les coffres partagés actuels et futurs.".into(),
                 (true, _) => format!("Vous aurez le droit « {} » sur tous les coffres partagés à la date de cette invitation.", role_label(role)),
                 (false, _) => format!("Vous aurez le niveau d’accès « {} » sur le coffre « {vault} ».", role_label(role)),
@@ -656,10 +668,10 @@ impl InvitationSender {
             ].join("\n"));
         }
         let access = match role {
-            "coowner" => "co-owner", "manager" => "administrator", "editor" => "edit", "autofill" => "autofill-only", _ => "read-only",
+            "coowner" => "owner", "manager" => "administrator", "editor" => "edit", "autofill" => "autofill-only", _ => "read-only",
         };
         let scope = match (all_vaults, role) {
-            (true, "coowner") => "You will co-own all current and future shared vaults. Use a dedicated account for this shared access with your own authenticator.".into(),
+            (true, "coowner") => "You will be an owner of all current and future shared vaults. Use a dedicated account for this shared access with your own authenticator.".into(),
             (true, "manager") => "You will be an administrator of all current and future shared vaults.".into(),
             (true, _) => format!("You will have {access} access to all vaults shared as of the date of this invitation."),
             (false, _) => format!("You will have {access} access to the “{vault}” vault."),
@@ -772,7 +784,7 @@ pub fn people(vaults: &[VaultInfo], members: &[(String, Vec<Member>)], invitatio
         for member in list.iter().filter(|member| !member.me && !member.own && !member.removed) {
             let name = if member.label.is_empty() { "Personne sans nom" } else { &member.label };
             let index = place(name, vault, role_label(&member.role).to_string());
-            if member.full_access {
+            if member.full_access && member.role == "manager" {
                 everywhere.push((index, vault.id.clone(), member.ed25519.clone()));
             }
         }
@@ -919,10 +931,12 @@ mod tests {
         me["me"] = json!(true);
         let mut gone = member("k9", "editor", "parti@exemple.fr");
         gone["removed"] = json!(true);
+        let mut paired = member("k1", "admin", "");
+        paired["own"] = json!(true);
         let list = members_of(&json!({
             "protected": true,
             "can_manage": true,
-            "members": [member("k3", "readonly", "lea@exemple.fr"), gone, member("k2", "manager", "noe@exemple.fr"), me, member("k1", "admin", "")],
+            "members": [member("k3", "readonly", "lea@exemple.fr"), gone, member("k2", "manager", "noe@exemple.fr"), me, paired],
         }));
         let shown = visible_members(&list);
         assert_eq!(shown.iter().map(|member| member.ed25519.as_str()).collect::<Vec<_>>(), ["k0", "k1", "k2", "k3"]);
@@ -948,10 +962,47 @@ mod tests {
         // An older vault without protection never names a second owner.
         let mut old = list.clone();
         old.protected = false;
+        assert_eq!(member_actions(&old, true, shown[1]), MemberActions::DropDevice);
         assert_eq!(
-            member_actions(&old, true, shown[1]),
-            MemberActions::Manage { roles: ["admin", "editor", "readonly", "autofill"].map(String::from).to_vec(), transfer: false }
+            member_actions(&old, true, shown[3]),
+            MemberActions::Manage { roles: ["editor", "readonly", "autofill"].map(String::from).to_vec(), transfer: false }
         );
+    }
+
+    #[test]
+    fn organisation_offers_ownership_first_only_for_all_shared_vaults() {
+        let mut vaults = vaults_of(&vaults());
+        let all = InviteTarget::AllVaults("primary".into());
+        let single = InviteTarget::Vault("f".into());
+        for actor in ["admin", "coowner"] {
+            vaults[1].role = actor.into();
+            let roles = super::organisation_roles(&vaults, &all);
+            assert_eq!(roles, ["coowner", "manager", "editor", "readonly", "autofill"]);
+            assert_eq!(roles.iter().map(|role| super::role_label(role)).collect::<Vec<_>>(),
+                ["Propriétaire", "Administrateur", "Édition", "Lecture seule", "Remplissage seul"]);
+            assert_eq!(super::organisation_roles(&vaults, &single), &roles[1..]);
+        }
+        vaults[1].role = "manager".into();
+        assert!(super::organisation_roles(&vaults, &all).is_empty());
+        assert_eq!(super::organisation_roles(&vaults, &single), ["editor", "readonly", "autofill"]);
+    }
+
+    #[test]
+    fn no_independent_owner_can_be_removed_or_demoted() {
+        for role in ["admin", "coowner", "owner"] {
+            let mut owner = member("k1", role, "owner@example.invalid");
+            owner["full_access"] = json!(true);
+            let list = members_of(&json!({
+                "protected": true, "can_manage": true, "members": [owner, member("k2", "manager", "")]
+            }));
+            assert_eq!(super::role_label(role), "Propriétaire");
+            for actor_is_owner in [false, true] {
+                assert_eq!(member_actions(&list, actor_is_owner, &list.members[0]), MemberActions::None);
+            }
+            assert!(matches!(member_actions(&list, true, &list.members[1]), MemberActions::Manage { .. }));
+            let people = people(&vaults_of(&vaults()), &[("f".into(), list.members)], &[], |_| String::new());
+            assert!(people.iter().find(|p| p.name == "owner@example.invalid").unwrap().keys_to_withdraw().is_empty());
+        }
     }
 
     #[test]
@@ -1091,6 +1142,7 @@ mod tests {
         let sender = InvitationSender { name: "Camille".into(), email: "camille@example.org".into(), business: false };
         for french in [true, false] {
             let text = sender.vault_email("Famille", true, french, "coowner");
+            assert!(text.body.contains(if french { "Vous deviendrez propriétaire" } else { "You will be an owner" }));
             assert!(text.body.contains(if french { "mon compte personnel" } else { "my personal account" }));
             assert!(!text.body.contains(if french { "entreprise" } else { "business" }));
         }

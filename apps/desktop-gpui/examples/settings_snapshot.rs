@@ -112,7 +112,8 @@ pub(super) fn run() {
         click(&mut cx, 627., 315.);
         shoot(&mut cx, "company-menu.png");
         click(&mut cx, 244., 454.);
-        click(&mut cx, 511., 359.);
+        shoot(&mut cx, "company-default.png");
+        click(&mut cx, 65., 359.);
         shoot(&mut cx, "company.png");
         return;
     }

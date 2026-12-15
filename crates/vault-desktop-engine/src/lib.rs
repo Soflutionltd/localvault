@@ -3588,7 +3588,7 @@ pub async fn dispatch(
             // Presence here, single-use verification in the same store lock as the signed answer.
             confirm_account_proof(state, &id, MemberChangeProof {
                 totp_code: None, current_password: current_password.as_deref(), require_totp: false,
-            }, "accepter la copropriété des coffres partagés").await?;
+            }, "devenir propriétaire des coffres partagés").await?;
             let node = node_for_account(state, Some(&id))?;
             if invitation_file::pending().as_deref() != Some(text.as_str()) {
                 return Err("L’invitation a changé. Ouvrez-la à nouveau.".into());

@@ -177,7 +177,7 @@ impl Store {
         };
         let mut people = self.company_keys(id)?;
         if people.is_empty() {
-            return Err(Error::Message("Une demande de copropriété est en attente. Terminez-la ou annulez-la avant de créer un coffre partagé.".into()));
+            return Err(Error::Message("Une demande pour devenir propriétaire est en attente. Terminez-la ou annulez-la avant de créer un coffre partagé.".into()));
         }
         if self.vault_record(id)?.kind != VaultKind::Shared || self.has_account_totp()?.is_none() {
             return Err(Error::AccessDenied);
@@ -287,7 +287,7 @@ impl Store {
         for id in self.full_access_vaults()? {
             if self.transfers_for(id)?.iter().any(|t| t.state.rank() < 2) {
                 return Err(Error::Message(
-                    "Terminez ou annulez le transfert en cours avant d’inviter un copropriétaire."
+                    "Terminez ou annulez le transfert en cours avant d’inviter un propriétaire."
                         .into(),
                 ));
             }
