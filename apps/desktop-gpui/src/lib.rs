@@ -13,6 +13,7 @@ pub mod import_page;
 pub mod look;
 pub mod main_screen;
 pub mod otpauth_link;
+mod site_icons;
 pub mod ui;
 pub mod settings_page;
 pub mod share_data;

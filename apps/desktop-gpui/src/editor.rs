@@ -19,6 +19,8 @@ use crate::ui::{
     icon_button, kind_art, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
 };
 
+mod logos;
+
 const SWITCH_ON: u32 = 0x34c759;
 const STRICT_KIND: &str = "strict_host_match";
 const CODES_KIND: &str = "recovery_codes";
@@ -400,6 +402,7 @@ enum MenuOwner {
 }
 
 pub struct ItemEditor {
+    logo: logos::LogoEditor,
     id: Option<Uuid>,
     kind: ItemKind,
     vault_id: Uuid,
@@ -575,6 +578,7 @@ impl ItemEditor {
         });
         let subscription = cx.observe(&title, |_, _, cx| cx.notify());
         let mut editor = Self {
+            logo: logos::LogoEditor::default(),
             id: existing.map(|item| item.id),
             kind,
             vault_id: existing.map_or(home, |item| item.vault_id),
@@ -649,6 +653,7 @@ impl ItemEditor {
     fn push_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.key();
         let url = self.kept.line(url, "https://exemple.fr", false, window, cx);
+        self.watch_url(key, &url, window, cx);
         self.urls.push((key, url));
     }
 
@@ -758,6 +763,9 @@ impl ItemEditor {
     /// "Enregistrer": a login without any site is asked for twice, as it cannot be filled in
     /// a browser.
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.logo.loading {
+            return;
+        }
         self.commit_tag(cx);
         let has_site = self.urls.iter().any(|(_, url)| looks_like_a_site(url.read(cx).value().trim()));
         if self.kind == ItemKind::Login && !has_site && !self.unfillable_confirmed {
@@ -778,6 +786,8 @@ impl ItemEditor {
     fn escape(&mut self, cx: &mut Context<Self>) {
         if self.tag_input.take().is_some() {
             // Nothing is kept of the tag.
+        } else if self.logo.menu {
+            self.logo.menu = false;
         } else if self.menu.is_some() || self.vault_menu {
             self.menu = None;
             self.vault_menu = false;
@@ -1038,6 +1048,7 @@ impl ItemEditor {
                                 move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.urls.retain(|(candidate, _)| *candidate != key);
+                                    this.logo.watches.remove(&key);
                                     cx.notify();
                                 },
                             )))
@@ -1477,7 +1488,7 @@ impl Render for ItemEditor {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .child(item_badge(self.kind, &title, &first_url, BadgeSize::Large))
+                .child(self.logo_button(&title, &first_url, cx))
                 .child(
                     div()
                         .flex_1()
@@ -1493,6 +1504,15 @@ impl Render for ItemEditor {
                         .child(bare_input(&self.title, 17., 26.).font_weight(FontWeight::SEMIBOLD)),
                 ),
         );
+        if self.logo.loading {
+            body = body.child(div().text_size(px(13.)).child("Chargement de l’image…"));
+        } else if self.logo.menu {
+            body = body.child(self.logo_actions(cx));
+        }
+        if matches!(self.logo.edit, crate::site_icons::Edit::Replace(_)) {
+            body = body.child(div().text_size(px(13.)).text_color(rgb(INK_SECONDARY))
+                .child("Logo personnalisé prêt (enregistrez la fiche pour le conserver)."));
+        }
         if let Some(card) = self.login_card(cx) {
             body = body.child(card);
         }

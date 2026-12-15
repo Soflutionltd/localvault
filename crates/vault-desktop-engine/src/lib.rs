@@ -1348,7 +1348,7 @@ pub async fn dispatch(
                 return Err("le compte principal ne peut pas être retiré".into());
             }
             lock_account(state, Some(&account_id)).await;
-            touch::clear_password_for(&account_id);
+            touch::clear_password_for(&account_id)?;
             account_link::forget_account(&account_id);
             agent_open::forget_account(state, &account_id)?;
             {
@@ -1500,17 +1500,17 @@ pub async fn dispatch(
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.unlock_with_touch_id = true;
-                let _ = current.save();
+                current.save_unlock()?;
             }
             Ok(status(state))
         }
         Command::DisableTouchId { account_id } => {
             let acc_id = resolve_account_id(state, account_id.as_deref());
-            touch::clear_password_for(&acc_id);
+            touch::clear_password_for(&acc_id)?;
             if acc_id == PRIMARY_ACCOUNT_ID {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
                 current.unlock_with_touch_id = false;
-                let _ = current.save();
+                current.save_unlock()?;
             }
             Ok(status(state))
         }
@@ -1580,10 +1580,16 @@ pub async fn dispatch(
             ))?;
             let value =
                 bind_account_store(state, &acc_id, store, &resolved_path, true, true, None).await?;
-            if remember_touch_id {
-                let _ = touch::store_password_for(&acc_id, &new_password);
+            // Recovery has already replaced the master password. Never leave a session
+            // open behind an error, or invite the user to repeat a completed recovery.
+            let remembered = if remember_touch_id {
+                touch::store_password_for(&acc_id, &new_password)
             } else {
-                touch::clear_password_for(&acc_id);
+                touch::clear_password_for(&acc_id)
+            };
+            if remembered.is_err() {
+                lock_account(state, Some(&acc_id)).await;
+                return Err("Compte récupéré. Le déverrouillage biométrique n’a pas pu être mis à jour. Utilisez votre nouveau mot de passe.".into());
             }
             Ok(value)
         }
@@ -1645,13 +1651,14 @@ pub async fn dispatch(
                 },
             )
             .await?;
-            if remember_touch_id {
-                if let Err(err) = touch::store_password_for(&acc_id, &password) {
-                    lock_account(state, Some(&acc_id)).await;
-                    return Err(err);
-                }
+            let remembered = if remember_touch_id {
+                touch::store_password_for(&acc_id, &password)
             } else {
-                touch::clear_password_for(&acc_id);
+                touch::clear_password_for(&acc_id)
+            };
+            if let Err(err) = remembered {
+                lock_account(state, Some(&acc_id)).await;
+                return Err(err);
             }
             touch_embedded::cancel(host);
             Ok(value)
@@ -1954,10 +1961,9 @@ pub async fn dispatch(
                 return Err("coffre verrouillé".into());
             }
             for acc_id in &target_ids {
-                let _ = with_account_store(state, acc_id, |store| {
-                    ui(store.dismiss_alert(&alert_key))?;
-                    Ok(())
-                });
+                with_account_store(state, acc_id, |store| {
+                    ui(store.dismiss_alert(&alert_key))
+                })?;
             }
             Ok(json!({ "ok": true }))
         }
@@ -1966,11 +1972,13 @@ pub async fn dispatch(
             alert_key,
         } => {
             let target_ids = target_unlocked_account_ids(state, account_id.as_deref());
+            if target_ids.is_empty() {
+                return Err("coffre verrouillé".into());
+            }
             for acc_id in &target_ids {
-                let _ = with_account_store(state, acc_id, |store| {
-                    ui(store.restore_alert(&alert_key))?;
-                    Ok(())
-                });
+                with_account_store(state, acc_id, |store| {
+                    ui(store.restore_alert(&alert_key))
+                })?;
             }
             Ok(json!({ "ok": true }))
         }
@@ -1994,7 +2002,7 @@ pub async fn dispatch(
             for acc_id in &target_ids {
                 let (acc_name, acc_color) = account_meta(state, acc_id);
                 let events = with_account_store(state, acc_id, |store| {
-                    Ok(store.list_activity(cap).unwrap_or_default())
+                    ui(store.list_activity(cap))
                 })?;
                 for ev in events {
                     combined.push((

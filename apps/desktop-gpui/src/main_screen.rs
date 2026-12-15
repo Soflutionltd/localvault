@@ -17,9 +17,15 @@ use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, lis
 use zeroize::Zeroizing;
 
 mod attachments;
+mod collections;
 mod entry_views;
+mod insights;
+mod icons;
+mod links;
+mod markdown;
 mod passkeys;
 mod system;
+mod transfer;
 
 use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
 use crate::devices_page::{DevicesEvent, DevicesPage};
@@ -144,6 +150,7 @@ struct Action {
 #[derive(Default)]
 struct Audit {
     report: SecurityAuditReport,
+    dismissed: HashSet<String>,
     /// Passwords from the strongest to the weakest: strong, good, medium, weak.
     strengths: [usize; 4],
     /// Out of a hundred passwords, how many are used once. None without a password.
@@ -353,6 +360,7 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
         vault_scores,
         actions,
         history: Vec::new(),
+        dismissed: dismissed.clone(),
         report,
     }
 }
@@ -422,7 +430,18 @@ struct VaultRow {
     shared: bool,
 }
 
+// This identifies an edit, even when two devices write in the same millisecond.
+// No password or password digest is kept to validate a late response.
+type Revision = (u64, u32, [u8; 32]);
+
+fn password_revision(item: &Item) -> Option<Revision> {
+    (!item.archived && !item.deleted && !item.password.is_empty())
+        .then_some((item.updated.ts, item.updated.counter, item.updated.actor))
+}
+
 struct ItemRow {
+    hosts: Vec<String>,
+    password_revision: Option<Revision>,
     id: Uuid,
     vault_id: Uuid,
     kind: ItemKind,
@@ -451,6 +470,7 @@ struct ItemRow {
 enum Modal {
     Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
+    Transfer(Box<transfer::Transfer>),
 }
 
 /// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
@@ -537,10 +557,13 @@ fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
 }
 
 pub struct MainScreen {
+    icons: icons::Icons,
     vault: Vault,
     audit: Audit,
     /// How many times each password was seen in known leaks, as the last search told.
     breached: HashMap<Uuid, u64>,
+    checked_revisions: HashMap<Uuid, Revision>,
+    leak_request: Option<Uuid>,
     leaks: Leaks,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
@@ -549,6 +572,9 @@ pub struct MainScreen {
     selected: Option<Uuid>,
     detail: Option<Item>,
     revealed: HashSet<SharedString>,
+    links: links::Links,
+    journal: insights::Journal,
+    check_health: bool,
     search: Entity<InputState>,
     focus: FocusHandle,
     empty_art: Arc<Image>,
@@ -588,6 +614,10 @@ pub struct MainScreen {
     look: crate::look::Look,
     /// The window that adds a two-factor link handed over by the system.
     otp_link: Option<system::OtpLinkModal>,
+    /// The groups of vaults of the settings, and the one the screen is narrowed to.
+    collections: collections::Collections,
+    /// The setting that draws the notes as Markdown.
+    markdown_notes: bool,
     _subscriptions: [Subscription; 2],
 }
 
@@ -595,9 +625,10 @@ impl EventEmitter<MainEvent> for MainScreen {}
 
 impl MainScreen {
     pub fn new(snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("Rechercher dans {}", snapshot.account_name))
-        });
+        let settings = Settings::load();
+        let collections = collections::Collections::read(&settings);
+        let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
         let subscriptions = [
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -639,18 +670,26 @@ impl MainScreen {
             CenterEvent::ShowAll => this.select_nav(Nav::All, window, cx),
             CenterEvent::Closed => window.focus(&this.focus, cx),
         });
-        Self {
+        let mut screen = Self {
+            icons: icons::Icons::default(),
             vault: snapshot.vault,
             vaults: snapshot.vaults,
-            items: snapshot.items,
+            items: snapshot.items.into_iter().filter(|item| collections.shows(item.vault_id)).collect(),
+            collections,
+            markdown_notes: settings.markdown_notes,
             audit: snapshot.audit,
             breached: HashMap::new(),
-            leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
+            checked_revisions: HashMap::new(),
+            leak_request: None,
+            leaks: if settings.hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
             nav: Nav::All,
             selected: None,
             detail: None,
             revealed: HashSet::new(),
+            links: links::Links::default(),
+            journal: insights::Journal::Closed,
+            check_health: settings.check_password_health,
             search,
             focus,
             empty_art: Arc::new(Image::from_bytes(
@@ -680,10 +719,12 @@ impl MainScreen {
             popover: None,
             tags_open: false,
             all_accounts: true,
-            look: crate::look::Look::saved(),
+            look: crate::look::Look::of(&settings),
             otp_link: None,
             _subscriptions: subscriptions,
-        }
+        };
+        screen.load_icons(settings.show_website_icons, cx);
+        screen
     }
 
     /// The vaults' windows, sharing and import of this screen.
@@ -697,9 +738,7 @@ impl MainScreen {
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
         if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
-            self.selected = None;
-            self.detail = None;
-            self.revealed.clear();
+            self.close_entry(cx);
         }
         if nav == Nav::Watchtower && self.leaks == Leaks::Ready {
             self.check_leaks(cx);
@@ -726,11 +765,14 @@ impl MainScreen {
             return;
         }
         let listed = self.vault.store().list_all_items();
+        let mut revisions = HashMap::new();
         let candidates: Vec<(Uuid, String)> = match listed {
             Ok(items) => items
                 .iter()
-                .filter(|item| !item.archived && !item.deleted && !item.password.is_empty())
-                .map(|item| (item.id, item.password.to_string()))
+                .filter_map(|item| {
+                    revisions.insert(item.id, password_revision(item)?);
+                    Some((item.id, item.password.to_string()))
+                })
                 .collect(),
             Err(err) => {
                 self.leaks = Leaks::Failed(format!("Coffre illisible : {err}").into());
@@ -738,6 +780,8 @@ impl MainScreen {
                 return;
             }
         };
+        let request = Uuid::new_v4();
+        self.leak_request = Some(request);
         self.leaks = Leaks::Checking;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -746,20 +790,28 @@ impl MainScreen {
                     crate::vault::runtime()?.block_on(crate::watchtower::check_passwords_hibp(candidates))
                 })
                 .await;
-            this.update(cx, |this, cx| match found {
-                Ok(hits) => {
-                    this.breached = hits;
-                    this.leaks = Leaks::Checked;
-                    this.reload(cx);
-                }
-                Err(message) => {
-                    this.leaks = Leaks::Failed(message.into());
-                    cx.notify();
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.finish_check(request, revisions, found, cx)).ok();
         })
         .detach();
+    }
+
+    fn finish_check(&mut self, request: Uuid, revisions: HashMap<Uuid, Revision>, found: Result<HashMap<Uuid, u64>, String>, cx: &mut Context<Self>) {
+        if self.leak_request != Some(request) || self.leaks != Leaks::Checking {
+            return;
+        }
+        self.leak_request = None;
+        match found {
+            Ok(hits) => {
+                self.checked_revisions = revisions;
+                self.breached = hits;
+                self.leaks = Leaks::Checked;
+                self.reload(cx);
+            }
+            Err(message) => {
+                self.leaks = Leaks::Failed(message.into());
+                cx.notify();
+            }
+        }
     }
 
     /// A tag of the open entry: the list shows the entries that carry it; the entry stays open
@@ -775,7 +827,7 @@ impl MainScreen {
     fn choose_account(&mut self, all: bool, cx: &mut Context<Self>) {
         self.all_accounts = all;
         self.popover = None;
-        self.close_entry();
+        self.close_entry(cx);
         if matches!(self.nav, Nav::Vault(_) | Nav::Tag(_)) {
             self.nav = Nav::All;
         }
@@ -833,10 +885,24 @@ impl MainScreen {
     }
 
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().empty_trash();
+        let outcome = if self.collections.active().is_some() {
+            // Only purge entries shown in this collection and still in its trash under the store lock.
+            let shown: HashSet<_> = self.items.iter().filter(|row| row.deleted).map(|row| row.id).collect();
+            let mut store = self.vault.store();
+            store.list_deleted_items().and_then(|deleted| {
+                for item in deleted {
+                    if shown.contains(&item.id) && self.collections.shows(item.vault_id) && store.vault_role(item.vault_id)?.can_write() {
+                        store.purge_item(item.id)?;
+                    }
+                }
+                Ok(())
+            })
+        } else {
+            self.vault.store().empty_trash().map(|_| ())
+        };
         match outcome {
             Ok(_) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Corbeille vidée définitivement.".into(), cx);
                 self.saved(cx);
             }
@@ -858,17 +924,22 @@ impl MainScreen {
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.revealed.clear();
         self.passkey_to_remove = None;
+        self.journal = insights::Journal::Closed;
         let outcome = self.vault.store().get_item_any(id);
         match outcome {
+            Ok(item) if !self.collections.shows(item.vault_id) => {
+                self.close_entry(cx);
+                cx.notify();
+            }
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
+                self.refresh_links(cx);
                 self.refresh_wifi_qr(cx);
                 cx.notify();
             }
             Err(err) => {
-                self.selected = None;
-                self.detail = None;
+                self.close_entry(cx);
                 self.show_toast(format!("Élément illisible : {err}").into(), cx);
             }
         }
@@ -885,21 +956,42 @@ impl MainScreen {
     /// Reads the vaults, the lists and the open entry again after a change, made here or
     /// received from another device.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_items(Some(&Settings::load()), cx);
+    }
+
+    /// A transfer only changes entries. Keep its current view even for destinations outside it.
+    fn reload_items(&mut self, settings: Option<&Settings>, cx: &mut Context<Self>) {
         let read = {
             let store = self.vault.store();
-            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?)))
+            read_vaults(&store).and_then(|vaults| {
+                let items = read_items(&store)?;
+                if !self.breached.is_empty() || self.leaks == Leaks::Checked {
+                    let current: HashMap<_, _> = items.iter()
+                        .filter_map(|row| row.password_revision.map(|rev| (row.id, rev))).collect();
+                    self.breached.retain(|id, _| current.get(id).is_some_and(|rev| self.checked_revisions.get(id) == Some(rev)));
+                    if self.leaks == Leaks::Checked && current != self.checked_revisions {
+                        self.leaks = Leaks::Ready;
+                    }
+                }
+                let audit = read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?;
+                Ok((vaults, items, audit))
+            })
         };
         match read {
             Ok((vaults, items, audit)) => {
+                if let Some(settings) = settings {
+                    self.collections.follow(settings);
+                }
                 self.vaults = vaults;
-                self.items = items;
+                self.items = items.into_iter().filter(|item| self.collections.shows(item.vault_id)).collect();
                 self.audit = audit;
+                self.load_icons(self.icons.enabled, cx);
             }
             Err(message) => self.show_toast(message.into(), cx),
         }
         // A vault this device no longer has leaves the sidebar: the list goes back to everything.
         if let Nav::Vault(vault) = &self.nav
-            && !self.vaults.iter().any(|known| known.id == *vault)
+            && !(self.collections.shows(*vault) && self.vaults.iter().any(|known| known.id == *vault))
         {
             self.nav = Nav::All;
         }
@@ -909,17 +1001,29 @@ impl MainScreen {
         {
             self.nav = Nav::All;
         }
+        self.journal = insights::Journal::Closed;
         self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
+        self.enforce_collection(cx);
+        self.refresh_links(cx);
         self.refresh_wifi_qr(cx);
-        if self.detail.is_none() {
-            self.selected = None;
-        }
         cx.notify();
     }
 
-    fn close_entry(&mut self) {
+    fn enforce_collection(&mut self, cx: &mut Context<Self>) {
+        if self.detail.as_ref().is_none_or(|item| !self.collections.shows(item.vault_id)) {
+            self.close_entry(cx);
+        }
+    }
+
+    fn close_entry(&mut self, cx: &mut Context<Self>) {
+        self.attachment_preview = None;
+        self.close_large_type(cx);
+        self.passkey_to_remove = None;
+        self.wifi_qr = entry_views::WifiQr::Hidden;
         self.selected = None;
         self.detail = None;
+        self.links.reset();
+        self.journal = insights::Journal::Closed;
         self.revealed.clear();
     }
 
@@ -940,11 +1044,16 @@ impl MainScreen {
         match outcome {
             Ok(_) => {
                 if archived {
-                    self.close_entry();
+                    self.close_entry(cx);
                     self.show_toast("Élément archivé.".into(), cx);
                 } else {
                     self.nav = Nav::All;
                     self.show_toast("Élément désarchivé.".into(), cx);
+                }
+                if archived {
+                    self.record_change(id, "item_archived", "Élément archivé.", cx);
+                } else {
+                    self.record_change(id, "item_unarchived", "Élément désarchivé.", cx);
                 }
                 self.saved(cx);
             }
@@ -956,8 +1065,9 @@ impl MainScreen {
         let outcome = self.vault.store().delete_item(id);
         match outcome {
             Ok(()) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
+                self.record_change(id, "item_deleted", "Déplacé vers Récemment supprimé.", cx);
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -970,6 +1080,7 @@ impl MainScreen {
             Ok(_) => {
                 self.nav = Nav::All;
                 self.show_toast("Élément restauré.".into(), cx);
+                self.record_change(id, "item_restored", "Élément restauré.", cx);
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -980,7 +1091,7 @@ impl MainScreen {
         let outcome = self.vault.store().purge_item(id);
         match outcome {
             Ok(()) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Élément détruit définitivement.".into(), cx);
                 self.saved(cx);
             }
@@ -1019,6 +1130,10 @@ impl MainScreen {
     /// that exists stays in its vault.
     fn open_editor(&mut self, kind: ItemKind, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
+        if existing.as_ref().is_some_and(|item| self.icons.saving.contains(&item.id)) {
+            self.show_toast("Enregistrement du logo…".into(), cx);
+            return;
+        }
         let vaults: Vec<EditorVault> = self
             .vaults
             .iter()
@@ -1033,7 +1148,11 @@ impl MainScreen {
             self.show_toast("Aucun coffre où enregistrer.".into(), cx);
             return;
         };
-        let editor = cx.new(|cx| ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx);
+            editor.set_icons(self.icons.cache.clone(), self.icons.enabled, self.engine.clone());
+            editor
+        });
         self._modal = Some(cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, window, cx| {
             match event {
                 EditorEvent::Save => this.save_editor(editor.clone(), window, cx),
@@ -1052,10 +1171,12 @@ impl MainScreen {
             Ok(saved) => {
                 self.close_modal(window, cx);
                 self.selected = Some(saved.id);
+                self.persist_logo(saved.id, editor.read(cx).logo_edit(), cx);
                 self.revealed.clear();
                 self.saved(cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
+                self.record_change(saved.id, if request.is_edit { "item_updated" } else { "item_created" }, done, cx);
             }
             Err(err) => editor.update(cx, |editor, cx| editor.fail(err.to_string(), cx)),
         }
@@ -1098,8 +1219,8 @@ impl MainScreen {
     /// Opens the settings over the screen; they close by their own back button.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        // An entry being written keeps the screen: its window would stay under the settings.
-        if self.modal.is_some() {
+        // Leave the current draft and its keyboard focus in front.
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.settings.is_none() {
@@ -1125,7 +1246,7 @@ impl MainScreen {
     /// its guardians.
     fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.devices.is_none() {
@@ -1155,7 +1276,7 @@ impl MainScreen {
     /// on a new one.
     fn open_accounts(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         self.accounts = None;
@@ -1195,12 +1316,21 @@ impl MainScreen {
 
     /// Follows the one setting this screen keeps in memory: the search of known leaks.
     fn settings_saved(&mut self, cx: &mut Context<Self>) {
-        self.look = crate::look::Look::saved();
-        let enabled = Settings::load().hibp_breach_check_enabled;
+        let settings = Settings::load();
+        self.look = crate::look::Look::of(&settings);
+        self.markdown_notes = settings.markdown_notes;
+        self.check_health = settings.check_password_health;
+        self.load_icons(settings.show_website_icons, cx);
+        self.set_leak_check(settings.hibp_breach_check_enabled, cx);
+    }
+
+    fn set_leak_check(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if enabled && self.leaks == Leaks::Off {
             self.leaks = Leaks::Ready;
         } else if !enabled && self.leaks != Leaks::Off {
             self.leaks = Leaks::Off;
+            self.leak_request = None;
+            self.checked_revisions.clear();
             self.breached.clear();
             self.reload(cx);
         }
@@ -1350,14 +1480,14 @@ impl MainScreen {
                     .items_center()
                     .gap(px(9.))
                     .min_w_0()
-                    .child(account_avatar(&self.account_name))
+                    .child(self.scope_badge())
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.account_name.clone()),
+                            .child(self.scope_name()),
                     ),
             )
             .child(icon(paths::CHEVRON_DOWN, 14., INK));
@@ -1405,13 +1535,13 @@ impl MainScreen {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_heading("COFFRES"))
+                .child(section_heading(&self.vaults_heading()))
                 .child(
                     icon_button("add-vault", paths::PLUS, 14., INK_SECONDARY)
                         .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
                 ),
         );
-        for vault in &self.vaults {
+        for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
             let leading = match &vault.icon {
                 Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
                 None => icon(paths::LOCK, 15., INK_SECONDARY).into_any_element(),
@@ -2363,8 +2493,13 @@ impl MainScreen {
                     )
                 })
         };
-        let choose = |all: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.choose_account(all, cx));
-        let close = || cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.close_popover(cx));
+        let choose = |all: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.leave_collection(window, cx);
+                this.choose_account(all, cx);
+            })
+        };
+        let narrowed = self.collections.active().is_some();
         let accounts = |start: Start| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.open_accounts(start, window, cx));
         div()
             .id("account-menu")
@@ -2387,14 +2522,14 @@ impl MainScreen {
                 row("menu-all".into())
                     .child(round(paths::LOCK))
                     .child(label("Tous les comptes".into()))
-                    .when(self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(true)),
             )
             .child(
                 row("menu-account".into())
                     .child(account_avatar(&self.account_name))
                     .child(label(self.account_name.clone()))
-                    .when(!self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
                     .on_click(choose(false)),
             )
             .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, color))| {
@@ -2414,9 +2549,10 @@ impl MainScreen {
                     .child(label("Ajouter ou rejoindre un compte…".into()))
                     .on_click(accounts(Start::Add)),
             )
+            .children(self.collections_menu(cx))
             .child(separator())
             .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
-            .child(entry("menu-collection", "Créer une collection…", "").on_click(close()))
+            .child(entry("menu-collection", "Créer une collection…", "").on_click(cx.listener(|this, _, window, cx| this.open_collections(window, cx))))
             .child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
                 this.close_popover(cx);
                 this.center.update(cx, |center, cx| center.open_organisation(window, cx));
@@ -2485,10 +2621,10 @@ impl MainScreen {
                     line.hover(|style| style.bg(black(HOVER_ALPHA)))
                 }
             })
-            .child(match row.card_network {
+            .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::of_row(self.look)).unwrap_or_else(|| match row.card_network {
                 Some(network) => card_network_badge(network, BadgeSize::of_row(self.look)),
                 None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::of_row(self.look)),
-            })
+            }))
             .child(
                 div()
                     .flex_1()
@@ -2550,7 +2686,9 @@ impl MainScreen {
             .flex_col()
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
-            .child(self.detail_head(item, cx));
+            .child(self.detail_head(item, cx))
+            .when_some(self.entry_alerts(item, cx), |column, alerts| column.child(alerts))
+            .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
         if !item.username.is_empty() || item.kind == ItemKind::Login {
@@ -2563,7 +2701,7 @@ impl MainScreen {
             card.push(self.value_row("password", "Mot de passe", &item.password, RowKind::Password, cx));
         }
         if let Some(uri) = &item.totp_uri {
-            card.push(self.totp_row(uri, cx));
+            card.push(self.totp_row(item.id, uri, cx));
         }
         for (index, url) in item.urls.iter().filter(|url| !url.is_empty()).enumerate() {
             let label = if index == 0 { "Site web".to_string() } else { format!("Site web {}", index + 1) };
@@ -2615,7 +2753,11 @@ impl MainScreen {
             let mut notes = Card::default();
             notes.push(
                 div().py(px(13.)).px(px(16.)).flex().flex_col().gap(px(2.)).child(row_label("Remarques")).child(
-                    div().text_size(px(14.)).text_color(rgb(INK)).child(item.notes.to_string()),
+                    if self.markdown_notes {
+                        markdown::note(&item.notes)
+                    } else {
+                        div().text_size(px(14.)).text_color(rgb(INK)).child(item.notes.to_string())
+                    },
                 ),
             );
             inner = inner.child(notes.build());
@@ -2648,7 +2790,7 @@ impl MainScreen {
             }
             inner = inner.child(tags);
         }
-        column.child(inner)
+        column.child(inner.child(self.journal_card(cx)))
     }
 
     /// `.item-status-banner`: what happened to an entry of the bin or of the archive, and the
@@ -2764,10 +2906,10 @@ impl MainScreen {
                     .items_center()
                     .gap(px(14.))
                     .min_w_0()
-                    .child(match list_line(item).card_network {
+                    .child(self.badge(item.id, item.kind, &item.title, &crate::site_icons::hosts(&item.urls), BadgeSize::Large).unwrap_or_else(|| match list_line(item).card_network {
                         Some(network) => card_network_badge(network, BadgeSize::Large),
                         None => item_badge(item.kind, &item.title, &first_url, BadgeSize::Large),
-                    })
+                    }))
                     .child(identity_text),
             )
             .when(!item.deleted && !item.archived, |head| {
@@ -2787,7 +2929,8 @@ impl MainScreen {
                                 this.open_editor(kind, existing, window, cx);
                             },
                         )))
-                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary))
+                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::Copy, window, cx))))
                         .child(
                             small_button("archive", "Archiver", ButtonTone::Secondary)
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_archived(id, true, cx))),
@@ -2889,8 +3032,26 @@ impl MainScreen {
             .child(actions)
     }
 
+    // A code may roll over between rendering and clicking. Resolve the same entry again.
+    fn current_totp(&mut self, id: Uuid, cx: &mut Context<Self>) -> Option<Zeroizing<String>> {
+        let item = self.detail.as_ref().filter(|item| item.id == id)?;
+        match totp_now(item.totp_uri.as_ref()?) {
+            Ok(code) => Some(Zeroizing::new(code.code)),
+            Err(err) => {
+                self.show_toast(format!("Code indisponible : {err}").into(), cx);
+                None
+            }
+        }
+    }
+
+    fn enlarge_totp(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(code) = self.current_totp(id, cx) {
+            self.open_large_type("Mot de passe à usage unique".into(), Zeroizing::new(format_totp(&code)), cx);
+        }
+    }
+
     /// `.totp-row`: the current code, the seconds it has left, and the copy button.
-    fn totp_row(&self, uri: &str, cx: &mut Context<Self>) -> Div {
+    fn totp_row(&self, id: Uuid, uri: &str, cx: &mut Context<Self>) -> Div {
         let copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(row_label("Mot de passe à usage unique"));
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
         let copy = match totp_now(uri) {
@@ -2904,13 +3065,20 @@ impl MainScreen {
                 } else {
                     0x34c759
                 };
-                let copied = Zeroizing::new(code.code.clone());
                 actions = actions
-                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY))
-                    .child(small_button("totp-move", "Déplacer", ButtonTone::Secondary))
+                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY)
+                        .on_click(cx.listener(move |this, _, _, cx| this.enlarge_totp(id, cx))))
+                    .when(self.detail.as_ref().is_some_and(|item| !item.archived && !item.deleted), |actions| {
+                        actions.child(small_button("totp-move", "Déplacer", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::MoveCode, window, cx))))
+                    })
                     .child(
                         small_button("totp-copy", "Copier", ButtonTone::Secondary).on_click(
-                            cx.listener(move |this, _, _, cx| this.copy("Code 2FA", copied.clone(), cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(code) = this.current_totp(id, cx) {
+                                    this.copy("Code 2FA", code, cx);
+                                }
+                            }),
                         ),
                     );
                 copy.child(
@@ -2973,8 +3141,8 @@ impl Render for MainScreen {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.close_large_type(cx) {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
                     this.close_popover(cx);
                 }
             }))
@@ -3011,10 +3179,12 @@ impl Render for MainScreen {
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
+                Modal::Transfer(dialog) => root.child(self.transfer_layer(dialog, cx)),
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
             .when_some(self.otp_link_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.collections_layer(cx), |root, layer| root.child(layer))
             .child(self.center.clone())
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
@@ -3231,7 +3401,7 @@ impl BadgeSize {
 }
 
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
-/// picture of its category. The web build's catalogue of brand logos is not in this pilot.
+/// picture of its category.
 pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
         BadgeSize::Compact => (28., 8., 12.5),
@@ -3396,6 +3566,8 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        hosts: crate::site_icons::hosts(&item.urls),
+        password_revision: password_revision(&item),
         subtitle: line.subtitle,
         card_network: line.card_network,
         filter_text,
@@ -3417,7 +3589,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
 }
 
 /// Lower case without accents, for the search and for the order of titles.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.trim()
         .chars()
         .flat_map(char::to_lowercase)
@@ -3568,11 +3740,23 @@ mod tests {
             assert!(detail.totp_uri.is_some());
             assert!(!detail.password.is_empty());
         });
+        screen.update(cx, |screen, cx| {
+            screen.enlarge_totp(bakery, cx);
+            assert!(screen.large_type.is_some());
+            assert!(screen.close_large_type(cx));
+            assert!(screen.current_totp(bakery, cx).unwrap().chars().all(|digit| digit.is_ascii_digit()));
+        });
         // Opening a vault closes the entry that was shown; "all" and the favourites keep it.
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Favorites, window, cx));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_some()));
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Vault(restaurant), window, cx));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_none() && screen.selected.is_none()));
+
+        screen.update(cx, |screen, cx| {
+            screen.enlarge_totp(bakery, cx);
+            assert!(screen.large_type.is_none());
+            assert!(screen.current_totp(bakery, cx).is_none());
+        });
 
         let locked = Rc::new(Cell::new(false));
         let locked_by_event = locked.clone();
@@ -3585,6 +3769,15 @@ mod tests {
         cx.dispatch_action(LockVault);
         cx.run_until_parked();
         assert!(locked.get(), "the lock shortcut reaches the screen");
+        // Opening settings must not bury an unfinished collection.
+        screen.update_in(cx, |screen, window, cx| screen.open_collections(window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(super::OpenSettings);
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.collections.is_open() && screen.settings.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| !screen.collections.is_open()));
         // The settings shortcut opens them over the screen; their back button closes them.
         cx.dispatch_action(super::OpenSettings);
         cx.run_until_parked();
@@ -4019,6 +4212,35 @@ mod tests {
         screen.read_with(cx, |screen, _| {
             assert!(screen.nav == Nav::All);
             assert!(!screen.tags().iter().any(|(known, _)| *known == tag));
+        });
+
+        // A collection cannot expose or permanently remove entries of another vault.
+        screen.update(cx, |screen, cx| {
+            let outside = screen.items.iter().find(|row| row.id == tagged_entry).unwrap().vault_id;
+            let inside = screen.items.iter().find(|row| !row.deleted && row.vault_id != outside).unwrap();
+            let (inside_id, inside_vault) = (inside.id, inside.vault_id);
+            screen.move_to_trash(inside_id, cx);
+            screen.select_item(tagged_entry, cx);
+            assert!(screen.detail.is_some());
+            let settings = crate::settings::Settings {
+                active_collection_id: "one".into(),
+                collections: vec![crate::settings::VaultCollection {
+                    id: "one".into(), name: "Travail".into(), vault_ids: vec![inside_vault.to_string()], include_new_vaults: false,
+                }],
+                ..Default::default()
+            };
+            screen.open_large_type("Code 2FA".into(), zeroize::Zeroizing::new("123456".to_owned()), cx);
+            assert!(screen.large_type.is_some());
+            screen.collections.follow(&settings);
+            screen.enforce_collection(cx);
+            assert!(screen.large_type.is_none());
+            assert!(screen.detail.is_none() && screen.selected.is_none());
+            screen.select_item(tagged_entry, cx);
+            assert!(screen.detail.is_none());
+            screen.empty_trash(cx);
+            let store = screen.vault.store();
+            assert!(store.get_item_any(inside_id).is_err());
+            assert!(store.get_item_any(tagged_entry).unwrap().deleted);
         });
 
         // The bin is emptied at once.

@@ -124,7 +124,7 @@ impl MainScreen {
     }
 
     pub fn busy_with_form(&self, cx: &App) -> bool {
-        self.modal.is_some() || self.otp_link.is_some() || self.center.read(cx).is_open()
+        self.modal.is_some() || self.collections.is_open() || self.otp_link.is_some() || self.center.read(cx).is_open()
             || self.center.read(cx).new_vault_form().is_some()
             || self.settings.is_some() || self.accounts.is_some() || self.devices.is_some()
             || self.large_type.is_some() || self.attachment_preview.is_some() || self.passkey_to_remove.is_some()
@@ -270,6 +270,7 @@ impl MainScreen {
                 self.revealed.clear();
                 self.saved(cx);
                 self.show_toast(format!("Code 2FA ajouté à « {title} ».").into(), cx);
+                self.record_change(saved.id, "item_updated", "Élément mis à jour.", cx);
             }
             Err(err) => {
                 if let Some(modal) = &mut self.otp_link {
@@ -320,7 +321,8 @@ impl MainScreen {
             let sub = if sub.is_empty() { "Sans identifiant".to_string() } else { sub.join(" · ") };
             list = list.child(
                 option(("otp-link-entry", row.id.as_u128() as usize).into())
-                    .child(item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Compact))
+                    .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::Compact)
+                        .unwrap_or_else(|| item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Compact)))
                     .child(meta(title.into(), sub.into()))
                     .on_click(cx.listener(move |this, _, window, cx| this.otp_link_to_entry(id, window, cx))),
             );
@@ -415,6 +417,8 @@ mod tests {
 
     fn row(title: &str, url: &str, kind: ItemKind) -> ItemRow {
         ItemRow {
+            hosts: crate::site_icons::hosts(&[url.to_owned()]),
+            password_revision: None,
             id: Uuid::new_v4(),
             vault_id: Uuid::nil(),
             kind,

@@ -1,8 +1,65 @@
 use zeroize::Zeroizing;
 
+// Every way of opening an account (window, browser, recovery and settings) must agree
+// on the service and marker. The demo has a third service of its own.
+#[cfg(feature = "gpui-unlock")]
+pub const SERVICE: &str = "com.localvault.desktop.gpui";
+#[cfg(not(feature = "gpui-unlock"))]
+pub const SERVICE: &str = "com.localvault.desktop";
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn credential_account(account_id: &str) -> String {
+    if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
+        "master-password".into()
+    } else {
+        format!("master-password-{account_id}")
+    }
+}
+
+#[cfg(feature = "gpui-unlock")]
+pub(crate) fn gpui_marker_dir() -> std::path::PathBuf {
+    vault_native_host::localvault_dir().join("gpui-touch")
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn marker_path_for(account_id: &str) -> std::path::PathBuf {
+    #[cfg(not(feature = "gpui-unlock"))]
+    let root = vault_native_host::localvault_dir();
+    let primary = account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID;
+    #[cfg(feature = "gpui-unlock")]
+    {
+        // Keep account IDs out of paths, including on case-insensitive file systems.
+        let id = if primary { "primary".to_owned() } else { hex::encode(account_id) };
+        gpui_marker_dir().join(format!("{id}.enabled"))
+    }
+    #[cfg(not(feature = "gpui-unlock"))]
+    if primary {
+        root.join("touchid.enabled")
+    } else {
+        root.join(format!("touchid.{account_id}.enabled"))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn write_marker(account_id: &str) -> Result<(), String> {
+    let marker = marker_path_for(account_id);
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(marker, b"1").map_err(|err| err.to_string())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn remove_marker(account_id: &str) -> Result<(), String> {
+    match std::fs::remove_file(marker_path_for(account_id)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use robius_authentication::{
@@ -13,58 +70,42 @@ mod imp {
         PasswordOptions, delete_generic_password, generic_password, set_generic_password,
     };
     use tokio::sync::oneshot;
-    use vault_native_host::localvault_dir;
     use zeroize::Zeroizing;
 
-    const SERVICE: &str = "com.localvault.desktop";
-    const ACCOUNT: &str = "master-password";
+    use super::{SERVICE, credential_account, marker_path_for};
     const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-
-    fn keychain_account(account_id: &str) -> String {
-        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
-            ACCOUNT.to_string()
-        } else {
-            format!("{ACCOUNT}-{account_id}")
-        }
-    }
-
-    fn marker_path_for(account_id: &str) -> PathBuf {
-        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
-            localvault_dir().join("touchid.enabled")
-        } else {
-            localvault_dir().join(format!("touchid.{account_id}.enabled"))
-        }
-    }
 
     pub fn is_enabled_for(account_id: &str) -> bool {
         marker_path_for(account_id).exists()
     }
 
     pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String> {
-        let key = keychain_account(account_id);
-        let _ = delete_generic_password(SERVICE, &key);
+        let key = credential_account(account_id);
         set_generic_password(SERVICE, &key, password.as_bytes()).map_err(|err| err.to_string())?;
-        let marker = marker_path_for(account_id);
-        if let Some(parent) = marker.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = super::write_marker(account_id) {
+            clear_password_for(account_id)?;
+            return Err(err);
         }
-        let _ = std::fs::write(marker, b"1");
         Ok(())
     }
 
-    pub fn clear_password_for(account_id: &str) {
-        let key = keychain_account(account_id);
-        let _ = delete_generic_password(SERVICE, &key);
-        let _ = std::fs::remove_file(marker_path_for(account_id));
+    pub fn clear_password_for(account_id: &str) -> Result<(), String> {
+        let key = credential_account(account_id);
+        match delete_generic_password(SERVICE, &key) {
+            Ok(()) => {}
+            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {}
+            Err(err) => return Err(err.to_string()),
+        }
+        super::remove_marker(account_id)
     }
 
     pub fn read_keychain_password_for(account_id: &str) -> Result<Zeroizing<String>, String> {
-        let key = keychain_account(account_id);
+        let key = credential_account(account_id);
         let options = PasswordOptions::new_generic_password(SERVICE, &key);
         let mut bytes = match generic_password(options) {
             Ok(bytes) => bytes,
             Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
-                let _ = std::fs::remove_file(marker_path_for(account_id));
+                super::remove_marker(account_id)?;
                 return Err(
                     "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
                         .to_string(),
@@ -194,7 +235,6 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use keyring::Entry;
@@ -203,50 +243,33 @@ mod imp {
         WindowsText,
     };
     use tokio::sync::oneshot;
-    use vault_native_host::localvault_dir;
     use zeroize::Zeroizing;
 
-    const SERVICE: &str = "com.localvault.desktop";
-    const ACCOUNT: &str = "master-password";
-
-    fn keyring_account(account_id: &str) -> String {
-        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
-            ACCOUNT.to_string()
-        } else {
-            format!("{ACCOUNT}-{account_id}")
-        }
-    }
-
-    fn marker_path_for(account_id: &str) -> PathBuf {
-        if account_id.is_empty() || account_id == crate::settings::PRIMARY_ACCOUNT_ID {
-            localvault_dir().join("touchid.enabled")
-        } else {
-            localvault_dir().join(format!("touchid.{account_id}.enabled"))
-        }
-    }
+    use super::{SERVICE, credential_account, marker_path_for};
 
     pub fn is_enabled_for(account_id: &str) -> bool {
         marker_path_for(account_id).exists()
     }
 
     pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String> {
-        let key = keyring_account(account_id);
+        let key = credential_account(account_id);
         let entry = Entry::new(SERVICE, &key).map_err(|err| err.to_string())?;
         entry.set_password(password).map_err(|err| err.to_string())?;
-        let marker = marker_path_for(account_id);
-        if let Some(parent) = marker.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = super::write_marker(account_id) {
+            clear_password_for(account_id)?;
+            return Err(err);
         }
-        let _ = std::fs::write(marker, b"1");
         Ok(())
     }
 
-    pub fn clear_password_for(account_id: &str) {
-        let key = keyring_account(account_id);
-        if let Ok(entry) = Entry::new(SERVICE, &key) {
-            let _ = entry.delete_credential();
+    pub fn clear_password_for(account_id: &str) -> Result<(), String> {
+        let key = credential_account(account_id);
+        let entry = Entry::new(SERVICE, &key).map_err(|err| err.to_string())?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(err) => return Err(err.to_string()),
         }
-        let _ = std::fs::remove_file(marker_path_for(account_id));
+        super::remove_marker(account_id)
     }
 
     fn format_auth_error(err: AuthError) -> String {
@@ -326,12 +349,12 @@ mod imp {
             return Err("Déverrouillage avec l'appareil désactivé dans les réglages.".to_string());
         }
         authenticate().await?;
-        let key = keyring_account(account_id);
+        let key = credential_account(account_id);
         let entry = Entry::new(SERVICE, &key).map_err(|err| err.to_string())?;
         match entry.get_password() {
             Ok(secret) => Ok(Zeroizing::new(secret)),
             Err(keyring::Error::NoEntry) => {
-                let _ = std::fs::remove_file(marker_path_for(account_id));
+                super::remove_marker(account_id)?;
                 Err(
                     "Aucun mot de passe enregistré pour Windows Hello. Déverrouillez une fois avec votre mot de passe."
                         .to_string(),
@@ -356,7 +379,9 @@ mod imp {
         Err("Le déverrouillage biométrique système est pris en charge sur macOS et Windows.".to_string())
     }
 
-    pub fn clear_password_for(_account_id: &str) {}
+    pub fn clear_password_for(_account_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 
     pub async fn load_password_for(
         _account_id: &str,
@@ -407,8 +432,8 @@ pub fn store_password_for(account_id: &str, password: &str) -> Result<(), String
     imp::store_password_for(account_id, password)
 }
 
-pub fn clear_password_for(account_id: &str) {
-    imp::clear_password_for(account_id);
+pub fn clear_password_for(account_id: &str) -> Result<(), String> {
+    imp::clear_password_for(account_id)
 }
 
 pub async fn load_password_for(

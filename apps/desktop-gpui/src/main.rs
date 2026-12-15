@@ -616,7 +616,7 @@ impl UnlockScreen {
     }
 
     /// True once Touch ID can open what this window unlocks: a password is remembered for it
-    /// and, for an account, the settings of the shipped app allow it now.
+    /// and, for an account, this desktop's unlock settings allow it now.
     fn touch_ready(&self) -> bool {
         match &self.target {
             Target::Demo(_) => self.touch_marker().is_some_and(|marker| marker.exists()),

@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::device::{device_name, this_device_id};
 use crate::unlock_policy::{DeviceUnlockPolicy, evaluate_device_unlock};
-use crate::settings::{PRIMARY_ACCOUNT_ID, Settings, primary_db_path, settings_path};
+use crate::settings::{PRIMARY_ACCOUNT_ID, Settings, primary_db_path};
 
 /// One account of this computer: its own vault file, unlocked with its own password.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,35 +208,28 @@ pub fn slept_since(last_look: std::time::SystemTime, now: std::time::SystemTime)
     now.duration_since(last_look).is_ok_and(|gone| gone > Duration::from_secs(12))
 }
 
-/// Writes the moment of the last opening by password into the settings, touching that one value
-/// only: a setting this version does not know stays as the shipped app wrote it.
+/// Remember password proof only for this desktop, even when both share one vault.
 fn stamp_password_opening() -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }
-    let path = settings_path();
-    let text = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
-    let mut settings: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
-    let fields = settings.as_object_mut().ok_or("réglages illisibles")?;
-    fields.insert("last_master_unlock_epoch".into(), now_epoch_secs().into());
-    let text = serde_json::to_string_pretty(&settings).map_err(|err| err.to_string())?;
-    let tmp_path = path.with_extension("json.rust-window.tmp");
-    {
-        use std::io::Write as _;
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(true).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&tmp_path).map_err(|err| err.to_string())?;
-        file.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
-        file.sync_all().map_err(|err| err.to_string())?;
-    }
-    std::fs::rename(&tmp_path, &path).map_err(|err| err.to_string())
+    let mut settings = Settings::load();
+    settings.last_master_unlock_epoch = now_epoch_secs();
+    settings.save_unlock()
 }
-
 
 /// The opening itself, once nothing else holds the vault.
 fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Option<&str>) -> Result<Store, OpenError> {
+    open_with_clock(account, password, proof, totp_code, Instant::now)
+}
+
+fn open_with_clock(
+    account: &Account,
+    password: &str,
+    proof: Proof,
+    totp_code: Option<&str>,
+    clock: impl FnOnce() -> Instant,
+) -> Result<Store, OpenError> {
     let mut store = Store::open(&account.db_path, password).map_err(|err| match err {
         vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
         other => other.to_string(),
@@ -245,8 +238,8 @@ fn open_unheld(account: &Account, password: &str, proof: Proof, totp_code: Optio
     store.set_device_id(&this_device_id()?).map_err(text)?;
     if store.needs_totp_on_this_device().map_err(text)? {
         let code = totp_code.map(str::trim).filter(|code| !code.is_empty()).ok_or(OpenError::NeedsTotp)?;
-        let now = Instant::now();
         let mut failures = totp_failures().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = clock();
         let recent = failures.entry(account.id.clone()).or_default();
         recent.retain(|at| now.saturating_duration_since(*at) < TOTP_GUARD_WINDOW);
         if recent.len() >= TOTP_GUARD_MAX_ATTEMPTS {
@@ -299,65 +292,13 @@ fn now_epoch_secs() -> u64 {
 /// Whether Touch ID may open this account now, by the rule of the shipped app: a password was
 /// remembered for it, the settings allow it, and the periodic check of the password is not due.
 pub fn touch_policy(account: &Account, password_given_this_run: bool) -> DeviceUnlockPolicy {
-    evaluate_device_unlock(&Settings::load(), touch::marker(&account.id).exists(), password_given_this_run, now_epoch_secs())
+    evaluate_device_unlock(&Settings::load(), vault_desktop_engine::touch::is_enabled_for(&account.id), password_given_this_run, now_epoch_secs())
 }
 
-/// The password the shipped app remembered for Touch ID. Read only once the finger is recognised.
+/// This desktop's own Touch ID credential. Read only once the finger is recognised.
 #[cfg(target_os = "macos")]
 pub fn touch_password(account: &Account) -> Result<Zeroizing<String>, String> {
-    touch::read(&account.id)
-}
-
-/// Where the shipped app keeps what Touch ID needs: this window reads it and never rewrites it,
-/// so the entry of the Keychain stays the one the shipped app made.
-mod touch {
-    use std::path::PathBuf;
-
-    use vault_native_host::localvault_dir;
-
-    use crate::settings::PRIMARY_ACCOUNT_ID;
-
-    /// Present once a password is remembered for this account.
-    pub fn marker(account_id: &str) -> PathBuf {
-        if account_id.is_empty() || account_id == PRIMARY_ACCOUNT_ID {
-            localvault_dir().join("touchid.enabled")
-        } else {
-            localvault_dir().join(format!("touchid.{account_id}.enabled"))
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn read(account_id: &str) -> Result<zeroize::Zeroizing<String>, String> {
-        use security_framework::passwords::get_generic_password;
-        use zeroize::Zeroize as _;
-
-        const SERVICE: &str = "com.localvault.desktop";
-        const ACCOUNT: &str = "master-password";
-        const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-        let key = if account_id.is_empty() || account_id == PRIMARY_ACCOUNT_ID {
-            ACCOUNT.to_string()
-        } else {
-            format!("{ACCOUNT}-{account_id}")
-        };
-        let mut bytes = match get_generic_password(SERVICE, &key) {
-            Ok(bytes) => bytes,
-            Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {
-                return Err(
-                    "Aucun mot de passe enregistré pour Touch ID. Déverrouillez une fois avec votre mot de passe."
-                        .into(),
-                );
-            }
-            Err(err) => {
-                return Err(format!(
-                    "Impossible de lire le Trousseau ({}) : {err}. Saisissez votre mot de passe.",
-                    err.code()
-                ));
-            }
-        };
-        let text = String::from_utf8(bytes.clone()).map_err(|_| "Mot de passe Touch ID illisible.".to_string());
-        bytes.zeroize();
-        text.map(zeroize::Zeroizing::new)
-    }
+    vault_desktop_engine::touch::read_keychain_password_for(&account.id)
 }
 
 #[cfg(test)]
@@ -400,16 +341,21 @@ mod tests {
         }
         assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, None).err(), Some(OpenError::NeedsTotp));
         assert_eq!(open_unheld(&account, "correct-horse", Proof::Password, Some("  ")).err(), Some(OpenError::NeedsTotp));
-        for _ in 0..TOTP_GUARD_MAX_ATTEMPTS {
-            assert_eq!(
-                open_unheld(&account, "correct-horse", Proof::Password, Some("12")).err(),
-                Some(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()))
-            );
+        // Opening the encrypted store on every attempt can take longer than the guard window.
+        // Control only the guard clock, keeping the real store and code checks.
+        let start = Instant::now();
+        let attempt = |millis| {
+            open_with_clock(&account, "correct-horse", Proof::Password, Some("12"), || start + Duration::from_millis(millis)).err()
+        };
+        let incorrect = Some(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()));
+        let blocked = Some(OpenError::Refused("Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into()));
+        for millis in [0, 1000, 2000] {
+            assert_eq!(attempt(millis), incorrect);
         }
-        assert_eq!(
-            open_unheld(&account, "correct-horse", Proof::Password, Some("12")).err(),
-            Some(OpenError::Refused("Trop de tentatives de code 2FA. Patientez une minute avant de réessayer.".into()))
-        );
+        assert_eq!(attempt(3000), blocked);
+        assert_eq!(attempt(59_999), blocked);
+        assert_eq!(attempt(60_000), incorrect);
+        assert_eq!(attempt(60_001), blocked);
     }
 
     #[test]
