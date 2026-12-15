@@ -671,6 +671,11 @@ impl UnlockScreen {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn touch_ready(&self) -> bool {
+        false
+    }
+
     /// Why Touch ID cannot open it now.
     #[cfg(target_os = "macos")]
     fn touch_refusal(&self) -> String {
