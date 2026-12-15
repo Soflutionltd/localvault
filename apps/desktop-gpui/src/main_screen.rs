@@ -1678,7 +1678,8 @@ impl MainScreen {
             );
             if vault.personal && visible.peek().is_some_and(|next| !next.personal) {
                 vaults = vaults.child(
-                    div().flex_none().mx(px(14.)).my(px(6.)).h(px(1.)).bg(neutral_tint(BORDER_ALPHA)),
+                    div().flex_none().flex().justify_center().my(px(6.))
+                        .child(div().w(px(48.)).h(px(1.)).rounded_full().bg(neutral_tint(BORDER_ALPHA))),
                 );
             }
         }
