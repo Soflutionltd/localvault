@@ -4,6 +4,8 @@
 
 ### Download LocalVault 0.1.19
 
+Upgrading from the earlier Tauri desktop app? Back up your vault first and install the new desktop app manually. The update feed below is for the GPUI desktop app.
+
 <a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-darwin-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
 <a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-windows-x86_64.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
 <a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-linux-x86_64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
@@ -89,7 +91,7 @@ Use a personal account and a work account on the same website? Choose the one yo
 
 **Browser setup:** Install LocalVault Desktop first. The [0.1.19 release](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.19) includes `LocalVault-Browser-Extension.zip`. Extract it and select the folder containing `manifest.json` when you [load the extension](apps/desktop/README.md#chrome).
 
-**New on `main`, not in 0.1.19:** approval for a new browser with your master password, an offer to save newly generated API keys and tokens, and a dedicated API key or token field on any item.
+**Choose a vault in your browser.** The extension remembers your selection across restarts. If that vault becomes unavailable, suggestions stop until you reconnect or choose another vault. Choose **All vaults** to see suggestions from every enabled vault you can access.
 
 ### Everything that goes with a login
 
