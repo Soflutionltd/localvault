@@ -10,6 +10,7 @@ pub mod editor;
 pub mod engine;
 pub mod import_page;
 pub mod main_screen;
+mod site_icons;
 pub mod ui;
 pub mod settings_page;
 pub mod share_data;

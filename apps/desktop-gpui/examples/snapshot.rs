@@ -27,10 +27,12 @@ fn main() {
     let vault = folder.join("snapshot-vault").join("vault.db");
     let mut store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
     let insights = std::env::args().nth(2).as_deref() == Some("--insights");
-    if insights {
+    let logos = std::env::args().nth(2).as_deref() == Some("--logos");
+    if insights || logos {
+        let title = if logos { "Gmail" } else { "Forum" };
         let vault = store.list_vaults().unwrap()[0].id;
         let item = store.put_item(vault, vault_core::ItemDraft {
-            id: None, kind: vault_core::ItemKind::Login, title: "Forum".into(), username: "camille@exemple.fr".into(),
+            id: None, kind: vault_core::ItemKind::Login, title: title.into(), username: "camille@exemple.fr".into(),
             urls: vec!["http://forum.exemple.fr".into()], password: "abc".to_string().into(),
             totp_uri: None, notes: String::new().into(), custom_fields: Vec::new(), tags: Vec::new(),
             favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
@@ -62,9 +64,33 @@ fn main() {
         cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
         settle(cx);
     };
+    let scroll = |cx: &mut VisualTestAppContext, x: f32, y: f32, down: f32| {
+        cx.simulate_event(
+            window.into(),
+            ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
+                ..Default::default()
+            },
+        );
+        settle(cx);
+    };
+
+    if logos {
+        click(&mut cx, 382., 159.);
+        shoot(&mut cx, "entry-logo.png");
+        click(&mut cx, 640., 181.);
+        click(&mut cx, 315., 143.);
+        shoot(&mut cx, "editor-logo.png");
+        return;
+    }
     if insights {
         click(&mut cx, 382., 159.);
         shoot(&mut cx, "entry-alerts.png");
+        scroll(&mut cx, 740., 500., 900.);
+        click(&mut cx, 603., 697.);
+        scroll(&mut cx, 740., 500., 900.);
+        shoot(&mut cx, "entry-journal.png");
         return;
     }
     // A quick check of the collection editor without visiting every other screen.
@@ -91,18 +117,6 @@ fn main() {
         shoot(&mut cx, "transfer-confirm.png");
         return;
     }
-
-    let scroll = |cx: &mut VisualTestAppContext, x: f32, y: f32, down: f32| {
-        cx.simulate_event(
-            window.into(),
-            ScrollEvent {
-                position: point(px(x), px(y)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
-                ..Default::default()
-            },
-        );
-        settle(cx);
-    };
 
     // "Modifier", its end, then its menu of fields.
     click(&mut cx, 641., 181.);

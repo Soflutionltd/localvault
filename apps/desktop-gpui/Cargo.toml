@@ -27,6 +27,8 @@ include_dir = "0.7"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
 serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
 macos-embedded-touch = { path = "../../crates/macos-embedded-touch" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -42,3 +44,7 @@ all = { level = "warn", priority = -1 }
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", features = ["test-support"] }
+
+# Keep the development examples' unwind tables within the macOS linker's 16 MiB limit.
+[profile.dev.package.localvault-gpui]
+opt-level = 1

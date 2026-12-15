@@ -107,6 +107,25 @@ fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backen
     let items = backend(Command::ListAllItems).unwrap();
     let item_id = |name: &str| items.as_array().unwrap().iter().find(|row| row["title"] == name).unwrap()["id"].as_str().unwrap().to_string();
     let source = item_id("Boulangerie en ligne");
+    {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let data_url = format!("data:image/png;base64,{}", STANDARD.encode(png.into_inner()));
+        let host = "exemple.fr".to_string();
+        let read = || backend(Command::GetFavicons { hosts: vec![host.clone()], item_ids: vec![source.clone()] }).unwrap();
+        for (host, item_id) in [(None, Some(source.clone())), (Some(host.clone()), None)] {
+            backend(Command::SaveFavicon { host, item_id, data_url: data_url.clone() }).unwrap();
+        }
+        let loaded = read();
+        assert_eq!(loaded["by_item"][&source], data_url);
+        assert_eq!(loaded["by_host"][&host], data_url);
+        backend(Command::DeleteFavicon { host: None, item_id: Some(source.clone()) }).unwrap();
+        assert!(read()["by_item"][&source].is_null());
+        assert_eq!(read()["by_host"][&host], data_url);
+        backend(Command::DeleteFavicon { host: Some(host.clone()), item_id: None }).unwrap();
+        assert!(read()["by_host"][&host].is_null());
+    }
     let other = item_id("Banque Démo");
     let target = item_id("Fournisseur légumes");
     let move_to = |to_item_id| Command::MoveTotp {

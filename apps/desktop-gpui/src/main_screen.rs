@@ -20,6 +20,7 @@ mod attachments;
 mod collections;
 mod entry_views;
 mod insights;
+mod icons;
 mod links;
 mod markdown;
 mod passkeys;
@@ -438,6 +439,7 @@ fn password_revision(item: &Item) -> Option<Revision> {
 }
 
 struct ItemRow {
+    hosts: Vec<String>,
     password_revision: Option<Revision>,
     id: Uuid,
     vault_id: Uuid,
@@ -554,6 +556,7 @@ fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
 }
 
 pub struct MainScreen {
+    icons: icons::Icons,
     vault: Vault,
     audit: Audit,
     /// How many times each password was seen in known leaks, as the last search told.
@@ -617,7 +620,8 @@ impl EventEmitter<MainEvent> for MainScreen {}
 
 impl MainScreen {
     pub fn new(snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let collections = collections::Collections::read(&Settings::load());
+        let settings = Settings::load();
+        let collections = collections::Collections::read(&settings);
         let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
@@ -661,17 +665,18 @@ impl MainScreen {
             CenterEvent::ShowAll => this.select_nav(Nav::All, window, cx),
             CenterEvent::Closed => window.focus(&this.focus, cx),
         });
-        Self {
+        let mut screen = Self {
+            icons: icons::Icons::default(),
             vault: snapshot.vault,
             vaults: snapshot.vaults,
             items: snapshot.items.into_iter().filter(|item| collections.shows(item.vault_id)).collect(),
             collections,
-            markdown_notes: Settings::load().markdown_notes,
+            markdown_notes: settings.markdown_notes,
             audit: snapshot.audit,
             breached: HashMap::new(),
             checked_revisions: HashMap::new(),
             leak_request: None,
-            leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
+            leaks: if settings.hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
             nav: Nav::All,
             selected: None,
@@ -679,7 +684,7 @@ impl MainScreen {
             revealed: HashSet::new(),
             links: links::Links::default(),
             journal: insights::Journal::Closed,
-            check_health: Settings::load().check_password_health,
+            check_health: settings.check_password_health,
             search,
             focus,
             empty_art: Arc::new(Image::from_bytes(
@@ -710,7 +715,9 @@ impl MainScreen {
             tags_open: false,
             all_accounts: true,
             _subscriptions: subscriptions,
-        }
+        };
+        screen.load_icons(settings.show_website_icons, cx);
+        screen
     }
 
     /// The vaults' windows, sharing and import of this screen.
@@ -971,6 +978,7 @@ impl MainScreen {
                 self.vaults = vaults;
                 self.items = items.into_iter().filter(|item| self.collections.shows(item.vault_id)).collect();
                 self.audit = audit;
+                self.load_icons(self.icons.enabled, cx);
             }
             Err(message) => self.show_toast(message.into(), cx),
         }
@@ -1115,6 +1123,10 @@ impl MainScreen {
     /// that exists stays in its vault.
     fn open_editor(&mut self, kind: ItemKind, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
+        if existing.as_ref().is_some_and(|item| self.icons.saving.contains(&item.id)) {
+            self.show_toast("Enregistrement du logo…".into(), cx);
+            return;
+        }
         let vaults: Vec<EditorVault> = self
             .vaults
             .iter()
@@ -1129,7 +1141,11 @@ impl MainScreen {
             self.show_toast("Aucun coffre où enregistrer.".into(), cx);
             return;
         };
-        let editor = cx.new(|cx| ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx);
+            editor.set_icons(self.icons.cache.clone(), self.icons.enabled, self.engine.clone());
+            editor
+        });
         self._modal = Some(cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, window, cx| {
             match event {
                 EditorEvent::Save => this.save_editor(editor.clone(), window, cx),
@@ -1148,6 +1164,7 @@ impl MainScreen {
             Ok(saved) => {
                 self.close_modal(window, cx);
                 self.selected = Some(saved.id);
+                self.persist_logo(saved.id, editor.read(cx).logo_edit(), cx);
                 self.revealed.clear();
                 self.saved(cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
@@ -1295,6 +1312,7 @@ impl MainScreen {
         let settings = Settings::load();
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
+        self.load_icons(settings.show_website_icons, cx);
         self.set_leak_check(settings.hibp_breach_check_enabled, cx);
     }
 
@@ -2595,10 +2613,10 @@ impl MainScreen {
                     line.hover(|style| style.bg(black(HOVER_ALPHA)))
                 }
             })
-            .child(match row.card_network {
+            .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::Medium).unwrap_or_else(|| match row.card_network {
                 Some(network) => card_network_badge(network, BadgeSize::Medium),
                 None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Medium),
-            })
+            }))
             .child(
                 div()
                     .flex_1()
@@ -2880,10 +2898,10 @@ impl MainScreen {
                     .items_center()
                     .gap(px(14.))
                     .min_w_0()
-                    .child(match list_line(item).card_network {
+                    .child(self.badge(item.id, item.kind, &item.title, &crate::site_icons::hosts(&item.urls), BadgeSize::Large).unwrap_or_else(|| match list_line(item).card_network {
                         Some(network) => card_network_badge(network, BadgeSize::Large),
                         None => item_badge(item.kind, &item.title, &first_url, BadgeSize::Large),
-                    })
+                    }))
                     .child(identity_text),
             )
             .when(!item.deleted && !item.archived, |head| {
@@ -3365,7 +3383,7 @@ pub(crate) enum BadgeSize {
 }
 
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
-/// picture of its category. The web build's catalogue of brand logos is not in this pilot.
+/// picture of its category.
 pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
         BadgeSize::Medium => (34., 8., 12.5),
@@ -3528,6 +3546,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        hosts: crate::site_icons::hosts(&item.urls),
         password_revision: password_revision(&item),
         subtitle: line.subtitle,
         card_network: line.card_network,
@@ -3550,7 +3569,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
 }
 
 /// Lower case without accents, for the search and for the order of titles.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.trim()
         .chars()
         .flat_map(char::to_lowercase)
