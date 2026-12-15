@@ -121,12 +121,20 @@ impl UnlockScreen {
         }
     }
 
+    // Only an explicit switch from a still-open session may reveal the destination.
+    pub(super) fn switch_name(&self) -> Option<&str> {
+        let origin = self.switch_origin()?;
+        let Target::Account(account) = &self.target else { return None };
+        let name = account.name.trim();
+        (self.holds.contains_key(origin) && !name.is_empty()).then_some(name)
+    }
+
     pub(super) fn email_needed(&self) -> bool {
         match &self.target {
             Target::Demo(_) => false,
             Target::Empty => true,
             Target::Account(a) => self.entry.alternate || self.entry.invited.is_some()
-                || (self.switch_origin().is_none() && !self.password_given
+                || (!self.password_given
                     && !localvault_gpui::device::login_seen(&a.db_path) && !address(a, &Settings::load()).is_empty()),
         }
     }
@@ -151,8 +159,9 @@ impl UnlockScreen {
 
     fn login_prompt(&self) -> Prompt {
         let Target::Account(account) = &self.target else { return Prompt::Password };
-        if self.switch_origin().is_some() { return Prompt::Password }
-        let known_login = cfg!(target_os = "macos") && !self.form_active() && !self.email_needed();
+        // Selecting an account does not prove that its first login was completed.
+        let known_login = cfg!(target_os = "macos") && !self.form_active()
+            && localvault_gpui::device::login_seen(&account.db_path);
         if !known_login { return Prompt::Password }
         let enabled = vault_desktop_engine::touch::is_enabled_for(&account.id);
         let policy = accounts::touch_policy(account, self.password_given);
@@ -219,7 +228,7 @@ impl UnlockScreen {
         }
         let matches = matching(&self.choices, &Settings::load(), &email);
         let selected = match matches.as_slice() {
-            [one] => Some(*one),
+            [one] if self.switch_origin().is_none() => Some(*one),
             _ => matches.into_iter().find(|a| matches!(&self.target, Target::Account(t) if t.id == a.id)),
         };
         let Some(account) = selected.cloned() else {
@@ -503,7 +512,7 @@ impl UnlockScreen {
                     .when(!checked, |m| m.bg(rgb(surface_color())).border_1().border_color(rgba_hex(0x808080, 0.45)));
                 body = body.child(div().id("enable-touch").self_center().flex().items_center().gap(px(8.))
                     .cursor_pointer().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
-                    .child(mark).child("Activer Touch ID sur ce Mac")
+                    .child(mark).child(icon(paths::TOUCH, 19., accent_color())).child("Activer Touch ID sur ce Mac")
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Target::Account(account) = &this.target {
                             this.entry.setup_for = this.entry.setup_for.is_none().then(|| account.id.clone());
@@ -723,6 +732,7 @@ mod tests {
         let first = std::path::PathBuf::from(home).join(".localvault").join("vault.db");
         assert_eq!(localvault_gpui::settings::primary_db_path(), first);
         let other = first.with_file_name("other").join("vault.db");
+        settings.profile_email = "first@example.invalid".into();
         let store = open_demo_vault(&first, "snapshot").unwrap();
         drop(open_demo_vault(&other, "different").unwrap());
         settings.accounts.push(AccountRecord {
@@ -753,6 +763,37 @@ mod tests {
             screen.show_vault(Ok(vault), window, cx);
             assert!(matches!(screen.phase, Phase::Open(_)));
             screen.show_account("team", window, cx);
+            assert_eq!(screen.switch_name(), Some("Team"));
+            assert!(screen.email_needed());
+            assert_eq!(screen.entry.prompt, super::Prompt::Password);
+            screen.entry.email.update(cx, |state, cx| state.set_value("first@example.invalid", window, cx));
+            assert!(!screen.pick_login(cx));
+            assert_eq!(screen.switch_name(), Some("Team"));
+            screen.entry.email.update(cx, |state, cx| state.set_value("team@example.invalid", window, cx));
+            assert!(screen.pick_login(cx));
+            screen.show_account(&account.id, window, cx);
+            assert!(matches!(screen.phase, Phase::Open(_)));
+
+            // Fake only the on-disk flags in this test's private HOME. Never touch the Keychain.
+            localvault_gpui::device::remember_login(&other);
+            let markers = first.with_file_name("gpui-touch");
+            std::fs::create_dir_all(&markers).unwrap();
+            std::fs::write(markers.join("primary.enabled"), b"1").unwrap();
+            screen.show_account("team", window, cx);
+            assert_eq!(screen.switch_name(), Some("Team"));
+            assert!(!screen.email_needed());
+            let available = macos_embedded_touch::is_available();
+            assert_eq!(screen.entry.prompt, if available { super::Prompt::Setup } else { super::Prompt::Password });
+            assert!(!screen.touch_ready());
+            screen.show_account(&account.id, window, cx);
+            std::fs::write(markers.join(format!("{}.enabled", hex::encode("team"))), b"1").unwrap();
+            screen.show_account("team", window, cx);
+            assert_eq!(screen.entry.prompt, if available { super::Prompt::Touch } else { super::Prompt::Password });
+            assert!(screen.touch_ready());
+            assert!(!screen.email_needed());
+            screen.use_password(None, window, cx);
+            assert_eq!(screen.switch_name(), Some("Team"));
+            assert_eq!(screen.entry.prompt, if available { super::Prompt::Fallback } else { super::Prompt::Password });
             assert!(!screen.email_needed());
             assert!(matches!(screen.phase, Phase::Locked { .. }));
             assert!(screen.engine.as_ref().unwrap().opened_vault("team").is_none());
@@ -763,6 +804,7 @@ mod tests {
             assert!(matches!(&screen.target, Target::Account(a) if a.id == account.id));
             screen.lock(window, cx);
             assert!(screen.holds.is_empty());
+            assert!(screen.switch_name().is_none());
             assert!(screen.switch_origin().is_none());
             screen.engine.as_ref().unwrap().wait_closed();
         });

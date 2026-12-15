@@ -795,7 +795,7 @@ impl AccountsPage {
             hint: None,
             joining: false,
             join_name: line("Ex. Compte Équipe…", false, window, cx),
-            join_email: line("contact@exemple.fr (optionnel)", false, window, cx),
+            join_email: line("contact@exemple.fr", false, window, cx),
             join_code: cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("Coller le code d'appairage du compte à rejoindre…")),
             join_password: line("Mot de passe local (8 caractères min.)", true, window, cx),
             new_color: "indigo".into(),
@@ -1001,6 +1001,11 @@ impl AccountsPage {
         if !self.joining { return }
         let color = self.new_color.clone();
         let (name, email, password) = (read(&self.join_name, cx).trim().to_string(), read(&self.join_email, cx), read(&self.join_password, cx));
+        if !is_valid_email(&email) {
+            self.add_error = Some("Saisissez une adresse e-mail valide.".into());
+            self.join_email.update(cx, |state, cx| state.focus(window, cx));
+            return cx.notify();
+        }
         let payload = self.join_code.read(cx).value().trim().to_string();
         let (command, name) = if self.has_primary {
             (Command::JoinAccount { name: name.clone(), email, color, password, payload, remember_touch_id: false }, name)
@@ -1274,7 +1279,7 @@ impl AccountsPage {
             .child(note("Collez le code d’appairage affiché dans « Configurer un autre appareil » sur votre autre appareil."))
             .child(field_label("Nom du compte"))
             .child(field(&self.join_name))
-            .child(field_label("Adresse e-mail (facultative)"))
+            .child(field_label("Adresse e-mail"))
             .child(field(&self.join_email))
             .child(field_label("Couleur"))
             .child(swatches)

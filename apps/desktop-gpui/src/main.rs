@@ -718,6 +718,7 @@ impl UnlockScreen {
             Target::Empty => false,
             Target::Demo(_) => self.touch_marker().is_some_and(|marker| marker.exists()),
             Target::Account(account) => {
+                if !localvault_gpui::device::login_seen(&account.db_path) { return false }
                 let policy = accounts::touch_policy(account, self.password_given);
                 policy.allowed && policy.allow_biometrics
             }
@@ -927,7 +928,7 @@ impl UnlockScreen {
     }
 
     /// `.gate-head`: the dark emblem, the title and the line under it.
-    fn head(&self, title: &'static str, subtitle: &'static str) -> impl IntoElement {
+    fn head(&self, title: &str, subtitle: &'static str) -> impl IntoElement {
         div()
             .w_full()
             .flex()
@@ -971,7 +972,8 @@ impl UnlockScreen {
                     .line_height(px(27.6))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(ink_color()))
-                    .child(title),
+                    .max_w_full().truncate()
+                    .child(title.to_owned()),
             )
             .child(
                 div()
@@ -1315,7 +1317,7 @@ impl Render for UnlockScreen {
                 self.head("Confirmer la connexion", CONFIRM_LOGIN_INTRO)
             } else {
                 match self.entry.form {
-                    Form::Login => self.head("LocalVault", "Votre coffre-fort universel local."),
+                    Form::Login => self.head(self.switch_name().unwrap_or("LocalVault"), "Votre coffre-fort universel local."),
                     Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
                     Form::Verify if self.enrolling_existing() => self.head("Activer la double authentification", "Scannez ce code QR avec une autre application d’authentification, puis saisissez le code à six chiffres pour déverrouiller votre compte."),
                     Form::Verify => self.head("Double authentification", "Scannez ce QR avec une autre application d’authentification. Saisissez les six chiffres affichés. Ce code est personnel, même si vous êtes invité."),
