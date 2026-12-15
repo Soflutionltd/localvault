@@ -126,7 +126,7 @@ mod tests {
     fn registration_preserves_the_authorized_custom_extension() {
         let make = |id| vault_native_host::native_manifest(Path::new("vault-native-host"), id).unwrap();
         let custom = "a".repeat(32);
-        assert_eq!(preferred_id(&make(&custom)), Some(custom));
+        assert_eq!(preferred_id(&make(&custom)).as_deref(), Some(custom.as_str()));
         assert_eq!(preferred_id(&make(vault_native_host::CHROME_STORE_EXTENSION_ID)), None);
         assert_eq!(preferred_id(r#"{"allowed_origins":["chrome-extension://*/"]}"#), None);
     }

@@ -78,7 +78,12 @@ impl UnlockScreen {
         } else {
             match create(menu) {
                 Ok(icon) => self.tray.icon = Some(icon),
-                Err(err) => self.menu_error(format!("Barre de menus indisponible : {err}"), cx),
+                // The system tray is optional on Linux. On desktops without a watcher
+                // keep the window accessible and let its close button quit the app.
+                Err(err) if cfg!(target_os = "linux") && err.to_string().contains("StatusNotifierWatcher") => {
+                    self.tray.icon = None;
+                }
+                Err(_) => self.menu_error("Barre de menus indisponible.".into(), cx),
             }
         }
     }

@@ -5,6 +5,8 @@
 //! shipped app is closed. Started with `--demo`, or on a computer without any account, it opens
 //! a demo vault of its own, filled with made-up entries.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(target_os = "macos")]
 use std::path::Path;
 use std::path::PathBuf;

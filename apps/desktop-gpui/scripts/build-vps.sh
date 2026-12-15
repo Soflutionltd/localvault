@@ -27,7 +27,7 @@ windows)
         xvfb-run -a bash -se <<'COMPILE'
 cd "$GPUI_SHADERS_DIR"
 cp "$CARGO_HOME"/registry/src/*/gpui_renderer_d3d11-0.3.0/src/shaders.hlsl .
-export WINEPREFIX="$GPUI_SHADERS_DIR/prefix" WINEDEBUG=-all WINEDLLOVERRIDES='d3dcompiler_47=n;mscoree,mshtml='
+export WINEPREFIX="$CARGO_TARGET_DIR/fxc-wine" WINEDEBUG=-all WINEDLLOVERRIDES='d3dcompiler_47=n;mscoree,mshtml='
 mkdir -p "$WINEPREFIX"
 /usr/lib/wine/wineserver -p90
 for module in quad opaque_quad shadow path_tile underline monochrome_sprite subpixel_sprite polychrome_sprite; do

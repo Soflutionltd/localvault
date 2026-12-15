@@ -71,7 +71,8 @@ CONTROL
     echo 'e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  tool' | sha256sum -c
     echo '617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  runtime' | sha256sum -c
     chmod +x tool
-    ARCH=x86_64 ./tool --appimage-extract-and-run --runtime-file "$stage/runtime" "$app" "$out/$base-linux-x86_64.AppImage"
+    ARCH=x86_64 ./tool --appimage-extract-and-run --runtime-file "$stage/runtime" "$app" "$stage/$base-linux-x86_64.AppImage"
+    mv "$stage/$base-linux-x86_64.AppImage" "$out/"
     ;;
 windows)
     win="$CARGO_TARGET_DIR/windows/x86_64-pc-windows-gnu/release"
