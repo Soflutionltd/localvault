@@ -850,7 +850,9 @@ mod tests {
                     note("dismiss".into());
                     json!({})
                 }
-                Command::CreateEmailInvitation { vault_id, email, role, all_vaults, totp_code, current_password, prepare_only, .. } => {
+                Command::CreateEmailInvitation { vault_id, email, role, all_vaults, totp_code, current_password, prepare_only, subject, body, .. } => {
+                    assert!(subject.contains("Camille Martin") && body.contains("Camille Martin"));
+                    assert!(body.contains("camille@exemple.fr") && body.contains("{file}"));
                     assert!(prepare_only, "retain a signed receipt before opening the draft");
                     note(format!("invite {email} to {vault_id} as {role} all={all_vaults} code={totp_code:?} password={}", current_password.is_some()));
                     if totp_code.as_deref() == Some("000000") { return Err("Code incorrect.".into()); }
@@ -879,7 +881,9 @@ mod tests {
                     note(format!("copy {text}"));
                     json!({ "ok": true })
                 }
-                Command::ComposeAppInvitation { email, .. } => {
+                Command::ComposeAppInvitation { email, subject, body } => {
+                    assert!(subject.contains("Camille Martin") && body.contains("Camille Martin"));
+                    assert!(!body.contains("{file}"));
                     note(format!("app {email}"));
                     if email == "offline@example.org" { return Err("Aucune messagerie.".into()); }
                     json!({ "ok": true })

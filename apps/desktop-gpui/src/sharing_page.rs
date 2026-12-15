@@ -14,7 +14,7 @@ use vault_desktop_engine::Command;
 
 use crate::share_data::{
     Backend, CHROME_WEB_STORE_URL, DOWNLOAD_PAGE, InviteTarget, Joined, Member, MemberActions, MemberList, SentInvitation, Status, Transfer,
-    VaultInfo, app_invitation_email_text, scoped_email_text, invitation_roles, invitation_sent_toast, invitations_of, invite_targets,
+    VaultInfo, invitation_roles, invitation_sent_toast, invitations_of, invite_targets,
     invited_vault, is_valid_email, joined_of, joined_text, let_in_detail, local_day, local_moment, member_actions, member_name, members_of,
     people, role_label, sent_invitation_line, several_accounts, status_of, transfer_text, transfers_of, vault_label, vaults_of,
     visible_members,
@@ -547,15 +547,14 @@ impl SharingPage {
             self.invite_error = Some("Choisissez à nouveau le coffre à partager.".into());
             return;
         }
-        let inviter = data.status.email_of(vault.as_ref().map_or(data.status.active_account_id.as_str(), |vault| vault.account_id.as_str()));
-        if inviter.is_empty() {
+        let Some(inviter) = data.status.invitation_sender(vault.as_ref(), &data.vaults) else {
             self.invite_error = Some("Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.".into());
             return;
-        }
+        };
         let french = system_is_french();
         let Some(vault) = vault else {
             // Only the app: a message to send, with no vault and so no proof.
-            let text = app_invitation_email_text(&inviter, french);
+            let text = inviter.app_email(french);
             self.prepared = Some(PreparedInvitation {
                 email: address, subject: text.subject, body: text.body,
                 detail: "Application uniquement · Aucun coffre partagé".into(), file: None,
@@ -574,7 +573,7 @@ impl SharingPage {
         let detail = if self.role == "coowner" {
             format!("{detail} Chaque propriétaire utilise son propre 2FA. Une fois l’accès accordé, vous ne pourrez plus retirer cette personne ni réduire ses droits.")
         } else { detail };
-        let text = scoped_email_text(&vault.name, &inviter, all_vaults, french, &self.role);
+        let text = inviter.vault_email(&vault.name, all_vaults, french, &self.role);
         let (vault_id, role) = (vault.id.clone(), self.role.clone());
         let pending = Pending {
             command: Box::new(move |proof| Command::CreateEmailInvitation {
@@ -600,8 +599,11 @@ impl SharingPage {
         let Some(data) = self.data.as_ref() else { return };
         let Some(vault) = data.vaults.iter().find(|v| v.id == invite.vault_id) else { return };
         let account = vault.account_id.clone();
-        let inviter = data.status.email_of(&account);
-        let text = scoped_email_text(&vault.name, &inviter, invite.full_access, system_is_french(), &invite.role);
+        let Some(inviter) = data.status.invitation_sender(Some(vault), &data.vaults) else {
+            self.invite_error = Some("Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.".into());
+            return;
+        };
+        let text = inviter.vault_email(&vault.name, invite.full_access, system_is_french(), &invite.role);
         let detail = format!("Un brouillon s’ouvrira pour {}. La date d’expiration de l’invitation reste inchangée.", invite.email);
         let invite = invite.clone();
         self.invite_error = None;
