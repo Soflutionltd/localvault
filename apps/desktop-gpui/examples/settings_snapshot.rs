@@ -4,6 +4,17 @@
 //! `cargo run --example settings_snapshot -- <an empty folder>`. The folder becomes the home of
 //! the run: nothing of this computer's accounts, settings or Keychain is read or written.
 
+// GPUI only exposes VisualTestAppContext on macOS.
+#[cfg(not(target_os = "macos"))]
+fn main() -> Result<(), &'static str> {
+    Err("Cet exemple de capture nécessite macOS.")
+}
+
+#[cfg(target_os = "macos")]
+fn main() { capture::run(); }
+
+#[cfg(target_os = "macos")]
+mod capture {
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -25,7 +36,7 @@ fn settle(cx: &mut VisualTestAppContext) {
     cx.run_until_parked();
 }
 
-fn main() {
+pub(super) fn run() {
     let folder = PathBuf::from(std::env::args().nth(1).expect("usage: settings_snapshot <folder>"));
     std::fs::create_dir_all(&folder).expect("the folder for the pictures");
     let home = folder.join("home");
@@ -133,4 +144,5 @@ fn main() {
     scroll(&mut cx, 620.);
     shoot(&mut cx, "settings-account-2fa-end.png");
     drop(vault);
+}
 }

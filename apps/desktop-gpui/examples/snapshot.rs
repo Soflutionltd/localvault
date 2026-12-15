@@ -3,6 +3,17 @@
 //!
 //! `cargo run --example snapshot -- <folder>` writes the main screen, the editor and the choice of a kind.
 
+// GPUI only exposes VisualTestAppContext on macOS.
+#[cfg(not(target_os = "macos"))]
+fn main() -> Result<(), &'static str> {
+    Err("Cet exemple de capture nécessite macOS.")
+}
+
+#[cfg(target_os = "macos")]
+fn main() { capture::run(); }
+
+#[cfg(target_os = "macos")]
+mod capture {
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -21,7 +32,7 @@ fn settle(cx: &mut VisualTestAppContext) {
     cx.run_until_parked();
 }
 
-fn main() {
+pub(super) fn run() {
     let folder = PathBuf::from(std::env::args().nth(1).expect("usage: snapshot <folder>"));
     std::fs::create_dir_all(&folder).expect("the folder for the pictures");
     let vault = folder.join("snapshot-vault").join("vault.db");
@@ -514,4 +525,5 @@ mod sharing {
         read(cx, cxf, &cxf_page, "/Users/camille/Downloads/passkeys.cxf");
         shoot(cx, cxf, folder, "import-cxf.png");
     }
+}
 }

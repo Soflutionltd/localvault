@@ -3,7 +3,7 @@ Unicode true
 !include "LogicLib.nsh"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalVaultGPUI"
 Name "LocalVault"
-OutFile "setup.exe"
+OutFile "LocalVaultInstaller.exe"
 Icon "icon.ico"
 InstallDir "$LOCALAPPDATA\LocalVault"
 RequestExecutionLevel user

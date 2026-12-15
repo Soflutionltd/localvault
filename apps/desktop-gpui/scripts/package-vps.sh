@@ -27,7 +27,7 @@ linux)
 Name=LocalVault
 Comment=Gestionnaire de mots de passe
 Type=Application
-Categories=Utility;Security;
+Categories=Utility;
 Exec=localvault %U
 Terminal=false
 Icon=localvault
@@ -56,7 +56,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Soflution <contact@soflution.com>
-Depends: $depends, xdg-utils, libvulkan1, libxkbcommon-x11-0
+Depends: $depends, xdg-utils, libvulkan1
 Description: Gestionnaire de mots de passe LocalVault
 CONTROL
     dpkg-deb --root-owner-group -Zxz -z4 --build "$app" "$out/$base-linux-x86_64.deb"
@@ -85,7 +85,7 @@ windows)
     cd "$stage"
     printf 'LocalVault %s\n' "$version" > installed-by-msi
     makensis -V2 "-DVERSION=$version" installer.nsi
-    mv setup.exe "$out/$base-windows-x86_64.exe"
+    mv LocalVaultInstaller.exe "$out/$base-windows-x86_64.exe"
     wixl -a x64 -o "$out/$base-windows-x86_64.msi" installer.wxs
     ;;
 *) echo "Use package-vps.sh linux or package-vps.sh windows" >&2; exit 2 ;;
