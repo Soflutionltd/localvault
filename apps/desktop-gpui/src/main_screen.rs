@@ -19,8 +19,10 @@ use zeroize::Zeroizing;
 mod attachments;
 mod collections;
 mod entry_views;
+mod links;
 mod markdown;
 mod passkeys;
+mod transfer;
 
 use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
 use crate::devices_page::{DevicesEvent, DevicesPage};
@@ -452,6 +454,7 @@ struct ItemRow {
 enum Modal {
     Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
+    Transfer(Box<transfer::Transfer>),
 }
 
 /// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
@@ -550,6 +553,7 @@ pub struct MainScreen {
     selected: Option<Uuid>,
     detail: Option<Item>,
     revealed: HashSet<SharedString>,
+    links: links::Links,
     search: Entity<InputState>,
     focus: FocusHandle,
     empty_art: Arc<Image>,
@@ -654,6 +658,7 @@ impl MainScreen {
             selected: None,
             detail: None,
             revealed: HashSet::new(),
+            links: links::Links::default(),
             search,
             focus,
             empty_art: Arc::new(Image::from_bytes(
@@ -880,6 +885,7 @@ impl MainScreen {
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
+                self.refresh_links(cx);
                 self.refresh_wifi_qr(cx);
                 cx.notify();
             }
@@ -901,13 +907,20 @@ impl MainScreen {
     /// Reads the vaults, the lists and the open entry again after a change, made here or
     /// received from another device.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_items(Some(&Settings::load()), cx);
+    }
+
+    /// A transfer only changes entries. Keep its current view even for destinations outside it.
+    fn reload_items(&mut self, settings: Option<&Settings>, cx: &mut Context<Self>) {
         let read = {
             let store = self.vault.store();
             read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?)))
         };
         match read {
             Ok((vaults, items, audit)) => {
-                self.collections.follow(&Settings::load());
+                if let Some(settings) = settings {
+                    self.collections.follow(settings);
+                }
                 self.vaults = vaults;
                 self.items = items.into_iter().filter(|item| self.collections.shows(item.vault_id)).collect();
                 self.audit = audit;
@@ -928,6 +941,7 @@ impl MainScreen {
         }
         self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
         self.enforce_collection(cx);
+        self.refresh_links(cx);
         self.refresh_wifi_qr(cx);
         cx.notify();
     }
@@ -945,6 +959,7 @@ impl MainScreen {
         self.wifi_qr = entry_views::WifiQr::Hidden;
         self.selected = None;
         self.detail = None;
+        self.links.reset();
         self.revealed.clear();
     }
 
@@ -2582,7 +2597,8 @@ impl MainScreen {
             .flex_col()
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
-            .child(self.detail_head(item, cx));
+            .child(self.detail_head(item, cx))
+            .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
         if !item.username.is_empty() || item.kind == ItemKind::Login {
@@ -2823,7 +2839,8 @@ impl MainScreen {
                                 this.open_editor(kind, existing, window, cx);
                             },
                         )))
-                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary))
+                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::Copy, window, cx))))
                         .child(
                             small_button("archive", "Archiver", ButtonTone::Secondary)
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_archived(id, true, cx))),
@@ -2961,7 +2978,10 @@ impl MainScreen {
                 actions = actions
                     .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY)
                         .on_click(cx.listener(move |this, _, _, cx| this.enlarge_totp(id, cx))))
-                    .child(small_button("totp-move", "Déplacer", ButtonTone::Secondary))
+                    .when(self.detail.as_ref().is_some_and(|item| !item.archived && !item.deleted), |actions| {
+                        actions.child(small_button("totp-move", "Déplacer", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::MoveCode, window, cx))))
+                    })
                     .child(
                         small_button("totp-copy", "Copier", ButtonTone::Secondary).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -3031,8 +3051,8 @@ impl Render for MainScreen {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.close_large_type(cx) {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
                     this.close_popover(cx);
                 }
             }))
@@ -3069,6 +3089,7 @@ impl Render for MainScreen {
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
+                Modal::Transfer(dialog) => root.child(self.transfer_layer(dialog, cx)),
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))

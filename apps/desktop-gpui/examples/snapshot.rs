@@ -63,6 +63,18 @@ fn main() {
     // The entry the reference picture of the web build shows: the last of the list.
     click(&mut cx, 380., 568.);
     shoot(&mut cx, "main-detail.png");
+    if std::env::args().nth(2).as_deref() == Some("--transfers") {
+        click(&mut cx, 733., 181.);
+        shoot(&mut cx, "transfer-copy.png");
+        click(&mut cx, 95., 217.);
+        click(&mut cx, 990., 390.);
+        shoot(&mut cx, "transfer-code.png");
+        // The first demo destination already has a code. Stop before replacing it.
+        click(&mut cx, 415., 349.);
+        click(&mut cx, 727., 584.);
+        shoot(&mut cx, "transfer-confirm.png");
+        return;
+    }
 
     let scroll = |cx: &mut VisualTestAppContext, x: f32, y: f32, down: f32| {
         cx.simulate_event(

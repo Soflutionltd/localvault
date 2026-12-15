@@ -103,6 +103,28 @@ fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backen
     assert!(!export.exists());
     assert_eq!(vault.store().list_all_items().unwrap().len(), before + 2);
 
+    // A code cannot overwrite another one without confirmation, even for an open account.
+    let items = backend(Command::ListAllItems).unwrap();
+    let item_id = |name: &str| items.as_array().unwrap().iter().find(|row| row["title"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    let source = item_id("Boulangerie en ligne");
+    let other = item_id("Banque Démo");
+    let target = item_id("Fournisseur légumes");
+    let move_to = |to_item_id| Command::MoveTotp {
+        from_item_id: source.clone(), to_item_id, include_recovery_codes: false, overwrite_target: false,
+    };
+    assert!(backend(move_to(other)).is_err());
+    assert_eq!(backend(move_to(target.clone())).unwrap()["moved"], true);
+    let after = backend(Command::ListAllItems).unwrap();
+    let has_code = |id: &str| after.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["has_totp"].as_bool().unwrap();
+    assert!(!has_code(&source) && has_code(&target));
+
+    // The copy appears alongside the original, in a different vault, and stays linked.
+    let copy = backend(Command::CopyItemToVaults { item_id: source.clone(), target_vault_ids: vec![id.clone()] }).unwrap();
+    assert_eq!(copy["copied"], 1);
+    let linked = backend(Command::LinkedCopies { item_id: source }).unwrap();
+    assert_eq!(linked["copies"][0]["vault_id"], id);
+    assert_eq!(linked["copies"][0]["same"], true);
+
     // "Supprimer le coffre…": the vault and its entries are gone, here and in the window.
     backend(Command::DeleteVault { vault_id: id.clone() }).unwrap();
     assert!(vault_named("Maison").is_none());
