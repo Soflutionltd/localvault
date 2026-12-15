@@ -556,6 +556,13 @@ impl Settings {
     }
 
     pub fn load() -> Self {
+        let settings = Self::load_shared();
+        #[cfg(feature = "gpui-unlock")]
+        let settings = gpui_unlock::load(settings);
+        settings
+    }
+
+    fn load_shared() -> Self {
         let path = settings_path();
         if let Ok(text) = fs::read_to_string(&path)
             && let Ok(parsed) = serde_json::from_str::<Self>(&text)
@@ -575,11 +582,28 @@ impl Settings {
         if cfg!(test) {
             return Ok(());
         }
+        #[cfg(feature = "gpui-unlock")]
+        return gpui_unlock::save_all(self);
+        #[cfg(not(feature = "gpui-unlock"))]
         save_to_path(self, &settings_path())
+    }
+
+    /// The standalone desktop keeps its device unlock preferences outside settings.json.
+    pub fn save_unlock(&self) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        #[cfg(feature = "gpui-unlock")]
+        return gpui_unlock::save(self);
+        #[cfg(not(feature = "gpui-unlock"))]
+        self.save()
     }
 }
 
-fn save_to_path(settings: &Settings, path: &Path) -> Result<(), String> {
+#[cfg(feature = "gpui-unlock")]
+mod gpui_unlock;
+
+fn save_to_path(settings: &impl Serialize, path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }

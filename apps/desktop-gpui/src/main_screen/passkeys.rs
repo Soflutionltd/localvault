@@ -74,7 +74,7 @@ impl MainScreen {
                 )));
         } else if can_remove {
             let asked = credential_id.clone();
-            right = right.child(icon_button(("passkey-bin", index), paths::TRASH, 14., INK_SECONDARY).on_click(cx.listener(
+            right = right.child(icon_button(("passkey-bin", index), paths::TRASH, 14., secondary_color()).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.passkey_to_remove = Some(asked.clone());
                     cx.notify();
@@ -112,7 +112,7 @@ impl MainScreen {
                             .text_color(rgb(VIOLET))
                             .child(if asking { "supprimer cette passkey ?" } else { "passkey" }),
                     )
-                    .child(div().truncate().text_size(px(13.5)).text_color(rgb(INK_SECONDARY)).child(detail)),
+                    .child(div().truncate().text_size(px(13.5)).text_color(rgb(secondary_color())).child(detail)),
             )
             .child(right.child(crate::ui::passkey_glyph(21., 0x5b46c4)))
     }

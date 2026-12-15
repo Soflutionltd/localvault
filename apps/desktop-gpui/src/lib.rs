@@ -3,13 +3,18 @@
 
 pub mod accounts;
 pub mod accounts_page;
+pub mod app_menu;
 pub mod center;
 pub mod demo;
 pub mod devices_page;
 pub mod editor;
 pub mod engine;
 pub mod import_page;
+pub mod look;
+pub mod login;
 pub mod main_screen;
+pub mod otpauth_link;
+mod site_icons;
 pub mod ui;
 pub mod updater;
 pub mod settings_page;

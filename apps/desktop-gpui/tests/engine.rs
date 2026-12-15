@@ -27,6 +27,13 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
 
     let engine = Engine::start("0.0.0-test").unwrap();
     let before = engine.run(Command::Status).unwrap();
+    assert!(engine.run(Command::PendingHost).unwrap()["public_key"].is_null());
+    assert!(engine.run(Command::ApproveHost { accept: true, expected_key: Some("absent".into()) }).is_err());
+    assert!(engine.run(Command::BrowserUnlockApprove { request_id: "expired".into(), password: None }).is_err());
+    let path = home.join("invalide.localvault");
+    std::fs::write(&path, "{}").unwrap();
+    assert!(engine.run(Command::ReceiveInvitationFile { path, replace_later: false }).is_err());
+    assert!(engine.run(Command::PendingInvitationFile).unwrap().is_null());
     assert_eq!(before["unlocked"], false);
 
     // One setting changed the way the settings page does it: read, change, save. The file of
@@ -59,7 +66,8 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     // An account the backend holds open can be shown by the window: same vault, same entries.
     let shown = engine.opened_vault(&account.id).expect("the open account has a vault to show");
     assert_eq!(shown.store().list_all_items().unwrap().len(), entries);
-    std::mem::forget(shown);
+    drop(shown);
+    assert!(engine.opened_vault(&account.id).is_some());
     assert!(engine.opened_vault("inconnu").is_none());
 
     // The window answers the browser extension: its own socket is not "another LocalVault".

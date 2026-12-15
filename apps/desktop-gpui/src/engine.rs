@@ -29,6 +29,7 @@ pub enum Request {
     Task(MainThreadTask),
     /// Bring the window in front.
     ShowWindow,
+    MenuBar { keep: bool, menu: bool },
     PickFile(FileDialog, PathChosen),
     SaveFile(FileDialog, PathChosen),
     PickFolder(FileDialog, PathChosen),
@@ -74,16 +75,16 @@ impl Host for WindowHost {
         let _ = self.ask(Request::ShowWindow);
     }
 
-    /// This window has no menu bar icon whose menu lists the accounts.
-    fn refresh_app_menu(&self, _state: &AppState) {}
+    fn refresh_app_menu(&self, _state: &AppState) {
+        self.emit("refresh-app-menu", Value::Null);
+    }
 
-    /// This window has no menu bar icon to keep or to remove.
-    fn apply_menu_bar_settings(&self, _keep_in_menu_bar: bool, _menu_on_left_click: bool) {}
+    fn apply_menu_bar_settings(&self, keep: bool, menu: bool) {
+        let _ = self.ask(Request::MenuBar { keep, menu });
+    }
 
-    /// This window does not register itself as a login item yet: the choice is kept in the
-    /// settings, where the shipped app reads it.
-    fn set_launch_at_login(&self, _enabled: bool) -> Result<(), String> {
-        Ok(())
+    fn set_launch_at_login(&self, enabled: bool) -> Result<(), String> {
+        crate::login::apply(enabled)
     }
 
     fn downloads_dir(&self) -> Option<PathBuf> {
@@ -119,6 +120,7 @@ impl Host for WindowHost {
 /// The backend and what it asks of the window. Its copies all drive the same backend.
 #[derive(Clone)]
 pub struct Engine {
+    account: Option<String>,
     state: Arc<AppState>,
     host: Arc<dyn Host>,
     requests: async_channel::Receiver<Request>,
@@ -143,7 +145,7 @@ impl Engine {
         let (sender, requests) = async_channel::unbounded();
         let host: Arc<dyn Host> = Arc::new(WindowHost { requests: sender });
         *state.host.lock().unwrap_or_else(|err| err.into_inner()) = Some(host.clone());
-        Ok(Self { state, host, requests, closing: Arc::default() })
+        Ok(Self { state, host, requests, closing: Arc::default(), account: None })
     }
 
     /// Starts answering the browser extension and the agents, unless another LocalVault
@@ -201,22 +203,33 @@ impl Engine {
             let _closed = self.closing.lock().await;
             // This window writes the settings too: the backend must not save an older copy.
             self.state.reload_settings();
-            self.state.adopt_session(account_id, node, path, with_password).await;
-        });
-        Ok(())
+            self.state.adopt_session(account_id, node, path, with_password).await
+        })
     }
 
     /// Closes an account for the backend: its commands are refused again. Call it from the
     /// window's thread, never from a task of the runtime. The closing itself runs in the
     /// background; an opening that follows waits for it.
     pub fn lock(&self, account_id: &str) {
+        self.close_sessions(Some(account_id.to_string()));
+    }
+
+    pub fn lock_all(&self) {
+        self.close_sessions(None);
+    }
+
+    pub fn closing(&self) -> bool {
+        self.closing.try_lock().is_err()
+    }
+
+    fn close_sessions(&self, account_id: Option<String>) {
         let closing = self.closing.clone().blocking_lock_owned();
-        let (state, account_id) = (self.state.clone(), account_id.to_string());
+        let state = self.state.clone();
         if let Ok(runtime) = runtime() {
             runtime.spawn(async move {
                 // Closing may save the settings: on today's copy, not the one read at start.
                 state.reload_settings();
-                lock_account(&state, Some(&account_id)).await;
+                lock_account(&state, account_id.as_deref()).await;
                 drop(closing);
             });
         }
@@ -228,10 +241,21 @@ impl Engine {
         drop(self.closing.blocking_lock());
     }
 
+    /// Pin commands created by this screen, even after the visible account changes.
+    pub fn for_account(&self, id: &str) -> Self {
+        Self { account: Some(id.to_string()), ..self.clone() }
+    }
+
     /// Runs one command of the shipped interface and waits for its answer. Blocks: call it off
     /// the window's thread. The settings are read again first, since this window writes them too.
     pub fn run(&self, command: Command) -> Result<Value, String> {
         self.state.reload_settings();
-        runtime()?.block_on(dispatch(&self.state, &self.host, command))
+        if let Some(id) = &self.account {
+            runtime()?.block_on(vault_desktop_engine::dispatch_for_account(
+                &self.state, &self.host, id.clone(), command,
+            ))
+        } else {
+            runtime()?.block_on(dispatch(&self.state, &self.host, command))
+        }
     }
 }

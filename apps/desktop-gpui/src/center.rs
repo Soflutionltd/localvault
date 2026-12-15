@@ -20,7 +20,7 @@ use crate::share_data::{
 };
 use crate::share_ui::{actions_row, backdrop, button, compact_modal, copied_toast, in_background, modal_title, note};
 use crate::sharing_page::{Mode, SharingEvent, SharingPage, Tab};
-use crate::ui::{ACCENT, BG_SURFACE, BORDER_ALPHA, ButtonTone, DANGER, FONT_SANS, INK, INK_TERTIARY, black, popover_shadow};
+use crate::ui::{accent_color, surface_color, BORDER_ALPHA, ButtonTone, danger_color, FONT_SANS, ink_color, tertiary_color, neutral_tint, popover_shadow};
 use crate::vault_dialogs::{EditVault, EditVaultEvent, NewVaultEvent, NewVaultForm, Proof, ProofDialog, ProofEvent, ProofRequest};
 
 pub enum CenterEvent {
@@ -120,6 +120,8 @@ pub struct Center {
     requests: VecDeque<(SentInvitation, String, ProofRequest)>,
     /// The invitation file the person answered "Plus tard" to: not asked again in this run.
     later: Option<PendingInvitation>,
+    file_busy: bool,
+    file_revision: u64,
     /// The unreadable invitation file already told about.
     told: Option<String>,
     focus: FocusHandle,
@@ -151,6 +153,8 @@ impl Center {
             shown_requests: HashSet::new(),
             requests: VecDeque::new(),
             later: None,
+            file_busy: false,
+            file_revision: 0,
             told: None,
             focus: cx.focus_handle(),
         }
@@ -386,9 +390,10 @@ impl Center {
     /// `handlePendingInvitation()` then `checkInvitationRequests()`: nothing is asked while
     /// another window of this module is open.
     pub fn look_for_invitations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.file_busy {
             return;
         }
+        let revision = self.file_revision;
         in_background(
             self.backend.clone(),
             window,
@@ -405,13 +410,37 @@ impl Center {
                     vaults: backend(Command::ListVaults).map(|answer| vaults_of(&answer)).unwrap_or_default(),
                 })
             },
-            |this, look, window, cx| {
+            move |this, look, window, cx| {
+                if revision != this.file_revision || this.file_busy { return }
                 // A locked or busy backend has nothing to ask: the next look will tell.
                 if let Ok(look) = look {
                     this.found(look, window, cx);
                 }
             },
         );
+    }
+
+    /// An explicit file open may replace a postponed invitation, never a live question.
+    pub fn open_invitation(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_busy || self.dialog.is_some() {
+            self.toast("Une autre invitation est en attente.", cx);
+            return;
+        }
+        self.file_busy = true;
+        self.file_revision = self.file_revision.wrapping_add(1);
+        let replace_later = self.later.is_some();
+        in_background(self.backend.clone(), window, cx, move |backend| {
+            backend(Command::ReceiveInvitationFile { path, replace_later })
+        }, |this, reply, window, cx| {
+            this.file_busy = false;
+            match reply {
+                Ok(_) => {
+                    this.later = None;
+                    this.look_for_invitations(window, cx);
+                }
+                Err(message) => this.toast(message, cx),
+            }
+        });
     }
 
     fn found(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,14 +518,32 @@ impl Center {
         let Some((Dialog::Join(pending), _)) = self.dialog.take() else {
             return;
         };
-        if join {
-            let done = format!("Demande envoyée à {}. « {} » apparaîtra dès qu'elle sera acceptée.", pending.inviter_label, pending.vault_name);
-            self.act(Command::JoinInvitationFile { account_id: None }, done, window, cx);
-        } else if drop {
-            self.act(Command::DismissInvitationFile, "Invitation ignorée.", window, cx);
+        self.file_revision = self.file_revision.wrapping_add(1);
+        if join || drop {
+            let (command, done) = if join {
+                let done = format!("Demande envoyée à {}. « {} » apparaîtra dès qu'elle sera acceptée.", pending.inviter_label, pending.vault_name);
+                (Command::JoinInvitationFile { account_id: None }, done)
+            } else {
+                (Command::DismissInvitationFile, "Invitation ignorée.".into())
+            };
+            self.file_busy = true;
+            in_background(self.backend.clone(), window, cx, move |backend| backend(command), move |this, reply, _, cx| {
+                this.file_busy = false;
+                match reply {
+                    Ok(_) => {
+                        this.later = Some(pending);
+                        this.toast(done, cx);
+                    }
+                    Err(message) => {
+                        this.later = None;
+                        this.toast(message, cx);
+                    }
+                }
+                cx.emit(CenterEvent::Changed);
+            });
+        } else {
+            self.later = Some(pending);
         }
-        // Answered or not, this file is not asked about again in this run.
-        self.later = Some(pending);
         self.close_dialog(window, cx);
     }
 
@@ -535,16 +582,16 @@ impl Center {
             .flex_col()
             .gap(px(2.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(popover_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA));
+        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(neutral_tint(BORDER_ALPHA));
         for (index, entry) in entries.into_iter().enumerate() {
             let label = entry.label(vault);
             if entry == MenuEntry::PersonalNote {
-                menu = menu.child(separator()).child(div().py(px(6.)).px(px(10.)).text_size(px(12.)).text_color(rgb(INK_TERTIARY)).child(label));
+                menu = menu.child(separator()).child(div().py(px(6.)).px(px(10.)).text_size(px(12.)).text_color(rgb(tertiary_color())).child(label));
                 continue;
             }
             let danger = entry == MenuEntry::Delete;
@@ -558,8 +605,8 @@ impl Center {
                     .px(px(10.))
                     .rounded(px(8.))
                     .text_size(px(13.))
-                    .when(danger, |entry| entry.text_color(rgb(DANGER)))
-                    .hover(move |style| style.bg(rgb(if danger { DANGER } else { ACCENT })).text_color(rgb(0xffffff)))
+                    .when(danger, |entry| entry.text_color(rgb(danger_color())))
+                    .hover(move |style| style.bg(rgb(if danger { danger_color() } else { accent_color() })).text_color(rgb(0xffffff)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(entry, window, cx))),
             );
@@ -573,7 +620,7 @@ impl Center {
             .size_full()
             .occlude()
             .font_family(FONT_SANS)
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_menu(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -730,6 +777,10 @@ mod tests {
                 Command::ListVaultTransfers => json!([]),
                 Command::JoinedInvitations => json!({ "invitations": [] }),
                 Command::PendingInvitationFile => pending.clone(),
+                Command::ReceiveInvitationFile { replace_later, .. } => {
+                    note(format!("reopen {replace_later}"));
+                    Value::Null
+                }
                 Command::CreateVault { name, kind, .. } => {
                     note(format!("create {name} ({kind})"));
                     json!({ "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "account_id": "primary" })
@@ -881,6 +932,23 @@ mod tests {
         assert_eq!(asked.lock().unwrap().last().unwrap(), &format!("rename {FAMILY} to Maison [fluent:house] []"));
         assert!(said.borrow().contains(&"Coffre modifié.".to_string()));
         assert!(!center.read_with(cx, |center, _| center.is_open()));
+    }
+
+    #[gpui_kit::test]
+    fn opening_a_file_again_overrides_later_without_joining(cx: &mut gpui_kit::TestAppContext) {
+        let pending = json!({
+            "vault_name": "Famille", "inviter_label": "Camille Martin", "inviter_device_name": "Mac de Camille",
+            "email": "camille@exemple.fr", "role": "editor", "expires_unix": 1_800_000_000,
+        });
+        let Bench { center, asked, cx, _watch, .. } = bench(cx, true, pending);
+        center.update_in(cx, |center, window, cx| center.answer_invitation(false, false, window, cx));
+        center.update_in(cx, |center, window, cx| center.look_for_invitations(window, cx));
+        cx.run_until_parked();
+        assert!(center.read_with(cx, |center, _| center.asks_to_join().is_none()));
+        center.update_in(cx, |center, window, cx| center.open_invitation("famille.localvault".into(), window, cx));
+        cx.run_until_parked();
+        assert!(center.read_with(cx, |center, _| center.asks_to_join().is_some()));
+        assert_eq!(*asked.lock().unwrap(), ["reopen true"]);
     }
 
     #[gpui_kit::test]

@@ -25,7 +25,21 @@ fn main() {
     let folder = PathBuf::from(std::env::args().nth(1).expect("usage: snapshot <folder>"));
     std::fs::create_dir_all(&folder).expect("the folder for the pictures");
     let vault = folder.join("snapshot-vault").join("vault.db");
-    let store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
+    let mut store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
+    let insights = std::env::args().nth(2).as_deref() == Some("--insights");
+    let dark = std::env::args().nth(2).as_deref() == Some("--dark");
+    let logos = dark || std::env::args().nth(2).as_deref() == Some("--logos");
+    if insights || logos {
+        let title = if logos { "Gmail" } else { "Forum" };
+        let vault = store.list_vaults().unwrap()[0].id;
+        let item = store.put_item(vault, vault_core::ItemDraft {
+            id: None, kind: vault_core::ItemKind::Login, title: title.into(), username: "camille@exemple.fr".into(),
+            urls: vec!["http://forum.exemple.fr".into()], password: "abc".to_string().into(),
+            totp_uri: None, notes: String::new().into(), custom_fields: Vec::new(), tags: Vec::new(),
+            favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
+        }).unwrap();
+        store.record_activity("item_created", "Élément enregistré.", "", Some(item.id), Some(vault)).unwrap();
+    }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
 
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -51,12 +65,6 @@ fn main() {
         cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
         settle(cx);
     };
-    shoot(&mut cx, "main-empty.png");
-
-    // The entry the reference picture of the web build shows: the last of the list.
-    click(&mut cx, 380., 568.);
-    shoot(&mut cx, "main-detail.png");
-
     let scroll = |cx: &mut VisualTestAppContext, x: f32, y: f32, down: f32| {
         cx.simulate_event(
             window.into(),
@@ -68,6 +76,57 @@ fn main() {
         );
         settle(cx);
     };
+
+    if logos {
+        if dark {
+            // The offscreen window reports the platform appearance on the first frame.
+            settle(&mut cx);
+            cx.update_window(window.into(), |_, window, cx| localvault_gpui::ui::apply("dark", window, cx))
+                .expect("the preview window");
+        }
+        click(&mut cx, 382., 159.);
+        if dark {
+            assert!(localvault_gpui::ui::is_dark(), "dark appearance did not survive the first click");
+        }
+        shoot(&mut cx, "entry-logo.png");
+        click(&mut cx, 640., 181.);
+        click(&mut cx, 315., 143.);
+        shoot(&mut cx, "editor-logo.png");
+        return;
+    }
+    if insights {
+        click(&mut cx, 382., 159.);
+        shoot(&mut cx, "entry-alerts.png");
+        scroll(&mut cx, 740., 500., 900.);
+        click(&mut cx, 603., 697.);
+        scroll(&mut cx, 740., 500., 900.);
+        shoot(&mut cx, "entry-journal.png");
+        return;
+    }
+    // A quick check of the collection editor without visiting every other screen.
+    if std::env::args().nth(2).as_deref() == Some("--collections") {
+        click(&mut cx, 116., 69.);
+        click(&mut cx, 90., 301.);
+        shoot(&mut cx, "collections.png");
+        return;
+    }
+    shoot(&mut cx, "main-empty.png");
+
+    // The entry the reference picture of the web build shows: the last of the list.
+    click(&mut cx, 380., 568.);
+    shoot(&mut cx, "main-detail.png");
+    if std::env::args().nth(2).as_deref() == Some("--transfers") {
+        click(&mut cx, 733., 181.);
+        shoot(&mut cx, "transfer-copy.png");
+        click(&mut cx, 95., 217.);
+        click(&mut cx, 990., 390.);
+        shoot(&mut cx, "transfer-code.png");
+        // The first demo destination already has a code. Stop before replacing it.
+        click(&mut cx, 415., 349.);
+        click(&mut cx, 727., 584.);
+        shoot(&mut cx, "transfer-confirm.png");
+        return;
+    }
 
     // "Modifier", its end, then its menu of fields.
     click(&mut cx, 641., 181.);
@@ -111,6 +170,9 @@ fn main() {
     click(&mut cx, 40., 390.);
     click(&mut cx, 116., 69.);
     shoot(&mut cx, "menu-account.png");
+    click(&mut cx, 90., 301.);
+    shoot(&mut cx, "collections.png");
+    click(&mut cx, 926., 126.);
 
     // The security page, the entries of its first card, then the help menu.
     click(&mut cx, 700., 400.);

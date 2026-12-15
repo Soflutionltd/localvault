@@ -32,6 +32,28 @@ fn read_invitation(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
+/// Do not replace an invitation while its confirmation is still on screen.
+pub(crate) fn stage_local(path: &Path, replace_later: bool) -> Result<(), String> {
+    use std::io::Read;
+    let invalid = "Fichier d’invitation illisible.";
+    if !path.is_absolute() || !is_invitation_path(path) || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(invalid.into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| invalid)?;
+    let mut text = String::new();
+    file.take(MAX_INVITATION_BYTES + 1).read_to_string(&mut text).map_err(|_| invalid)?;
+    if text.len() as u64 > MAX_INVITATION_BYTES {
+        return Err(invalid.into());
+    }
+    vault_sync::parse_invitation(&text).map_err(|err| err.to_string())?;
+    let mut pending = PENDING.lock().unwrap_or_else(|err| err.into_inner());
+    if !replace_later && pending.as_ref().is_some_and(|previous| previous != &text) {
+        return Err("Une autre invitation est en attente.".into());
+    }
+    *pending = Some(text);
+    Ok(())
+}
+
 /// Keeps the last invitation file among `paths` and tells the UI.
 pub fn receive_paths(host: &dyn Host, paths: impl IntoIterator<Item = PathBuf>) {
     let Some(text) = paths

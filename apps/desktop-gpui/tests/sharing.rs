@@ -103,6 +103,57 @@ fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backen
     assert!(!export.exists());
     assert_eq!(vault.store().list_all_items().unwrap().len(), before + 2);
 
+    // A code cannot overwrite another one without confirmation, even for an open account.
+    let items = backend(Command::ListAllItems).unwrap();
+    let item_id = |name: &str| items.as_array().unwrap().iter().find(|row| row["title"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    let source = item_id("Boulangerie en ligne");
+    {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let data_url = format!("data:image/png;base64,{}", STANDARD.encode(png.into_inner()));
+        let host = "exemple.fr".to_string();
+        let read = || backend(Command::GetFavicons { hosts: vec![host.clone()], item_ids: vec![source.clone()] }).unwrap();
+        for (host, item_id) in [(None, Some(source.clone())), (Some(host.clone()), None)] {
+            backend(Command::SaveFavicon { host, item_id, data_url: data_url.clone() }).unwrap();
+        }
+        let loaded = read();
+        assert_eq!(loaded["by_item"][&source], data_url);
+        assert_eq!(loaded["by_host"][&host], data_url);
+        backend(Command::DeleteFavicon { host: None, item_id: Some(source.clone()) }).unwrap();
+        assert!(read()["by_item"][&source].is_null());
+        assert_eq!(read()["by_host"][&host], data_url);
+        backend(Command::DeleteFavicon { host: Some(host.clone()), item_id: None }).unwrap();
+        assert!(read()["by_host"][&host].is_null());
+    }
+    let other = item_id("Banque Démo");
+    let target = item_id("Fournisseur légumes");
+    let move_to = |to_item_id| Command::MoveTotp {
+        from_item_id: source.clone(), to_item_id, include_recovery_codes: false, overwrite_target: false,
+    };
+    assert!(backend(move_to(other)).is_err());
+    assert_eq!(backend(move_to(target.clone())).unwrap()["moved"], true);
+    let after = backend(Command::ListAllItems).unwrap();
+    let has_code = |id: &str| after.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["has_totp"].as_bool().unwrap();
+    assert!(!has_code(&source) && has_code(&target));
+
+    let journal = backend(Command::ListActivityLog { account_id: Some(account.id.clone()), limit: Some(500) }).unwrap();
+    let events = journal["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["item_id"] == target && e["kind"] == "totp_moved" && e["account_id"] == account.id));
+    let key = format!("weak_password:{target}");
+    backend(Command::DismissSecurityAlert { account_id: Some(account.id.clone()), alert_key: key.clone() }).unwrap();
+    assert!(vault.store().list_dismissed_alerts().unwrap().contains(&key));
+    assert!(backend(Command::RestoreSecurityAlert { account_id: Some("absent".into()), alert_key: key.clone() }).is_err());
+    backend(Command::RestoreSecurityAlert { account_id: Some(account.id.clone()), alert_key: key.clone() }).unwrap();
+    assert!(!vault.store().list_dismissed_alerts().unwrap().contains(&key));
+
+    // The copy appears alongside the original, in a different vault, and stays linked.
+    let copy = backend(Command::CopyItemToVaults { item_id: source.clone(), target_vault_ids: vec![id.clone()] }).unwrap();
+    assert_eq!(copy["copied"], 1);
+    let linked = backend(Command::LinkedCopies { item_id: source }).unwrap();
+    assert_eq!(linked["copies"][0]["vault_id"], id);
+    assert_eq!(linked["copies"][0]["same"], true);
+
     // "Supprimer le coffre…": the vault and its entries are gone, here and in the window.
     backend(Command::DeleteVault { vault_id: id.clone() }).unwrap();
     assert!(vault_named("Maison").is_none());

@@ -12,8 +12,8 @@ use crate::editor::bare_input;
 use crate::settings::Settings;
 use crate::share_data::{Backend, NO_BACKEND};
 use crate::ui::{
-    ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO,
-    FONT_SANS, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black, icon, modal_shadow, paths, rgba_hex, shadow,
+    accent_color, accent_hover_color, surface_color, subtle_color, window_color, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, danger_color, FONT_MONO,
+    FONT_SANS, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint, icon, modal_shadow, paths, rgba_hex, shadow,
 };
 
 /// The share glyph of the web build's `ICONS.share`.
@@ -89,16 +89,16 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: Bu
         .whitespace_nowrap()
         .child(label.into());
     match tone {
-        ButtonTone::Primary => base.bg(rgb(ACCENT)).text_color(rgb(0xffffff)).shadow(shadow(1., 2., 0.12)).hover(|style| style.bg(rgb(ACCENT_HOVER))),
+        ButtonTone::Primary => base.bg(rgb(accent_color())).text_color(rgb(0xffffff)).shadow(shadow(1., 2., 0.12)).hover(|style| style.bg(rgb(accent_hover_color()))),
         ButtonTone::Secondary => base
-            .bg(rgb(BG_SURFACE))
-            .text_color(rgb(INK))
+            .bg(rgb(surface_color()))
+            .text_color(rgb(ink_color()))
             .border_1()
-            .border_color(black(BORDER_STRONG_ALPHA))
+            .border_color(neutral_tint(BORDER_STRONG_ALPHA))
             .shadow(shadow(1., 3., 0.05))
-            .hover(|style| style.bg(rgb(0xf3f3f3))),
-        ButtonTone::Danger => base.bg(rgba_hex(DANGER, 0.1)).text_color(rgb(DANGER)).hover(|style| style.bg(rgba_hex(DANGER, 0.16))),
-        ButtonTone::Ghost => base.text_color(rgb(INK_SECONDARY)).hover(|style| style.bg(black(HOVER_ALPHA)).text_color(rgb(INK))),
+            .hover(|style| style.bg(rgb(crate::ui::hover_color()))),
+        ButtonTone::Danger => base.bg(rgba_hex(danger_color(), 0.1)).text_color(rgb(danger_color())).hover(|style| style.bg(rgba_hex(danger_color(), 0.16))),
+        ButtonTone::Ghost => base.text_color(rgb(secondary_color())).hover(|style| style.bg(neutral_tint(HOVER_ALPHA)).text_color(rgb(ink_color()))),
     }
 }
 
@@ -112,9 +112,9 @@ pub fn section_card() -> Div {
         .py(px(18.))
         .px(px(20.))
         .rounded(px(14.))
-        .bg(rgb(BG_SURFACE))
+        .bg(rgb(surface_color()))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
         .shadow(shadow(1., 3., 0.05))
 }
 
@@ -125,22 +125,22 @@ pub fn card_title(text: impl Into<SharedString>) -> Div {
 
 /// `.section-desc`.
 pub fn description(text: impl Into<SharedString>) -> Div {
-    div().mt(px(-4.)).text_size(px(13.)).line_height(relative(1.42)).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().mt(px(-4.)).text_size(px(13.)).line_height(relative(1.42)).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.sec-note`.
 pub fn note(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.5)).line_height(relative(1.5)).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().text_size(px(12.5)).line_height(relative(1.5)).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.gate-error` and `.form-error`.
 pub fn problem(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(DANGER)).child(text.into())
+    div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(danger_color())).child(text.into())
 }
 
 /// `.field-label`.
 pub fn field_label(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.actions-row`.
@@ -149,7 +149,7 @@ pub fn actions_row() -> Div {
 }
 
 fn framed() -> Div {
-    div().rounded(px(9.)).border_1().border_color(black(BORDER_STRONG_ALPHA)).bg(rgb(BG_SURFACE))
+    div().rounded(px(9.)).border_1().border_color(neutral_tint(BORDER_STRONG_ALPHA)).bg(rgb(surface_color()))
 }
 
 /// `.input` on one line; a click anywhere in it puts the caret there.
@@ -170,7 +170,7 @@ pub fn input_box(id: impl Into<ElementId>, state: &Entity<InputState>, mono: boo
 /// `.input` on several lines, in the monospaced face the web build gives what is pasted.
 pub fn area_box(state: &Entity<TextareaState>, mono: bool) -> Div {
     let (font, size) = if mono { (FONT_MONO, 12.5) } else { (FONT_SANS, 13.5) };
-    framed().py(px(2.)).child(Textarea::new(state).appearance(false).text_size(px(size)).text_color(rgb(INK)).font_family(font))
+    framed().py(px(2.)).child(Textarea::new(state).appearance(false).text_size(px(size)).text_color(rgb(ink_color())).font_family(font))
 }
 
 /// A text the person only reads and copies: an identity card, an invitation.
@@ -178,11 +178,11 @@ pub fn read_only_text(text: impl Into<SharedString>) -> Div {
     framed()
         .py(px(8.))
         .px(px(11.))
-        .bg(rgb(BG_SURFACE_SUBTLE))
+        .bg(rgb(subtle_color()))
         .font_family(FONT_MONO)
         .text_size(px(11.5))
         .line_height(relative(1.4))
-        .text_color(rgb(INK))
+        .text_color(rgb(ink_color()))
         .child(text.into())
 }
 
@@ -194,7 +194,7 @@ pub fn qr_box(svg: &Arc<Image>, size: f32) -> Div {
         .rounded(px(14.))
         .bg(rgb(0xffffff))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
         .child(img(svg.clone()).size(px(size)).flex_none())
 }
 
@@ -204,7 +204,7 @@ pub fn svg_picture(svg: &str) -> Arc<Image> {
 
 /// `.segmented`: the track; fill it with [`segment`].
 pub fn segmented() -> Div {
-    div().flex_none().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(rgb(BG_SURFACE_SUBTLE))
+    div().flex_none().flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(rgb(subtle_color()))
 }
 
 pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
@@ -221,9 +221,9 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, active:
         .whitespace_nowrap()
         .map(|segment| {
             if active {
-                segment.bg(rgb(BG_SURFACE)).text_color(rgb(INK)).shadow(shadow(1., 3., 0.12))
+                segment.bg(rgb(surface_color())).text_color(rgb(ink_color())).shadow(shadow(1., 3., 0.12))
             } else {
-                segment.text_color(rgb(INK_SECONDARY)).hover(|style| style.text_color(rgb(INK)))
+                segment.text_color(rgb(secondary_color())).hover(|style| style.text_color(rgb(ink_color())))
             }
         })
         .child(label.into())
@@ -270,7 +270,7 @@ pub fn switch_row(id: impl Into<ElementId>, title: impl Into<SharedString>, deta
                 .flex_col()
                 .gap(px(2.))
                 .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(title.into()))
-                .when(!detail.is_empty(), |text| text.child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(detail))),
+                .when(!detail.is_empty(), |text| text.child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(detail))),
         )
         .child(switch(on))
 }
@@ -283,7 +283,7 @@ pub fn member_row(first: bool) -> Div {
         .justify_between()
         .gap(px(12.))
         .py(px(10.))
-        .when(!first, |row| row.border_t_1().border_color(black(BORDER_ALPHA)))
+        .when(!first, |row| row.border_t_1().border_color(neutral_tint(BORDER_ALPHA)))
 }
 
 /// `.member-info`: a name and one or more lines under it.
@@ -295,7 +295,7 @@ pub fn member_info(name: impl Into<SharedString>, lines: impl IntoIterator<Item 
         .flex_col()
         .gap(px(2.))
         .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(name.into()))
-        .children(lines.into_iter().map(|line| div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(line)))
+        .children(lines.into_iter().map(|line| div().text_size(px(12.)).text_color(rgb(secondary_color())).child(line)))
 }
 
 /// A `<select>`: its closed face, which shows the choice made.
@@ -309,10 +309,10 @@ pub fn select_face(id: impl Into<ElementId>, shown: impl Into<SharedString>, ope
         .flex()
         .items_center()
         .text_size(px(13.5))
-        .hover(|style| style.bg(rgb(0xfafafa)))
-        .when(open, |face| face.border_color(rgb(ACCENT)))
+        .hover(|style| style.bg(rgb(crate::ui::hover_color())))
+        .when(open, |face| face.border_color(rgb(accent_color())))
         .child(div().flex_1().min_w_0().truncate().child(shown.into()))
-        .child(icon(paths::CHEVRON_DOWN, 13., INK_TERTIARY))
+        .child(icon(paths::CHEVRON_DOWN, 13., tertiary_color()))
 }
 
 /// A `<select>` unfolded: the list its choices go in, right under its face.
@@ -330,8 +330,8 @@ pub fn select_option(id: impl Into<ElementId>, label: impl Into<SharedString>, c
         .flex()
         .items_center()
         .text_size(px(13.))
-        .hover(|style| style.bg(black(HOVER_ALPHA)))
-        .child(div().size(px(15.)).flex_none().when(chosen, |slot| slot.child(icon(paths::CHECK, 15., ACCENT))))
+        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+        .child(div().size(px(15.)).flex_none().when(chosen, |slot| slot.child(icon(paths::CHECK, 15., accent_color()))))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
@@ -345,7 +345,7 @@ pub fn tick_row(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bo
         .items_center()
         .justify_center()
         .map(|mark| if round { mark.rounded_full() } else { mark.rounded(px(4.)) })
-        .map(|mark| if on { mark.bg(rgb(ACCENT)) } else { mark.border_1().border_color(black(0.3)).bg(rgb(BG_SURFACE)) })
+        .map(|mark| if on { mark.bg(rgb(accent_color())) } else { mark.border_1().border_color(neutral_tint(0.3)).bg(rgb(surface_color())) })
         .when(on && !round, |mark| mark.child(icon(paths::CHECK, 12., 0xffffff)))
         .when(on && round, |mark| mark.child(div().size(px(6.)).rounded_full().bg(rgb(0xffffff))));
     div()
@@ -361,7 +361,7 @@ pub fn tick_row(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bo
 
 /// `.modal-backdrop`: a veil over what is underneath, which takes every click.
 pub fn backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).absolute().top_0().left_0().size_full().occlude().bg(black(0.36)).flex().items_center().justify_center().font_family(FONT_SANS).text_color(rgb(INK))
+    div().id(id).absolute().top_0().left_0().size_full().occlude().bg(crate::ui::rgba_hex(0, 0.36)).flex().items_center().justify_center().font_family(FONT_SANS).text_color(rgb(ink_color()))
 }
 
 /// `.compact-modal`.
@@ -376,7 +376,7 @@ pub fn compact_modal(width: f32) -> Div {
         .py(px(20.))
         .px(px(22.))
         .rounded(px(16.))
-        .bg(rgb(BG_SURFACE))
+        .bg(rgb(surface_color()))
         .shadow(modal_shadow())
         .text_size(px(14.))
         .line_height(relative(1.45))
@@ -397,8 +397,8 @@ pub fn page(id: &'static str, focus: &FocusHandle, wide: bool, content: Div) -> 
         .font_family(FONT_SANS)
         .text_size(px(14.))
         .line_height(relative(1.45))
-        .bg(rgb(BG_WINDOW))
-        .text_color(rgb(INK))
+        .bg(rgb(window_color()))
+        .text_color(rgb(ink_color()))
         // A click here is not a click outside a menu of the screen underneath.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .overflow_y_scroll()
@@ -421,7 +421,7 @@ pub fn page_header(title: impl Into<SharedString>, subtitle: impl Into<SharedStr
                 .flex_1()
                 .min_w_0()
                 .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).line_height(relative(1.2)).child(title.into()))
-                .when(!subtitle.is_empty(), |head| head.child(div().mt(px(2.)).text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child(subtitle))),
+                .when(!subtitle.is_empty(), |head| head.child(div().mt(px(2.)).text_size(px(13.)).text_color(rgb(secondary_color())).child(subtitle))),
         )
         .child(close)
 }

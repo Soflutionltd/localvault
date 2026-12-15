@@ -13,6 +13,7 @@ use crate::settings::{Settings, account_peers_path};
 
 pub struct Vault {
     inner: Inner,
+    shutdown_on_drop: bool,
 }
 
 enum Inner {
@@ -39,7 +40,7 @@ pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 impl Vault {
     /// A vault that stays on this computer.
     pub fn local(store: Store) -> Self {
-        Self { inner: Inner::Local(Box::new(Mutex::new(store))) }
+        Self { inner: Inner::Local(Box::new(Mutex::new(store))), shutdown_on_drop: false }
     }
 
     /// Starts the sync of an opened account with the settings the shipped app uses: its list
@@ -63,12 +64,17 @@ impl Vault {
         let node = runtime()?
             .block_on(Node::bind(store, options))
             .map_err(|err| format!("Synchronisation impossible à démarrer : {err}"))?;
-        Ok(Self { inner: Inner::Synced(node) })
+        Ok(Self { inner: Inner::Synced(node), shutdown_on_drop: true })
     }
 
     /// A vault the backend opened by itself: the screens read it through the same node.
     pub fn shared(node: Node) -> Self {
-        Self { inner: Inner::Synced(node) }
+        Self { inner: Inner::Synced(node), shutdown_on_drop: false }
+    }
+
+    /// The engine keeps this node alive when the user changes accounts.
+    pub fn managed_by_engine(&mut self) {
+        self.shutdown_on_drop = false;
     }
 
     /// The node that syncs this vault, for the backend that runs commands on it; none for a
@@ -104,7 +110,11 @@ impl Vault {
         let mut revisions = node.subscribe_changes();
         let (tx, rx) = async_channel::bounded(1);
         runtime().ok()?.spawn(async move {
-            while revisions.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    changed = revisions.changed() => if changed.is_err() { break; }
+                }
                 // A full channel already promises a reload; a closed one means the screen left.
                 if tx.try_send(()).is_err() && tx.is_closed() {
                     break;
@@ -118,7 +128,7 @@ impl Vault {
 impl Drop for Vault {
     /// A locked account stops talking to the other devices.
     fn drop(&mut self) {
-        if let (Inner::Synced(node), Ok(runtime)) = (&self.inner, runtime()) {
+        if self.shutdown_on_drop && let (Inner::Synced(node), Ok(runtime)) = (&self.inner, runtime()) {
             let node = node.clone();
             runtime.spawn(async move { node.shutdown().await });
         }

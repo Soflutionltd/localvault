@@ -17,8 +17,15 @@ use vault_core::{CardNetwork, Item, ItemKind, Store, VaultKind, audit_items, lis
 use zeroize::Zeroizing;
 
 mod attachments;
+mod collections;
 mod entry_views;
+mod insights;
+mod icons;
+mod links;
+mod markdown;
 mod passkeys;
+mod system;
+mod transfer;
 
 use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
 use crate::devices_page::{DevicesEvent, DevicesPage};
@@ -32,9 +39,9 @@ use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEven
 use crate::settings::Settings;
 use crate::vault::Vault;
 use crate::ui::{
-    ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
-    BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
-    INK_SECONDARY, INK_TERTIARY, SLATE, black, column_popover_shadow, icon, icon_button, paths,
+    accent_color, accent_hover_color, ACTIVE_ALPHA, AMBER, detail_color, surface_color, subtle_color, window_color,
+    BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, danger_color, FONT_MONO, FONT_SANS, HOVER_ALPHA, ink_color,
+    secondary_color, tertiary_color, SLATE, neutral_tint, column_popover_shadow, icon, icon_button, paths,
     card_discs, kind_art, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
 };
 
@@ -122,7 +129,7 @@ impl Issue {
             Self::Leaked | Self::Reused | Self::Weak => 0xff3b30,
             Self::TwoFactor => 0x8e5cf6,
             Self::Http | Self::Old => AMBER,
-            Self::Passkey => ACCENT,
+            Self::Passkey => accent_color(),
         }
     }
 }
@@ -143,6 +150,7 @@ struct Action {
 #[derive(Default)]
 struct Audit {
     report: SecurityAuditReport,
+    dismissed: HashSet<String>,
     /// Passwords from the strongest to the weakest: strong, good, medium, weak.
     strengths: [usize; 4],
     /// Out of a hundred passwords, how many are used once. None without a password.
@@ -352,6 +360,7 @@ fn audit_of(items: &[Item], now: u64, breached: &HashMap<Uuid, u64>, dismissed: 
         vault_scores,
         actions,
         history: Vec::new(),
+        dismissed: dismissed.clone(),
         report,
     }
 }
@@ -421,7 +430,18 @@ struct VaultRow {
     shared: bool,
 }
 
+// This identifies an edit, even when two devices write in the same millisecond.
+// No password or password digest is kept to validate a late response.
+type Revision = (u64, u32, [u8; 32]);
+
+fn password_revision(item: &Item) -> Option<Revision> {
+    (!item.archived && !item.deleted && !item.password.is_empty())
+        .then_some((item.updated.ts, item.updated.counter, item.updated.actor))
+}
+
 struct ItemRow {
+    hosts: Vec<String>,
+    password_revision: Option<Revision>,
     id: Uuid,
     vault_id: Uuid,
     kind: ItemKind,
@@ -450,6 +470,7 @@ struct ItemRow {
 enum Modal {
     Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
+    Transfer(Box<transfer::Transfer>),
 }
 
 /// An opened vault and what its lists show. Only that is kept in memory; the secrets of an
@@ -536,10 +557,13 @@ fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
 }
 
 pub struct MainScreen {
+    icons: icons::Icons,
     vault: Vault,
     audit: Audit,
     /// How many times each password was seen in known leaks, as the last search told.
     breached: HashMap<Uuid, u64>,
+    checked_revisions: HashMap<Uuid, Revision>,
+    leak_request: Option<Uuid>,
     leaks: Leaks,
     vaults: Vec<VaultRow>,
     items: Vec<ItemRow>,
@@ -548,6 +572,9 @@ pub struct MainScreen {
     selected: Option<Uuid>,
     detail: Option<Item>,
     revealed: HashSet<SharedString>,
+    links: links::Links,
+    journal: insights::Journal,
+    check_health: bool,
     search: Entity<InputState>,
     focus: FocusHandle,
     empty_art: Arc<Image>,
@@ -583,6 +610,15 @@ pub struct MainScreen {
     tags_open: bool,
     /// "Tous les comptes" or the one account of the pilot: with one account both show the same.
     all_accounts: bool,
+    /// The density of the list and the zoom the settings ask for.
+    look: crate::look::Look,
+    /// The window that adds a two-factor link handed over by the system.
+    otp_link: Option<system::OtpLinkModal>,
+    /// The groups of vaults of the settings, and the one the screen is narrowed to.
+    collections: collections::Collections,
+    /// The setting that draws the notes as Markdown.
+    markdown_notes: bool,
+    _appearance: Subscription,
     _subscriptions: [Subscription; 2],
 }
 
@@ -590,9 +626,14 @@ impl EventEmitter<MainEvent> for MainScreen {}
 
 impl MainScreen {
     pub fn new(snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("Rechercher dans {}", snapshot.account_name))
+        let settings = Settings::load();
+        crate::ui::apply(&settings.theme, window, cx);
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            crate::ui::apply(&Settings::load().theme, window, cx);
         });
+        let collections = collections::Collections::read(&settings);
+        let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
         let subscriptions = [
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -634,18 +675,26 @@ impl MainScreen {
             CenterEvent::ShowAll => this.select_nav(Nav::All, window, cx),
             CenterEvent::Closed => window.focus(&this.focus, cx),
         });
-        Self {
+        let mut screen = Self {
+            icons: icons::Icons::default(),
             vault: snapshot.vault,
             vaults: snapshot.vaults,
-            items: snapshot.items,
+            items: snapshot.items.into_iter().filter(|item| collections.shows(item.vault_id)).collect(),
+            collections,
+            markdown_notes: settings.markdown_notes,
             audit: snapshot.audit,
             breached: HashMap::new(),
-            leaks: if Settings::load().hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
+            checked_revisions: HashMap::new(),
+            leak_request: None,
+            leaks: if settings.hibp_breach_check_enabled { Leaks::Ready } else { Leaks::Off },
             account_name: snapshot.account_name,
             nav: Nav::All,
             selected: None,
             detail: None,
             revealed: HashSet::new(),
+            links: links::Links::default(),
+            journal: insights::Journal::Closed,
+            check_health: settings.check_password_health,
             search,
             focus,
             empty_art: Arc::new(Image::from_bytes(
@@ -675,8 +724,13 @@ impl MainScreen {
             popover: None,
             tags_open: false,
             all_accounts: true,
+            look: crate::look::Look::of(&settings),
+            otp_link: None,
+            _appearance: appearance,
             _subscriptions: subscriptions,
-        }
+        };
+        screen.load_icons(settings.show_website_icons, cx);
+        screen
     }
 
     /// The vaults' windows, sharing and import of this screen.
@@ -690,9 +744,7 @@ impl MainScreen {
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
         if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
-            self.selected = None;
-            self.detail = None;
-            self.revealed.clear();
+            self.close_entry(cx);
         }
         if nav == Nav::Watchtower && self.leaks == Leaks::Ready {
             self.check_leaks(cx);
@@ -719,11 +771,14 @@ impl MainScreen {
             return;
         }
         let listed = self.vault.store().list_all_items();
+        let mut revisions = HashMap::new();
         let candidates: Vec<(Uuid, String)> = match listed {
             Ok(items) => items
                 .iter()
-                .filter(|item| !item.archived && !item.deleted && !item.password.is_empty())
-                .map(|item| (item.id, item.password.to_string()))
+                .filter_map(|item| {
+                    revisions.insert(item.id, password_revision(item)?);
+                    Some((item.id, item.password.to_string()))
+                })
                 .collect(),
             Err(err) => {
                 self.leaks = Leaks::Failed(format!("Coffre illisible : {err}").into());
@@ -731,6 +786,8 @@ impl MainScreen {
                 return;
             }
         };
+        let request = Uuid::new_v4();
+        self.leak_request = Some(request);
         self.leaks = Leaks::Checking;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -739,20 +796,28 @@ impl MainScreen {
                     crate::vault::runtime()?.block_on(crate::watchtower::check_passwords_hibp(candidates))
                 })
                 .await;
-            this.update(cx, |this, cx| match found {
-                Ok(hits) => {
-                    this.breached = hits;
-                    this.leaks = Leaks::Checked;
-                    this.reload(cx);
-                }
-                Err(message) => {
-                    this.leaks = Leaks::Failed(message.into());
-                    cx.notify();
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.finish_check(request, revisions, found, cx)).ok();
         })
         .detach();
+    }
+
+    fn finish_check(&mut self, request: Uuid, revisions: HashMap<Uuid, Revision>, found: Result<HashMap<Uuid, u64>, String>, cx: &mut Context<Self>) {
+        if self.leak_request != Some(request) || self.leaks != Leaks::Checking {
+            return;
+        }
+        self.leak_request = None;
+        match found {
+            Ok(hits) => {
+                self.checked_revisions = revisions;
+                self.breached = hits;
+                self.leaks = Leaks::Checked;
+                self.reload(cx);
+            }
+            Err(message) => {
+                self.leaks = Leaks::Failed(message.into());
+                cx.notify();
+            }
+        }
     }
 
     /// A tag of the open entry: the list shows the entries that carry it; the entry stays open
@@ -768,7 +833,7 @@ impl MainScreen {
     fn choose_account(&mut self, all: bool, cx: &mut Context<Self>) {
         self.all_accounts = all;
         self.popover = None;
-        self.close_entry();
+        self.close_entry(cx);
         if matches!(self.nav, Nav::Vault(_) | Nav::Tag(_)) {
             self.nav = Nav::All;
         }
@@ -826,10 +891,24 @@ impl MainScreen {
     }
 
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        let outcome = self.vault.store().empty_trash();
+        let outcome = if self.collections.active().is_some() {
+            // Only purge entries shown in this collection and still in its trash under the store lock.
+            let shown: HashSet<_> = self.items.iter().filter(|row| row.deleted).map(|row| row.id).collect();
+            let mut store = self.vault.store();
+            store.list_deleted_items().and_then(|deleted| {
+                for item in deleted {
+                    if shown.contains(&item.id) && self.collections.shows(item.vault_id) && store.vault_role(item.vault_id)?.can_write() {
+                        store.purge_item(item.id)?;
+                    }
+                }
+                Ok(())
+            })
+        } else {
+            self.vault.store().empty_trash().map(|_| ())
+        };
         match outcome {
             Ok(_) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Corbeille vidée définitivement.".into(), cx);
                 self.saved(cx);
             }
@@ -851,17 +930,22 @@ impl MainScreen {
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.revealed.clear();
         self.passkey_to_remove = None;
+        self.journal = insights::Journal::Closed;
         let outcome = self.vault.store().get_item_any(id);
         match outcome {
+            Ok(item) if !self.collections.shows(item.vault_id) => {
+                self.close_entry(cx);
+                cx.notify();
+            }
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
+                self.refresh_links(cx);
                 self.refresh_wifi_qr(cx);
                 cx.notify();
             }
             Err(err) => {
-                self.selected = None;
-                self.detail = None;
+                self.close_entry(cx);
                 self.show_toast(format!("Élément illisible : {err}").into(), cx);
             }
         }
@@ -878,21 +962,42 @@ impl MainScreen {
     /// Reads the vaults, the lists and the open entry again after a change, made here or
     /// received from another device.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_items(Some(&Settings::load()), cx);
+    }
+
+    /// A transfer only changes entries. Keep its current view even for destinations outside it.
+    fn reload_items(&mut self, settings: Option<&Settings>, cx: &mut Context<Self>) {
         let read = {
             let store = self.vault.store();
-            read_vaults(&store).and_then(|vaults| Ok((vaults, read_items(&store)?, read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?)))
+            read_vaults(&store).and_then(|vaults| {
+                let items = read_items(&store)?;
+                if !self.breached.is_empty() || self.leaks == Leaks::Checked {
+                    let current: HashMap<_, _> = items.iter()
+                        .filter_map(|row| row.password_revision.map(|rev| (row.id, rev))).collect();
+                    self.breached.retain(|id, _| current.get(id).is_some_and(|rev| self.checked_revisions.get(id) == Some(rev)));
+                    if self.leaks == Leaks::Checked && current != self.checked_revisions {
+                        self.leaks = Leaks::Ready;
+                    }
+                }
+                let audit = read_audit(&store, &self.breached, matches!(self.leaks, Leaks::Off | Leaks::Checked))?;
+                Ok((vaults, items, audit))
+            })
         };
         match read {
             Ok((vaults, items, audit)) => {
+                if let Some(settings) = settings {
+                    self.collections.follow(settings);
+                }
                 self.vaults = vaults;
-                self.items = items;
+                self.items = items.into_iter().filter(|item| self.collections.shows(item.vault_id)).collect();
                 self.audit = audit;
+                self.load_icons(self.icons.enabled, cx);
             }
             Err(message) => self.show_toast(message.into(), cx),
         }
         // A vault this device no longer has leaves the sidebar: the list goes back to everything.
         if let Nav::Vault(vault) = &self.nav
-            && !self.vaults.iter().any(|known| known.id == *vault)
+            && !(self.collections.shows(*vault) && self.vaults.iter().any(|known| known.id == *vault))
         {
             self.nav = Nav::All;
         }
@@ -902,17 +1007,29 @@ impl MainScreen {
         {
             self.nav = Nav::All;
         }
+        self.journal = insights::Journal::Closed;
         self.detail = self.selected.and_then(|id| self.vault.store().get_item_any(id).ok());
+        self.enforce_collection(cx);
+        self.refresh_links(cx);
         self.refresh_wifi_qr(cx);
-        if self.detail.is_none() {
-            self.selected = None;
-        }
         cx.notify();
     }
 
-    fn close_entry(&mut self) {
+    fn enforce_collection(&mut self, cx: &mut Context<Self>) {
+        if self.detail.as_ref().is_none_or(|item| !self.collections.shows(item.vault_id)) {
+            self.close_entry(cx);
+        }
+    }
+
+    fn close_entry(&mut self, cx: &mut Context<Self>) {
+        self.attachment_preview = None;
+        self.close_large_type(cx);
+        self.passkey_to_remove = None;
+        self.wifi_qr = entry_views::WifiQr::Hidden;
         self.selected = None;
         self.detail = None;
+        self.links.reset();
+        self.journal = insights::Journal::Closed;
         self.revealed.clear();
     }
 
@@ -933,11 +1050,16 @@ impl MainScreen {
         match outcome {
             Ok(_) => {
                 if archived {
-                    self.close_entry();
+                    self.close_entry(cx);
                     self.show_toast("Élément archivé.".into(), cx);
                 } else {
                     self.nav = Nav::All;
                     self.show_toast("Élément désarchivé.".into(), cx);
+                }
+                if archived {
+                    self.record_change(id, "item_archived", "Élément archivé.", cx);
+                } else {
+                    self.record_change(id, "item_unarchived", "Élément désarchivé.", cx);
                 }
                 self.saved(cx);
             }
@@ -949,8 +1071,9 @@ impl MainScreen {
         let outcome = self.vault.store().delete_item(id);
         match outcome {
             Ok(()) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
+                self.record_change(id, "item_deleted", "Déplacé vers Récemment supprimé.", cx);
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -963,6 +1086,7 @@ impl MainScreen {
             Ok(_) => {
                 self.nav = Nav::All;
                 self.show_toast("Élément restauré.".into(), cx);
+                self.record_change(id, "item_restored", "Élément restauré.", cx);
                 self.saved(cx);
             }
             Err(err) => self.refused(err, cx),
@@ -973,7 +1097,7 @@ impl MainScreen {
         let outcome = self.vault.store().purge_item(id);
         match outcome {
             Ok(()) => {
-                self.close_entry();
+                self.close_entry(cx);
                 self.show_toast("Élément détruit définitivement.".into(), cx);
                 self.saved(cx);
             }
@@ -1012,6 +1136,10 @@ impl MainScreen {
     /// that exists stays in its vault.
     fn open_editor(&mut self, kind: ItemKind, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
+        if existing.as_ref().is_some_and(|item| self.icons.saving.contains(&item.id)) {
+            self.show_toast("Enregistrement du logo…".into(), cx);
+            return;
+        }
         let vaults: Vec<EditorVault> = self
             .vaults
             .iter()
@@ -1026,7 +1154,11 @@ impl MainScreen {
             self.show_toast("Aucun coffre où enregistrer.".into(), cx);
             return;
         };
-        let editor = cx.new(|cx| ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = ItemEditor::new(kind, existing.as_ref(), vaults, home, window, cx);
+            editor.set_icons(self.icons.cache.clone(), self.icons.enabled, self.engine.clone());
+            editor
+        });
         self._modal = Some(cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, window, cx| {
             match event {
                 EditorEvent::Save => this.save_editor(editor.clone(), window, cx),
@@ -1045,10 +1177,12 @@ impl MainScreen {
             Ok(saved) => {
                 self.close_modal(window, cx);
                 self.selected = Some(saved.id);
+                self.persist_logo(saved.id, editor.read(cx).logo_edit(), cx);
                 self.revealed.clear();
                 self.saved(cx);
                 let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
                 self.show_toast(done.into(), cx);
+                self.record_change(saved.id, if request.is_edit { "item_updated" } else { "item_created" }, done, cx);
             }
             Err(err) => editor.update(cx, |editor, cx| editor.fail(err.to_string(), cx)),
         }
@@ -1091,8 +1225,8 @@ impl MainScreen {
     /// Opens the settings over the screen; they close by their own back button.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        // An entry being written keeps the screen: its window would stay under the settings.
-        if self.modal.is_some() {
+        // Leave the current draft and its keyboard focus in front.
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.settings.is_none() {
@@ -1107,7 +1241,7 @@ impl MainScreen {
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }
-                SettingsEvent::Saved => this.settings_saved(cx),
+                SettingsEvent::Saved => this.settings_saved(window, cx),
             });
             self.settings = Some((page, watch));
         }
@@ -1118,7 +1252,7 @@ impl MainScreen {
     /// its guardians.
     fn open_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         if self.devices.is_none() {
@@ -1148,7 +1282,7 @@ impl MainScreen {
     /// on a new one.
     fn open_accounts(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.collections.is_open() {
             return;
         }
         self.accounts = None;
@@ -1187,12 +1321,23 @@ impl MainScreen {
     }
 
     /// Follows the one setting this screen keeps in memory: the search of known leaks.
-    fn settings_saved(&mut self, cx: &mut Context<Self>) {
-        let enabled = Settings::load().hibp_breach_check_enabled;
+    fn settings_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = Settings::load();
+        crate::ui::apply(&settings.theme, window, cx);
+        self.look = crate::look::Look::of(&settings);
+        self.markdown_notes = settings.markdown_notes;
+        self.check_health = settings.check_password_health;
+        self.load_icons(settings.show_website_icons, cx);
+        self.set_leak_check(settings.hibp_breach_check_enabled, cx);
+    }
+
+    fn set_leak_check(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if enabled && self.leaks == Leaks::Off {
             self.leaks = Leaks::Ready;
         } else if !enabled && self.leaks != Leaks::Off {
             self.leaks = Leaks::Off;
+            self.leak_request = None;
+            self.checked_revisions.clear();
             self.breached.clear();
             self.reload(cx);
         }
@@ -1296,12 +1441,12 @@ impl MainScreen {
             .items_center()
             .text_size(px(13.5))
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .map(|row| {
                 if active {
-                    row.bg(black(ACTIVE_ALPHA))
+                    row.bg(neutral_tint(ACTIVE_ALPHA))
                 } else {
-                    row.hover(|style| style.bg(black(HOVER_ALPHA)))
+                    row.hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                 }
             })
             .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(leading))
@@ -1313,7 +1458,7 @@ impl MainScreen {
         div()
             .flex_none()
             .text_size(px(11.5))
-            .text_color(rgb(INK_TERTIARY))
+            .text_color(rgb(tertiary_color()))
             .child(count.to_string())
     }
 
@@ -1332,8 +1477,8 @@ impl MainScreen {
             .flex()
             .items_center()
             .justify_between()
-            .hover(|style| style.bg(black(HOVER_ALPHA)))
-            .when(self.popover == Some(Popover::Account), |trigger| trigger.bg(black(HOVER_ALPHA)))
+            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+            .when(self.popover == Some(Popover::Account), |trigger| trigger.bg(neutral_tint(HOVER_ALPHA)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Account, cx)))
             .child(
@@ -1342,17 +1487,17 @@ impl MainScreen {
                     .items_center()
                     .gap(px(9.))
                     .min_w_0()
-                    .child(account_avatar(&self.account_name))
+                    .child(self.scope_badge())
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.account_name.clone()),
+                            .child(self.scope_name()),
                     ),
             )
-            .child(icon(paths::CHEVRON_DOWN, 14., INK));
+            .child(icon(paths::CHEVRON_DOWN, 14., ink_color()));
 
         let top = div()
             .flex()
@@ -1361,7 +1506,7 @@ impl MainScreen {
             .child(
                 self.nav_item(
                     "nav-all",
-                    icon(paths::GRID, 15., ACCENT).into_any_element(),
+                    icon(paths::GRID, 15., accent_color()).into_any_element(),
                     "Tous les éléments".into(),
                     is(Nav::All),
                     Nav::All,
@@ -1397,16 +1542,16 @@ impl MainScreen {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_heading("COFFRES"))
+                .child(section_heading(&self.vaults_heading()))
                 .child(
-                    icon_button("add-vault", paths::PLUS, 14., INK_SECONDARY)
+                    icon_button("add-vault", paths::PLUS, 14., secondary_color())
                         .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
                 ),
         );
-        for vault in &self.vaults {
+        for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
             let leading = match &vault.icon {
                 Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
-                None => icon(paths::LOCK, 15., INK_SECONDARY).into_any_element(),
+                None => icon(paths::LOCK, 15., secondary_color()).into_any_element(),
             };
             let mut row = self.nav_item(
                 ("vault", vault.id.as_u128() as usize),
@@ -1417,7 +1562,7 @@ impl MainScreen {
                 cx,
             );
             if vault.shared {
-                row = row.child(icon(paths::USERS, 13., INK_TERTIARY));
+                row = row.child(icon(paths::USERS, 13., tertiary_color()));
             }
             // The web build keeps 26 px at the right of every vault but Personal for the
             // "share" button that appears under the pointer.
@@ -1433,7 +1578,7 @@ impl MainScreen {
                     .child(row.flex_1().min_w_0())
                     .when(!vault.personal, |row| {
                         row.child(
-                            icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., INK_SECONDARY)
+                            icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., secondary_color())
                                 .size(px(26.))
                                 .invisible()
                                 .group_hover(line, |style| style.visible())
@@ -1459,7 +1604,7 @@ impl MainScreen {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(icon(if self.tags_open { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 12., INK_TERTIARY))
+                    .child(icon(if self.tags_open { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 12., tertiary_color()))
                     .child(section_heading("TAGS"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tags_open = !this.tags_open;
@@ -1488,7 +1633,7 @@ impl MainScreen {
             .mt(px(6.))
             .pt(px(10.))
             .border_t_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -1515,9 +1660,9 @@ impl MainScreen {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgba_hex(0xefeff3, 0.86))
+            .bg(rgba_hex(crate::ui::sidebar_color(), 0.86))
             .border_r_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             // The strip under the traffic lights: it moves the window, as a title bar does.
             .child(
                 div()
@@ -1551,18 +1696,18 @@ impl MainScreen {
                     .pb(px(12.))
                     .px(px(10.))
                     .border_t_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(INK_TERTIARY))
+                            .text_color(rgb(tertiary_color()))
                             .child("Actif jusqu'au verrouillage"),
                     )
                     .child(
-                        icon_button("settings", paths::SETTINGS, 15., INK_SECONDARY)
+                        icon_button("settings", paths::SETTINGS, 15., secondary_color())
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
             )
@@ -1578,14 +1723,14 @@ impl MainScreen {
             .h(px(32.))
             .rounded(px(9.))
             .border_1()
-            .border_color(if focused { rgb(ACCENT).into() } else { black(BORDER_STRONG_ALPHA) })
-            .bg(rgb(if focused { BG_SURFACE } else { BG_SURFACE_SUBTLE }))
+            .border_color(if focused { rgb(accent_color()).into() } else { neutral_tint(BORDER_STRONG_ALPHA) })
+            .bg(rgb(if focused { surface_color() } else { subtle_color() }))
             .flex()
             .items_center()
             // The field's own text starts 10 px in: with it, the text begins 33 px from the edge.
             .pl(px(22.))
             .text_size(px(13.))
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.close_popover(cx);
                 cx.stop_propagation();
@@ -1595,12 +1740,12 @@ impl MainScreen {
                     .absolute()
                     .left(px(10.))
                     .top(px(8.))
-                    .child(icon(paths::SEARCH, 14., INK_TERTIARY)),
+                    .child(icon(paths::SEARCH, 14., tertiary_color())),
             )
             .child(Input::new(&self.search).appearance(false).w_full());
         if focused {
             field = field.shadow(vec![BoxShadow {
-                color: rgba_hex(ACCENT, 0.18),
+                color: rgba_hex(accent_color(), 0.18),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
                 spread_radius: px(3.),
@@ -1615,9 +1760,9 @@ impl MainScreen {
             .gap(px(14.))
             .flex()
             .items_center()
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(crate::ui::panel_color()))
             .border_b_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(
                 div()
@@ -1649,8 +1794,8 @@ impl MainScreen {
                                     .items_center()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(ACCENT))
-                                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                                    .text_color(rgb(accent_color()))
+                                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                                     .child("Aide")
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Help, cx))),
                             )
@@ -1660,7 +1805,7 @@ impl MainScreen {
                                     menu = menu.child(
                                         Self::column_popover_item(("help-link", index))
                                             .child(div().flex_1().min_w_0().truncate().child(label))
-                                            .child(icon(paths::ARROW_RIGHT, 13., INK_SECONDARY))
+                                            .child(icon(paths::ARROW_RIGHT, 13., secondary_color()))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.close_popover(cx);
                                                 cx.open_url(url);
@@ -1669,7 +1814,7 @@ impl MainScreen {
                                 }
                                 // What the keyboard does in this window, then which build this is.
                                 menu = menu
-                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)))
+                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)))
                                     .child(div().flex_none().px(px(10.)).pt(px(4.)).child(section_heading("RACCOURCIS CLAVIER")));
                                 for (label, keys) in SHORTCUTS {
                                     menu = menu.child(
@@ -1682,18 +1827,18 @@ impl MainScreen {
                                             .px(px(10.))
                                             .text_size(px(13.5))
                                             .child(label)
-                                            .child(div().text_color(rgb(INK_SECONDARY)).child(keys)),
+                                            .child(div().text_color(rgb(secondary_color())).child(keys)),
                                     );
                                 }
                                 menu = menu
-                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)))
+                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)))
                                     .child(
                                         div()
                                             .flex_none()
                                             .py(px(6.))
                                             .px(px(10.))
                                             .text_size(px(12.))
-                                            .text_color(rgb(INK_SECONDARY))
+                                            .text_color(rgb(secondary_color()))
                                             .child(concat!("LocalVault ", env!("CARGO_PKG_VERSION"), ", fenêtre Rust")),
                                     );
                                 wrap.child(deferred(menu).with_priority(1))
@@ -1706,14 +1851,14 @@ impl MainScreen {
                             .px(px(13.))
                             .gap(px(6.))
                             .rounded(px(10.))
-                            .bg(rgb(ACCENT))
+                            .bg(rgb(accent_color()))
                             .shadow(shadow(1., 2., 0.12))
                             .flex()
                             .items_center()
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(0xffffff))
-                            .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                            .hover(|style| style.bg(rgb(accent_hover_color())))
                             .child(icon(paths::PLUS, 14., 0xffffff))
                             .child("Nouvel élément")
                             .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
@@ -1757,7 +1902,7 @@ impl MainScreen {
                     .items_center()
                     .justify_center()
                     .child(div().text_size(px(36.)).line_height(relative(1.05)).font_weight(FontWeight::BOLD).child(report.score.to_string()))
-                    .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(verdict)),
+                    .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(verdict)),
             )
             .child(
                 div()
@@ -1767,13 +1912,13 @@ impl MainScreen {
                     .gap(px(6.))
                     .flex_1()
                     .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Sécurité de vos comptes"))
-                    .child(div().text_size(px(13.5)).text_color(rgb(INK_SECONDARY)).child(match report.alerts.len() {
+                    .child(div().text_size(px(13.5)).text_color(rgb(secondary_color())).child(match report.alerts.len() {
                         0 => "Rien à corriger. Analysé à l'instant, sur cet ordinateur.".to_string(),
                         1 => "1 alerte à traiter. Analysé à l'instant, sur cet ordinateur.".to_string(),
                         count => format!("{count} alertes à traiter. Analysé à l'instant, sur cet ordinateur."),
                     }))
                     .when(report.dismissed_count > 0, |column| {
-                        column.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(match report.dismissed_count {
+                        column.child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(match report.dismissed_count {
                             1 => "1 alerte ignorée n'est pas comptée.".to_string(),
                             count => format!("{count} alertes ignorées ne sont pas comptées."),
                         }))
@@ -1787,13 +1932,13 @@ impl MainScreen {
                 .flex_1()
                 .min_w(px(150.))
                 .rounded(px(12.))
-                .bg(black(HOVER_ALPHA))
+                .bg(neutral_tint(HOVER_ALPHA))
                 .py(px(12.))
                 .px(px(14.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(label))
+                .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(label))
                 .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child(value))
         };
         let share = |value: Option<u32>| value.map_or("Aucun".to_string(), |value| format!("{value} %"));
@@ -1817,7 +1962,7 @@ impl MainScreen {
         let heading = |text: &'static str| div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child(text);
         let mut first = card_shell().py(px(16.)).px(px(18.)).gap(px(4.)).child(heading("À corriger en premier"));
         if audit.actions.is_empty() {
-            first = first.child(div().pt(px(6.)).text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Rien à corriger pour le moment."));
+            first = first.child(div().pt(px(6.)).text_size(px(13.)).text_color(rgb(secondary_color())).child("Rien à corriger pour le moment."));
         }
         for (index, action) in audit.actions.iter().enumerate() {
             let (issue, item) = (action.issue, action.item);
@@ -1826,7 +1971,7 @@ impl MainScreen {
                     .id(("action", index))
                     .py(px(10.))
                     .border_t_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -1846,7 +1991,7 @@ impl MainScreen {
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(action.title.clone()))
-                            .child(div().truncate().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(action.detail.clone())),
+                            .child(div().truncate().text_size(px(12.5)).text_color(rgb(secondary_color())).child(action.detail.clone())),
                     )
                     .child(
                         div()
@@ -1867,11 +2012,11 @@ impl MainScreen {
                             .px(px(12.))
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(black(BORDER_ALPHA))
+                            .border_color(neutral_tint(BORDER_ALPHA))
                             .text_size(px(13.))
                             .child("Voir"),
                     )
-                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_nav(Nav::Issue(issue), window, cx);
                         if let Some(item) = item {
@@ -1882,7 +2027,7 @@ impl MainScreen {
         }
 
         let total: usize = audit.strengths.iter().sum();
-        let mut bar = div().h(px(12.)).rounded_full().overflow_hidden().flex().bg(black(BORDER_ALPHA));
+        let mut bar = div().h(px(12.)).rounded_full().overflow_hidden().flex().bg(neutral_tint(BORDER_ALPHA));
         for (count, color) in audit.strengths.iter().zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30]) {
             if *count > 0 {
                 bar = bar.child(div().h_full().w(relative(*count as f32 / total.max(1) as f32)).bg(rgb(color)));
@@ -1890,19 +2035,19 @@ impl MainScreen {
         }
         let [strong, good, medium, weak] = audit.strengths;
         let strength = card_shell().flex_1().min_w(px(300.)).py(px(16.)).px(px(18.)).gap(px(12.)).child(heading("Robustesse")).child(if total == 0 {
-            div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun mot de passe enregistré pour le moment.")
+            div().text_size(px(13.)).text_color(rgb(secondary_color())).child("Aucun mot de passe enregistré pour le moment.")
         } else {
             div().flex().flex_col().gap(px(10.)).child(bar).child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(format!("{strong} forts · {good} bons · {medium} moyens · {weak} faibles")),
             )
         });
 
         let mut by_vault = card_shell().flex_1().min_w(px(300.)).py(px(16.)).px(px(18.)).gap(px(10.)).child(heading("Par coffre"));
         if audit.vault_scores.is_empty() {
-            by_vault = by_vault.child(div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun identifiant enregistré pour le moment."));
+            by_vault = by_vault.child(div().text_size(px(13.)).text_color(rgb(secondary_color())).child("Aucun identifiant enregistré pour le moment."));
         }
         for (vault, score) in &audit.vault_scores {
             let Some(name) = self.vaults.iter().find(|row| row.id == *vault).map(|row| row.name.clone()) else {
@@ -1916,7 +2061,7 @@ impl MainScreen {
                     .text_size(px(12.5))
                     .child(div().w(px(110.)).flex_none().truncate().child(name))
                     .child(
-                        div().flex_1().h(px(8.)).rounded_full().overflow_hidden().bg(black(BORDER_ALPHA)).child(
+                        div().flex_1().h(px(8.)).rounded_full().overflow_hidden().bg(neutral_tint(BORDER_ALPHA)).child(
                             div().h_full().w(relative(*score as f32 / 100.)).rounded_full().bg(rgb(score_color(*score))),
                         ),
                     )
@@ -1940,18 +2085,18 @@ impl MainScreen {
                         div()
                             .text_size(px(24.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(if count == 0 { INK_SECONDARY } else { issue.tint() }))
+                            .text_color(rgb(if count == 0 { secondary_color() } else { issue.tint() }))
                             .child(if unknown { "?".to_string() } else { count.to_string() }),
                     )
-                    .child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(issue.title()))
+                    .child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(issue.title()))
                     .when(count > 0, |card| {
-                        card.hover(|style| style.bg(rgb(0xf7f7f7)))
+                        card.hover(|style| style.bg(rgb(crate::ui::hover_color())))
                             .on_click(cx.listener(move |this, _, window, cx| this.select_nav(Nav::Issue(issue), window, cx)))
                     }),
             );
         }
 
-        div().id("watchtower").flex_1().min_h_0().overflow_y_scroll().bg(rgb(BG_WINDOW)).child(
+        div().id("watchtower").flex_1().min_h_0().overflow_y_scroll().bg(rgb(window_color())).child(
             div()
                 .max_w(px(940.))
                 .p(px(24.))
@@ -1966,7 +2111,7 @@ impl MainScreen {
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(rgb(INK_SECONDARY))
+                        .text_color(rgb(secondary_color()))
                         .child("Sites à clés d'accès : Passkeys Directory, par 2factorauth (CC BY 4.0). Sites à 2FA : 2FA Directory, par 2factorauth (licence MIT)."),
                 ),
         )
@@ -1990,7 +2135,7 @@ impl MainScreen {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(text))
+            .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(rgb(secondary_color())).child(text))
             .when_some(action, |row, label| {
                 row.child(
                     div()
@@ -2000,9 +2145,9 @@ impl MainScreen {
                         .px(px(12.))
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(black(BORDER_ALPHA))
+                        .border_color(neutral_tint(BORDER_ALPHA))
                         .text_size(px(13.))
-                        .hover(|style| style.bg(black(HOVER_ALPHA)))
+                        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| if off { this.enable_leaks(cx) } else { this.check_leaks(cx) })),
                 )
@@ -2017,7 +2162,7 @@ impl MainScreen {
             return column;
         };
         if history.len() < 2 {
-            return column.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child("Le suivi du score commence aujourd'hui."));
+            return column.child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child("Le suivi du score commence aujourd'hui."));
         }
         let mut bars = div().h(px(56.)).flex().items_end().gap(px(3.));
         for (_, score) in history {
@@ -2029,7 +2174,7 @@ impl MainScreen {
             std::cmp::Ordering::Less => format!("-{} points en {days} j", first - last),
             std::cmp::Ordering::Equal => format!("Stable depuis {days} j"),
         };
-        column.child(bars).child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(moved))
+        column.child(bars).child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(moved))
     }
 
     // ---- List ------------------------------------------------------------------------------
@@ -2040,7 +2185,7 @@ impl MainScreen {
         let filter = self.filter_query(cx);
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
-            None => (icon(paths::GRID, 15., ACCENT), "Toutes les catégories"),
+            None => (icon(paths::GRID, 15., accent_color()), "Toutes les catégories"),
             Some(kind) => (kind_art(kind, 17.), category(kind).plural),
         };
         let categories = div()
@@ -2059,7 +2204,7 @@ impl MainScreen {
                     .hover(|style| style.bg(rgba_hex(0x1a6dff, 0.14)))
                     .child(trigger_icon)
                     .child(div().min_w_0().truncate().text_size(px(13.5)).child(trigger_label))
-                    .child(icon(paths::CHEVRON_DOWN, 13., INK_SECONDARY))
+                    .child(icon(paths::CHEVRON_DOWN, 13., secondary_color()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Categories, cx))),
             )
@@ -2067,9 +2212,9 @@ impl MainScreen {
                 let mut menu = Self::column_popover("categories-menu").left_0().w(px(264.)).max_h(px(520.));
                 menu = menu.child(
                     Self::column_popover_item("category-all")
-                        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., ACCENT)))
+                        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., accent_color())))
                         .child(div().flex_1().min_w_0().truncate().child("Toutes les catégories"))
-                        .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
+                        .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                         .on_click(cx.listener(|this, _, _, cx| this.choose_category(None, cx))),
                 );
                 // Only the kinds this list holds, the everyday ones first, the others under a line.
@@ -2080,26 +2225,26 @@ impl MainScreen {
                     let meta = category(kind);
                     if !meta.primary && !ruled {
                         ruled = true;
-                        menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)));
+                        menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)));
                     }
                     menu = menu.child(
                         Self::column_popover_item(("category", index))
                             .child(kind_art(kind, 20.))
                             .child(div().flex_1().min_w_0().truncate().child(meta.plural))
-                            .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
+                            .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_category(Some(kind), cx))),
                     );
                 }
                 wrap.child(deferred(menu).with_priority(1))
             });
 
-        let filter_button = icon_button("filter", paths::FILTER_LIST, 15., if filtering { ACCENT } else { INK_SECONDARY })
+        let filter_button = icon_button("filter", paths::FILTER_LIST, 15., if filtering { accent_color() } else { secondary_color() })
             .when(filtering, |button| button.bg(rgba_hex(0x1a6dff, 0.12)))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)));
         let sort = div()
             .relative()
             .child(
-                icon_button("sort", paths::SORT, 15., INK_SECONDARY)
+                icon_button("sort", paths::SORT, 15., secondary_color())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Sort, cx))),
             )
@@ -2118,7 +2263,7 @@ impl MainScreen {
                     menu = menu.child(
                         Self::column_popover_item(("sort-mode", index))
                             .child(div().flex_1().min_w_0().truncate().child(label))
-                            .when(active, |item| item.child(icon(paths::CHECK, 13., ACCENT)))
+                            .when(active, |item| item.child(icon(paths::CHECK, 13., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_sort(mode, cx))),
                     );
                 }
@@ -2132,7 +2277,7 @@ impl MainScreen {
             .items_center()
             .justify_between()
             .border_b_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .child(categories)
             .child(div().flex().flex_none().gap(px(2.)).child(filter_button).child(sort));
 
@@ -2146,8 +2291,8 @@ impl MainScreen {
                 .py(px(6.))
                 .px(px(10.))
                 .border_b_1()
-                .border_color(black(BORDER_ALPHA))
-                .bg(rgb(BG_SURFACE_SUBTLE))
+                .border_color(neutral_tint(BORDER_ALPHA))
+                .bg(rgb(subtle_color()))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
                     if this.popover.is_some() {
                         this.close_popover(cx);
@@ -2155,7 +2300,7 @@ impl MainScreen {
                         this.close_filter(window, cx);
                     }
                 }))
-                .child(icon(paths::SEARCH, 13., INK))
+                .child(icon(paths::SEARCH, 13., ink_color()))
                 .child(div().flex_1().min_w_0().child(bare_input(&self.filter, 12.5, 20.1)))
                 .when(!self.filter.read(cx).value().is_empty(), |row| {
                     row.child(
@@ -2167,8 +2312,8 @@ impl MainScreen {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|style| style.bg(black(HOVER_ALPHA)))
-                            .child(icon(paths::CLOSE, 12., INK))
+                            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                            .child(icon(paths::CLOSE, 12., ink_color()))
                             .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                     )
                 })
@@ -2185,10 +2330,10 @@ impl MainScreen {
                 .py(px(8.))
                 .px(px(12.))
                 .border_b_1()
-                .border_color(black(BORDER_ALPHA))
-                .bg(rgb(BG_SURFACE_SUBTLE))
+                .border_color(neutral_tint(BORDER_ALPHA))
+                .bg(rgb(subtle_color()))
                 .text_size(px(12.))
-                .text_color(rgb(INK_SECONDARY))
+                .text_color(rgb(secondary_color()))
                 .child("Purge auto après 30 jours")
                 .child(
                     small_button("empty-trash", "Vider la corbeille", ButtonTone::Danger)
@@ -2213,7 +2358,7 @@ impl MainScreen {
                     .px(px(16.))
                     .text_center()
                     .text_size(px(13.))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(if searching || !filter.is_empty() {
                         SharedString::from("Aucun résultat.")
                     } else {
@@ -2242,7 +2387,7 @@ impl MainScreen {
                             .when(last_month.is_some(), |header| header.mt(px(2.)))
                             .text_size(px(11.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(ink_color()))
                             .child(tracked(&month, 0.55)),
                     );
                     last_month = Some(month);
@@ -2256,9 +2401,9 @@ impl MainScreen {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(crate::ui::panel_color()))
             .border_r_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .child(bar)
             .children(filter_row)
             .children(trash_bar)
@@ -2278,11 +2423,11 @@ impl MainScreen {
             .flex_col()
             .gap(px(2.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(column_popover_shadow())
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
@@ -2298,7 +2443,7 @@ impl MainScreen {
             .px(px(10.))
             .rounded(px(8.))
             .text_size(px(13.5))
-            .hover(|style| style.bg(black(HOVER_ALPHA)))
+            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
     }
 
     /// `drawAccountMenu()`: the accounts, then what concerns them, the settings and the lock.
@@ -2314,23 +2459,23 @@ impl MainScreen {
                 .rounded(px(9.))
                 .text_size(px(13.5))
                 .font_weight(FontWeight::MEDIUM)
-                .hover(|style| style.bg(black(HOVER_ALPHA)))
+                .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
         };
         let round = |path: &str| {
             div()
                 .size(px(28.))
                 .flex_none()
                 .rounded_full()
-                .bg(rgb(BG_SURFACE))
+                .bg(rgb(surface_color()))
                 .border_2()
-                .border_color(rgb(ACCENT))
+                .border_color(rgb(accent_color()))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(path, 14., ACCENT))
+                .child(icon(path, 14., accent_color()))
         };
         let label = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
-        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA));
+        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(neutral_tint(BORDER_ALPHA));
         let entry = |id: &'static str, text: &'static str, keys: &'static str| {
             div()
                 .id(id)
@@ -2343,20 +2488,25 @@ impl MainScreen {
                 .px(px(10.))
                 .rounded(px(8.))
                 .text_size(px(13.))
-                .hover(|style| style.bg(rgb(ACCENT)).text_color(rgb(0xffffff)))
+                .hover(|style| style.bg(rgb(accent_color())).text_color(rgb(0xffffff)))
                 .child(text)
                 .when(!keys.is_empty(), |entry| {
                     entry.child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(INK_TERTIARY))
+                            .text_color(rgb(tertiary_color()))
                             .group_hover(id, |style| style.text_color(rgba_hex(0xffffff, 0.85)))
                             .child(keys),
                     )
                 })
         };
-        let choose = |all: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| this.choose_account(all, cx));
-        let close = || cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.close_popover(cx));
+        let choose = |all: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.leave_collection(window, cx);
+                this.choose_account(all, cx);
+            })
+        };
+        let narrowed = self.collections.active().is_some();
         let accounts = |start: Start| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.open_accounts(start, window, cx));
         div()
             .id("account-menu")
@@ -2370,23 +2520,23 @@ impl MainScreen {
             .flex_col()
             .gap(px(2.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(popover_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 row("menu-all".into())
                     .child(round(paths::LOCK))
                     .child(label("Tous les comptes".into()))
-                    .when(self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(true)),
             )
             .child(
                 row("menu-account".into())
                     .child(account_avatar(&self.account_name))
                     .child(label(self.account_name.clone()))
-                    .when(!self.all_accounts, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(false)),
             )
             .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, color))| {
@@ -2401,14 +2551,15 @@ impl MainScreen {
             }))
             .child(
                 row("menu-add-account".into())
-                    .text_color(rgb(ACCENT))
+                    .text_color(rgb(accent_color()))
                     .child(round(paths::PLUS))
                     .child(label("Ajouter ou rejoindre un compte…".into()))
                     .on_click(accounts(Start::Add)),
             )
+            .children(self.collections_menu(cx))
             .child(separator())
             .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
-            .child(entry("menu-collection", "Créer une collection…", "").on_click(close()))
+            .child(entry("menu-collection", "Créer une collection…", "").on_click(cx.listener(|this, _, window, cx| this.open_collections(window, cx))))
             .child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
                 this.close_popover(cx);
                 this.center.update(cx, |center, cx| center.open_organisation(window, cx));
@@ -2453,7 +2604,7 @@ impl MainScreen {
                         if active {
                             badge.bg(rgba_hex(0xffffff, 0.22)).text_color(rgb(0xffffff))
                         } else {
-                            badge.bg(rgb(BG_SURFACE_SUBTLE)).text_color(rgb(INK_SECONDARY))
+                            badge.bg(rgb(subtle_color())).text_color(rgb(secondary_color()))
                         }
                     })
                     .child("2FA"),
@@ -2463,24 +2614,24 @@ impl MainScreen {
         let id = row.id;
         div()
             .id(("item", row.id.as_u128() as usize))
-            .h(px(56.))
+            .h(px(self.look.row_height()))
             .flex_none()
             .px(px(10.))
-            .gap(px(11.))
+            .gap(px(self.look.row_gap()))
             .rounded(px(9.))
             .flex()
             .items_center()
             .map(|line| {
                 if active {
-                    line.bg(rgb(ACCENT))
+                    line.bg(rgb(accent_color()))
                 } else {
-                    line.hover(|style| style.bg(black(HOVER_ALPHA)))
+                    line.hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                 }
             })
-            .child(match row.card_network {
-                Some(network) => card_network_badge(network, BadgeSize::Medium),
-                None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::Medium),
-            })
+            .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::of_row(self.look)).unwrap_or_else(|| match row.card_network {
+                Some(network) => card_network_badge(network, BadgeSize::of_row(self.look)),
+                None => item_badge(row.kind, &row.title, &row.first_url, BadgeSize::of_row(self.look)),
+            }))
             .child(
                 div()
                     .flex_1()
@@ -2493,7 +2644,7 @@ impl MainScreen {
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if active { 0xffffff } else { INK }))
+                            .text_color(rgb(if active { 0xffffff } else { ink_color() }))
                             .child(title),
                     )
                     .child(
@@ -2503,7 +2654,7 @@ impl MainScreen {
                             .text_color(if active {
                                 rgba_hex(0xffffff, 0.84)
                             } else {
-                                rgb(INK_SECONDARY).into()
+                                rgb(secondary_color()).into()
                             })
                             .child(subtitle),
                     ),
@@ -2521,7 +2672,7 @@ impl MainScreen {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .bg(rgb(BG_DETAIL))
+            .bg(rgb(detail_color()))
             .pt(px(26.))
             .px(px(32.))
             .pb(px(48.));
@@ -2542,7 +2693,9 @@ impl MainScreen {
             .flex_col()
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
-            .child(self.detail_head(item, cx));
+            .child(self.detail_head(item, cx))
+            .when_some(self.entry_alerts(item, cx), |column, alerts| column.child(alerts))
+            .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
         if !item.username.is_empty() || item.kind == ItemKind::Login {
@@ -2555,7 +2708,7 @@ impl MainScreen {
             card.push(self.value_row("password", "Mot de passe", &item.password, RowKind::Password, cx));
         }
         if let Some(uri) = &item.totp_uri {
-            card.push(self.totp_row(uri, cx));
+            card.push(self.totp_row(item.id, uri, cx));
         }
         for (index, url) in item.urls.iter().filter(|url| !url.is_empty()).enumerate() {
             let label = if index == 0 { "Site web".to_string() } else { format!("Site web {}", index + 1) };
@@ -2598,7 +2751,7 @@ impl MainScreen {
                         .ml(px(4.))
                         .text_size(px(12.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(INK_TERTIARY))
+                        .text_color(rgb(tertiary_color()))
                         .child(tracked(&name.to_uppercase(), 0.36)),
                 )
                 .child(section.build());
@@ -2607,7 +2760,11 @@ impl MainScreen {
             let mut notes = Card::default();
             notes.push(
                 div().py(px(13.)).px(px(16.)).flex().flex_col().gap(px(2.)).child(row_label("Remarques")).child(
-                    div().text_size(px(14.)).text_color(rgb(INK)).child(item.notes.to_string()),
+                    if self.markdown_notes {
+                        markdown::note(&item.notes)
+                    } else {
+                        div().text_size(px(14.)).text_color(rgb(ink_color())).child(item.notes.to_string())
+                    },
                 ),
             );
             inner = inner.child(notes.build());
@@ -2631,8 +2788,8 @@ impl MainScreen {
                         .py(px(4.))
                         .px(px(10.))
                         .rounded_full()
-                        .bg(rgba_hex(ACCENT, 0.13))
-                        .text_color(rgb(ACCENT))
+                        .bg(rgba_hex(accent_color(), 0.13))
+                        .text_color(rgb(accent_color()))
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("# {tag}")),
@@ -2640,7 +2797,7 @@ impl MainScreen {
             }
             inner = inner.child(tags);
         }
-        column.child(inner)
+        column.child(inner.child(self.journal_card(cx)))
     }
 
     /// `.item-status-banner`: what happened to an entry of the bin or of the archive, and the
@@ -2661,9 +2818,9 @@ impl MainScreen {
         if item.deleted {
             let days = days_left_in_trash(item.deleted_at);
             return banner
-                .bg(rgba_hex(DANGER, 0.1))
+                .bg(rgba_hex(danger_color(), 0.1))
                 .border_color(rgba_hex(0xff3b30, 0.22))
-                .text_color(rgb(DANGER))
+                .text_color(rgb(danger_color()))
                 .child(div().flex_1().min_w_0().child(format!(
                     "Dans la corbeille · suppression définitive dans {days} jour{}.",
                     if days > 1 { "s" } else { "" }
@@ -2681,9 +2838,9 @@ impl MainScreen {
                 );
         }
         banner
-            .bg(rgb(BG_SURFACE_SUBTLE))
-            .border_color(black(BORDER_ALPHA))
-            .text_color(rgb(INK_SECONDARY))
+            .bg(rgb(subtle_color()))
+            .border_color(neutral_tint(BORDER_ALPHA))
+            .text_color(rgb(secondary_color()))
             .child(div().flex_1().min_w_0().child("Cet élément est archivé et masqué des vues courantes."))
             .child(
                 actions
@@ -2720,14 +2877,14 @@ impl MainScreen {
                     .text_size(px(22.))
                     .line_height(px(26.4))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(ink_color()))
                     .child(if item.title.is_empty() { "Sans titre".to_string() } else { item.title.clone() }),
             )
             .child(
                 div()
                     .mt(px(2.))
                     .text_size(px(13.))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(subtitle),
             );
         if let Some(vault) = vault {
@@ -2737,8 +2894,8 @@ impl MainScreen {
                     .py(px(2.))
                     .px(px(8.))
                     .rounded_full()
-                    .bg(rgb(BG_SURFACE_SUBTLE))
-                    .text_color(rgb(INK_SECONDARY))
+                    .bg(rgb(subtle_color()))
+                    .text_color(rgb(secondary_color()))
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(vault.name.clone()),
@@ -2756,10 +2913,10 @@ impl MainScreen {
                     .items_center()
                     .gap(px(14.))
                     .min_w_0()
-                    .child(match list_line(item).card_network {
+                    .child(self.badge(item.id, item.kind, &item.title, &crate::site_icons::hosts(&item.urls), BadgeSize::Large).unwrap_or_else(|| match list_line(item).card_network {
                         Some(network) => card_network_badge(network, BadgeSize::Large),
                         None => item_badge(item.kind, &item.title, &first_url, BadgeSize::Large),
-                    })
+                    }))
                     .child(identity_text),
             )
             .when(!item.deleted && !item.archived, |head| {
@@ -2770,7 +2927,7 @@ impl MainScreen {
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            icon_button("favorite", paths::STAR, 16., if favorite { AMBER } else { INK_SECONDARY })
+                            icon_button("favorite", paths::STAR, 16., if favorite { AMBER } else { secondary_color() })
                                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(id, !favorite, cx))),
                         )
                         .child(small_button("edit", "Modifier", ButtonTone::Secondary).on_click(cx.listener(
@@ -2779,7 +2936,8 @@ impl MainScreen {
                                 this.open_editor(kind, existing, window, cx);
                             },
                         )))
-                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary))
+                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::Copy, window, cx))))
                         .child(
                             small_button("archive", "Archiver", ButtonTone::Secondary)
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_archived(id, true, cx))),
@@ -2807,10 +2965,10 @@ impl MainScreen {
         let masked = matches!(kind, RowKind::Password | RowKind::Secret);
         let revealed = self.revealed.contains(&key);
         let shown = if masked && !revealed { MASK.to_string() } else { value.to_string() };
-        let mut text = div().truncate().text_color(rgb(INK));
+        let mut text = div().truncate().text_color(rgb(ink_color()));
         text = match kind {
             RowKind::Password | RowKind::Secret => text.font_family(FONT_MONO).text_size(px(13.5)),
-            RowKind::Link => text.text_size(px(14.)).text_color(rgb(ACCENT)).underline(),
+            RowKind::Link => text.text_size(px(14.)).text_color(rgb(accent_color())).underline(),
             RowKind::Plain => text.text_size(px(14.)),
         };
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
@@ -2825,9 +2983,9 @@ impl MainScreen {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(strength.label)
-                    .child(ring(strength.ratio, strength.color, INK_SECONDARY, 16.)),
+                    .child(ring(strength.ratio, strength.color, secondary_color(), 16.)),
             );
         }
         if masked {
@@ -2835,7 +2993,7 @@ impl MainScreen {
                 let large_label = label.clone();
                 let large_text = Zeroizing::new(value.to_string());
                 actions = actions.child(
-                    icon_button((ElementId::from(key.clone()), "large"), paths::LARGE_TYPE, 15., INK_SECONDARY).on_click(
+                    icon_button((ElementId::from(key.clone()), "large"), paths::LARGE_TYPE, 15., secondary_color()).on_click(
                         cx.listener(move |this, _, _, cx| this.open_large_type(large_label.clone(), large_text.clone(), cx)),
                     ),
                 );
@@ -2846,7 +3004,7 @@ impl MainScreen {
                     (ElementId::from(key.clone()), "eye"),
                     if revealed { paths::EYE_OFF } else { paths::EYE },
                     16.,
-                    INK_SECONDARY,
+                    secondary_color(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_reveal(toggle_key.clone(), cx))),
             );
@@ -2881,8 +3039,26 @@ impl MainScreen {
             .child(actions)
     }
 
+    // A code may roll over between rendering and clicking. Resolve the same entry again.
+    fn current_totp(&mut self, id: Uuid, cx: &mut Context<Self>) -> Option<Zeroizing<String>> {
+        let item = self.detail.as_ref().filter(|item| item.id == id)?;
+        match totp_now(item.totp_uri.as_ref()?) {
+            Ok(code) => Some(Zeroizing::new(code.code)),
+            Err(err) => {
+                self.show_toast(format!("Code indisponible : {err}").into(), cx);
+                None
+            }
+        }
+    }
+
+    fn enlarge_totp(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(code) = self.current_totp(id, cx) {
+            self.open_large_type("Mot de passe à usage unique".into(), Zeroizing::new(format_totp(&code)), cx);
+        }
+    }
+
     /// `.totp-row`: the current code, the seconds it has left, and the copy button.
-    fn totp_row(&self, uri: &str, cx: &mut Context<Self>) -> Div {
+    fn totp_row(&self, id: Uuid, uri: &str, cx: &mut Context<Self>) -> Div {
         let copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(row_label("Mot de passe à usage unique"));
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
         let copy = match totp_now(uri) {
@@ -2896,13 +3072,20 @@ impl MainScreen {
                 } else {
                     0x34c759
                 };
-                let copied = Zeroizing::new(code.code.clone());
                 actions = actions
-                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY))
-                    .child(small_button("totp-move", "Déplacer", ButtonTone::Secondary))
+                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., secondary_color())
+                        .on_click(cx.listener(move |this, _, _, cx| this.enlarge_totp(id, cx))))
+                    .when(self.detail.as_ref().is_some_and(|item| !item.archived && !item.deleted), |actions| {
+                        actions.child(small_button("totp-move", "Déplacer", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::MoveCode, window, cx))))
+                    })
                     .child(
                         small_button("totp-copy", "Copier", ButtonTone::Secondary).on_click(
-                            cx.listener(move |this, _, _, cx| this.copy("Code 2FA", copied.clone(), cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(code) = this.current_totp(id, cx) {
+                                    this.copy("Code 2FA", code, cx);
+                                }
+                            }),
                         ),
                     );
                 copy.child(
@@ -2915,7 +3098,7 @@ impl MainScreen {
                                 .font_family(FONT_MONO)
                                 .text_size(px(18.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(ink_color()))
                                 .child(tracked(&format_totp(&code.code), 0.72)),
                         )
                         .child(
@@ -2923,12 +3106,12 @@ impl MainScreen {
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))
-                                .child(ring(seconds as f32 / period as f32, ring_color, INK_SECONDARY, 17.))
+                                .child(ring(seconds as f32 / period as f32, ring_color, secondary_color(), 17.))
                                 .child(
                                     div()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(INK_SECONDARY))
+                                        .text_color(rgb(secondary_color()))
                                         .child(seconds.to_string()),
                                 ),
                         ),
@@ -2937,7 +3120,7 @@ impl MainScreen {
             Err(err) => copy.child(
                 div()
                     .text_size(px(14.))
-                    .text_color(rgb(crate::ui::DANGER))
+                    .text_color(rgb(crate::ui::danger_color()))
                     .child(format!("Code indisponible : {err}")),
             ),
         };
@@ -2965,16 +3148,16 @@ impl Render for MainScreen {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !this.close_large_type(cx) {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
                     this.close_popover(cx);
                 }
             }))
             .font_family(FONT_SANS)
-            .text_size(px(14.))
+            .text_size(px(self.look.base_text()))
             .line_height(relative(1.45))
-            .bg(rgb(BG_WINDOW))
-            .text_color(rgb(INK))
+            .bg(rgb(window_color()))
+            .text_color(rgb(ink_color()))
             .child(self.sidebar(searching, cx))
             .child(
                 div()
@@ -3003,9 +3186,12 @@ impl Render for MainScreen {
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
+                Modal::Transfer(dialog) => root.child(self.transfer_layer(dialog, cx)),
             })
             .when_some(self.attachment_preview_layer(cx), |root, layer| root.child(layer))
             .when_some(self.large_type_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.otp_link_layer(cx), |root, layer| root.child(layer))
+            .when_some(self.collections_layer(cx), |root, layer| root.child(layer))
             .child(self.center.clone())
             .when_some(self.settings.as_ref(), |root, (page, _)| {
                 root.child(div().absolute().inset_0().occlude().child(page.clone()))
@@ -3025,11 +3211,11 @@ impl Render for MainScreen {
                         .py(px(10.))
                         .px(px(16.))
                         .rounded_full()
-                        .bg(rgba_hex(INK, 0.92))
+                        .bg(rgba_hex(ink_color(), 0.92))
                         .shadow(shadow(10., 28., 0.22))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(surface_color()))
                         .child(text),
                 )
             })
@@ -3130,7 +3316,7 @@ impl Card {
             card = card.child(if index == 0 {
                 row
             } else {
-                row.border_t_1().border_color(black(BORDER_ALPHA))
+                row.border_t_1().border_color(neutral_tint(BORDER_ALPHA))
             });
         }
         card
@@ -3143,9 +3329,9 @@ fn card_shell() -> Div {
         .flex()
         .flex_col()
         .rounded(px(14.))
-        .bg(rgb(BG_SURFACE))
+        .bg(rgb(surface_color()))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
         .shadow(shadow(1., 3., 0.05))
 }
 
@@ -3153,7 +3339,7 @@ fn row_label(label: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(INK_SECONDARY))
+        .text_color(rgb(secondary_color()))
         .child(label.into())
 }
 
@@ -3162,7 +3348,7 @@ fn section_heading(text: &str) -> Div {
     div()
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
-        .text_color(rgb(INK_TERTIARY))
+        .text_color(rgb(tertiary_color()))
         .child(tracked(text, 0.66))
 }
 
@@ -3208,14 +3394,24 @@ pub(crate) fn category(kind: ItemKind) -> Category {
 
 #[derive(Clone, Copy)]
 pub(crate) enum BadgeSize {
+    /// `--avatar-size` of a compact list.
+    Compact,
     Medium,
     Large,
 }
 
+impl BadgeSize {
+    /// The badge of a line of the list, at the density the settings ask for.
+    fn of_row(look: crate::look::Look) -> Self {
+        if look.compact { Self::Compact } else { Self::Medium }
+    }
+}
+
 /// `makeItemIcon()`: a login shows the two letters of its name on a pastel, any other kind the
-/// picture of its category. The web build's catalogue of brand logos is not in this pilot.
+/// picture of its category.
 pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
+        BadgeSize::Compact => (28., 8., 12.5),
         BadgeSize::Medium => (34., 8., 12.5),
         BadgeSize::Large => (46., 12., 16.),
     };
@@ -3230,7 +3426,7 @@ pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: Bad
         .rounded(px(radius))
         .bg(rgb(background))
         .border_1()
-        .border_color(black(0.06))
+        .border_color(neutral_tint(0.06))
         .text_size(px(font))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(foreground))
@@ -3241,6 +3437,7 @@ pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: Bad
 /// network's name on its colour, or its two discs. The same marks as the other apps draw.
 pub(crate) fn card_network_badge(network: CardNetwork, size: BadgeSize) -> Div {
     let (side, radius, font) = match size {
+        BadgeSize::Compact => (28., 9., 9.),
         BadgeSize::Medium => (34., 9., 9.),
         BadgeSize::Large => (46., 12., 12.),
     };
@@ -3376,6 +3573,8 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        hosts: crate::site_icons::hosts(&item.urls),
+        password_revision: password_revision(&item),
         subtitle: line.subtitle,
         card_network: line.card_network,
         filter_text,
@@ -3397,7 +3596,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
 }
 
 /// Lower case without accents, for the search and for the order of titles.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.trim()
         .chars()
         .flat_map(char::to_lowercase)
@@ -3548,11 +3747,23 @@ mod tests {
             assert!(detail.totp_uri.is_some());
             assert!(!detail.password.is_empty());
         });
+        screen.update(cx, |screen, cx| {
+            screen.enlarge_totp(bakery, cx);
+            assert!(screen.large_type.is_some());
+            assert!(screen.close_large_type(cx));
+            assert!(screen.current_totp(bakery, cx).unwrap().chars().all(|digit| digit.is_ascii_digit()));
+        });
         // Opening a vault closes the entry that was shown; "all" and the favourites keep it.
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Favorites, window, cx));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_some()));
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Vault(restaurant), window, cx));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_none() && screen.selected.is_none()));
+
+        screen.update(cx, |screen, cx| {
+            screen.enlarge_totp(bakery, cx);
+            assert!(screen.large_type.is_none());
+            assert!(screen.current_totp(bakery, cx).is_none());
+        });
 
         let locked = Rc::new(Cell::new(false));
         let locked_by_event = locked.clone();
@@ -3565,6 +3776,15 @@ mod tests {
         cx.dispatch_action(LockVault);
         cx.run_until_parked();
         assert!(locked.get(), "the lock shortcut reaches the screen");
+        // Opening settings must not bury an unfinished collection.
+        screen.update_in(cx, |screen, window, cx| screen.open_collections(window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(super::OpenSettings);
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.collections.is_open() && screen.settings.is_none()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| !screen.collections.is_open()));
         // The settings shortcut opens them over the screen; their back button closes them.
         cx.dispatch_action(super::OpenSettings);
         cx.run_until_parked();
@@ -3999,6 +4219,35 @@ mod tests {
         screen.read_with(cx, |screen, _| {
             assert!(screen.nav == Nav::All);
             assert!(!screen.tags().iter().any(|(known, _)| *known == tag));
+        });
+
+        // A collection cannot expose or permanently remove entries of another vault.
+        screen.update(cx, |screen, cx| {
+            let outside = screen.items.iter().find(|row| row.id == tagged_entry).unwrap().vault_id;
+            let inside = screen.items.iter().find(|row| !row.deleted && row.vault_id != outside).unwrap();
+            let (inside_id, inside_vault) = (inside.id, inside.vault_id);
+            screen.move_to_trash(inside_id, cx);
+            screen.select_item(tagged_entry, cx);
+            assert!(screen.detail.is_some());
+            let settings = crate::settings::Settings {
+                active_collection_id: "one".into(),
+                collections: vec![crate::settings::VaultCollection {
+                    id: "one".into(), name: "Travail".into(), vault_ids: vec![inside_vault.to_string()], include_new_vaults: false,
+                }],
+                ..Default::default()
+            };
+            screen.open_large_type("Code 2FA".into(), zeroize::Zeroizing::new("123456".to_owned()), cx);
+            assert!(screen.large_type.is_some());
+            screen.collections.follow(&settings);
+            screen.enforce_collection(cx);
+            assert!(screen.large_type.is_none());
+            assert!(screen.detail.is_none() && screen.selected.is_none());
+            screen.select_item(tagged_entry, cx);
+            assert!(screen.detail.is_none());
+            screen.empty_trash(cx);
+            let store = screen.vault.store();
+            assert!(store.get_item_any(inside_id).is_err());
+            assert!(store.get_item_any(tagged_entry).unwrap().deleted);
         });
 
         // The bin is emptied at once.
