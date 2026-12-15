@@ -466,8 +466,9 @@ function isVaultEnabled(vaultId) {
   return enabledVaultIds.includes(vaultId);
 }
 
-function getVaultById(vaultId) {
-  return allVaults.find((v) => v.id === vaultId) || null;
+function getVaultById(vaultId, accountId) {
+  return allVaults.find((v) => v.id === vaultId &&
+    (!accountId || (v.account_id || "primary") === accountId)) || null;
 }
 
 function sendOnce(message, timeoutMs) {
@@ -602,12 +603,6 @@ async function hydratePopupSnapshot(preloadedSession = null) {
     if (pageInfo.domain && Array.isArray(siteMatchesByDomain[pageInfo.domain])) {
       siteMatches = siteMatchesByDomain[pageInfo.domain];
     }
-    if (snap.activeAccountScopeId && allAccounts.some((a) => a.id === snap.activeAccountScopeId)) {
-      activeAccountScopeId = snap.activeAccountScopeId;
-    }
-    if (snap.activeVaultScopeId && allVaults.some((v) => v.id === snap.activeVaultScopeId)) {
-      activeVaultScopeId = snap.activeVaultScopeId;
-    }
     if (siteMatches.some(matchesVaultScope)) {
       listFilter = "suggestions";
     } else if (typeof snap.listFilter === "string" && snap.listFilter) {
@@ -662,7 +657,7 @@ function persistPopupSnapshot() {
         unlocked: true,
         revision: snapshotRevision,
         allItemsComplete: allItems.length <= POPUP_SNAPSHOT_MAX_ITEMS && snapshotAllItemsComplete,
-        vaultFilterKey: enabledVaultIds.join(","),
+        vaultFilterKey: scopeFilterKey(),
         browserRestricted: Boolean(statusState.browserRestricted),
         browserAutofillOnly: Boolean(statusState.browserAutofillOnly),
         allAccounts,
@@ -767,17 +762,9 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
       (a) => a.id === pendingUnlockAccountId && a.unlocked !== false,
     );
     if (unlockedAcc) {
-      activeAccountScopeId = unlockedAcc.id;
-      activeVaultScopeId = null;
       pendingUnlockAccountId = null;
       ext.storage?.session?.remove("pendingUnlockAccountId").catch(() => {});
     }
-  }
-  if (activeAccountScopeId && !allAccounts.some((a) => a.id === activeAccountScopeId && a.unlocked !== false)) {
-    activeAccountScopeId = null;
-  }
-  if (activeVaultScopeId && (!allVaults.some((v) => v.id === activeVaultScopeId) || !isVaultEnabled(activeVaultScopeId))) {
-    activeVaultScopeId = null;
   }
   allItems =
     itemsRes && Array.isArray(itemsRes.items)
@@ -855,6 +842,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   }, 900);
 
   let status = null;
+  let scopeRes = null;
   let prefsRes = null;
   let overrideRes = null;
   try {
@@ -862,7 +850,8 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     // browser's password-manager settings belong to the unlocked view.
     status = await (openingStatus || send({ cmd: "status" }));
     if (status?.unlocked) {
-      [prefsRes, overrideRes] = await Promise.all([
+      [scopeRes, prefsRes, overrideRes] = await Promise.all([
+        ext.storage.local.get("lv_suggestion_scope"),
         send({ cmd: "get-prefs" }),
         send({ cmd: "get-browser-override-status" }),
       ]);
@@ -873,6 +862,11 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     clearTimeout(approvalHintTimer);
   }
   if (currentLoadSeq !== loadSeq) return;
+  if (scopeRes) {
+    const scope = scopeRes.lv_suggestion_scope;
+    activeAccountScopeId = scope?.accountId || null;
+    activeVaultScopeId = scope?.vaultId || null;
+  }
   if (overrideRes) {
     browserOverrideState = overrideRes;
   }
@@ -887,7 +881,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   if (
     openingStatus && unlocked && snapshot &&
     typeof status.revision === "number" && snapshot.revision === status.revision &&
-    snapshot.vaultFilterKey === enabledVaultIds.join(",") &&
+    snapshot.vaultFilterKey === scopeFilterKey() &&
     Boolean(snapshot.browserRestricted) === Boolean(status.browser_restricted) &&
     Boolean(snapshot.browserAutofillOnly) === Boolean(status.browser_autofill_only) &&
     await hydratePopupSnapshot(session)
@@ -1037,7 +1031,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
 
   // Priority 2: reuse cached vault catalog when revision & vault filter are unchanged;
   // otherwise refresh in the background so the already-displayed 2FA stays instant.
-  const vaultFilterKey = enabledVaultIds.join(",");
+  const vaultFilterKey = scopeFilterKey();
   const catalogCacheValid =
     typeof status.revision === "number" &&
     snapshotRevision !== null &&
@@ -1099,23 +1093,14 @@ async function selectItem(itemId, redraw = true, options = {}) {
   if (redraw) renderPanesOnly();
 }
 
+function scopeFilterKey() {
+  return JSON.stringify([enabledVaultIds, activeAccountScopeId, activeVaultScopeId]);
+}
+
 function matchesVaultScope(item) {
-  if (!activeVaultScopeId && !activeAccountScopeId) return true;
-  let itemVaultId = item.vault_id;
-  if (!itemVaultId) {
-    const known = allItems.find((entry) => entry.id === item.id);
-    itemVaultId = known ? known.vault_id : null;
-  }
-  if (activeVaultScopeId) {
-    return itemVaultId ? itemVaultId === activeVaultScopeId : true;
-  }
-  if (activeAccountScopeId) {
-    if (!itemVaultId) return true;
-    const vault = getVaultById(itemVaultId);
-    if (!vault) return true;
-    return (vault.account_id || "primary") === activeAccountScopeId;
-  }
-  return true;
+  if (!activeVaultScopeId) return true;
+  return item.vault_id === activeVaultScopeId && isVaultEnabled(item.vault_id) &&
+    (!item.account_id || item.account_id === activeAccountScopeId);
 }
 
 function getVisibleList() {
@@ -1469,55 +1454,23 @@ function renderLeftPane(left) {
   }
   left.append(filterBar);
 
-  const unlockedAccountsCount = allAccounts.filter((acc) => acc.unlocked !== false).length;
   if (activeVaultScopeId) {
-    const scopedVault = getVaultById(activeVaultScopeId);
-    if (scopedVault) {
-      const chipBar = el("div", "", "vault-scope-bar");
-      const dot = el("span", "", "vault-scope-dot");
-      dot.style.background = colorForVault(scopedVault);
-      chipBar.append(dot, el("span", scopedVault.name, "vault-scope-name"));
-      const clearBtn = el("button", "×", "vault-scope-clear");
-      clearBtn.type = "button";
-      clearBtn.title = "Afficher tous les coffres actifs";
-      clearBtn.addEventListener("click", () => {
-        activeVaultScopeId = null;
-        persistPopupSnapshot();
-        const nextList = getVisibleList();
-        if (nextList[0]) selectItem(nextList[0].id, true).catch(() => {});
-        else {
-          selectedId = null;
-          selectedDetail = null;
-          renderPanesOnly();
-        }
-      });
-      chipBar.append(clearBtn);
-      left.append(chipBar);
-    }
-  } else if (activeAccountScopeId && unlockedAccountsCount > 1) {
-    const scopedAcc = allAccounts.find((a) => a.id === activeAccountScopeId);
-    if (scopedAcc) {
-      const chipBar = el("div", "", "vault-scope-bar");
-      const dot = el("span", "", "vault-scope-dot");
-      dot.style.background = colorForAccount(scopedAcc.color);
-      chipBar.append(dot, el("span", scopedAcc.name || "Compte personnel", "vault-scope-name"));
-      const clearBtn = el("button", "×", "vault-scope-clear");
-      clearBtn.type = "button";
-      clearBtn.title = "Afficher tous les comptes";
-      clearBtn.addEventListener("click", () => {
-        activeAccountScopeId = null;
-        persistPopupSnapshot();
-        const nextList = getVisibleList();
-        if (nextList[0]) selectItem(nextList[0].id, true).catch(() => {});
-        else {
-          selectedId = null;
-          selectedDetail = null;
-          renderPanesOnly();
-        }
-      });
-      chipBar.append(clearBtn);
-      left.append(chipBar);
-    }
+    const vault = isVaultEnabled(activeVaultScopeId)
+      ? getVaultById(activeVaultScopeId, activeAccountScopeId) : null;
+    const account = allAccounts.find((a) => a.id === activeAccountScopeId);
+    const chipBar = el("div", "", "vault-scope-bar");
+    const dot = el("span", "", "vault-scope-dot");
+    dot.style.background = colorForVault(vault);
+    const label = vault ? [account?.name, vault.name].filter(Boolean).join(" › ") : "Coffre indisponible";
+    const name = el("span", label, "vault-scope-name");
+    name.title = label;
+    const clearBtn = el("button", "×", "vault-scope-clear");
+    clearBtn.type = "button";
+    clearBtn.title = "Afficher tous les coffres actifs";
+    clearBtn.setAttribute("aria-label", clearBtn.title);
+    clearBtn.addEventListener("click", () => applyDrawerScopeSelection(null));
+    chipBar.append(dot, name, clearBtn);
+    left.append(chipBar);
   }
 
   const scroll = el("div", "", "list-scroll");
@@ -1795,7 +1748,7 @@ function renderDetailPane(right) {
   }
 
   // Vault & account breadcrumb + ⋮ menu (1Password style)
-  const itemVault = getVaultById(item.vault_id);
+  const itemVault = getVaultById(item.vault_id, activeAccountScopeId || item.account_id);
   const vaultBar = el("div", "", "detail-vault-bar");
   const crumb = el("div", "", "detail-crumb");
   const accAvatar = el("span", initials(item.account_name || "LV"), "crumb-avatar");
@@ -3000,8 +2953,6 @@ function startLiveSyncWatch() {
             (acc) => acc.id === pendingUnlockAccountId && acc.unlocked !== false,
           );
           if (unlockedAcc) {
-            activeAccountScopeId = unlockedAcc.id;
-            activeVaultScopeId = null;
             pendingUnlockAccountId = null;
             showToast(`Compte « ${unlockedAcc.name || "Compte"} » déverrouillé`);
           }
@@ -3441,13 +3392,44 @@ async function saveVaultFilterSelection() {
     draftEnabledVaultIds.size === allVaults.length ? [] : [...draftEnabledVaultIds];
   enabledVaultIds = normalized;
   await send({ cmd: "set-prefs", prefs: { enabledVaultIds: normalized } });
-  if (activeVaultScopeId && !isVaultEnabled(activeVaultScopeId)) {
-    activeVaultScopeId = null;
-  }
   editingVaultFilter = false;
   await loadState();
   draw();
   showToast("Filtre des coffres enregistré");
+}
+
+async function applyDrawerScopeSelection(accountId, vaultId = null) {
+  const scope = accountId ? { accountId, vaultId } : null;
+  try {
+    await ext.storage.local.set({ lv_suggestion_scope: scope });
+  } catch {
+    showToast("Impossible de mémoriser le coffre.");
+    return;
+  }
+  // Old requests and cached site suggestions belong to the previous selection.
+  loadSeq++;
+  selectSeq++;
+  searchSeq++;
+  activeAccountScopeId = accountId;
+  activeVaultScopeId = vaultId;
+  selectedId = null;
+  selectedDetail = null;
+  siteMatches = [];
+  siteMatchesByDomain = {};
+  allItems = [];
+  identities = [];
+  cards = [];
+  searchResults = [];
+  searchQuery = "";
+  snapshotRevision = null;
+  snapshotAllItemsComplete = false;
+  hydratedFromSnapshot = false;
+  clearPopupSnapshot();
+  showAccountsDrawer = false;
+  rightMode = "detail";
+  draw();
+  await loadState();
+  draw();
 }
 
 function renderAccountsDrawer() {
@@ -3492,32 +3474,14 @@ function renderAccountsDrawer() {
   const unlockedAccounts = allAccounts.filter((acc) => acc.unlocked !== false);
   const lockedAccounts = allAccounts.filter((acc) => acc.unlocked === false);
 
-  function applyDrawerScopeSelection() {
-    showAccountsDrawer = false;
-    rightMode = "detail";
-    persistPopupSnapshot();
-    const nextList = getVisibleList();
-    if (nextList[0]) {
-      selectItem(nextList[0].id, false).then(() => draw()).catch(() => draw());
-    } else {
-      selectedId = null;
-      selectedDetail = null;
-      draw();
-    }
-  }
-
-  if (!editingVaultFilter && unlockedAccounts.length > 1) {
+  if (!editingVaultFilter) {
     const isAllSelected = !activeVaultScopeId && !activeAccountScopeId;
     const allBtn = el("button", "", `drawer-account-row clickable${isAllSelected ? " selected" : ""}`);
     allBtn.type = "button";
     const allBadge = el("span", "", "drawer-vault-badge all-badge");
     allBadge.append(svgIcon("all-items", 13));
-    allBtn.append(allBadge, el("span", "Tous les comptes", "drawer-acc-name"));
-    allBtn.addEventListener("click", () => {
-      activeAccountScopeId = null;
-      activeVaultScopeId = null;
-      applyDrawerScopeSelection();
-    });
+    allBtn.append(allBadge, el("span", "Tous les coffres", "drawer-acc-name"));
+    allBtn.addEventListener("click", () => applyDrawerScopeSelection(null));
     scroll.append(allBtn);
   }
 
@@ -3533,25 +3497,7 @@ function renderAccountsDrawer() {
 
     const group = el("div", "", "drawer-account-group");
     const accDisplayName = acc.name || "Compte personnel";
-    const isAccountSelected =
-      !editingVaultFilter &&
-      !activeVaultScopeId &&
-      (activeAccountScopeId === acc.id || (!activeAccountScopeId && unlockedAccounts.length === 1));
-
-    const accRow = el(
-      editingVaultFilter ? "div" : "button",
-      "",
-      `drawer-account-row${editingVaultFilter ? "" : " clickable"}${isAccountSelected ? " selected" : ""}`,
-    );
-    if (!editingVaultFilter) {
-      accRow.type = "button";
-      accRow.title = `Afficher tous les coffres actifs de ${accDisplayName}`;
-      accRow.addEventListener("click", () => {
-        activeAccountScopeId = unlockedAccounts.length > 1 ? acc.id : null;
-        activeVaultScopeId = null;
-        applyDrawerScopeSelection();
-      });
-    }
+    const accRow = el("div", "", "drawer-account-row");
     const accAvatar = el("span", initials(accDisplayName), "drawer-acc-avatar");
     accAvatar.style.background = colorForAccount(acc.color);
     accRow.append(accAvatar, el("span", accDisplayName, "drawer-acc-name"));
@@ -3591,23 +3537,15 @@ function renderAccountsDrawer() {
         row.append(badge, el("span", v.name, "drawer-row-label"), cb);
         group.append(row);
       } else {
-        const isScoped = activeVaultScopeId === v.id;
+        const isScoped = activeVaultScopeId === v.id && activeAccountScopeId === acc.id;
         const row = el("button", "", `drawer-vault-row${isScoped ? " selected" : ""}`);
         row.type = "button";
         const badge = el("span", "", badgeClass);
         if (v.kind !== "personal") badge.style.background = colorForVault(v);
         badge.append(svgIcon(iconForVault(v), 13));
         row.append(badge, el("span", v.name, "drawer-row-label"));
-        row.addEventListener("click", () => {
-          if (activeVaultScopeId === v.id) {
-            activeVaultScopeId = null;
-            activeAccountScopeId = unlockedAccounts.length > 1 ? acc.id : null;
-          } else {
-            activeVaultScopeId = v.id;
-            activeAccountScopeId = unlockedAccounts.length > 1 ? acc.id : null;
-          }
-          applyDrawerScopeSelection();
-        });
+        row.setAttribute("aria-pressed", String(isScoped));
+        row.addEventListener("click", () => applyDrawerScopeSelection(acc.id, v.id));
         group.append(row);
       }
     }

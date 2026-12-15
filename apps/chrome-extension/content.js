@@ -65,7 +65,9 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  let suggestionGeneration = 0;
   function sendRuntimeMessage(message, callback) {
+    const generation = suggestionGeneration;
     if (!isRuntimeAlive()) {
       if (typeof callback === "function") callback(null);
       return false;
@@ -85,7 +87,8 @@ function isForeignFrame(rulesText = "") {
             callback(null);
             return;
           }
-          callback(res);
+          callback(generation !== suggestionGeneration &&
+            ["matches", "autofill_profiles", "search", "autofill_fill", "reveal"].includes(message.cmd) ? null : res);
         });
       } else {
         ext.runtime.sendMessage(message, () => {
@@ -237,7 +240,18 @@ function isForeignFrame(rulesText = "") {
 
   if (ext?.storage?.onChanged) {
     ext.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== "local" || !changes.lv_prefs?.newValue) return;
+      if (areaName !== "local") return;
+      if (changes.lv_suggestion_scope ||
+          JSON.stringify(changes.lv_prefs?.oldValue?.enabledVaultIds) !==
+          JSON.stringify(changes.lv_prefs?.newValue?.enabledVaultIds)) {
+        suggestionGeneration++;
+        suggestions = [];
+        quickMatches = [];
+        closePopup();
+        closeQuickSignIn(false);
+        scheduleQuickSignInCheck();
+      }
+      if (!changes.lv_prefs?.newValue) return;
       const next = changes.lv_prefs.newValue;
       prefs = {
         ...prefs,
@@ -846,13 +860,17 @@ function isForeignFrame(rulesText = "") {
     // No answer is not an empty vault: the extension was reloaded or its worker is waking up.
     // Ask once more, then close instead of claiming there is nothing for this site.
     const askExtension = (message, onAnswer) => {
+      const generation = suggestionGeneration;
       sendRuntimeMessage(message, (first) => {
+        if (generation !== suggestionGeneration) return;
         if (first) {
           onAnswer(first);
           return;
         }
         setTimeout(() => {
+          if (generation !== suggestionGeneration) return;
           sendRuntimeMessage(message, (second) => {
+            if (generation !== suggestionGeneration) return;
             if (!second) {
               closePopup();
               return;
@@ -980,7 +998,7 @@ function isForeignFrame(rulesText = "") {
         loginSuggestions.length === 0 &&
         (detailedKind === "email" || detailedKind === "username");
       if (hasIdentitySiblings || signupIdentities) {
-        sendRuntimeMessage({ cmd: "autofill_profiles" }, (profileResponse) => {
+        askExtension({ cmd: "autofill_profiles" }, (profileResponse) => {
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities

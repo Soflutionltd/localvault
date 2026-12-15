@@ -27,7 +27,16 @@ before(async () => {
     + readFileSync(file('popup-boot.js'), 'utf8'));
   writeFileSync(file('control.html'), '<!doctype html><title>Test</title>');
   writeFileSync(file('background.js'), readFileSync(file('background.js'), 'utf8') + `
-    sendNative = async (command) => {
+    queueNative = async (command) => {
+      const {fixture} = await chrome.storage.local.get("fixture");
+      if (fixture) {
+        const {accounts, vaults, items} = fixture;
+        // An older host may ignore request filters. Never return an unrelated suggestion.
+        if (command.cmd === "vaults") return {ok: true, accounts, vaults};
+        if (command.cmd === "matches") return {ok: true, matches: items, requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "list_items" || command.cmd === "search") return {ok: true, items};
+        if (command.cmd === "reveal") return {ok: false};
+      }
       const { mode, calls } = await chrome.storage.local.get(['mode', 'calls']);
       if (command.cmd === 'unlock_touch_id') {
         await chrome.storage.local.set({ calls: [...(calls || []), command.biometric_only] });
@@ -187,5 +196,78 @@ test('the fallback creation tab asks for a password without opening Touch ID', a
     assert.deepEqual(await calls(), []);
   } finally {
     await tab.close();
+  }
+});
+
+test('one vault across accounts survives closing, locking and reconnecting', async () => {
+  const accounts = ['Hotel', 'Service', 'Office'].map((name, i) => ({id: 'acc' + i, name, unlocked: true}));
+  const vaults = accounts.map(({id}, i) => ({
+    account_id: id, id: '00000000-0000-4000-8000-00000000000' + i,
+    name: i === 2 ? 'Archive' : 'Restaurant', kind: 'shared',
+  }));
+  const items = Array.from({length: 15}, (_, i) => {
+    const vault = vaults[i < 13 ? 0 : i - 12];
+    return {account_id: vault.account_id, vault_id: vault.id, id: 'demo' + i, title: 'Google ' + i,
+      username: 'test' + i, kind: 'login'};
+  });
+  const set = (data) => control.evaluate(`return chrome.storage.local.set(${JSON.stringify(data)})`);
+  const matches = () => control.evaluate("return chrome.runtime.sendMessage({cmd:'matches',url:'https://accounts.example.org'})");
+  const click = (selector) => popup(`view.document.querySelector('${selector}').click()`);
+  const drawer = async (count) => {
+    await until("view.document.querySelector('.split') && view.document.querySelector('.brand-btn')");
+    await click('.brand-btn');
+    await until(`view.document.querySelectorAll('.drawer-account-group').length === ${count}`);
+    assert.equal(await popup("view.document.querySelectorAll('button.drawer-account-row.clickable').length"), 1);
+  };
+  const fixture = {accounts, vaults, items};
+  try {
+    await set({fixture, lv_suggestion_scope: null});
+    await open('open');
+    await drawer(3);
+    assert.equal((await matches()).matches.length, 15);
+    await click('.drawer-account-group:nth-of-type(2) .drawer-vault-row');
+    await until("view.document.querySelector('.vault-scope-name')?.textContent === 'Service › Restaurant'");
+    const scoped = await matches();
+    assert.deepEqual(scoped.requested, [vaults[1].id]);
+    assert.equal(scoped.scope, 'acc1');
+    assert.deepEqual(scoped.matches.map((m) => m.id), ['demo13']);
+    await drawer(3);
+    await click('.drawer-vault-row.selected');
+    await until("!view.document.querySelector('.accounts-drawer')");
+    await open('password');
+    await set({fixture: {accounts: accounts.slice(0, 1), vaults: vaults.slice(0, 1), items: items.slice(0, 13)}});
+    await open('open');
+    await until("view.document.querySelector('.vault-scope-name')?.textContent === 'Coffre indisponible'");
+    assert.deepEqual((await matches()).matches, []);
+    await set({fixture});
+    await open('open');
+    await until("view.document.querySelector('.vault-scope-name')?.textContent === 'Service › Restaurant'");
+    assert.equal((await matches()).matches.length, 1);
+    // One shared UUID, separate account permissions and labels.
+    const shared = {...vaults[1], account_id: accounts[0].id, name: "Other"};
+    await set({fixture: {accounts, vaults: [shared, ...vaults], items: [
+      ...items, {...items[13], account_id: accounts[0].id, id: "other"}
+    ]}});
+    await open('open');
+    await until("view.document.querySelector('.vault-scope-name')?.textContent === 'Service › Restaurant'");
+    assert.deepEqual((await matches()).matches.map((m) => m.id), ['demo13']);
+    await set({fixture});
+    await set({lv_prefs: {enabledVaultIds: [vaults[0].id]}});
+    assert.deepEqual((await matches()).matches, []);
+    await set({lv_prefs: {enabledVaultIds: []}});
+    await drawer(3);
+    await click('.drawer-account-row.clickable');
+    await until("!view.document.querySelector('.vault-scope-name')");
+    assert.equal((await matches()).matches.length, 15);
+    await set({fixture: {accounts: accounts.slice(0, 1), vaults: vaults.slice(0, 1), items: items.slice(0, 13)}});
+    await open('open');
+    await drawer(1);
+    await click('.drawer-vault-row');
+    await until("view.document.querySelector('.vault-scope-name')?.textContent === 'Hotel › Restaurant'");
+    assert.equal((await matches()).matches.length, 13);
+    await click('.vault-scope-clear');
+    await until("!view.document.querySelector('.vault-scope-name')");
+  } finally {
+    await control.evaluate("return chrome.storage.local.remove(['fixture', 'lv_suggestion_scope', 'lv_prefs'])");
   }
 });

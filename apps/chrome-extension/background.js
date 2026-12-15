@@ -628,7 +628,65 @@ function armNativeAnswerTimer(entry) {
   }, entry.timeoutMs);
 }
 
-function sendNative(command) {
+// The drawer selection belongs to this browser profile, not to the popup session.
+// Both field suggestions and toolbar requests go through this boundary.
+const SCOPE_KEY = "lv_suggestion_scope";
+const scopedCommands = new Set([
+  "matches", "list_items", "search", "autofill_profiles", "autofill_fill", "reveal", "totp",
+  "passkey_list", "passkey_assert",
+]);
+let scopeGeneration = 0;
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== "local" || (!changes[SCOPE_KEY] &&
+      JSON.stringify(changes.lv_prefs?.oldValue?.enabledVaultIds) ===
+      JSON.stringify(changes.lv_prefs?.newValue?.enabledVaultIds))) return;
+  scopeGeneration++;
+  loginFlows.clear();
+  chrome.storage.session?.remove("lv_popup_snapshot").catch(() => {});
+  clearAllTabBadges();
+  resolveTargetTab().then((tab) => {
+    if (tab?.id && tab.url) return updateBadgeForTab(tab.id, tab.url);
+  }).catch(() => {});
+});
+
+async function sendNative(command) {
+  if (!scopedCommands.has(command.cmd)) return queueNative(command);
+  const generation = scopeGeneration;
+  const empty = { ok: false, matches: [], items: [], identities: [], cards: [], error: "Coffre indisponible." };
+  try {
+    const stored = await chrome.storage.local.get([SCOPE_KEY, "lv_prefs"]);
+    const selection = stored[SCOPE_KEY];
+    const enabled = stored.lv_prefs?.enabledVaultIds || [];
+    if (!Array.isArray(enabled)) return empty;
+    let ids = enabled;
+    if (selection != null) {
+      const { accountId, vaultId } = selection;
+      if (typeof accountId !== "string" || !accountId) return empty;
+      if (typeof vaultId !== "string" ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(vaultId) ||
+          (enabled.length && !enabled.includes(vaultId))) return empty;
+      ids = [vaultId];
+    }
+    if (generation !== scopeGeneration) return empty;
+    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId });
+    if (generation !== scopeGeneration) return empty;
+    if (ids.length && answer) {
+      for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
+        if (Array.isArray(answer[key])) {
+          answer[key] = answer[key].filter((item) => ids.includes(item?.vault_id) &&
+            (!selection || !item.account_id || item.account_id === selection.accountId));
+        }
+      }
+      if (answer.vault_id && !ids.includes(answer.vault_id)) return empty;
+      if (selection && Array.isArray(answer.locked_accounts)) answer.locked_accounts = [];
+    }
+    return answer;
+  } catch {
+    return empty;
+  }
+}
+
+function queueNative(command) {
   const id = nextNativeReqId++;
   const payload = { ...command, id };
   const timeoutMs = command?.cmd === "unlock_touch_id" ? 35_000 : 7_000;

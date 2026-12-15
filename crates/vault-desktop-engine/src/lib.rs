@@ -5150,7 +5150,13 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         requested_vault_ids,
     );
     // Vaults their managers closed to browser extensions or to AI agents never reach them.
-    let admitted = vaults_admitted_to_client(state, is_mcp);
+    // A shared vault may be present in two accounts with different permissions.
+    // Never use the desktop's currently selected account for a scoped browser request.
+    let scope = request.get("scope_account_id").and_then(Value::as_str);
+    if scope.is_some_and(str::is_empty) {
+        return Err("Compte indisponible.".into());
+    }
+    let admitted = vaults_admitted_to_client(state, is_mcp, scope);
     let vault_ids = Some(match vault_ids {
         Some(chosen) => chosen.intersection(&admitted).copied().collect(),
         None => admitted,
@@ -5209,7 +5215,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         }
         "vaults" => {
             let mut all = Vec::new();
-            for acc_id in ordered_unlocked_account_ids(state) {
+            for acc_id in target_unlocked_account_ids(state, scope) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let vaults = with_account_store(state, &acc_id, |store| {
                     let list = store.list_vaults().map_err(|err| err.to_string())?;
@@ -5286,9 +5292,12 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 if !vault_allowed(vid, vault_ids.as_ref()) {
                     return Ok(json!({ "items": [] }));
                 }
-                let (acc_id, items, autofill_vaults) = with_vault_store(state, vid, |acc_id, store| {
-                    let af = autofill_only_vault_set(store);
-                    Ok((acc_id.to_string(), ui(store.list_items(vid))?, af))
+                let acc_id = match scope {
+                    Some(id) => id.to_owned(),
+                    None => find_account_for_vault(state, vid)?,
+                };
+                let (items, autofill_vaults) = with_account_store(state, &acc_id, |store| {
+                    Ok((ui(store.list_items(vid))?, autofill_only_vault_set(store)))
                 })?;
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let filtered: Vec<Item> = items
@@ -5310,7 +5319,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     &autofill_vaults,
                 ));
             } else {
-                for acc_id in ordered_unlocked_account_ids(state) {
+                for acc_id in target_unlocked_account_ids(state, scope) {
                     let (acc_name, acc_color) = account_meta(state, &acc_id);
                     let (items, autofill_vaults) =
                         with_account_store(state, &acc_id, |store| {
@@ -5343,7 +5352,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 return Ok(json!({ "identities": [], "cards": [] }));
             }
             let mut all_items = Vec::new();
-            for acc_id in ordered_unlocked_account_ids(state) {
+            for acc_id in target_unlocked_account_ids(state, scope) {
                 if let Ok(items) = with_account_store(state, &acc_id, |store| {
                     let af = autofill_only_vault_set(store);
                     let list = ui(store.list_all_items())?;
@@ -5367,7 +5376,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .unwrap_or("")
                 .to_string();
             let mut all = Vec::new();
-            for acc_id in ordered_unlocked_account_ids(state) {
+            for acc_id in target_unlocked_account_ids(state, scope) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let items = with_account_store(state, &acc_id, |store| {
                     let af = autofill_only_vault_set(store);
@@ -5395,7 +5404,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 .unwrap_or("")
                 .to_string();
             let mut all = Vec::new();
-            for acc_id in ordered_unlocked_account_ids(state) {
+            for acc_id in target_unlocked_account_ids(state, scope) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 let matches = with_account_store(state, &acc_id, |store| {
                     let af = autofill_only_vault_set(store);
@@ -5416,7 +5425,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             }
             // Accounts still locked (one needing its own two-factor code, say): the extension
             // says so instead of claiming nothing matches this site.
-            let unlocked = ordered_unlocked_account_ids(state);
+            let unlocked = target_unlocked_account_ids(state, scope);
             let locked_accounts: Vec<String> = current_settings
                 .accounts
                 .iter()
@@ -5441,7 +5450,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 return Err("URL d'onglet requise pour le remplissage sécurisé".into());
             }
             let item_uuid = parse_uuid(item_id)?;
-            let (_, item, is_af_only) = with_item_store(state, item_uuid, |acc_id, store| {
+            let (_, item, is_af_only) = with_scoped_item_store(state, scope, item_uuid, |acc_id, store| {
                 let found = ui(store.get_item(item_uuid))?;
                 if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
                     return Err("accès refusé : coffre non autorisé pour ce navigateur".into());
@@ -5476,7 +5485,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         "reveal" | "totp" => {
             let item_id = request.get("item_id").and_then(Value::as_str).unwrap_or("");
             let id = parse_uuid(item_id)?;
-            let (acc_id, item, is_af_only) = with_item_store(state, id, |acc_id, store| {
+            let (acc_id, item, is_af_only) = with_scoped_item_store(state, scope, id, |acc_id, store| {
                 let found = ui(store.get_item(id))?;
                 if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
                     return Err("accès refusé : coffre non autorisé pour ce navigateur".into());
@@ -5850,7 +5859,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                         .collect()
                 })
                 .unwrap_or_default();
-            let account_ids = ordered_unlocked_account_ids(state);
+            let account_ids = target_unlocked_account_ids(state, scope);
             if account_ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
@@ -6088,7 +6097,11 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 client_data_hash_b64,
             };
 
-            with_item_store_mut(state, item_id, |store| {
+            let account = match scope {
+                Some(id) => id.to_owned(),
+                None => find_account_for_item(state, item_id)?,
+            };
+            with_account_store_mut(state, &account, |store| {
                 let existing = ui(store.get_item(item_id))?;
                 if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
                     return Err("coffre non autorisé pour ce navigateur".into());
@@ -6907,6 +6920,18 @@ fn with_vault_store_mut_tagged<T>(
     with_account_store_mut(state, &acc_id, |store| run(&acc_id, store))
 }
 
+fn with_scoped_item_store<T>(
+    state: &AppState,
+    scope: Option<&str>,
+    item_id: Uuid,
+    run: impl FnOnce(&str, &Store) -> Result<T, String>,
+) -> Result<T, String> {
+    match scope {
+        Some(id) => with_account_store(state, id, |store| run(id, store)),
+        None => with_item_store(state, item_id, run),
+    }
+}
+
 fn with_item_store<T>(
     state: &AppState,
     item_id: Uuid,
@@ -7556,9 +7581,9 @@ fn encode_uri_component(input: &str) -> String {
 }
 
 /// The unlocked vaults a browser extension, or an AI agent when `is_mcp`, may reach.
-fn vaults_admitted_to_client(state: &AppState, is_mcp: bool) -> HashSet<Uuid> {
+fn vaults_admitted_to_client(state: &AppState, is_mcp: bool, scope: Option<&str>) -> HashSet<Uuid> {
     let mut admitted = HashSet::new();
-    for acc_id in ordered_unlocked_account_ids(state) {
+    for acc_id in target_unlocked_account_ids(state, scope) {
         let _ = with_account_store(state, &acc_id, |store| {
             for vault in store.list_vaults().map_err(|err| err.to_string())? {
                 let open = if is_mcp {
@@ -8060,11 +8085,8 @@ fn parse_vault_ids(request: &Value) -> Option<HashSet<Uuid>> {
         .filter_map(Value::as_str)
         .filter_map(|raw| Uuid::parse_str(raw).ok())
         .collect();
-    if parsed.is_empty() {
-        None
-    } else {
-        Some(parsed)
-    }
+    // Only an explicitly empty filter means all authorized vaults.
+    (!list.is_empty()).then_some(parsed)
 }
 
 fn vault_allowed(vault_id: Uuid, allowed: Option<&HashSet<Uuid>>) -> bool {
@@ -9946,6 +9968,19 @@ mod tests {
         .unwrap();
         assert_eq!(matches_team["matches"].as_array().unwrap().len(), 1);
         assert_eq!(matches_team["matches"][0]["autofill_only"], true);
+
+        for (account, vault, count) in [
+            (PRIMARY_ACCOUNT_ID, team_vault.to_string(), 1),
+            ("disconnected", team_vault.to_string(), 0),
+            (PRIMARY_ACCOUNT_ID, personal.to_string(), 0),
+            (PRIMARY_ACCOUNT_ID, "invalid".into(), 0),
+        ] {
+            let result = handle_ipc(&state, json!({
+                "cmd": "matches", "id": 40, "url": "https://resa.example.com/login",
+                "scope_account_id": account, "vault_ids": [vault]
+            })).unwrap();
+            assert_eq!(result["matches"].as_array().unwrap().len(), count);
+        }
 
         // reveal NEVER leaks password in autofill_only mode, and refuses unauthorized vault
         let reveal_personal = handle_ipc(
