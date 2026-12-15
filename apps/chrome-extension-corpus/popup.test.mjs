@@ -56,6 +56,10 @@ before(async () => {
           const item = items.find(row => row.id === command.item_id);
           return {ok:true, username:item.username, totp:'123456'};
         }
+        if (command.cmd === "reveal" && fixture.preview) {
+          const item = items.find(row => row.id === command.item_id);
+          if (item) return {...item, ok:true, item_id:item.id};
+        }
         if (command.cmd === "reveal") return {ok: false};
       }
       const { mode, calls } = await chrome.storage.local.get(['mode', 'calls']);
@@ -412,6 +416,40 @@ test('Microsoft challenge matches the displayed address, toolbar keeps all site 
     await run("document.querySelector('#otp').value=''; document.getElementById('displayName').textContent='demo0@example.org'; fieldMenu.open()");
     assert.doesNotMatch(await menu('Aucun'), /demo[012]@/i);
   } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('the browser favicon appears in suggestions and the detail without a remote icon service', async () => {
+  const page = await session.open('22-admin-icon.html?step=signin');
+  const url = page.url().split('?')[0];
+  const items = ['Workspace admin', 'Second user'].map((title, i) => ({
+    account_id:'demo', vault_id:'v', id:'site'+i, title, kind:'login', username:'demo'+i+'@example.org',
+    urls:[url], has_totp:true, favorite:i === 0,
+  }));
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items, preview:true};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_locked:false})`);
+    for (let i = 0; i < 80; i++) {
+      if (await control.evaluate("return chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => !!tab.favIconUrl)")) break;
+      await wait(25);
+    }
+    await open('open');
+    await until("view.document.querySelectorAll('.list-row .site-icon img').length === 2");
+    await until("view.document.querySelector('.detail-avatar.site-icon img')?.naturalWidth > 0");
+    assert.equal(await popup("view.document.querySelectorAll('.list-row .row-2fa').length"), 2);
+    assert.equal(await popup("view.document.querySelectorAll('.list-row .row-fav-badge').length"), 1);
+    assert.equal(await popup("view.document.querySelectorAll('.site-icon img[src^=blob]').length"), 3);
+    assert.equal(await popup("view.lookupFavicon('https://never-visited.example.invalid/')"), null);
+    assert.deepEqual(await popup("Array.from(view.faviconPages({urls:['https://example.org/']}))"), ['https://example.org/']);
+    const nextTitle = await popup("view.document.querySelectorAll('.list-row .row-title')[1].textContent");
+    await popup("view.document.querySelectorAll('.list-row')[1].click()");
+    await until("view.document.querySelector('.detail-title')?.textContent === " + JSON.stringify(nextTitle) +
+      " && view.document.querySelector('.detail-avatar.site-icon img')?.naturalWidth > 0");
+  } finally {
+    await popup('view.close()');
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }

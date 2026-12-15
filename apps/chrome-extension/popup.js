@@ -407,6 +407,93 @@ function isMicrosoftLogin(item) {
   });
 }
 
+// Query only the browser's local icon cache. A vault URL must never become
+// the src of an image request or be sent to a third-party favicon service.
+const canReadFavicons = ext.runtime.getManifest().permissions.includes("favicon");
+const faviconCache = new Map();
+const faviconCandidates = new WeakMap();
+let defaultFavicon;
+
+async function readBrowserIcon(page) {
+  const local = new URL(ext.runtime.getURL("/_favicon/"));
+  local.searchParams.set("pageUrl", page);
+  local.searchParams.set("size", "64");
+  const response = await fetch(local);
+  if (!response.ok) return null;
+  const blob = await response.blob();
+  if (!blob.size || blob.size > 65536) return null;
+  // Chromium may omit the content type even when returning a valid PNG.
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const png = [137, 80, 78, 71, 13, 10, 26, 10];
+  return png.every((byte, i) => bytes[i] === byte) ? bytes : null;
+}
+
+async function lookupFavicon(page) {
+  // Chromium returns a successful PNG of its generic globe even for cache misses.
+  defaultFavicon ??= readBrowserIcon("https://localvault-favicon.invalid/").catch(() => null);
+  const [icon, globe] = await Promise.all([readBrowserIcon(page), defaultFavicon]);
+  if (!icon || (icon.length === globe?.length && icon.every((byte, i) => byte === globe[i]))) return null;
+  return new Blob([icon], { type: "image/png" });
+}
+
+function faviconPages(item) {
+  const pages = new Set();
+  const roots = new Set();
+  const active = pageInfo.url ? new URL(pageInfo.url) : null;
+  const urls = Array.isArray(item.urls) && item.urls.length ? item.urls : [item.sitePage];
+  for (const raw of urls) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    try {
+      const url = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw);
+      if (url.username || url.password || !/^https?:$/.test(url.protocol)) continue;
+      if (active?.origin === url.origin && active.pathname === url.pathname) pages.add(active.href);
+      pages.add(url.href);
+      pages.add(url.origin + url.pathname);
+      if (active?.origin === url.origin) pages.add(active.href);
+      roots.add(url.origin + "/");
+    } catch {
+      // Ignore malformed URLs from imported entries.
+    }
+  }
+  for (const root of roots) pages.add(root);
+  return pages;
+}
+
+async function showFavicon(avatar) {
+  for (const page of faviconCandidates.get(avatar)) {
+    if (!avatar.isConnected) return;
+    if (!faviconCache.has(page)) {
+      faviconCache.set(page, lookupFavicon(page).catch(() => null));
+    }
+    const icon = await faviconCache.get(page);
+    if (!icon || !avatar.isConnected) continue;
+    const image = new Image();
+    image.alt = "";
+    const src = URL.createObjectURL(icon);
+    try {
+      image.src = src;
+      await image.decode();
+      if (!avatar.isConnected) return;
+      avatar.classList.add("site-icon");
+      avatar.firstChild.replaceWith(image);
+      return;
+    } catch {
+      // Keep the existing fallback if the browser cannot decode an icon.
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  }
+}
+
+// Only load visible rows, even when the user expands a large vault.
+const faviconObserver = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    faviconObserver.unobserve(target);
+    showFavicon(target);
+  }
+}, { rootMargin: "80px" });
+
 function buildPopupAvatar(item, isDetail = false) {
   const kind = item?.kind || "login";
   const cat = popupCategoryMeta(kind);
@@ -422,7 +509,14 @@ function buildPopupAvatar(item, isDetail = false) {
     av.classList.add("brand-logo");
     av.append(logo);
   } else {
-    av.textContent = initials(item?.title);
+    av.append(document.createTextNode(initials(item?.title)));
+    if (kind === "login" && canReadFavicons) {
+      const pages = faviconPages(item);
+      if (pages.size) {
+        faviconCandidates.set(av, pages);
+        faviconObserver.observe(av);
+      }
+    }
   }
   if (item?.favorite) {
     av.append(el("span", "★", "row-fav-badge"));
@@ -1215,6 +1309,7 @@ function getVisibleList() {
       kind: m.kind || "login",
       title: m.title,
       urls: m.urls,
+      sitePage: pageInfo.url,
       has_totp: m.has_totp,
       microsoft: m.microsoft,
       subtitle: m.username || pageInfo.domain,
@@ -3439,6 +3534,7 @@ function renderPanesOnly() {
   const left = document.querySelector("#left-pane");
   const right = document.querySelector("#right-pane");
   if (!left || !right) return;
+  faviconObserver.disconnect();
   renderLeftPane(left);
   right.replaceChildren();
   if (rightMode === "generator") renderGeneratorPane(right);
@@ -3821,6 +3917,8 @@ function renderDefaultManagerBanner() {
 
 function draw() {
   if (!root) return;
+  faviconObserver.disconnect();
+  if (!statusState.unlocked) faviconCache.clear();
   root.replaceChildren();
   root.append(renderTopbar());
 
