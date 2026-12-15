@@ -915,6 +915,9 @@ impl MainScreen {
 
     fn toggle_popover(&mut self, popover: Popover, cx: &mut Context<Self>) {
         self.popover = if self.popover == Some(popover) { None } else { Some(popover) };
+        if self.popover == Some(Popover::Account) {
+            self.refresh_account_sessions(cx);
+        }
         cx.notify();
     }
 
@@ -2711,7 +2714,7 @@ impl MainScreen {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 row("menu-all".into())
-                    .child(round(paths::LOCK))
+                    .child(round(paths::USERS))
                     .child(label(account_scope::ALL.into()))
                     .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(true)),
@@ -2722,6 +2725,11 @@ impl MainScreen {
                     .child(avatar.draw(28.))
                     .child(label(name))
                     .when(current && !self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
+                    .child(if self.account_unlocked(id.as_deref()) {
+                        icon(paths::LOCK_OPEN, 17., secondary_color())
+                    } else {
+                        icon(paths::LOCK, 17., ink_color())
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(id) = &id {
                             this.select_registered(id, window, cx);

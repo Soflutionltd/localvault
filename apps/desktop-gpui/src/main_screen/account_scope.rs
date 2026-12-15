@@ -157,7 +157,32 @@ impl MainScreen {
         self.sessions.insert(id.to_owned(), task);
         if self.all_accounts {
             self.reload(cx);
+        } else if self.popover == Some(Popover::Account) {
+            cx.notify();
         }
+    }
+
+    /// Reconcile the list with the engine if a session closed before its
+    /// lock event reached the window. Drop its watcher so a reopen can subscribe.
+    pub(super) fn refresh_account_sessions(&mut self, cx: &mut Context<Self>) {
+        let count = self.sessions.len();
+        let Some(engine) = &self.engine else { return };
+        self.sessions.retain(|id, _| engine.opened_vault(id).is_some());
+        if self.all_accounts && self.sessions.len() != count {
+            self.reload(cx);
+        }
+    }
+
+    /// The checkmark is a filter. A lock describes the live session, even
+    /// when the account isn't selected or its old subscription still exists.
+    pub(super) fn account_unlocked(&self, id: Option<&str>) -> bool {
+        if id == self.account_id.as_deref() {
+            return match (id, &self.engine) {
+                (Some(id), Some(engine)) => engine.opened_vault(id).is_some(),
+                _ => true, // A local or demo vault is owned by this open screen.
+            };
+        }
+        id.is_some_and(|id| self.session(id).is_some())
     }
 
     fn session(&self, id: &str) -> Option<Vault> {

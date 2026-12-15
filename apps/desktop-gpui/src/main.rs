@@ -931,7 +931,7 @@ impl UnlockScreen {
     }
 
     /// `.gate-head`: the dark emblem, the title and the line under it.
-    fn head(&self, title: &str, subtitle: &'static str) -> impl IntoElement {
+    fn head(&self, title: &str, subtitle: &'static str) -> Div {
         div()
             .w_full()
             .flex()
@@ -1323,7 +1323,18 @@ impl Render for UnlockScreen {
                 self.head("Confirmer la connexion", CONFIRM_LOGIN_INTRO)
             } else {
                 match self.entry.form {
-                    Form::Login => self.head(self.switch_name().unwrap_or("LocalVault"), "Votre coffre-fort universel local."),
+                    Form::Login => self.head("LocalVault", "Votre coffre-fort universel.")
+                        .when_some(self.switch_name(), |head, name| {
+                            head.child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ink_color()))
+                                    .child(name.to_owned()),
+                            )
+                        }),
                     Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
                     Form::Verify if self.enrolling_existing() => self.head("Activer la double authentification", "Scannez ce code QR avec une autre application d’authentification, puis saisissez le code à six chiffres pour déverrouiller votre compte."),
                     Form::Verify => self.head("Double authentification", "Scannez ce QR avec une autre application d’authentification. Saisissez les six chiffres affichés. Ce code est personnel, même si vous êtes invité."),

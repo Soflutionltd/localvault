@@ -197,6 +197,7 @@ mod capture {
             engine.wait_closed();
             assert!(engine.opened_vault(&other.id).is_none());
             click(&mut cx, 96., 59.);
+            shoot(&mut cx, "locked-menu.png");
             click(&mut cx, 104., 212.);
             click(&mut cx, 96., 59.);
             click(&mut cx, 102., 123.);

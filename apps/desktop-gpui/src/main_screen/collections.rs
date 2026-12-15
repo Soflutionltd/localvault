@@ -222,7 +222,7 @@ impl MainScreen {
             Some(_) => collection_badge(28., 8., 14.),
             None if self.all_accounts => div().size(px(28.)).flex_none().rounded_full()
                 .border_2().border_color(rgb(accent_color())).flex().items_center().justify_center()
-                .child(icon(paths::LOCK, 14., accent_color())),
+                .child(icon(paths::USERS, 14., accent_color())),
             None => self.avatar.draw(28.),
         }
     }
