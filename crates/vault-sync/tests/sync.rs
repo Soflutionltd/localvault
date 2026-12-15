@@ -915,9 +915,21 @@ async fn a_limited_invitation_grants_only_the_current_shared_vaults() {
     assert!(sent[0].full_access);
     assert_eq!(sent[0].role, Role::ReadOnly);
 
+    let retry = alice.reopen_invitation(family, &sent[0].token, "alice@example.com").unwrap();
+    let first = vault_sync::parse_invitation(&file).unwrap();
+    let second = vault_sync::parse_invitation(&retry).unwrap();
+    assert!(first.token == second.token);
+    assert_eq!(second.expires_unix, first.expires_unix);
+    assert_eq!(second.email, first.email);
+    assert_eq!(second.role, first.role);
+    assert_eq!(second.vault_name, first.vault_name);
+    assert_eq!(alice.sent_invitations().unwrap().len(), 1);
+    assert!(alice.reopen_invitation(shop, &sent[0].token, "alice@example.com").is_err());
+    assert!(alice.reopen_invitation(family, "invalid", "alice@example.com").is_err());
     bob.join_invitation(&file).unwrap();
     assert!(bob.sync_with(alice.endpoint_addr()).await.is_err());
     let token = alice.sent_invitations().unwrap()[0].token.clone();
+    assert!(alice.reopen_invitation(family, &token, "alice@example.com").is_err());
     alice.accept_invitation(&token).unwrap();
     bob.sync_with(alice.endpoint_addr()).await.unwrap();
     assert!(knows_vault(&bob, family));

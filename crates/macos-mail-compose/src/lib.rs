@@ -78,3 +78,6 @@ pub fn compose(
         Err(ComposeError::Unsupported)
     }
 }
+
+#[cfg(target_os = "macos")]
+pub mod courly;

@@ -189,7 +189,7 @@ impl Node {
         role: Role,
         inviter_label: &str,
     ) -> Result<String> {
-        self.make_invitation(vault_id, email, role, inviter_label, false)
+        self.make_invitation(vault_id, email, role, inviter_label, false, None)
     }
 
     /// Makes an invitation file for `email` to administer every shared vault this device
@@ -206,7 +206,7 @@ impl Node {
                 "Seul le propriétaire d'un coffre partagé donne accès à tous ses coffres.".into(),
             )));
         }
-        self.make_invitation(vault_id, email, Role::Manager, inviter_label, true)
+        self.make_invitation(vault_id, email, Role::Manager, inviter_label, true, None)
     }
 
     pub fn create_shared_invitation(
@@ -216,7 +216,20 @@ impl Node {
             return self.create_full_access_invitation(vault_id, email, inviter_label);
         }
         if !role.is_limited() { return Err(Error::Protocol); }
-        self.make_invitation(vault_id, email, role, inviter_label, true)
+        self.make_invitation(vault_id, email, role, inviter_label, true, None)
+    }
+
+    /// Rebuild the signed attachment without extending or widening a pending grant.
+    pub fn reopen_invitation(
+        &self, vault_id: Uuid, token: &str, inviter_label: &str,
+    ) -> Result<String> {
+        let pending = self.sent_invitations()?.into_iter().find(|row| {
+            row.token == token && row.vault_id == vault_id && row.requested.is_none()
+        }).ok_or_else(|| Error::Core(vault_core::Error::Message(
+            "Cette invitation n’est plus en attente.".into(),
+        )))?;
+        self.make_invitation(vault_id, &pending.email, pending.role, inviter_label,
+            pending.full_access, Some((token, pending.expires_unix)))
     }
 
     fn make_invitation(
@@ -226,6 +239,7 @@ impl Node {
         role: Role,
         inviter_label: &str,
         full_access: bool,
+        retry: Option<(&str, u64)>,
     ) -> Result<String> {
         let email = member_email(email).ok_or_else(|| {
             Error::Core(vault_core::Error::Message("Adresse e-mail invalide.".into()))
@@ -250,8 +264,12 @@ impl Node {
             let name = if full_access { "Tous les coffres partagés".to_string() } else { vault_name };
             (store.identity()?, name, signature, selection)
         };
-        let token = format!("{INVITATION_TOKEN_PREFIX}{}", random_token()?);
-        let expires = unix_now()?.saturating_add(INVITATION_TTL_SECS);
+        let (token, expires) = match retry {
+            Some((token, expires)) if expires > unix_now()? => (token.to_owned(), expires),
+            Some(_) => return Err(Error::Protocol),
+            None => (format!("{INVITATION_TOKEN_PREFIX}{}", random_token()?),
+                unix_now()?.saturating_add(INVITATION_TTL_SECS)),
+        };
         let mut file = InvitationFile {
             kind: INVITATION_KIND.into(),
             token: token.clone(),
@@ -271,6 +289,9 @@ impl Node {
         };
         let signature = lock_store(&self.inner).sign_message(&invitation_message(&file))?;
         file.signature = encode_signature(&signature);
+        if retry.is_some() {
+            return serde_json::to_string_pretty(&file).map_err(|_| Error::Protocol);
+        }
         lock_peers(&self.inner).add_sent_invitation(
             &token,
             &vault_id.to_string(),

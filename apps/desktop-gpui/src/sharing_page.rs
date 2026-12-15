@@ -173,6 +173,7 @@ pub struct SharingPage {
     select: Option<Select>,
     proof: Option<(Entity<ProofDialog>, Subscription)>,
     pending: Option<Pending>,
+    composing: bool,
     focus: FocusHandle,
 }
 
@@ -207,6 +208,7 @@ impl SharingPage {
             select: None,
             proof: None,
             pending: None,
+            composing: false,
             focus: cx.focus_handle(),
         };
         page.reload(window, cx);
@@ -378,6 +380,8 @@ impl SharingPage {
 
     fn run(&mut self, pending: Pending, proof: Proof, window: &mut Window, cx: &mut Context<Self>) {
         let Pending { command, done, inline_error, clears_email, shows_invitation, .. } = pending;
+        let mail = inline_error && !shows_invitation;
+        if mail { self.composing = true; }
         in_background(
             self.backend.clone(),
             window,
@@ -390,8 +394,10 @@ impl SharingPage {
                 Ok((done(&answer), answer))
             },
             move |this, outcome, window, cx| {
+                if mail { this.composing = false; }
                 match outcome {
                     Ok((done, answer)) => {
+                        if answer["retry"] == true { this.invite_error = Some(done.clone().into()); }
                         if clears_email {
                             this.email.update(cx, |state, cx| state.set_value(String::new(), window, cx));
                         }
@@ -428,6 +434,7 @@ impl SharingPage {
     /// "Inviter par e-mail": to the vault of the page, or to what "Coffre" names on the
     /// Organisation page. Nothing leaves without the person's own mail and their proof.
     pub fn invite_by_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing || self.proof.is_some() { return; }
         self.invite_error = None;
         cx.notify();
         let address = self.email.read(cx).value().trim().to_string();
@@ -461,17 +468,21 @@ impl SharingPage {
         let Some(vault) = vault else {
             // Only the app: a message to send, with no vault and so no proof.
             let text = app_invitation_email_text(&inviter, french);
+            self.composing = true;
             in_background(
                 self.backend.clone(),
                 window,
                 cx,
                 move |backend| backend(Command::ComposeAppInvitation { email: address, subject: text.subject, body: text.body }),
-                |this, composed, window, cx| match composed {
+                |this, composed, window, cx| {
+                    this.composing = false;
+                    match composed {
                     Ok(_) => {
                         this.email.update(cx, |state, cx| state.set_value(String::new(), window, cx));
                         this.toast("Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.", cx);
                     }
                     Err(message) => this.invite_error = Some(message.into()),
+                    }
                 },
             );
             return;
@@ -485,6 +496,7 @@ impl SharingPage {
         let pending = Pending {
             command: Box::new(move |proof| Command::CreateEmailInvitation {
                 vault_id,
+                retry_token: None,
                 email: address,
                 role,
                 subject: text.subject,
@@ -500,6 +512,37 @@ impl SharingPage {
             needs_totp: true,
         };
         self.ask("Inviter par e-mail".into(), detail, &vault.account_id, pending, window, cx);
+    }
+
+    fn reopen_mail(&mut self, invite: &SentInvitation, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing || self.proof.is_some() { return; }
+        let Some(data) = self.data.as_ref() else { return };
+        let Some(vault) = data.vaults.iter().find(|v| v.id == invite.vault_id) else { return };
+        let account = vault.account_id.clone();
+        let inviter = data.status.email_of(&account);
+        let text = scoped_email_text(&vault.name, &inviter, invite.full_access, system_is_french(), &invite.role);
+        let detail = format!("Rouvrir le message pour {} avec la même invitation, sans prolonger sa validité.", invite.email);
+        let invite = invite.clone();
+        self.invite_error = None;
+        let pending = Pending {
+            command: Box::new(move |proof| Command::CreateEmailInvitation {
+                vault_id: invite.vault_id,
+                retry_token: Some(invite.token),
+                email: invite.email,
+                role: invite.role,
+                subject: text.subject,
+                body: text.body,
+                all_vaults: invite.full_access,
+                totp_code: proof.totp_code,
+                current_password: proof.current_password,
+            }),
+            done: Box::new(invitation_sent_toast),
+            inline_error: true,
+            clears_email: false,
+            shows_invitation: false,
+            needs_totp: true,
+        };
+        self.ask("Rouvrir l’invitation".into(), detail, &account, pending, window, cx);
     }
 
     /// "Préparer l'invitation": for someone who already has LocalVault and sent their card.
@@ -838,7 +881,7 @@ impl SharingPage {
             .child(input_box("invite-email", &self.email, false))
             .child(self.role_buttons(cx))
             .child(actions_row().child(
-                button("invite-mail", "Inviter par e-mail", ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
+                button("invite-mail", if self.composing { "Ouverture…" } else { "Inviter par e-mail" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
             ))
             .when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(
@@ -981,7 +1024,7 @@ impl SharingPage {
                 .border_color(neutral_tint(BORDER_ALPHA))
                 .flex()
                 .flex_col()
-                .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child("Invitations envoyées"));
+                .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child("Invitations en attente"));
             for (index, invite) in sent.into_iter().enumerate() {
                 let mut line = sent_invitation_line(invite, &local_day(invite.expires_unix));
                 if !invite.full_access && self.mode == Mode::Organisation
@@ -995,6 +1038,10 @@ impl SharingPage {
                         button(("invite-accept", index), "Accepter", ButtonTone::Primary, true)
                             .on_click(cx.listener(move |this, _, window, cx| this.let_in(&let_in, window, cx))),
                     );
+                } else if data.vaults.iter().any(|v| v.id == invite.vault_id && v.can_manage) {
+                    let reopen = invite.clone();
+                    row = row.child(button(("invite-reopen", index), "Rouvrir", ButtonTone::Secondary, true)
+                        .on_click(cx.listener(move |this, _, window, cx| this.reopen_mail(&reopen, window, cx))));
                 }
                 let (vault_id, token, asked) = (invite.vault_id.clone(), invite.token.clone(), invite.requested.is_some());
                 row = row.child(button(("invite-drop", index), if asked { "Refuser" } else { "Annuler" }, ButtonTone::Ghost, true).on_click(cx.listener(
@@ -1247,7 +1294,7 @@ impl SharingPage {
         };
         card.when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(actions_row().child(
-                button("invite-mail", "Inviter par e-mail", ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
+                button("invite-mail", if self.composing { "Ouverture…" } else { "Inviter par e-mail" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
             ))
             .when(targets.len() == 1, |card| {
                 card.child(description(

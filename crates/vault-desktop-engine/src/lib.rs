@@ -855,6 +855,8 @@ pub enum Command {
     },
     CreateEmailInvitation {
         vault_id: String,
+        #[serde(default)]
+        retry_token: Option<String>,
         email: String,
         role: String,
         subject: String,
@@ -3469,6 +3471,11 @@ pub async fn dispatch(
             if !is_plausible_email(address) {
                 return Err("Saisissez l'adresse e-mail de la personne à inviter.".into());
             }
+            #[cfg(all(target_os = "macos", feature = "gpui-unlock", not(feature = "app-store")))]
+            if let Some(result) = macos_mail_compose::courly::compose(address, &subject, &body, None) {
+                result.map_err(|_| "Courly n’a pas confirmé l’ouverture du brouillon. Vérifiez la fenêtre et la version de Courly.")?;
+                return Ok(json!({ "ok": true }));
+            }
             open_url_in_os(&invitation_file::mailto_url(address, &subject, &body))?;
             Ok(json!({ "ok": true }))
         }
@@ -3586,6 +3593,7 @@ pub async fn dispatch(
         }
         Command::CreateEmailInvitation {
             vault_id,
+            retry_token,
             email,
             role,
             subject,
@@ -3614,13 +3622,33 @@ pub async fn dispatch(
             .await?;
             let inviter = account_email_for_vault(state, vid)?;
             let node = node_for_vault(state, vid)?;
-            let contents = if all_vaults {
+            let contents = if let Some(token) = retry_token {
+                let pending = node.sent_invitations().map_err(|err| err.to_string())?;
+                if !pending.iter().any(|row| row.token == token && row.vault_id == vid
+                    && row.email.eq_ignore_ascii_case(email.trim()) && row.role == role
+                    && row.full_access == all_vaults && row.requested.is_none()) {
+                    return Err("Cette invitation a changé ou n’est plus en attente.".into());
+                }
+                node.reopen_invitation(vid, &token, &inviter)
+            } else if all_vaults {
                 node.create_shared_invitation(vid, &email, role, &inviter)
             } else {
                 node.create_invitation(vid, &email, role, &inviter)
             }
             .map_err(|err| err.to_string())?;
             let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
+            let file_name = invitation_file::file_name_for(&file.vault_name);
+            let body = body.replace("{file}", &file_name);
+            #[cfg(all(target_os = "macos", feature = "gpui-unlock", not(feature = "app-store")))]
+            if let Some(result) = macos_mail_compose::courly::compose(
+                &file.email, &subject, &body, Some((&file_name, &contents)),
+            ) {
+                return Ok(match result {
+                    Ok(()) => json!({"composed":true, "attached":true, "file_name":file_name}),
+                    Err(_) => json!({"composed":false, "attached":false, "retry":true,
+                        "error":"Courly n’a pas confirmé l’ouverture du brouillon. Vérifiez la fenêtre et la version de Courly, puis cliquez sur « Rouvrir » dans les invitations en attente."}),
+                });
+            }
             let path = invitation_file::write_outgoing(&file.vault_name, &file.token, &contents)?;
             let handle = state
                 .host
@@ -3628,11 +3656,6 @@ pub async fn dispatch(
                 .unwrap_or_else(|err| err.into_inner())
                 .clone()
                 .ok_or("Fenêtre LocalVault indisponible.")?;
-            let file_name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let body = body.replace("{file}", &file_name);
             let composed = invitation_file::compose_email(handle.as_ref(), &file.email, &subject, &body, &path);
             if composed.is_err() {
                 let _ = open_path_in_os(&path, true);

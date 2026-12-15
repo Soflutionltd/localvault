@@ -89,7 +89,7 @@ pub fn dismiss() {
     let _ = take();
 }
 
-fn file_name_for(vault_name: &str) -> String {
+pub(crate) fn file_name_for(vault_name: &str) -> String {
     let clean: String = vault_name
         .chars()
         .map(|ch| {

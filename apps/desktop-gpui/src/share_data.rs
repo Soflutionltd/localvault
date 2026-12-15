@@ -342,6 +342,9 @@ pub fn join_request_detail(invite: &SentInvitation, request: &JoinRequest, vault
 
 /// What the person reads after `create_email_invitation`.
 pub fn invitation_sent_toast(answer: &Value) -> String {
+    if flag(answer, "retry") {
+        return answer["error"].as_str().unwrap_or("Rouvrez l’invitation en attente.").into();
+    }
     let file = answer["file_name"].as_str().unwrap_or_default();
     if flag(answer, "composed") && flag(answer, "attached") {
         "Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.".into()
@@ -589,7 +592,7 @@ pub fn scoped_email_text(vault_name: &str, inviter: &str, all_vaults: bool, fren
                 format!("2. Une fois LocalVault installé, double-cliquez sur le fichier joint « {file} » : l'application s'ouvre sur l'invitation."),
                 "3. Créez votre compte avec cette adresse e-mail, puis cliquez sur « Envoyer ma demande ». Je confirmerai de mon côté.".to_string(),
                 String::new(),
-                "L'invitation est valable 7 jours.".to_string(),
+                "L'invitation expire 7 jours après sa création.".to_string(),
                 String::new(),
                 "Bien à vous,".to_string(),
                 inviter.to_string(),
@@ -614,9 +617,9 @@ pub fn scoped_email_text(vault_name: &str, inviter: &str, all_vaults: bool, fren
             String::new(),
             format!("1. Download the app (Windows, Mac or Linux): {DOWNLOAD_PAGE}"),
             format!("2. Once LocalVault is installed, double-click the attached file “{file}”: the app opens on the invitation."),
-            "3. Create your account with this email address, then click “Send my request”. I'll confirm on my side.".to_string(),
+            "3. Create your account with this email address, then click “Envoyer ma demande” (Send my request). I'll confirm on my side.".to_string(),
             String::new(),
-            "This invitation is valid for 7 days.".to_string(),
+            "This invitation expires 7 days after its creation.".to_string(),
             String::new(),
             "Best regards,".to_string(),
             inviter.to_string(),
@@ -1035,6 +1038,13 @@ mod tests {
         assert!(french.body.contains("double-cliquez sur le fichier joint « {file} »"));
         assert!(french.body.ends_with("Bien à vous,\ncamille@exemple.fr"));
         let english = invitation_email_text("Famille", "camille@exemple.fr", true, false);
+        assert!(english.body.contains("Envoyer ma demande"));
+        assert!(english.body.contains("7 days after its creation"));
+        assert!(french.body.contains("7 jours après sa création"));
+        assert_eq!(
+            invitation_sent_toast(&json!({"retry": true, "composed": false, "error": "Courly indisponible."})),
+            "Courly indisponible."
+        );
         assert!(english.body.contains("I'm making you an administrator of all my shared vaults."));
         assert_eq!(
             invitation_sent_toast(&json!({ "composed": true, "attached": false, "file_name": "Famille.lvinvite" })),

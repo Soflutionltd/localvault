@@ -6107,9 +6107,13 @@ dependencies = [
 name = "macos-mail-compose"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "security-framework",
+ "serde_json",
 ]
 
 [[package]]
