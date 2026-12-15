@@ -27,7 +27,8 @@ fn main() {
     let vault = folder.join("snapshot-vault").join("vault.db");
     let mut store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
     let insights = std::env::args().nth(2).as_deref() == Some("--insights");
-    let logos = std::env::args().nth(2).as_deref() == Some("--logos");
+    let dark = std::env::args().nth(2).as_deref() == Some("--dark");
+    let logos = dark || std::env::args().nth(2).as_deref() == Some("--logos");
     if insights || logos {
         let title = if logos { "Gmail" } else { "Forum" };
         let vault = store.list_vaults().unwrap()[0].id;
@@ -77,7 +78,16 @@ fn main() {
     };
 
     if logos {
+        if dark {
+            // The offscreen window reports the platform appearance on the first frame.
+            settle(&mut cx);
+            cx.update_window(window.into(), |_, window, cx| localvault_gpui::ui::apply("dark", window, cx))
+                .expect("the preview window");
+        }
         click(&mut cx, 382., 159.);
+        if dark {
+            assert!(localvault_gpui::ui::is_dark(), "dark appearance did not survive the first click");
+        }
         shoot(&mut cx, "entry-logo.png");
         click(&mut cx, 640., 181.);
         click(&mut cx, 315., 143.);

@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use super::logic::{self, ExportFormat};
 use super::{Pane, SettingsPage, button, card, code_block, divider, heading, note};
-use crate::ui::{ACCENT, BG_SURFACE, BORDER_ALPHA, ButtonTone, DANGER, FONT_MONO, INK_SECONDARY, black, icon, paths, rgba_hex, small_button};
+use crate::ui::{accent_color, surface_color, BORDER_ALPHA, ButtonTone, danger_color, FONT_MONO, secondary_color, neutral_tint, icon, paths, rgba_hex, small_button};
 
 const SUCCESS: u32 = 0x1e8e5a;
 const WARNING: u32 = 0xd97706;
@@ -117,15 +117,15 @@ impl SettingsPage {
                             .px(px(10.))
                             .py(px(7.))
                             .rounded(px(8.))
-                            .bg(rgb(BG_SURFACE))
+                            .bg(rgb(surface_color()))
                             .border_1()
                             .font_family(FONT_MONO)
                             .text_size(px(11.5))
                             .map(|status| {
                                 if folder.is_empty() {
                                     status
-                                        .border_color(black(BORDER_ALPHA))
-                                        .text_color(rgb(INK_SECONDARY))
+                                        .border_color(neutral_tint(BORDER_ALPHA))
+                                        .text_color(rgb(secondary_color()))
                                         .child("Aucun dossier configuré pour ce compte (aucune copie hors appareil).")
                                 } else {
                                     status.border_color(rgba_hex(SUCCESS, 0.3)).text_color(rgb(SUCCESS)).child(format!("Dossier actif : {folder}"))
@@ -172,13 +172,13 @@ impl SettingsPage {
         let banner = div().flex_none().px(px(14.)).py(px(12.)).rounded(px(10.)).border_1().flex().flex_col().gap(px(4.));
         match &self.backup {
             None => banner
-                .bg(rgb(crate::ui::BG_SURFACE_SUBTLE))
-                .border_color(black(BORDER_ALPHA))
+                .bg(rgb(crate::ui::subtle_color()))
+                .border_color(neutral_tint(BORDER_ALPHA))
                 .child(note("Vérification de votre protection anti-vol…")),
             Some(Err(message)) => banner
-                .bg(rgb(crate::ui::BG_SURFACE_SUBTLE))
-                .border_color(black(BORDER_ALPHA))
-                .child(div().text_size(px(12.5)).text_color(rgb(DANGER)).child(message.clone())),
+                .bg(rgb(crate::ui::subtle_color()))
+                .border_color(neutral_tint(BORDER_ALPHA))
+                .child(div().text_size(px(12.5)).text_color(rgb(danger_color())).child(message.clone())),
             Some(Ok(info)) => {
                 let (protected, title, line) = logic::backup_banner(info);
                 let tint = if protected { SUCCESS } else { WARNING };
@@ -266,7 +266,7 @@ impl SettingsPage {
                             .px(px(10.))
                             .py(px(6.))
                             .rounded(px(8.))
-                            .bg(rgb(crate::ui::BG_SURFACE_SUBTLE))
+                            .bg(rgb(crate::ui::subtle_color()))
                             .font_family(FONT_MONO)
                             .text_size(px(11.5))
                             .child(done.path.clone()),
@@ -311,7 +311,7 @@ impl SettingsPage {
                 .border_1()
                 .flex()
                 .items_start()
-                .map(|row| if chosen { row.border_color(rgb(ACCENT)).bg(rgba_hex(ACCENT, 0.06)) } else { row.border_color(black(BORDER_ALPHA)) })
+                .map(|row| if chosen { row.border_color(rgb(accent_color())).bg(rgba_hex(accent_color(), 0.06)) } else { row.border_color(neutral_tint(BORDER_ALPHA)) })
                 .child(
                     div()
                         .mt(px(2.))
@@ -324,9 +324,9 @@ impl SettingsPage {
                         .justify_center()
                         .map(|dot| {
                             if chosen {
-                                dot.border_color(rgb(ACCENT)).child(div().size(px(8.)).rounded_full().bg(rgb(ACCENT)))
+                                dot.border_color(rgb(accent_color())).child(div().size(px(8.)).rounded_full().bg(rgb(accent_color())))
                             } else {
-                                dot.border_color(black(0.28))
+                                dot.border_color(neutral_tint(0.28))
                             }
                         }),
                 )

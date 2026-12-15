@@ -15,8 +15,8 @@ use vault_desktop_engine::Command;
 use crate::editor::bare_input;
 use crate::engine::Engine;
 use crate::ui::{
-    ACCENT, ACTIVE_ALPHA, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, BORDER_ALPHA, BORDER_STRONG_ALPHA,
-    ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black,
+    accent_color, ACTIVE_ALPHA, surface_color, subtle_color, window_color, BORDER_ALPHA, BORDER_STRONG_ALPHA,
+    ButtonTone, danger_color, FONT_MONO, FONT_SANS, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint,
     icon, icon_button, modal_shadow, paths, rgba_hex, small_button,
 };
 
@@ -237,8 +237,8 @@ pub(crate) fn field(state: &Entity<InputState>) -> Div {
         .items_center()
         .rounded(px(9.))
         .border_1()
-        .border_color(black(BORDER_STRONG_ALPHA))
-        .bg(rgb(BG_SURFACE))
+        .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+        .bg(rgb(surface_color()))
         .child(bare_input(state, 13.5, 22.).w_full())
 }
 
@@ -250,16 +250,16 @@ pub(crate) fn code_area(state: &Entity<TextareaState>) -> Div {
         .py(px(8.))
         .rounded(px(9.))
         .border_1()
-        .border_color(black(BORDER_STRONG_ALPHA))
-        .bg(rgb(BG_SURFACE))
+        .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+        .bg(rgb(surface_color()))
         .font_family(FONT_MONO)
         // The component keeps 10 px at its sides and 8 px above its text: taken back here.
-        .child(div().mx(px(-10.)).mt(px(-6.)).child(Textarea::new(state).appearance(false).text_size(px(12.5)).text_color(rgb(INK))))
+        .child(div().mx(px(-10.)).mt(px(-6.)).child(Textarea::new(state).appearance(false).text_size(px(12.5)).text_color(rgb(ink_color()))))
 }
 
 /// `.field-label` above a field.
 pub(crate) fn field_label(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.setting-group`: a card of the page.
@@ -271,9 +271,9 @@ pub(crate) fn group() -> Div {
         .flex()
         .flex_col()
         .rounded(px(12.))
-        .bg(rgb(BG_SURFACE))
+        .bg(rgb(surface_color()))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
 }
 
 pub(crate) fn group_title(text: impl Into<SharedString>) -> Div {
@@ -282,12 +282,12 @@ pub(crate) fn group_title(text: impl Into<SharedString>) -> Div {
 
 /// `.sec-note`.
 pub(crate) fn note(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.gate-error`.
 pub(crate) fn problem(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(DANGER)).child(text.into())
+    div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(danger_color())).child(text.into())
 }
 
 /// `.btn.btn-sm` with a label made at run time, dimmed while it cannot be used.
@@ -305,8 +305,8 @@ pub(crate) fn list_row(title: impl Into<SharedString>, detail: impl Into<SharedS
         .items_center()
         .rounded(px(9.))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
-        .bg(rgb(BG_SURFACE_SUBTLE))
+        .border_color(neutral_tint(BORDER_ALPHA))
+        .bg(rgb(subtle_color()))
         .child(
             div()
                 .flex_1()
@@ -337,8 +337,8 @@ pub(crate) fn sidebar_back(id: &'static str, title: &'static str) -> Stateful<Di
         .items_center()
         .text_size(px(15.))
         .font_weight(FontWeight::SEMIBOLD)
-        .hover(|style| style.bg(black(HOVER_ALPHA)))
-        .child(icon(paths::ARROW_LEFT, 16., INK_SECONDARY))
+        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+        .child(icon(paths::ARROW_LEFT, 16., secondary_color()))
         .child(title)
 }
 
@@ -354,7 +354,7 @@ pub(crate) fn sidebar_row(id: impl Into<ElementId>, active: bool) -> Stateful<Di
         .items_center()
         .text_size(px(13.5))
         .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-        .map(|row| if active { row.bg(black(ACTIVE_ALPHA)) } else { row.hover(|style| style.bg(black(HOVER_ALPHA))) })
+        .map(|row| if active { row.bg(neutral_tint(ACTIVE_ALPHA)) } else { row.hover(|style| style.bg(neutral_tint(HOVER_ALPHA))) })
 }
 
 /// The small coloured square in front of a row of the left column.
@@ -378,7 +378,7 @@ pub(crate) fn content(id: &'static str, title: impl Into<SharedString>, body: Di
 
 /// `.modal-backdrop`: a veil over the page that takes every click.
 pub(crate) fn veil(id: &'static str) -> Stateful<Div> {
-    div().id(id).absolute().top_0().left_0().size_full().occlude().bg(black(0.36)).flex().items_center().justify_center()
+    div().id(id).absolute().top_0().left_0().size_full().occlude().bg(crate::ui::rgba_hex(0, 0.36)).flex().items_center().justify_center()
 }
 
 /// `.compact-modal`: its title, a cross that closes it, then what it asks.
@@ -392,7 +392,7 @@ pub(crate) fn dialog(title: impl Into<SharedString>, close: Stateful<Div>, body:
         .flex()
         .flex_col()
         .rounded(px(16.))
-        .bg(rgb(BG_SURFACE))
+        .bg(rgb(surface_color()))
         .shadow(modal_shadow())
         .text_size(px(13.5))
         .child(
@@ -407,7 +407,7 @@ pub(crate) fn dialog(title: impl Into<SharedString>, close: Stateful<Div>, body:
 }
 
 pub(crate) fn close_button(id: &'static str) -> Stateful<Div> {
-    icon_button(id, paths::CLOSE, 16., INK_SECONDARY)
+    icon_button(id, paths::CLOSE, 16., secondary_color())
 }
 
 /// `.actions-row`.
@@ -425,7 +425,7 @@ pub(crate) fn qr_frame() -> Div {
         .rounded(px(12.))
         .bg(rgb(0xffffff))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
         .flex()
         .flex_col()
         .items_center()
@@ -1030,18 +1030,19 @@ impl DevicesPage {
             button("qr-show", "Afficher le code QR", ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| this.load_qr(true, window, cx)))
         };
+        let message_frame = || qr_frame().bg(rgb(surface_color()));
         let frame = match &self.qr {
-            Qr::Loading => qr_frame().child(note("Génération du code QR…")),
-            Qr::NeedsProof => qr_frame().child(note("Code 2FA demandé : ce compte administre un coffre protégé.")).child(show()),
-            Qr::Failed(message) => qr_frame().child(problem(message.clone())).child(show()),
+            Qr::Loading => message_frame().child(note("Génération du code QR…")),
+            Qr::NeedsProof => message_frame().child(note("Code 2FA demandé : ce compte administre un coffre protégé.")).child(show()),
+            Qr::Failed(message) => message_frame().child(problem(message.clone())).child(show()),
             Qr::Ready { picture, .. } => qr_frame().child(img(picture.clone()).size(px(182.)).flex_none()),
         };
         div().flex_none().flex().flex_col().items_center().gap(px(8.)).child(frame).child(
             div()
                 .id("qr-refresh")
                 .text_size(px(12.5))
-                .text_color(rgb(INK_SECONDARY))
-                .hover(|style| style.text_color(rgb(ACCENT)))
+                .text_color(rgb(secondary_color()))
+                .hover(|style| style.text_color(rgb(accent_color())))
                 .child("Actualiser le code QR")
                 .on_click(cx.listener(|this, _, window, cx| this.load_qr(true, window, cx))),
         )
@@ -1063,7 +1064,7 @@ impl DevicesPage {
                             .mt(px(1.))
                             .flex_none()
                             .rounded_full()
-                            .bg(rgb(ACCENT))
+                            .bg(rgb(accent_color()))
                             .text_color(rgb(0xffffff))
                             .text_size(px(11.))
                             .font_weight(FontWeight::BOLD)
@@ -1088,7 +1089,7 @@ impl DevicesPage {
                         .gap(px(10.))
                         .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).child("Comment connecter un appareil"))
                         .child(steps)
-                        .child(div().mt(px(4.)).text_size(px(11.5)).text_color(rgb(INK_TERTIARY)).child("Wi-Fi local ou à distance (relais chiffré) · aucun serveur cloud."))
+                        .child(div().mt(px(4.)).text_size(px(11.5)).text_color(rgb(tertiary_color())).child("Wi-Fi local ou à distance (relais chiffré) · aucun serveur cloud."))
                         .child(
                             actions()
                                 .child(
@@ -1175,12 +1176,12 @@ impl DevicesPage {
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(surface_color()))
                     .border_1()
-                    .border_color(if active { rgba_hex(SUCCESS, 0.3) } else { black(BORDER_ALPHA) })
+                    .border_color(if active { rgba_hex(SUCCESS, 0.3) } else { neutral_tint(BORDER_ALPHA) })
                     .font_family(FONT_MONO)
                     .text_size(px(11.5))
-                    .text_color(rgb(if active { SUCCESS } else { INK_SECONDARY }))
+                    .text_color(rgb(if active { SUCCESS } else { secondary_color() }))
                     .child(if active {
                         SharedString::from(format!("Dossier actif : {}", self.folder))
                     } else {
@@ -1215,8 +1216,8 @@ impl DevicesPage {
                     .flex_col()
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(black(BORDER_ALPHA))
-                    .bg(rgb(BG_SURFACE_SUBTLE))
+                    .border_color(neutral_tint(BORDER_ALPHA))
+                    .bg(rgb(subtle_color()))
                     .child(field(&self.guardian_name))
                     .child(code_area(&self.guardian_card))
                     .when_some(self.guardian_error.clone(), |form, message| form.child(problem(message)))
@@ -1401,8 +1402,8 @@ impl Render for DevicesPage {
                 }
             }))
             .font_family(FONT_SANS)
-            .bg(rgb(BG_WINDOW))
-            .text_color(rgb(INK))
+            .bg(rgb(window_color()))
+            .text_color(rgb(ink_color()))
             // A click here is not a click outside a menu of the screen underneath.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.sidebar(cx))

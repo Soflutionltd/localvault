@@ -253,7 +253,7 @@ impl MainScreen {
                 card.child(div().p(px(10.)).rounded(px(12.)).bg(rgb(0xffffff)).child(img(image.clone()).size(px(220.))))
             }
             WifiQr::Failed => card.child(
-                div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child("Impossible de générer le code QR Wi-Fi."),
+                div().text_size(px(12.5)).text_color(rgb(secondary_color())).child("Impossible de générer le code QR Wi-Fi."),
             ),
         })
     }

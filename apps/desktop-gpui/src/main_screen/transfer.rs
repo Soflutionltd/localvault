@@ -369,8 +369,8 @@ impl MainScreen {
                 let id = row.id;
                 let selected = dialog.selected.contains(&id);
                 list = list.child(div().id(("transfer-choice", index)).px(px(10.)).py(px(8.)).flex_none()
-                    .rounded(px(8.)).cursor_pointer().hover(|row| row.bg(black(HOVER_ALPHA)))
-                    .when(selected, |row| row.bg(rgba_hex(ACCENT, 0.09)))
+                    .rounded(px(8.)).cursor_pointer().hover(|row| row.bg(neutral_tint(HOVER_ALPHA)))
+                    .when(selected, |row| row.bg(rgba_hex(accent_color(), 0.09)))
                     .child(tick_row(("transfer-mark", index), row.title_or("Sans titre").to_owned(), selected, moving))
                     .child(div().pl(px(25.)).flex().flex_wrap().justify_between().gap(px(4.))
                         .child(note(row.detail.clone())).when_some(row.vault.clone(), |line, vault| line.child(note(vault))))
@@ -421,7 +421,7 @@ impl MainScreen {
             .child(compact_modal(486.).id("transfer-modal")
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(div().flex().justify_between().items_center().gap(px(12.)).child(modal_title(title))
-                    .child(icon_button("transfer-close", paths::CLOSE, 16., INK_SECONDARY)
+                    .child(icon_button("transfer-close", paths::CLOSE, 16., secondary_color())
                         .on_click(cx.listener(|this, _, window, cx| { this.cancel_transfer(window, cx); }))))
                 .child(body).child(foot))
     }

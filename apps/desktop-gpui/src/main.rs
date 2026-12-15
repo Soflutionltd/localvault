@@ -33,8 +33,8 @@ mod approvals;
 mod incoming;
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
-    ACCENT, ACCENT_HOVER, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, DANGER, FONT_SANS, INK,
-    INK_SECONDARY, icon, paths, rgba_hex,
+    accent_color, accent_hover_color, surface_color, subtle_color, window_color, danger_color, FONT_SANS, ink_color,
+    secondary_color, icon, paths, rgba_hex,
 };
 
 /// The demo vault's password for Touch ID, kept in the login Keychain like the shipped app does,
@@ -145,6 +145,7 @@ struct UnlockScreen {
     touch_active: bool,
     _subscriptions: [Subscription; 2],
     _activation: Subscription,
+    _appearance: Subscription,
     _main: Option<Subscription>,
 }
 
@@ -167,6 +168,12 @@ impl UnlockScreen {
         });
         // Like the shipped app: Touch ID listens as soon as the window comes to the front, without
         // a click, and stops when another window takes the focus.
+        localvault_gpui::ui::apply(&localvault_gpui::settings::Settings::load().theme, window, cx);
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            if !matches!(this.phase, Phase::Open(_)) {
+                localvault_gpui::ui::apply(&localvault_gpui::settings::Settings::load().theme, window, cx);
+            }
+        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.auto_touch(window, cx);
@@ -219,6 +226,7 @@ impl UnlockScreen {
             touch_active: false,
             _subscriptions: [subscription, code_subscription],
             _activation: activation,
+            _appearance: appearance,
             _main: None,
         };
         // The backend starts with the window for an account, so the browser extension finds
@@ -758,9 +766,9 @@ impl UnlockScreen {
             div()
                 .id(id)
                 .text_size(px(12.5))
-                .text_color(rgb(INK_SECONDARY))
+                .text_color(rgb(secondary_color()))
                 .text_center()
-                .hover(|style| style.text_color(rgb(ACCENT)))
+                .hover(|style| style.text_color(rgb(accent_color())))
                 .child(text)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_recovery(way, window, cx)))
         };
@@ -784,11 +792,11 @@ impl UnlockScreen {
                             .py(px(5.))
                             .rounded_full()
                             .border_1()
-                            .border_color(if chosen { rgb(ACCENT).into() } else { rgba_hex(0x000000, 0.16) })
-                            .bg(rgb(if chosen { BG_SURFACE } else { BG_SURFACE_SUBTLE }))
+                            .border_color(if chosen { rgb(accent_color()).into() } else { rgba_hex(0x000000, 0.16) })
+                            .bg(rgb(if chosen { surface_color() } else { subtle_color() }))
                             .text_size(px(12.5))
                             .font_weight(if chosen { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                            .text_color(rgb(if chosen { ACCENT } else { INK_SECONDARY }))
+                            .text_color(rgb(if chosen { accent_color() } else { secondary_color() }))
                             .child(SharedString::from(account.name.clone()))
                             .on_click(cx.listener(move |this, _, window, cx| this.show_account(&account_id, window, cx)))
                     },
@@ -857,14 +865,14 @@ impl UnlockScreen {
                     .text_size(px(24.))
                     .line_height(px(27.6))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(ink_color()))
                     .child(title),
             )
             .child(
                 div()
                     .max_w(px(310.))
                     .text_size(px(13.5))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .text_center()
                     .child(subtitle),
             )
@@ -879,17 +887,17 @@ impl UnlockScreen {
             .h(px(44.))
             .rounded(px(11.))
             .border_1()
-            .border_color(if focused { rgb(ACCENT).into() } else { rgba_hex(0x000000, 0.16) })
-            .bg(rgb(BG_SURFACE))
+            .border_color(if focused { rgb(accent_color()).into() } else { rgba_hex(0x000000, 0.16) })
+            .bg(rgb(surface_color()))
             .flex()
             .items_center()
             .px(px(11.))
             .text_size(px(13.5))
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .child(Input::new(&self.code).appearance(false).w_full());
         if focused {
             field = field.shadow(vec![BoxShadow {
-                color: rgba_hex(ACCENT, 0.2),
+                color: rgba_hex(accent_color(), 0.2),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
                 spread_radius: px(3.),
@@ -916,8 +924,8 @@ impl UnlockScreen {
                     .py(px(10.))
                     .px(px(12.))
                     .rounded(px(10.))
-                    .bg(rgba_hex(DANGER, 0.1))
-                    .text_color(rgb(DANGER))
+                    .bg(rgba_hex(danger_color(), 0.1))
+                    .text_color(rgb(danger_color()))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(error.clone()),
@@ -933,7 +941,7 @@ impl UnlockScreen {
                     button("code-cancel", "Annuler")
                         .px(px(10.))
                         .opacity(if busy { 0.65 } else { 1. })
-                        .text_color(rgb(INK_SECONDARY))
+                        .text_color(rgb(secondary_color()))
                         .hover(|style| style.bg(rgba_hex(0x000000, 0.048)))
                         .on_click(cx.listener(|this, _, window, cx| this.cancel_code(window, cx))),
                 )
@@ -941,9 +949,9 @@ impl UnlockScreen {
                     button("code-open", "Ouvrir")
                         .px(px(13.))
                         .opacity(if busy { 0.65 } else { 1. })
-                        .bg(rgb(ACCENT))
+                        .bg(rgb(accent_color()))
                         .text_color(rgb(0xffffff))
-                        .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                        .hover(|style| style.bg(rgb(accent_hover_color())))
                         .on_click(cx.listener(|this, _, window, cx| this.submit_code(window, cx))),
                 ),
         )
@@ -975,7 +983,7 @@ impl UnlockScreen {
                             .size_full(),
                     )
                     // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
-                    .when(!self.touch_active, |slot| slot.child(icon(paths::TOUCH, 26., INK)))
+                    .when(!self.touch_active, |slot| slot.child(icon(paths::TOUCH, 26., ink_color())))
                     .on_click(cx.listener(|this, _, window, cx| {
                         #[cfg(target_os = "macos")]
                         this.start_touch(window, cx);
@@ -986,7 +994,7 @@ impl UnlockScreen {
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(INK))
+                    .text_color(rgb(ink_color()))
                     .text_center()
                     .child("Déverrouiller avec Touch ID ou le mot de passe"),
             )
@@ -1004,21 +1012,21 @@ impl UnlockScreen {
             .rounded(px(11.))
             .border_1()
             .border_color(if focused {
-                rgb(ACCENT).into()
+                rgb(accent_color()).into()
             } else {
                 rgba_hex(0x000000, 0.16)
             })
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .flex()
             .items_center()
             .pl(px(11.))
             .pr(px(76.))
             .text_size(px(13.5))
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .child(Input::new(&self.password).appearance(false).w_full());
         if focused {
             field = field.shadow(vec![BoxShadow {
-                color: rgba_hex(ACCENT, 0.2),
+                color: rgba_hex(accent_color(), 0.2),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
                 spread_radius: px(3.),
@@ -1035,7 +1043,7 @@ impl UnlockScreen {
             .items_center()
             .justify_center()
             .hover(|style| style.bg(rgba_hex(0x000000, 0.048)))
-            .child(icon(if self.revealed { paths::EYE_OFF } else { paths::EYE }, 16., INK_SECONDARY))
+            .child(icon(if self.revealed { paths::EYE_OFF } else { paths::EYE }, 16., secondary_color()))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_reveal(window, cx)));
         let arrow = div()
             .id("submit")
@@ -1047,10 +1055,10 @@ impl UnlockScreen {
             .items_center()
             .justify_center()
             .opacity(if busy { 0.65 } else { 1. })
-            .bg(rgb(if has_value { ACCENT } else { BG_SURFACE_SUBTLE }))
+            .bg(rgb(if has_value { accent_color() } else { subtle_color() }))
             .hover(move |style| {
                 if has_value {
-                    style.bg(rgb(ACCENT_HOVER))
+                    style.bg(rgb(accent_hover_color()))
                 } else {
                     style.bg(rgba_hex(0x000000, 0.075))
                 }
@@ -1058,7 +1066,7 @@ impl UnlockScreen {
             .child(icon(
                 paths::ARROW_RIGHT,
                 16.,
-                if has_value { 0xffffff } else { INK_SECONDARY },
+                if has_value { 0xffffff } else { secondary_color() },
             ))
             .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx)));
         div().w_full().flex().items_center().gap(px(8.)).child(field.child(eye).child(arrow))
@@ -1205,8 +1213,8 @@ impl Render for UnlockScreen {
                             .py(px(10.))
                             .px(px(12.))
                             .rounded(px(10.))
-                            .bg(rgba_hex(DANGER, 0.1))
-                            .text_color(rgb(DANGER))
+                            .bg(rgba_hex(danger_color(), 0.1))
+                            .text_color(rgb(danger_color()))
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(error.clone()),
@@ -1236,8 +1244,8 @@ impl Render for UnlockScreen {
             .text_size(px(self.gate_text))
             .line_height(relative(1.45))
             .relative()
-            .bg(rgb(BG_WINDOW))
-            .text_color(rgb(INK))
+            .bg(rgb(window_color()))
+            .text_color(rgb(ink_color()))
             .child(
                 div()
                     .relative()
@@ -1256,7 +1264,7 @@ impl Render for UnlockScreen {
                             .right_0()
                             .flex()
                             .justify_center()
-                            .child(img(self.background.clone()).w(px(1800.)).h(px(760.)).flex_none()),
+                            .child(img(self.background.clone()).w(px(1800.)).h(px(760.)).flex_none().opacity(if localvault_gpui::ui::is_dark() { 0.09 } else { 1. })),
                     )
                     .child(card),
             )

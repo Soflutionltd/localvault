@@ -20,7 +20,7 @@ use crate::share_data::{
 };
 use crate::share_ui::{actions_row, backdrop, button, compact_modal, copied_toast, in_background, modal_title, note};
 use crate::sharing_page::{Mode, SharingEvent, SharingPage, Tab};
-use crate::ui::{ACCENT, BG_SURFACE, BORDER_ALPHA, ButtonTone, DANGER, FONT_SANS, INK, INK_TERTIARY, black, popover_shadow};
+use crate::ui::{accent_color, surface_color, BORDER_ALPHA, ButtonTone, danger_color, FONT_SANS, ink_color, tertiary_color, neutral_tint, popover_shadow};
 use crate::vault_dialogs::{EditVault, EditVaultEvent, NewVaultEvent, NewVaultForm, Proof, ProofDialog, ProofEvent, ProofRequest};
 
 pub enum CenterEvent {
@@ -582,16 +582,16 @@ impl Center {
             .flex_col()
             .gap(px(2.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(popover_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA));
+        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(neutral_tint(BORDER_ALPHA));
         for (index, entry) in entries.into_iter().enumerate() {
             let label = entry.label(vault);
             if entry == MenuEntry::PersonalNote {
-                menu = menu.child(separator()).child(div().py(px(6.)).px(px(10.)).text_size(px(12.)).text_color(rgb(INK_TERTIARY)).child(label));
+                menu = menu.child(separator()).child(div().py(px(6.)).px(px(10.)).text_size(px(12.)).text_color(rgb(tertiary_color())).child(label));
                 continue;
             }
             let danger = entry == MenuEntry::Delete;
@@ -605,8 +605,8 @@ impl Center {
                     .px(px(10.))
                     .rounded(px(8.))
                     .text_size(px(13.))
-                    .when(danger, |entry| entry.text_color(rgb(DANGER)))
-                    .hover(move |style| style.bg(rgb(if danger { DANGER } else { ACCENT })).text_color(rgb(0xffffff)))
+                    .when(danger, |entry| entry.text_color(rgb(danger_color())))
+                    .hover(move |style| style.bg(rgb(if danger { danger_color() } else { accent_color() })).text_color(rgb(0xffffff)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| this.choose(entry, window, cx))),
             );
@@ -620,7 +620,7 @@ impl Center {
             .size_full()
             .occlude()
             .font_family(FONT_SANS)
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_menu(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {

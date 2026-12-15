@@ -147,9 +147,9 @@ impl MainScreen {
             }
             any = true;
             let tint = match alert.severity {
-                AlertSeverity::Critical => DANGER,
+                AlertSeverity::Critical => danger_color(),
                 AlertSeverity::Warning => AMBER,
-                AlertSeverity::Notice => ACCENT,
+                AlertSeverity::Notice => accent_color(),
             };
             let key = alert.key.clone();
             let page = alert.action_url.clone().filter(|url| alert.kind == SecurityAlertKind::TwoFaAvailable && url.starts_with("https://"));

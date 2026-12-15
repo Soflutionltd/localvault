@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 
 use crate::main_screen::{BadgeSize, KINDS, category, item_badge};
 use crate::ui::{
-    ACCENT, ACCENT_HOVER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BORDER_ALPHA, BORDER_STRONG_ALPHA,
-    ButtonTone, DANGER, FONT_MONO, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black, icon,
+    accent_color, accent_hover_color, detail_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA,
+    ButtonTone, danger_color, FONT_MONO, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint, icon,
     icon_button, kind_art, modal_shadow, paths, popover_shadow, rgba_hex, shadow, small_button, tracked,
 };
 
@@ -34,7 +34,7 @@ fn backdrop(id: &'static str) -> Stateful<Div> {
         .left_0()
         .size_full()
         .occlude()
-        .bg(black(0.36))
+        .bg(crate::ui::rgba_hex(0, 0.36))
         .flex()
         .items_center()
         .justify_center()
@@ -47,7 +47,7 @@ pub(crate) fn bare_input(state: &Entity<InputState>, size: f32, height: f32) -> 
         .px_0()
         .py_0()
         .text_size(px(size))
-        .text_color(rgb(INK));
+        .text_color(rgb(ink_color()));
     Styled::h(input, px(height))
 }
 
@@ -57,7 +57,7 @@ fn bare_area(state: &Entity<TextareaState>, size: f32) -> Div {
     div()
         .mx(px(-10.))
         .mt(px(-6.))
-        .child(Textarea::new(state).appearance(false).text_size(px(size)).text_color(rgb(INK)))
+        .child(Textarea::new(state).appearance(false).text_size(px(size)).text_color(rgb(ink_color())))
 }
 
 fn line(value: &str, placeholder: &str, masked: bool, window: &mut Window, cx: &mut App) -> Entity<InputState> {
@@ -171,16 +171,16 @@ impl Render for ItemPicker {
                         .p(px(14.))
                         .rounded(px(12.))
                         .border_1()
-                        .border_color(black(BORDER_STRONG_ALPHA))
-                        .bg(rgb(BG_SURFACE))
+                        .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                        .bg(rgb(surface_color()))
                         .shadow(shadow(1., 3., 0.05))
-                        .hover(|style| style.border_color(rgb(ACCENT)).bg(rgb(0xf3f3f3)))
+                        .hover(|style| style.border_color(rgb(accent_color())).bg(rgb(crate::ui::hover_color())))
                         .child(kind_badge(kind))
                         .child(
                             div()
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(ink_color()))
                                 .child(category(kind).label),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(PickerEvent::Choose(kind)))),
@@ -188,7 +188,7 @@ impl Render for ItemPicker {
             }
             for _ in chunk.len()..3 {
                 // An empty place as wide as a card, so the last row keeps the columns.
-                row = row.child(div().flex_1().min_w_0().p(px(14.)).border_1().border_color(black(0.)));
+                row = row.child(div().flex_1().min_w_0().p(px(14.)).border_1().border_color(neutral_tint(0.)));
             }
             grid = grid.child(row);
         }
@@ -198,7 +198,7 @@ impl Render for ItemPicker {
                     .py(px(24.))
                     .text_center()
                     .text_size(px(13.))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child("Aucune catégorie trouvée."),
             );
         }
@@ -226,11 +226,11 @@ impl Render for ItemPicker {
                     .px(px(26.))
                     .pb(px(24.))
                     .rounded(px(16.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(surface_color()))
                     .shadow(modal_shadow())
                     .child(
                         div().flex_none().flex().justify_end().mb(px(-10.)).child(
-                            icon_button("picker-close", paths::CLOSE, 16., INK_SECONDARY)
+                            icon_button("picker-close", paths::CLOSE, 16., secondary_color())
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close))),
                         ),
                     )
@@ -241,7 +241,7 @@ impl Render for ItemPicker {
                             .text_size(px(20.))
                             .line_height(px(29.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(ink_color()))
                             .child("Que souhaitez-vous ajouter ?"),
                     )
                     .child(
@@ -257,14 +257,14 @@ impl Render for ItemPicker {
                             .pr(px(10.))
                             .rounded(px(11.))
                             .border_1()
-                            .border_color(black(BORDER_STRONG_ALPHA))
-                            .bg(rgb(BG_SURFACE))
+                            .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                            .bg(rgb(surface_color()))
                             .child(
                                 div()
                                     .absolute()
                                     .left(px(10.))
                                     .top(px(11.))
-                                    .child(icon(paths::SEARCH, 14., INK_TERTIARY)),
+                                    .child(icon(paths::SEARCH, 14., tertiary_color())),
                             )
                             .child(bare_input(&self.search, 14., 24.)),
                     )
@@ -287,12 +287,12 @@ impl Render for ItemPicker {
                                 .px(px(16.))
                                 .rounded(px(12.))
                                 .border_1()
-                                .border_color(black(BORDER_STRONG_ALPHA))
-                                .bg(rgb(BG_SURFACE))
+                                .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                                .bg(rgb(surface_color()))
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(INK))
-                                .hover(|style| style.border_color(rgb(ACCENT)).bg(rgb(0xf3f3f3)))
+                                .text_color(rgb(ink_color()))
+                                .hover(|style| style.border_color(rgb(accent_color())).bg(rgb(crate::ui::hover_color())))
                                 .child("Plus de catégories")
                                 .child(hidden)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -306,7 +306,7 @@ impl Render for ItemPicker {
                             .flex_none()
                             .pt(px(15.))
                             .border_t_1()
-                            .border_color(black(BORDER_ALPHA))
+                            .border_color(neutral_tint(BORDER_ALPHA))
                             .flex()
                             .justify_center()
                             .child(
@@ -318,15 +318,15 @@ impl Render for ItemPicker {
                                     .py(px(6.))
                                     .px(px(12.))
                                     .rounded(px(8.))
-                                    .hover(|style| style.bg(rgba_hex(ACCENT, 0.08)))
+                                    .hover(|style| style.bg(rgba_hex(accent_color(), 0.08)))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.stop_propagation();
                                         cx.emit(PickerEvent::Import);
                                     }))
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(ACCENT))
-                                    .child(icon(paths::IMPORT, 15., ACCENT))
+                                    .text_color(rgb(accent_color()))
+                                    .child(icon(paths::IMPORT, 15., accent_color()))
                                     .child("Importer depuis un navigateur ou gestionnaire"),
                             ),
                     ),
@@ -884,7 +884,7 @@ impl ItemEditor {
             .text_size(px(11.5))
             .line_height(px(16.7))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(ACCENT))
+            .text_color(rgb(accent_color()))
             .child(label.into())
     }
 
@@ -921,8 +921,8 @@ impl ItemEditor {
             .justify_center()
             .cursor_default()
             .opacity(0.78)
-            .hover(|style| style.opacity(1.).bg(rgba_hex(DANGER, 0.1)))
-            .child(icon(paths::MINUS_CIRCLE, 16., DANGER))
+            .hover(|style| style.opacity(1.).bg(rgba_hex(danger_color(), 0.1)))
+            .child(icon(paths::MINUS_CIRCLE, 16., danger_color()))
     }
 
     /// `.switch`: the track and its knob.
@@ -953,8 +953,8 @@ impl ItemEditor {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(INK)).child(title))
-            .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(description))
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(ink_color())).child(title))
+            .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(description))
     }
 
     fn card() -> Div {
@@ -962,9 +962,9 @@ impl ItemEditor {
             .flex()
             .flex_col()
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(shadow(1., 3., 0.05))
     }
 
@@ -992,7 +992,7 @@ impl ItemEditor {
                 },
             )))
             .child(
-                icon_button(("eye", id), if shown { paths::EYE_OFF } else { paths::EYE }, 15., INK_SECONDARY).on_click(
+                icon_button(("eye", id), if shown { paths::EYE_OFF } else { paths::EYE }, 15., secondary_color()).on_click(
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         to_toggle.update(cx, |state, cx| state.set_masked(shown, window, cx));
@@ -1062,8 +1062,8 @@ impl ItemEditor {
                     .px(px(14.))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(ACCENT))
-                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                    .text_color(rgb(accent_color()))
+                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                     .child("+ Ajouter un site web")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.push_url("", window, cx);
@@ -1109,8 +1109,8 @@ impl ItemEditor {
                                     .gap(px(6.))
                                     .text_size(px(12.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(INK_SECONDARY))
-                                    .child(icon(paths::QR, 14., INK_SECONDARY))
+                                    .text_color(rgb(secondary_color()))
+                                    .child(icon(paths::QR, 14., secondary_color()))
                                     .child("Capture QR"),
                             )
                             .child(
@@ -1119,7 +1119,7 @@ impl ItemEditor {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(paths::IMPORT, 14., INK_SECONDARY)),
+                                    .child(icon(paths::IMPORT, 14., secondary_color())),
                             ),
                     ),
             );
@@ -1129,7 +1129,7 @@ impl ItemEditor {
 
     fn custom_row(&self, field: &FieldDraft, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = field.key;
-        let name = bare_input(&field.name, 11.5, 16.7).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ACCENT));
+        let name = bare_input(&field.name, 11.5, 16.7).font_weight(FontWeight::SEMIBOLD).text_color(rgb(accent_color()));
         let remove = Self::remove_button(("remove-field", key)).on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.fields.retain(|field| field.key != key);
@@ -1183,19 +1183,19 @@ impl ItemEditor {
             .px(px(14.))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(ACCENT))
-            .hover(|style| style.bg(black(HOVER_ALPHA)))
+            .text_color(rgb(accent_color()))
+            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
             .when(standalone, |button| {
                 button
                     .rounded(px(12.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(surface_color()))
                     .border_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .shadow(shadow(1., 3., 0.05))
             })
-            .when(!standalone, |button| button.border_t_1().border_color(black(BORDER_ALPHA)).rounded_b(px(11.)))
+            .when(!standalone, |button| button.border_t_1().border_color(neutral_tint(BORDER_ALPHA)).rounded_b(px(11.)))
             .child("+ ajouter un autre champ")
-            .child(icon(paths::CHEVRON_DOWN, 14., ACCENT))
+            .child(icon(paths::CHEVRON_DOWN, 14., accent_color()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.vault_menu = false;
@@ -1217,14 +1217,14 @@ impl ItemEditor {
             .overflow_y_scroll()
             .p(px(6.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(popover_shadow());
         for (choice, (kind, label, _, _)) in FIELD_TYPES.iter().enumerate() {
             let section = *kind == "section";
             if section {
-                menu = menu.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA)));
+                menu = menu.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(neutral_tint(BORDER_ALPHA)));
             }
             menu = menu.child(
                 div()
@@ -1237,14 +1237,14 @@ impl ItemEditor {
                     .px(px(11.))
                     .rounded(px(8.))
                     .text_size(px(13.5))
-                    .text_color(rgb(INK))
-                    .hover(|style| style.bg(rgb(ACCENT)).text_color(rgb(0xffffff)))
+                    .text_color(rgb(ink_color()))
+                    .hover(|style| style.bg(rgb(accent_color())).text_color(rgb(0xffffff)))
                     .child(*label)
                     .when(section, |option| {
                         option.child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(rgb(INK_SECONDARY))
+                                .text_color(rgb(secondary_color()))
                                 .group_hover("field-type", |style| style.text_color(rgba_hex(0xffffff, 0.85)))
                                 .child("Regrouper plusieurs champs"),
                         )
@@ -1267,16 +1267,16 @@ impl ItemEditor {
                     .py(px(4.))
                     .px(px(10.))
                     .rounded_full()
-                    .bg(rgba_hex(ACCENT, 0.13))
+                    .bg(rgba_hex(accent_color(), 0.13))
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ACCENT))
+                    .text_color(rgb(accent_color()))
                     .child(tag.clone())
                     .child(
                         div()
                             .id(("remove-tag", index))
                             .size(px(12.))
-                            .child(icon(paths::CLOSE, 12., ACCENT))
+                            .child(icon(paths::CLOSE, 12., accent_color()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tags.retain(|tag| *tag != removed);
                                 cx.notify();
@@ -1294,8 +1294,8 @@ impl ItemEditor {
                     .items_center()
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(ACCENT))
-                    .bg(rgb(BG_SURFACE))
+                    .border_color(rgb(accent_color()))
+                    .bg(rgb(surface_color()))
                     .child(bare_input(input, 12.5, 20.)),
             ),
             None => row.child(
@@ -1307,12 +1307,12 @@ impl ItemEditor {
                     .items_center()
                     .rounded_full()
                     .border_1()
-                    .border_color(black(BORDER_STRONG_ALPHA))
-                    .bg(rgb(BG_SURFACE))
+                    .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                    .bg(rgb(surface_color()))
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(ACCENT))
-                    .hover(|style| style.bg(rgb(0xf3f3f3)))
+                    .text_color(rgb(accent_color()))
+                    .hover(|style| style.bg(rgb(crate::ui::hover_color())))
                     .child("+ Ajouter un tag")
                     .on_click(cx.listener(|this, _, window, cx| this.start_tag(window, cx))),
             ),
@@ -1331,11 +1331,11 @@ impl ItemEditor {
             .gap(px(7.))
             .rounded(px(9.))
             .border_1()
-            .border_color(black(BORDER_STRONG_ALPHA))
-            .bg(rgb(BG_SURFACE_SUBTLE))
+            .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+            .bg(rgb(subtle_color()))
             .text_size(px(13.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(INK));
+            .text_color(rgb(ink_color()));
         if let Some(vault) = chosen {
             button = button
                 .when_some(vault.icon.clone(), |button, picture| button.child(img(picture).size(px(16.)).flex_none()))
@@ -1343,8 +1343,8 @@ impl ItemEditor {
         }
         if !is_edit {
             button = button
-                .child(icon(paths::CHEVRON_DOWN, 13., INK))
-                .hover(|style| style.bg(rgb(0xeaeaef)))
+                .child(icon(paths::CHEVRON_DOWN, 13., ink_color()))
+                .hover(|style| style.bg(rgb(crate::ui::hover_color())))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
@@ -1364,9 +1364,9 @@ impl ItemEditor {
                 .flex()
                 .flex_col()
                 .rounded(px(13.))
-                .bg(rgb(BG_SURFACE))
+                .bg(rgb(surface_color()))
                 .border_1()
-                .border_color(black(BORDER_ALPHA))
+                .border_color(neutral_tint(BORDER_ALPHA))
                 .shadow(popover_shadow())
                 .child(
                     div()
@@ -1375,7 +1375,7 @@ impl ItemEditor {
                         .pb(px(6.))
                         .text_size(px(11.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(INK_TERTIARY))
+                        .text_color(rgb(tertiary_color()))
                         .child(tracked("COFFRES", 0.55)),
                 );
             for (index, vault) in self.vaults.iter().enumerate() {
@@ -1390,11 +1390,11 @@ impl ItemEditor {
                         .px(px(9.))
                         .rounded(px(8.))
                         .text_size(px(13.5))
-                        .text_color(rgb(INK))
-                        .hover(|style| style.bg(black(HOVER_ALPHA)))
-                        .child(icon(if vault.personal { paths::SHIELD } else { paths::VAULT }, 15., INK))
+                        .text_color(rgb(ink_color()))
+                        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                        .child(icon(if vault.personal { paths::SHIELD } else { paths::VAULT }, 15., ink_color()))
                         .child(div().flex_1().min_w_0().truncate().child(vault.name.clone()))
-                        .when(id == self.vault_id, |option| option.child(icon(paths::CHECK, 15., ACCENT)))
+                        .when(id == self.vault_id, |option| option.child(icon(paths::CHECK, 15., accent_color())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.vault_id = id;
                             this.vault_menu = false;
@@ -1414,8 +1414,8 @@ impl ItemEditor {
             .px(px(18.))
             .rounded_b(px(16.))
             .border_t_1()
-            .border_color(black(BORDER_ALPHA))
-            .bg(rgb(BG_SURFACE))
+            .border_color(neutral_tint(BORDER_ALPHA))
+            .bg(rgb(surface_color()))
             .child(picker)
             .child(
                 div()
@@ -1425,12 +1425,12 @@ impl ItemEditor {
                     .flex()
                     .items_center()
                     .rounded(px(10.))
-                    .bg(rgb(ACCENT))
+                    .bg(rgb(accent_color()))
                     .shadow(shadow(1., 2., 0.12))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(0xffffff))
-                    .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                    .hover(|style| style.bg(rgb(accent_hover_color())))
                     .child("Enregistrer")
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
@@ -1468,7 +1468,7 @@ struct Rows(Vec<AnyElement>);
 
 impl Rows {
     fn push<E: Styled + IntoElement>(&mut self, row: E) {
-        let row = if self.0.is_empty() { row } else { row.border_t_1().border_color(black(BORDER_ALPHA)) };
+        let row = if self.0.is_empty() { row } else { row.border_t_1().border_color(neutral_tint(BORDER_ALPHA)) };
         self.0.push(row.into_any_element());
     }
 
@@ -1499,8 +1499,8 @@ impl Render for ItemEditor {
                         .items_center()
                         .rounded(px(11.))
                         .border_1()
-                        .border_color(black(BORDER_STRONG_ALPHA))
-                        .bg(rgb(BG_SURFACE))
+                        .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                        .bg(rgb(surface_color()))
                         .child(bare_input(&self.title, 17., 26.).font_weight(FontWeight::SEMIBOLD)),
                 ),
         );
@@ -1510,7 +1510,7 @@ impl Render for ItemEditor {
             body = body.child(self.logo_actions(cx));
         }
         if matches!(self.logo.edit, crate::site_icons::Edit::Replace(_)) {
-            body = body.child(div().text_size(px(13.)).text_color(rgb(INK_SECONDARY))
+            body = body.child(div().text_size(px(13.)).text_color(rgb(secondary_color()))
                 .child("Logo personnalisé prêt (enregistrez la fiche pour le conserver)."));
         }
         if let Some(card) = self.login_card(cx) {
@@ -1544,9 +1544,9 @@ impl Render for ItemEditor {
                             .py(px(9.))
                             .px(px(14.))
                             .rounded_t(px(11.))
-                            .bg(rgb(BG_SURFACE_SUBTLE))
+                            .bg(rgb(subtle_color()))
                             .border_b_1()
-                            .border_color(black(BORDER_ALPHA))
+                            .border_color(neutral_tint(BORDER_ALPHA))
                             .child(div().flex_1().min_w_0().child(
                                 bare_input(&section.name, 13., 20.).font_weight(FontWeight::BOLD),
                             ))
@@ -1572,9 +1572,9 @@ impl Render for ItemEditor {
                     .py(px(11.))
                     .px(px(14.))
                     .rounded(px(12.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(surface_color()))
                     .border_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .child(Self::field_name("Remarques"))
                     .child(bare_area(&self.notes, 13.5)),
             )
@@ -1589,7 +1589,7 @@ impl Render for ItemEditor {
                     .py(px(11.))
                     .px(px(13.))
                     .rounded(px(11.))
-                    .bg(rgb(BG_SURFACE_SUBTLE))
+                    .bg(rgb(subtle_color()))
                     .child(Self::switch_text("Favori", "Épingler cet élément dans Favoris"))
                     .child(Self::switch(self.favorite))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1603,10 +1603,10 @@ impl Render for ItemEditor {
                         .py(px(10.))
                         .px(px(12.))
                         .rounded(px(10.))
-                        .bg(rgba_hex(DANGER, 0.1))
+                        .bg(rgba_hex(danger_color(), 0.1))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(DANGER))
+                        .text_color(rgb(danger_color()))
                         .child(message),
                 )
             });
@@ -1614,7 +1614,7 @@ impl Render for ItemEditor {
         let back = if is_edit {
             div().size(px(30.)).flex_none().into_any_element()
         } else {
-            icon_button("editor-back", paths::ARROW_LEFT, 16., INK_SECONDARY)
+            icon_button("editor-back", paths::ARROW_LEFT, 16., secondary_color())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Back)))
                 .into_any_element()
         };
@@ -1636,7 +1636,7 @@ impl Render for ItemEditor {
                 .flex()
                 .flex_col()
                 .rounded(px(16.))
-                .bg(rgb(BG_SURFACE))
+                .bg(rgb(surface_color()))
                 .shadow(modal_shadow())
                 .child(
                     div()
@@ -1648,7 +1648,7 @@ impl Render for ItemEditor {
                         .gap(px(10.))
                         .rounded_t(px(16.))
                         .border_b_1()
-                        .border_color(black(BORDER_ALPHA))
+                        .border_color(neutral_tint(BORDER_ALPHA))
                         .child(back)
                         .child(
                             div()
@@ -1656,11 +1656,11 @@ impl Render for ItemEditor {
                                 .text_center()
                                 .text_size(px(15.5))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(ink_color()))
                                 .child(if is_edit { "Modifier l'élément" } else { "Nouvel élément" }),
                         )
                         .child(
-                            icon_button("editor-close", paths::CLOSE, 16., INK_SECONDARY)
+                            icon_button("editor-close", paths::CLOSE, 16., secondary_color())
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
                         ),
                 )
@@ -1669,7 +1669,7 @@ impl Render for ItemEditor {
                         .id("editor-body")
                         .min_h_0()
                         .overflow_y_scroll()
-                        .bg(rgb(BG_DETAIL))
+                        .bg(rgb(detail_color()))
                         .py(px(18.))
                         .pl(px(22.))
                         .pr(px(37.))

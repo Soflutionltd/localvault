@@ -6,20 +6,13 @@ use std::sync::{Arc, LazyLock};
 use gpui_kit::*;
 use vault_core::ItemKind;
 
-pub const BG_WINDOW: u32 = 0xf5f5f7;
-pub const BG_SURFACE: u32 = 0xffffff;
-pub const BG_SURFACE_SUBTLE: u32 = 0xf2f2f7;
-pub const BG_DETAIL: u32 = 0xfbfbfd;
-pub const INK: u32 = 0x1d1d1f;
-pub const INK_SECONDARY: u32 = 0x6e6e73;
-pub const INK_TERTIARY: u32 = 0x8e8e93;
-pub const ACCENT: u32 = 0x0071e3;
-pub const ACCENT_HOVER: u32 = 0x0077ed;
-pub const DANGER: u32 = 0xd93025;
+mod palette;
+pub use palette::*;
+
 pub const AMBER: u32 = 0xf59e0b;
 pub const SLATE: u32 = 0x64748b;
 
-/// `--bg-hover`, `--bg-active`, `--border` and `--border-strong`: black at these opacities.
+/// `--bg-hover`, `--bg-active`, `--border` and `--border-strong`: light-theme opacities.
 pub const HOVER_ALPHA: f32 = 0.048;
 pub const ACTIVE_ALPHA: f32 = 0.075;
 pub const BORDER_ALPHA: f32 = 0.085;
@@ -165,8 +158,8 @@ pub fn rgba_hex(color: u32, alpha: f32) -> Hsla {
     value
 }
 
-pub fn black(alpha: f32) -> Hsla {
-    rgba_hex(0x000000, alpha)
+pub fn neutral_tint(alpha: f32) -> Hsla {
+    palette::neutral(alpha)
 }
 
 /// CSS `letter-spacing` for a short label: GPUI has none, so each character is its own box.
@@ -185,7 +178,7 @@ pub fn tracked(text: &str, spacing: f32) -> Div {
 
 pub fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: black(alpha),
+        color: rgba_hex(0, alpha),
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(0.),
@@ -195,7 +188,7 @@ pub fn shadow(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
 
 fn shadow_layer(y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
-        color: black(alpha),
+        color: rgba_hex(0, alpha),
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
@@ -228,7 +221,7 @@ pub fn icon_button(id: impl Into<ElementId>, path: &str, icon_size: f32, color: 
         .flex()
         .items_center()
         .justify_center()
-        .hover(|style| style.bg(black(HOVER_ALPHA)))
+        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
         .child(icon(path, icon_size, color))
 }
 
@@ -257,23 +250,23 @@ pub fn small_button(id: impl Into<ElementId>, label: &'static str, tone: ButtonT
         .child(label);
     match tone {
         ButtonTone::Primary => base
-            .bg(rgb(ACCENT))
+            .bg(rgb(accent_color()))
             .text_color(rgb(0xffffff))
             .shadow(shadow(1., 2., 0.12))
-            .hover(|style| style.bg(rgb(ACCENT_HOVER))),
+            .hover(|style| style.bg(rgb(accent_hover_color()))),
         ButtonTone::Secondary => base
-            .bg(rgb(BG_SURFACE))
-            .text_color(rgb(INK))
+            .bg(rgb(surface_color()))
+            .text_color(rgb(ink_color()))
             .border_1()
-            .border_color(black(BORDER_STRONG_ALPHA))
+            .border_color(neutral_tint(BORDER_STRONG_ALPHA))
             .shadow(shadow(1., 3., 0.05))
-            .hover(|style| style.bg(rgb(0xf3f3f3))),
+            .hover(|style| style.bg(rgb(crate::ui::hover_color()))),
         ButtonTone::Danger => base
-            .bg(rgba_hex(DANGER, 0.1))
-            .text_color(rgb(DANGER))
-            .hover(|style| style.bg(rgba_hex(DANGER, 0.16))),
+            .bg(rgba_hex(danger_color(), 0.1))
+            .text_color(rgb(danger_color()))
+            .hover(|style| style.bg(rgba_hex(danger_color(), 0.16))),
         ButtonTone::Ghost => base
-            .text_color(rgb(INK_SECONDARY))
-            .hover(|style| style.bg(black(HOVER_ALPHA)).text_color(rgb(INK))),
+            .text_color(rgb(secondary_color()))
+            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)).text_color(rgb(ink_color()))),
     }
 }

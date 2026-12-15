@@ -15,7 +15,7 @@ use crate::share_ui::{
     actions_row, area_box, button, field_label, in_background, note, page, page_header, problem, section_card, select_face, select_list,
     select_option, tick_row,
 };
-use crate::ui::{ACCENT, BG_SURFACE, BG_SURFACE_SUBTLE, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, FONT_MONO, INK, INK_SECONDARY, black, icon, paths, rgba_hex};
+use crate::ui::{accent_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, FONT_MONO, ink_color, secondary_color, neutral_tint, icon, paths, rgba_hex};
 
 pub enum ImportEvent {
     Close,
@@ -591,11 +591,11 @@ impl ImportPage {
             .flex_col()
             .gap(px(4.))
             .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
-            .child(div().text_size(px(12.5)).line_height(relative(1.5)).text_color(rgb(INK_SECONDARY)).child(text.into()))
+            .child(div().text_size(px(12.5)).line_height(relative(1.5)).text_color(rgb(secondary_color())).child(text.into()))
     }
 
     fn guide_box() -> Div {
-        div().flex().flex_col().gap(px(10.)).p(px(12.)).rounded(px(10.)).bg(rgb(BG_SURFACE_SUBTLE))
+        div().flex().flex_col().gap(px(10.)).p(px(12.)).rounded(px(10.)).bg(rgb(subtle_color()))
     }
 
     fn guide_head(text: Div, launch: Stateful<Div>) -> Div {
@@ -615,12 +615,12 @@ impl ImportPage {
             .rounded(px(12.))
             .border_2()
             .border_dashed()
-            .border_color(black(BORDER_STRONG_ALPHA))
-            .bg(rgb(BG_SURFACE_SUBTLE))
+            .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+            .bg(rgb(subtle_color()))
             .text_center()
-            .hover(|style| style.border_color(rgb(ACCENT)).bg(rgba_hex(ACCENT, 0.06)))
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(rgb(ACCENT)).bg(rgba_hex(ACCENT, 0.06)))
-            .child(icon(paths::IMPORT, 26., INK))
+            .hover(|style| style.border_color(rgb(accent_color())).bg(rgba_hex(accent_color(), 0.06)))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(rgb(accent_color())).bg(rgba_hex(accent_color(), 0.06)))
+            .child(icon(paths::IMPORT, 26., ink_color()))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(note(detail))
             .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)))
@@ -771,7 +771,7 @@ impl ImportPage {
         };
         card = card.child(self.file_head(found, cx));
         let existing: Vec<String> = self.vaults.iter().map(|vault| vault.name.clone()).collect();
-        let mut list = div().flex().flex_col().rounded(px(10.)).border_1().border_color(black(BORDER_ALPHA));
+        let mut list = div().flex().flex_col().rounded(px(10.)).border_1().border_color(neutral_tint(BORDER_ALPHA));
         for (index, (name, badge, new, entries)) in one_pux_vaults(found, &existing).into_iter().enumerate() {
             list = list.child(
                 div()
@@ -781,7 +781,7 @@ impl ImportPage {
                     .gap(px(10.))
                     .py(px(8.))
                     .px(px(12.))
-                    .when(index > 0, |row| row.border_t_1().border_color(black(BORDER_ALPHA)))
+                    .when(index > 0, |row| row.border_t_1().border_color(neutral_tint(BORDER_ALPHA)))
                     .child(
                         div()
                             .flex_1()
@@ -798,7 +798,7 @@ impl ImportPage {
                                     .rounded_full()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .map(|tag| if new { tag.bg(rgba_hex(ACCENT, 0.12)).text_color(rgb(ACCENT)) } else { tag.bg(black(0.06)).text_color(rgb(INK_SECONDARY)) })
+                                    .map(|tag| if new { tag.bg(rgba_hex(accent_color(), 0.12)).text_color(rgb(accent_color())) } else { tag.bg(neutral_tint(0.06)).text_color(rgb(secondary_color())) })
                                     .child(badge),
                             ),
                     )
@@ -908,9 +908,9 @@ impl ImportPage {
                             .border_1()
                             .map(|pill| {
                                 if active {
-                                    pill.border_color(rgb(ACCENT)).bg(rgba_hex(ACCENT, 0.1)).text_color(rgb(ACCENT))
+                                    pill.border_color(rgb(accent_color())).bg(rgba_hex(accent_color(), 0.1)).text_color(rgb(accent_color()))
                                 } else {
-                                    pill.border_color(black(BORDER_ALPHA)).bg(rgb(BG_SURFACE)).text_color(rgb(INK_SECONDARY))
+                                    pill.border_color(neutral_tint(BORDER_ALPHA)).bg(rgb(surface_color())).text_color(rgb(secondary_color()))
                                 }
                             })
                             .child(label)
@@ -969,7 +969,7 @@ impl ImportPage {
                     .gap(px(6.))
                     .text_size(px(12.5))
                     .child("Adresse copiée dans le presse-papiers :")
-                    .child(div().px(px(6.)).rounded(px(5.)).bg(black(0.06)).font_family(FONT_MONO).text_size(px(12.)).child(self.url_hint.clone())),
+                    .child(div().px(px(6.)).rounded(px(5.)).bg(neutral_tint(0.06)).font_family(FONT_MONO).text_size(px(12.)).child(self.url_hint.clone())),
             )
         })
     }
@@ -991,7 +991,7 @@ impl ImportPage {
             if !samples.is_empty() {
                 let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).child(note("Aperçu :"));
                 for title in &samples {
-                    row = row.child(div().px(px(8.)).py(px(2.)).rounded_full().bg(rgb(BG_SURFACE_SUBTLE)).text_size(px(12.)).child(title.clone()));
+                    row = row.child(div().px(px(8.)).py(px(2.)).rounded_full().bg(rgb(subtle_color())).text_size(px(12.)).child(title.clone()));
                 }
                 if total > samples.len() as u64 {
                     row = row.child(note(format!("+{} autres", total - samples.len() as u64)));
@@ -1027,7 +1027,7 @@ impl ImportPage {
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(12.5))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(0x34c759)))
                     .child(div().flex_1().min_w_0().child("Détection automatique active dans Téléchargements : dès que le navigateur enregistre le fichier, il apparaît ici.")),
             )
@@ -1075,8 +1075,8 @@ impl ImportPage {
                 .p(px(12.))
                 .rounded(px(10.))
                 .border_1()
-                .border_color(rgba_hex(ACCENT, 0.35))
-                .bg(rgba_hex(ACCENT, 0.06))
+                .border_color(rgba_hex(accent_color(), 0.35))
+                .bg(rgba_hex(accent_color(), 0.06))
                 .child(
                     div()
                         .flex_1()
@@ -1084,7 +1084,7 @@ impl ImportPage {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ACCENT)).child("Fichier détecté dans Téléchargements"))
+                        .child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(accent_color())).child("Fichier détecté dans Téléchargements"))
                         .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
                         .child(note(detected_meta(file))),
                 )
@@ -1125,13 +1125,13 @@ impl Render for ImportPage {
                         .border_1()
                         .map(|card| {
                             if active {
-                                card.bg(rgb(BG_SURFACE)).border_color(rgb(ACCENT))
+                                card.bg(rgb(surface_color())).border_color(rgb(accent_color()))
                             } else {
-                                card.bg(rgb(BG_SURFACE_SUBTLE)).border_color(black(BORDER_ALPHA)).hover(|style| style.border_color(black(BORDER_STRONG_ALPHA)))
+                                card.bg(rgb(subtle_color())).border_color(neutral_tint(BORDER_ALPHA)).hover(|style| style.border_color(neutral_tint(BORDER_STRONG_ALPHA)))
                             }
                         })
                         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(label))
-                        .child(div().text_size(px(11.5)).text_color(rgb(INK_SECONDARY)).child(detail))
+                        .child(div().text_size(px(11.5)).text_color(rgb(secondary_color())).child(detail))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.importing {
                                 this.choose_source(source, cx);

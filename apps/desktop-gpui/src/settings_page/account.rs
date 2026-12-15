@@ -9,7 +9,7 @@ use vault_desktop_engine::Command;
 use zeroize::Zeroizing;
 
 use super::{KitAction, SettingsEvent, SettingsPage, TotpSetup, button, card, logic, note};
-use crate::ui::{ACCENT, BG_SURFACE_SUBTLE, BORDER_ALPHA, ButtonTone, FONT_MONO, INK_SECONDARY, black, rgba_hex, small_button};
+use crate::ui::{accent_color, subtle_color, BORDER_ALPHA, ButtonTone, FONT_MONO, secondary_color, neutral_tint, rgba_hex, small_button};
 
 /// The SVG of a QR code as the backend draws it, written at twice its size so it stays sharp on
 /// a Retina screen, and the side it is shown at. `None` when the picture names no size.
@@ -66,7 +66,7 @@ impl SettingsPage {
                     .size(px(40.))
                     .flex_none()
                     .rounded_full()
-                    .bg(rgb(ACCENT))
+                    .bg(rgb(accent_color()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -100,7 +100,7 @@ impl SettingsPage {
                 if active {
                     badge.bg(rgba_hex(0x34c759, 0.14)).text_color(rgb(0x1f8a3d)).child("Active ✓")
                 } else {
-                    badge.bg(black(0.06)).text_color(rgb(INK_SECONDARY)).child("Non activée")
+                    badge.bg(neutral_tint(0.06)).text_color(rgb(secondary_color())).child("Non activée")
                 }
             });
         let mut body = card()
@@ -167,7 +167,7 @@ impl SettingsPage {
                             .rounded(px(10.))
                             .bg(rgb(0xffffff))
                             .border_1()
-                            .border_color(black(BORDER_ALPHA))
+                            .border_color(neutral_tint(BORDER_ALPHA))
                             .child(img(setup.qr.clone()).size(px(setup.size)).flex_none()),
                     )
                     .child(
@@ -198,7 +198,7 @@ impl SettingsPage {
                                             .px(px(10.))
                                             .py(px(6.))
                                             .rounded(px(7.))
-                                            .bg(rgb(BG_SURFACE_SUBTLE))
+                                            .bg(rgb(subtle_color()))
                                             .font_family(FONT_MONO)
                                             .text_size(px(12.))
                                             .child(setup.secret.clone()),
@@ -573,7 +573,7 @@ fn strength_meter(password: &str, confirm: &str) -> Div {
                 if met {
                     chip.bg(rgba_hex(0x34c759, 0.14)).text_color(rgb(0x1f8a3d))
                 } else {
-                    chip.bg(black(0.05)).text_color(rgb(INK_SECONDARY))
+                    chip.bg(neutral_tint(0.05)).text_color(rgb(secondary_color()))
                 }
             })
             .child(text)
@@ -588,7 +588,7 @@ fn strength_meter(password: &str, confirm: &str) -> Div {
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    div().flex_1().h(px(5.)).rounded_full().bg(black(0.08)).flex().when_some(strength, |track, strength| {
+                    div().flex_1().h(px(5.)).rounded_full().bg(neutral_tint(0.08)).flex().when_some(strength, |track, strength| {
                         track.child(div().h_full().rounded_full().w(relative(strength.ratio)).bg(rgb(strength.color)))
                     }),
                 )
@@ -596,7 +596,7 @@ fn strength_meter(password: &str, confirm: &str) -> Div {
                     div()
                         .flex_none()
                         .text_size(px(12.))
-                        .text_color(rgb(strength.map_or(INK_SECONDARY, |strength| strength.color)))
+                        .text_color(rgb(strength.map_or(secondary_color(), |strength| strength.color)))
                         .child(label),
                 ),
         )

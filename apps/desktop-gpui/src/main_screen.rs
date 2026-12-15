@@ -39,9 +39,9 @@ use crate::editor::{EditorEvent, EditorVault, ItemEditor, ItemPicker, PickerEven
 use crate::settings::Settings;
 use crate::vault::Vault;
 use crate::ui::{
-    ACCENT, ACCENT_HOVER, ACTIVE_ALPHA, AMBER, BG_DETAIL, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW,
-    BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK,
-    INK_SECONDARY, INK_TERTIARY, SLATE, black, column_popover_shadow, icon, icon_button, paths,
+    accent_color, accent_hover_color, ACTIVE_ALPHA, AMBER, detail_color, surface_color, subtle_color, window_color,
+    BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, danger_color, FONT_MONO, FONT_SANS, HOVER_ALPHA, ink_color,
+    secondary_color, tertiary_color, SLATE, neutral_tint, column_popover_shadow, icon, icon_button, paths,
     card_discs, kind_art, popover_shadow, rgba_hex, ring, shadow, small_button, tracked,
 };
 
@@ -129,7 +129,7 @@ impl Issue {
             Self::Leaked | Self::Reused | Self::Weak => 0xff3b30,
             Self::TwoFactor => 0x8e5cf6,
             Self::Http | Self::Old => AMBER,
-            Self::Passkey => ACCENT,
+            Self::Passkey => accent_color(),
         }
     }
 }
@@ -618,6 +618,7 @@ pub struct MainScreen {
     collections: collections::Collections,
     /// The setting that draws the notes as Markdown.
     markdown_notes: bool,
+    _appearance: Subscription,
     _subscriptions: [Subscription; 2],
 }
 
@@ -626,6 +627,10 @@ impl EventEmitter<MainEvent> for MainScreen {}
 impl MainScreen {
     pub fn new(snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
+        crate::ui::apply(&settings.theme, window, cx);
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            crate::ui::apply(&Settings::load().theme, window, cx);
+        });
         let collections = collections::Collections::read(&settings);
         let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
@@ -721,6 +726,7 @@ impl MainScreen {
             all_accounts: true,
             look: crate::look::Look::of(&settings),
             otp_link: None,
+            _appearance: appearance,
             _subscriptions: subscriptions,
         };
         screen.load_icons(settings.show_website_icons, cx);
@@ -1235,7 +1241,7 @@ impl MainScreen {
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }
-                SettingsEvent::Saved => this.settings_saved(cx),
+                SettingsEvent::Saved => this.settings_saved(window, cx),
             });
             self.settings = Some((page, watch));
         }
@@ -1315,8 +1321,9 @@ impl MainScreen {
     }
 
     /// Follows the one setting this screen keeps in memory: the search of known leaks.
-    fn settings_saved(&mut self, cx: &mut Context<Self>) {
+    fn settings_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = Settings::load();
+        crate::ui::apply(&settings.theme, window, cx);
         self.look = crate::look::Look::of(&settings);
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
@@ -1434,12 +1441,12 @@ impl MainScreen {
             .items_center()
             .text_size(px(13.5))
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .map(|row| {
                 if active {
-                    row.bg(black(ACTIVE_ALPHA))
+                    row.bg(neutral_tint(ACTIVE_ALPHA))
                 } else {
-                    row.hover(|style| style.bg(black(HOVER_ALPHA)))
+                    row.hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                 }
             })
             .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(leading))
@@ -1451,7 +1458,7 @@ impl MainScreen {
         div()
             .flex_none()
             .text_size(px(11.5))
-            .text_color(rgb(INK_TERTIARY))
+            .text_color(rgb(tertiary_color()))
             .child(count.to_string())
     }
 
@@ -1470,8 +1477,8 @@ impl MainScreen {
             .flex()
             .items_center()
             .justify_between()
-            .hover(|style| style.bg(black(HOVER_ALPHA)))
-            .when(self.popover == Some(Popover::Account), |trigger| trigger.bg(black(HOVER_ALPHA)))
+            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+            .when(self.popover == Some(Popover::Account), |trigger| trigger.bg(neutral_tint(HOVER_ALPHA)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Account, cx)))
             .child(
@@ -1490,7 +1497,7 @@ impl MainScreen {
                             .child(self.scope_name()),
                     ),
             )
-            .child(icon(paths::CHEVRON_DOWN, 14., INK));
+            .child(icon(paths::CHEVRON_DOWN, 14., ink_color()));
 
         let top = div()
             .flex()
@@ -1499,7 +1506,7 @@ impl MainScreen {
             .child(
                 self.nav_item(
                     "nav-all",
-                    icon(paths::GRID, 15., ACCENT).into_any_element(),
+                    icon(paths::GRID, 15., accent_color()).into_any_element(),
                     "Tous les éléments".into(),
                     is(Nav::All),
                     Nav::All,
@@ -1537,14 +1544,14 @@ impl MainScreen {
                 .justify_between()
                 .child(section_heading(&self.vaults_heading()))
                 .child(
-                    icon_button("add-vault", paths::PLUS, 14., INK_SECONDARY)
+                    icon_button("add-vault", paths::PLUS, 14., secondary_color())
                         .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
                 ),
         );
         for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
             let leading = match &vault.icon {
                 Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
-                None => icon(paths::LOCK, 15., INK_SECONDARY).into_any_element(),
+                None => icon(paths::LOCK, 15., secondary_color()).into_any_element(),
             };
             let mut row = self.nav_item(
                 ("vault", vault.id.as_u128() as usize),
@@ -1555,7 +1562,7 @@ impl MainScreen {
                 cx,
             );
             if vault.shared {
-                row = row.child(icon(paths::USERS, 13., INK_TERTIARY));
+                row = row.child(icon(paths::USERS, 13., tertiary_color()));
             }
             // The web build keeps 26 px at the right of every vault but Personal for the
             // "share" button that appears under the pointer.
@@ -1571,7 +1578,7 @@ impl MainScreen {
                     .child(row.flex_1().min_w_0())
                     .when(!vault.personal, |row| {
                         row.child(
-                            icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., INK_SECONDARY)
+                            icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., secondary_color())
                                 .size(px(26.))
                                 .invisible()
                                 .group_hover(line, |style| style.visible())
@@ -1597,7 +1604,7 @@ impl MainScreen {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(icon(if self.tags_open { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 12., INK_TERTIARY))
+                    .child(icon(if self.tags_open { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 12., tertiary_color()))
                     .child(section_heading("TAGS"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tags_open = !this.tags_open;
@@ -1626,7 +1633,7 @@ impl MainScreen {
             .mt(px(6.))
             .pt(px(10.))
             .border_t_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -1653,9 +1660,9 @@ impl MainScreen {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgba_hex(0xefeff3, 0.86))
+            .bg(rgba_hex(crate::ui::sidebar_color(), 0.86))
             .border_r_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             // The strip under the traffic lights: it moves the window, as a title bar does.
             .child(
                 div()
@@ -1689,18 +1696,18 @@ impl MainScreen {
                     .pb(px(12.))
                     .px(px(10.))
                     .border_t_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(INK_TERTIARY))
+                            .text_color(rgb(tertiary_color()))
                             .child("Actif jusqu'au verrouillage"),
                     )
                     .child(
-                        icon_button("settings", paths::SETTINGS, 15., INK_SECONDARY)
+                        icon_button("settings", paths::SETTINGS, 15., secondary_color())
                             .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
                     ),
             )
@@ -1716,14 +1723,14 @@ impl MainScreen {
             .h(px(32.))
             .rounded(px(9.))
             .border_1()
-            .border_color(if focused { rgb(ACCENT).into() } else { black(BORDER_STRONG_ALPHA) })
-            .bg(rgb(if focused { BG_SURFACE } else { BG_SURFACE_SUBTLE }))
+            .border_color(if focused { rgb(accent_color()).into() } else { neutral_tint(BORDER_STRONG_ALPHA) })
+            .bg(rgb(if focused { surface_color() } else { subtle_color() }))
             .flex()
             .items_center()
             // The field's own text starts 10 px in: with it, the text begins 33 px from the edge.
             .pl(px(22.))
             .text_size(px(13.))
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.close_popover(cx);
                 cx.stop_propagation();
@@ -1733,12 +1740,12 @@ impl MainScreen {
                     .absolute()
                     .left(px(10.))
                     .top(px(8.))
-                    .child(icon(paths::SEARCH, 14., INK_TERTIARY)),
+                    .child(icon(paths::SEARCH, 14., tertiary_color())),
             )
             .child(Input::new(&self.search).appearance(false).w_full());
         if focused {
             field = field.shadow(vec![BoxShadow {
-                color: rgba_hex(ACCENT, 0.18),
+                color: rgba_hex(accent_color(), 0.18),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
                 spread_radius: px(3.),
@@ -1753,9 +1760,9 @@ impl MainScreen {
             .gap(px(14.))
             .flex()
             .items_center()
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(crate::ui::panel_color()))
             .border_b_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(
                 div()
@@ -1787,8 +1794,8 @@ impl MainScreen {
                                     .items_center()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(ACCENT))
-                                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                                    .text_color(rgb(accent_color()))
+                                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                                     .child("Aide")
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Help, cx))),
                             )
@@ -1798,7 +1805,7 @@ impl MainScreen {
                                     menu = menu.child(
                                         Self::column_popover_item(("help-link", index))
                                             .child(div().flex_1().min_w_0().truncate().child(label))
-                                            .child(icon(paths::ARROW_RIGHT, 13., INK_SECONDARY))
+                                            .child(icon(paths::ARROW_RIGHT, 13., secondary_color()))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.close_popover(cx);
                                                 cx.open_url(url);
@@ -1807,7 +1814,7 @@ impl MainScreen {
                                 }
                                 // What the keyboard does in this window, then which build this is.
                                 menu = menu
-                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)))
+                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)))
                                     .child(div().flex_none().px(px(10.)).pt(px(4.)).child(section_heading("RACCOURCIS CLAVIER")));
                                 for (label, keys) in SHORTCUTS {
                                     menu = menu.child(
@@ -1820,18 +1827,18 @@ impl MainScreen {
                                             .px(px(10.))
                                             .text_size(px(13.5))
                                             .child(label)
-                                            .child(div().text_color(rgb(INK_SECONDARY)).child(keys)),
+                                            .child(div().text_color(rgb(secondary_color())).child(keys)),
                                     );
                                 }
                                 menu = menu
-                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)))
+                                    .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)))
                                     .child(
                                         div()
                                             .flex_none()
                                             .py(px(6.))
                                             .px(px(10.))
                                             .text_size(px(12.))
-                                            .text_color(rgb(INK_SECONDARY))
+                                            .text_color(rgb(secondary_color()))
                                             .child(concat!("LocalVault ", env!("CARGO_PKG_VERSION"), ", fenêtre Rust")),
                                     );
                                 wrap.child(deferred(menu).with_priority(1))
@@ -1844,14 +1851,14 @@ impl MainScreen {
                             .px(px(13.))
                             .gap(px(6.))
                             .rounded(px(10.))
-                            .bg(rgb(ACCENT))
+                            .bg(rgb(accent_color()))
                             .shadow(shadow(1., 2., 0.12))
                             .flex()
                             .items_center()
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(0xffffff))
-                            .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+                            .hover(|style| style.bg(rgb(accent_hover_color())))
                             .child(icon(paths::PLUS, 14., 0xffffff))
                             .child("Nouvel élément")
                             .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
@@ -1895,7 +1902,7 @@ impl MainScreen {
                     .items_center()
                     .justify_center()
                     .child(div().text_size(px(36.)).line_height(relative(1.05)).font_weight(FontWeight::BOLD).child(report.score.to_string()))
-                    .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(verdict)),
+                    .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(verdict)),
             )
             .child(
                 div()
@@ -1905,13 +1912,13 @@ impl MainScreen {
                     .gap(px(6.))
                     .flex_1()
                     .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Sécurité de vos comptes"))
-                    .child(div().text_size(px(13.5)).text_color(rgb(INK_SECONDARY)).child(match report.alerts.len() {
+                    .child(div().text_size(px(13.5)).text_color(rgb(secondary_color())).child(match report.alerts.len() {
                         0 => "Rien à corriger. Analysé à l'instant, sur cet ordinateur.".to_string(),
                         1 => "1 alerte à traiter. Analysé à l'instant, sur cet ordinateur.".to_string(),
                         count => format!("{count} alertes à traiter. Analysé à l'instant, sur cet ordinateur."),
                     }))
                     .when(report.dismissed_count > 0, |column| {
-                        column.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(match report.dismissed_count {
+                        column.child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(match report.dismissed_count {
                             1 => "1 alerte ignorée n'est pas comptée.".to_string(),
                             count => format!("{count} alertes ignorées ne sont pas comptées."),
                         }))
@@ -1925,13 +1932,13 @@ impl MainScreen {
                 .flex_1()
                 .min_w(px(150.))
                 .rounded(px(12.))
-                .bg(black(HOVER_ALPHA))
+                .bg(neutral_tint(HOVER_ALPHA))
                 .py(px(12.))
                 .px(px(14.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(label))
+                .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(label))
                 .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child(value))
         };
         let share = |value: Option<u32>| value.map_or("Aucun".to_string(), |value| format!("{value} %"));
@@ -1955,7 +1962,7 @@ impl MainScreen {
         let heading = |text: &'static str| div().text_size(px(14.5)).font_weight(FontWeight::BOLD).child(text);
         let mut first = card_shell().py(px(16.)).px(px(18.)).gap(px(4.)).child(heading("À corriger en premier"));
         if audit.actions.is_empty() {
-            first = first.child(div().pt(px(6.)).text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Rien à corriger pour le moment."));
+            first = first.child(div().pt(px(6.)).text_size(px(13.)).text_color(rgb(secondary_color())).child("Rien à corriger pour le moment."));
         }
         for (index, action) in audit.actions.iter().enumerate() {
             let (issue, item) = (action.issue, action.item);
@@ -1964,7 +1971,7 @@ impl MainScreen {
                     .id(("action", index))
                     .py(px(10.))
                     .border_t_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .flex()
                     .items_center()
                     .gap(px(12.))
@@ -1984,7 +1991,7 @@ impl MainScreen {
                             .flex_1()
                             .min_w_0()
                             .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(action.title.clone()))
-                            .child(div().truncate().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(action.detail.clone())),
+                            .child(div().truncate().text_size(px(12.5)).text_color(rgb(secondary_color())).child(action.detail.clone())),
                     )
                     .child(
                         div()
@@ -2005,11 +2012,11 @@ impl MainScreen {
                             .px(px(12.))
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(black(BORDER_ALPHA))
+                            .border_color(neutral_tint(BORDER_ALPHA))
                             .text_size(px(13.))
                             .child("Voir"),
                     )
-                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_nav(Nav::Issue(issue), window, cx);
                         if let Some(item) = item {
@@ -2020,7 +2027,7 @@ impl MainScreen {
         }
 
         let total: usize = audit.strengths.iter().sum();
-        let mut bar = div().h(px(12.)).rounded_full().overflow_hidden().flex().bg(black(BORDER_ALPHA));
+        let mut bar = div().h(px(12.)).rounded_full().overflow_hidden().flex().bg(neutral_tint(BORDER_ALPHA));
         for (count, color) in audit.strengths.iter().zip([0x248a3d, 0x68b92e, AMBER, 0xff3b30]) {
             if *count > 0 {
                 bar = bar.child(div().h_full().w(relative(*count as f32 / total.max(1) as f32)).bg(rgb(color)));
@@ -2028,19 +2035,19 @@ impl MainScreen {
         }
         let [strong, good, medium, weak] = audit.strengths;
         let strength = card_shell().flex_1().min_w(px(300.)).py(px(16.)).px(px(18.)).gap(px(12.)).child(heading("Robustesse")).child(if total == 0 {
-            div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun mot de passe enregistré pour le moment.")
+            div().text_size(px(13.)).text_color(rgb(secondary_color())).child("Aucun mot de passe enregistré pour le moment.")
         } else {
             div().flex().flex_col().gap(px(10.)).child(bar).child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(format!("{strong} forts · {good} bons · {medium} moyens · {weak} faibles")),
             )
         });
 
         let mut by_vault = card_shell().flex_1().min_w(px(300.)).py(px(16.)).px(px(18.)).gap(px(10.)).child(heading("Par coffre"));
         if audit.vault_scores.is_empty() {
-            by_vault = by_vault.child(div().text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child("Aucun identifiant enregistré pour le moment."));
+            by_vault = by_vault.child(div().text_size(px(13.)).text_color(rgb(secondary_color())).child("Aucun identifiant enregistré pour le moment."));
         }
         for (vault, score) in &audit.vault_scores {
             let Some(name) = self.vaults.iter().find(|row| row.id == *vault).map(|row| row.name.clone()) else {
@@ -2054,7 +2061,7 @@ impl MainScreen {
                     .text_size(px(12.5))
                     .child(div().w(px(110.)).flex_none().truncate().child(name))
                     .child(
-                        div().flex_1().h(px(8.)).rounded_full().overflow_hidden().bg(black(BORDER_ALPHA)).child(
+                        div().flex_1().h(px(8.)).rounded_full().overflow_hidden().bg(neutral_tint(BORDER_ALPHA)).child(
                             div().h_full().w(relative(*score as f32 / 100.)).rounded_full().bg(rgb(score_color(*score))),
                         ),
                     )
@@ -2078,18 +2085,18 @@ impl MainScreen {
                         div()
                             .text_size(px(24.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(if count == 0 { INK_SECONDARY } else { issue.tint() }))
+                            .text_color(rgb(if count == 0 { secondary_color() } else { issue.tint() }))
                             .child(if unknown { "?".to_string() } else { count.to_string() }),
                     )
-                    .child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(issue.title()))
+                    .child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(issue.title()))
                     .when(count > 0, |card| {
-                        card.hover(|style| style.bg(rgb(0xf7f7f7)))
+                        card.hover(|style| style.bg(rgb(crate::ui::hover_color())))
                             .on_click(cx.listener(move |this, _, window, cx| this.select_nav(Nav::Issue(issue), window, cx)))
                     }),
             );
         }
 
-        div().id("watchtower").flex_1().min_h_0().overflow_y_scroll().bg(rgb(BG_WINDOW)).child(
+        div().id("watchtower").flex_1().min_h_0().overflow_y_scroll().bg(rgb(window_color())).child(
             div()
                 .max_w(px(940.))
                 .p(px(24.))
@@ -2104,7 +2111,7 @@ impl MainScreen {
                 .child(
                     div()
                         .text_size(px(11.5))
-                        .text_color(rgb(INK_SECONDARY))
+                        .text_color(rgb(secondary_color()))
                         .child("Sites à clés d'accès : Passkeys Directory, par 2factorauth (CC BY 4.0). Sites à 2FA : 2FA Directory, par 2factorauth (licence MIT)."),
                 ),
         )
@@ -2128,7 +2135,7 @@ impl MainScreen {
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(text))
+            .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(rgb(secondary_color())).child(text))
             .when_some(action, |row, label| {
                 row.child(
                     div()
@@ -2138,9 +2145,9 @@ impl MainScreen {
                         .px(px(12.))
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(black(BORDER_ALPHA))
+                        .border_color(neutral_tint(BORDER_ALPHA))
                         .text_size(px(13.))
-                        .hover(|style| style.bg(black(HOVER_ALPHA)))
+                        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| if off { this.enable_leaks(cx) } else { this.check_leaks(cx) })),
                 )
@@ -2155,7 +2162,7 @@ impl MainScreen {
             return column;
         };
         if history.len() < 2 {
-            return column.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child("Le suivi du score commence aujourd'hui."));
+            return column.child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child("Le suivi du score commence aujourd'hui."));
         }
         let mut bars = div().h(px(56.)).flex().items_end().gap(px(3.));
         for (_, score) in history {
@@ -2167,7 +2174,7 @@ impl MainScreen {
             std::cmp::Ordering::Less => format!("-{} points en {days} j", first - last),
             std::cmp::Ordering::Equal => format!("Stable depuis {days} j"),
         };
-        column.child(bars).child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(moved))
+        column.child(bars).child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(moved))
     }
 
     // ---- List ------------------------------------------------------------------------------
@@ -2178,7 +2185,7 @@ impl MainScreen {
         let filter = self.filter_query(cx);
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
-            None => (icon(paths::GRID, 15., ACCENT), "Toutes les catégories"),
+            None => (icon(paths::GRID, 15., accent_color()), "Toutes les catégories"),
             Some(kind) => (kind_art(kind, 17.), category(kind).plural),
         };
         let categories = div()
@@ -2197,7 +2204,7 @@ impl MainScreen {
                     .hover(|style| style.bg(rgba_hex(0x1a6dff, 0.14)))
                     .child(trigger_icon)
                     .child(div().min_w_0().truncate().text_size(px(13.5)).child(trigger_label))
-                    .child(icon(paths::CHEVRON_DOWN, 13., INK_SECONDARY))
+                    .child(icon(paths::CHEVRON_DOWN, 13., secondary_color()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Categories, cx))),
             )
@@ -2205,9 +2212,9 @@ impl MainScreen {
                 let mut menu = Self::column_popover("categories-menu").left_0().w(px(264.)).max_h(px(520.));
                 menu = menu.child(
                     Self::column_popover_item("category-all")
-                        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., ACCENT)))
+                        .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(icon(paths::GRID, 16., accent_color())))
                         .child(div().flex_1().min_w_0().truncate().child("Toutes les catégories"))
-                        .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
+                        .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                         .on_click(cx.listener(|this, _, _, cx| this.choose_category(None, cx))),
                 );
                 // Only the kinds this list holds, the everyday ones first, the others under a line.
@@ -2218,26 +2225,26 @@ impl MainScreen {
                     let meta = category(kind);
                     if !meta.primary && !ruled {
                         ruled = true;
-                        menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(black(BORDER_ALPHA)));
+                        menu = menu.child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)));
                     }
                     menu = menu.child(
                         Self::column_popover_item(("category", index))
                             .child(kind_art(kind, 20.))
                             .child(div().flex_1().min_w_0().truncate().child(meta.plural))
-                            .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., ACCENT)))
+                            .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_category(Some(kind), cx))),
                     );
                 }
                 wrap.child(deferred(menu).with_priority(1))
             });
 
-        let filter_button = icon_button("filter", paths::FILTER_LIST, 15., if filtering { ACCENT } else { INK_SECONDARY })
+        let filter_button = icon_button("filter", paths::FILTER_LIST, 15., if filtering { accent_color() } else { secondary_color() })
             .when(filtering, |button| button.bg(rgba_hex(0x1a6dff, 0.12)))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)));
         let sort = div()
             .relative()
             .child(
-                icon_button("sort", paths::SORT, 15., INK_SECONDARY)
+                icon_button("sort", paths::SORT, 15., secondary_color())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Sort, cx))),
             )
@@ -2256,7 +2263,7 @@ impl MainScreen {
                     menu = menu.child(
                         Self::column_popover_item(("sort-mode", index))
                             .child(div().flex_1().min_w_0().truncate().child(label))
-                            .when(active, |item| item.child(icon(paths::CHECK, 13., ACCENT)))
+                            .when(active, |item| item.child(icon(paths::CHECK, 13., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_sort(mode, cx))),
                     );
                 }
@@ -2270,7 +2277,7 @@ impl MainScreen {
             .items_center()
             .justify_between()
             .border_b_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .child(categories)
             .child(div().flex().flex_none().gap(px(2.)).child(filter_button).child(sort));
 
@@ -2284,8 +2291,8 @@ impl MainScreen {
                 .py(px(6.))
                 .px(px(10.))
                 .border_b_1()
-                .border_color(black(BORDER_ALPHA))
-                .bg(rgb(BG_SURFACE_SUBTLE))
+                .border_color(neutral_tint(BORDER_ALPHA))
+                .bg(rgb(subtle_color()))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
                     if this.popover.is_some() {
                         this.close_popover(cx);
@@ -2293,7 +2300,7 @@ impl MainScreen {
                         this.close_filter(window, cx);
                     }
                 }))
-                .child(icon(paths::SEARCH, 13., INK))
+                .child(icon(paths::SEARCH, 13., ink_color()))
                 .child(div().flex_1().min_w_0().child(bare_input(&self.filter, 12.5, 20.1)))
                 .when(!self.filter.read(cx).value().is_empty(), |row| {
                     row.child(
@@ -2305,8 +2312,8 @@ impl MainScreen {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|style| style.bg(black(HOVER_ALPHA)))
-                            .child(icon(paths::CLOSE, 12., INK))
+                            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                            .child(icon(paths::CLOSE, 12., ink_color()))
                             .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                     )
                 })
@@ -2323,10 +2330,10 @@ impl MainScreen {
                 .py(px(8.))
                 .px(px(12.))
                 .border_b_1()
-                .border_color(black(BORDER_ALPHA))
-                .bg(rgb(BG_SURFACE_SUBTLE))
+                .border_color(neutral_tint(BORDER_ALPHA))
+                .bg(rgb(subtle_color()))
                 .text_size(px(12.))
-                .text_color(rgb(INK_SECONDARY))
+                .text_color(rgb(secondary_color()))
                 .child("Purge auto après 30 jours")
                 .child(
                     small_button("empty-trash", "Vider la corbeille", ButtonTone::Danger)
@@ -2351,7 +2358,7 @@ impl MainScreen {
                     .px(px(16.))
                     .text_center()
                     .text_size(px(13.))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(if searching || !filter.is_empty() {
                         SharedString::from("Aucun résultat.")
                     } else {
@@ -2380,7 +2387,7 @@ impl MainScreen {
                             .when(last_month.is_some(), |header| header.mt(px(2.)))
                             .text_size(px(11.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(ink_color()))
                             .child(tracked(&month, 0.55)),
                     );
                     last_month = Some(month);
@@ -2394,9 +2401,9 @@ impl MainScreen {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(crate::ui::panel_color()))
             .border_r_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .child(bar)
             .children(filter_row)
             .children(trash_bar)
@@ -2416,11 +2423,11 @@ impl MainScreen {
             .flex_col()
             .gap(px(2.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(column_popover_shadow())
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
@@ -2436,7 +2443,7 @@ impl MainScreen {
             .px(px(10.))
             .rounded(px(8.))
             .text_size(px(13.5))
-            .hover(|style| style.bg(black(HOVER_ALPHA)))
+            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
     }
 
     /// `drawAccountMenu()`: the accounts, then what concerns them, the settings and the lock.
@@ -2452,23 +2459,23 @@ impl MainScreen {
                 .rounded(px(9.))
                 .text_size(px(13.5))
                 .font_weight(FontWeight::MEDIUM)
-                .hover(|style| style.bg(black(HOVER_ALPHA)))
+                .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
         };
         let round = |path: &str| {
             div()
                 .size(px(28.))
                 .flex_none()
                 .rounded_full()
-                .bg(rgb(BG_SURFACE))
+                .bg(rgb(surface_color()))
                 .border_2()
-                .border_color(rgb(ACCENT))
+                .border_color(rgb(accent_color()))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(path, 14., ACCENT))
+                .child(icon(path, 14., accent_color()))
         };
         let label = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
-        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA));
+        let separator = || div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(neutral_tint(BORDER_ALPHA));
         let entry = |id: &'static str, text: &'static str, keys: &'static str| {
             div()
                 .id(id)
@@ -2481,13 +2488,13 @@ impl MainScreen {
                 .px(px(10.))
                 .rounded(px(8.))
                 .text_size(px(13.))
-                .hover(|style| style.bg(rgb(ACCENT)).text_color(rgb(0xffffff)))
+                .hover(|style| style.bg(rgb(accent_color())).text_color(rgb(0xffffff)))
                 .child(text)
                 .when(!keys.is_empty(), |entry| {
                     entry.child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(INK_TERTIARY))
+                            .text_color(rgb(tertiary_color()))
                             .group_hover(id, |style| style.text_color(rgba_hex(0xffffff, 0.85)))
                             .child(keys),
                     )
@@ -2513,23 +2520,23 @@ impl MainScreen {
             .flex_col()
             .gap(px(2.))
             .rounded(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(surface_color()))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .shadow(popover_shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 row("menu-all".into())
                     .child(round(paths::LOCK))
                     .child(label("Tous les comptes".into()))
-                    .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(true)),
             )
             .child(
                 row("menu-account".into())
                     .child(account_avatar(&self.account_name))
                     .child(label(self.account_name.clone()))
-                    .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(false)),
             )
             .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, color))| {
@@ -2544,7 +2551,7 @@ impl MainScreen {
             }))
             .child(
                 row("menu-add-account".into())
-                    .text_color(rgb(ACCENT))
+                    .text_color(rgb(accent_color()))
                     .child(round(paths::PLUS))
                     .child(label("Ajouter ou rejoindre un compte…".into()))
                     .on_click(accounts(Start::Add)),
@@ -2597,7 +2604,7 @@ impl MainScreen {
                         if active {
                             badge.bg(rgba_hex(0xffffff, 0.22)).text_color(rgb(0xffffff))
                         } else {
-                            badge.bg(rgb(BG_SURFACE_SUBTLE)).text_color(rgb(INK_SECONDARY))
+                            badge.bg(rgb(subtle_color())).text_color(rgb(secondary_color()))
                         }
                     })
                     .child("2FA"),
@@ -2616,9 +2623,9 @@ impl MainScreen {
             .items_center()
             .map(|line| {
                 if active {
-                    line.bg(rgb(ACCENT))
+                    line.bg(rgb(accent_color()))
                 } else {
-                    line.hover(|style| style.bg(black(HOVER_ALPHA)))
+                    line.hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                 }
             })
             .child(self.badge(row.id, row.kind, &row.title, &row.hosts, BadgeSize::of_row(self.look)).unwrap_or_else(|| match row.card_network {
@@ -2637,7 +2644,7 @@ impl MainScreen {
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if active { 0xffffff } else { INK }))
+                            .text_color(rgb(if active { 0xffffff } else { ink_color() }))
                             .child(title),
                     )
                     .child(
@@ -2647,7 +2654,7 @@ impl MainScreen {
                             .text_color(if active {
                                 rgba_hex(0xffffff, 0.84)
                             } else {
-                                rgb(INK_SECONDARY).into()
+                                rgb(secondary_color()).into()
                             })
                             .child(subtitle),
                     ),
@@ -2665,7 +2672,7 @@ impl MainScreen {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .bg(rgb(BG_DETAIL))
+            .bg(rgb(detail_color()))
             .pt(px(26.))
             .px(px(32.))
             .pb(px(48.));
@@ -2744,7 +2751,7 @@ impl MainScreen {
                         .ml(px(4.))
                         .text_size(px(12.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(INK_TERTIARY))
+                        .text_color(rgb(tertiary_color()))
                         .child(tracked(&name.to_uppercase(), 0.36)),
                 )
                 .child(section.build());
@@ -2756,7 +2763,7 @@ impl MainScreen {
                     if self.markdown_notes {
                         markdown::note(&item.notes)
                     } else {
-                        div().text_size(px(14.)).text_color(rgb(INK)).child(item.notes.to_string())
+                        div().text_size(px(14.)).text_color(rgb(ink_color())).child(item.notes.to_string())
                     },
                 ),
             );
@@ -2781,8 +2788,8 @@ impl MainScreen {
                         .py(px(4.))
                         .px(px(10.))
                         .rounded_full()
-                        .bg(rgba_hex(ACCENT, 0.13))
-                        .text_color(rgb(ACCENT))
+                        .bg(rgba_hex(accent_color(), 0.13))
+                        .text_color(rgb(accent_color()))
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!("# {tag}")),
@@ -2811,9 +2818,9 @@ impl MainScreen {
         if item.deleted {
             let days = days_left_in_trash(item.deleted_at);
             return banner
-                .bg(rgba_hex(DANGER, 0.1))
+                .bg(rgba_hex(danger_color(), 0.1))
                 .border_color(rgba_hex(0xff3b30, 0.22))
-                .text_color(rgb(DANGER))
+                .text_color(rgb(danger_color()))
                 .child(div().flex_1().min_w_0().child(format!(
                     "Dans la corbeille · suppression définitive dans {days} jour{}.",
                     if days > 1 { "s" } else { "" }
@@ -2831,9 +2838,9 @@ impl MainScreen {
                 );
         }
         banner
-            .bg(rgb(BG_SURFACE_SUBTLE))
-            .border_color(black(BORDER_ALPHA))
-            .text_color(rgb(INK_SECONDARY))
+            .bg(rgb(subtle_color()))
+            .border_color(neutral_tint(BORDER_ALPHA))
+            .text_color(rgb(secondary_color()))
             .child(div().flex_1().min_w_0().child("Cet élément est archivé et masqué des vues courantes."))
             .child(
                 actions
@@ -2870,14 +2877,14 @@ impl MainScreen {
                     .text_size(px(22.))
                     .line_height(px(26.4))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(ink_color()))
                     .child(if item.title.is_empty() { "Sans titre".to_string() } else { item.title.clone() }),
             )
             .child(
                 div()
                     .mt(px(2.))
                     .text_size(px(13.))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(subtitle),
             );
         if let Some(vault) = vault {
@@ -2887,8 +2894,8 @@ impl MainScreen {
                     .py(px(2.))
                     .px(px(8.))
                     .rounded_full()
-                    .bg(rgb(BG_SURFACE_SUBTLE))
-                    .text_color(rgb(INK_SECONDARY))
+                    .bg(rgb(subtle_color()))
+                    .text_color(rgb(secondary_color()))
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(vault.name.clone()),
@@ -2920,7 +2927,7 @@ impl MainScreen {
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            icon_button("favorite", paths::STAR, 16., if favorite { AMBER } else { INK_SECONDARY })
+                            icon_button("favorite", paths::STAR, 16., if favorite { AMBER } else { secondary_color() })
                                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(id, !favorite, cx))),
                         )
                         .child(small_button("edit", "Modifier", ButtonTone::Secondary).on_click(cx.listener(
@@ -2958,10 +2965,10 @@ impl MainScreen {
         let masked = matches!(kind, RowKind::Password | RowKind::Secret);
         let revealed = self.revealed.contains(&key);
         let shown = if masked && !revealed { MASK.to_string() } else { value.to_string() };
-        let mut text = div().truncate().text_color(rgb(INK));
+        let mut text = div().truncate().text_color(rgb(ink_color()));
         text = match kind {
             RowKind::Password | RowKind::Secret => text.font_family(FONT_MONO).text_size(px(13.5)),
-            RowKind::Link => text.text_size(px(14.)).text_color(rgb(ACCENT)).underline(),
+            RowKind::Link => text.text_size(px(14.)).text_color(rgb(accent_color())).underline(),
             RowKind::Plain => text.text_size(px(14.)),
         };
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
@@ -2976,9 +2983,9 @@ impl MainScreen {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(strength.label)
-                    .child(ring(strength.ratio, strength.color, INK_SECONDARY, 16.)),
+                    .child(ring(strength.ratio, strength.color, secondary_color(), 16.)),
             );
         }
         if masked {
@@ -2986,7 +2993,7 @@ impl MainScreen {
                 let large_label = label.clone();
                 let large_text = Zeroizing::new(value.to_string());
                 actions = actions.child(
-                    icon_button((ElementId::from(key.clone()), "large"), paths::LARGE_TYPE, 15., INK_SECONDARY).on_click(
+                    icon_button((ElementId::from(key.clone()), "large"), paths::LARGE_TYPE, 15., secondary_color()).on_click(
                         cx.listener(move |this, _, _, cx| this.open_large_type(large_label.clone(), large_text.clone(), cx)),
                     ),
                 );
@@ -2997,7 +3004,7 @@ impl MainScreen {
                     (ElementId::from(key.clone()), "eye"),
                     if revealed { paths::EYE_OFF } else { paths::EYE },
                     16.,
-                    INK_SECONDARY,
+                    secondary_color(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_reveal(toggle_key.clone(), cx))),
             );
@@ -3066,7 +3073,7 @@ impl MainScreen {
                     0x34c759
                 };
                 actions = actions
-                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., INK_SECONDARY)
+                    .child(icon_button("totp-large", paths::LARGE_TYPE, 15., secondary_color())
                         .on_click(cx.listener(move |this, _, _, cx| this.enlarge_totp(id, cx))))
                     .when(self.detail.as_ref().is_some_and(|item| !item.archived && !item.deleted), |actions| {
                         actions.child(small_button("totp-move", "Déplacer", ButtonTone::Secondary)
@@ -3091,7 +3098,7 @@ impl MainScreen {
                                 .font_family(FONT_MONO)
                                 .text_size(px(18.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(ink_color()))
                                 .child(tracked(&format_totp(&code.code), 0.72)),
                         )
                         .child(
@@ -3099,12 +3106,12 @@ impl MainScreen {
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))
-                                .child(ring(seconds as f32 / period as f32, ring_color, INK_SECONDARY, 17.))
+                                .child(ring(seconds as f32 / period as f32, ring_color, secondary_color(), 17.))
                                 .child(
                                     div()
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(INK_SECONDARY))
+                                        .text_color(rgb(secondary_color()))
                                         .child(seconds.to_string()),
                                 ),
                         ),
@@ -3113,7 +3120,7 @@ impl MainScreen {
             Err(err) => copy.child(
                 div()
                     .text_size(px(14.))
-                    .text_color(rgb(crate::ui::DANGER))
+                    .text_color(rgb(crate::ui::danger_color()))
                     .child(format!("Code indisponible : {err}")),
             ),
         };
@@ -3149,8 +3156,8 @@ impl Render for MainScreen {
             .font_family(FONT_SANS)
             .text_size(px(self.look.base_text()))
             .line_height(relative(1.45))
-            .bg(rgb(BG_WINDOW))
-            .text_color(rgb(INK))
+            .bg(rgb(window_color()))
+            .text_color(rgb(ink_color()))
             .child(self.sidebar(searching, cx))
             .child(
                 div()
@@ -3204,11 +3211,11 @@ impl Render for MainScreen {
                         .py(px(10.))
                         .px(px(16.))
                         .rounded_full()
-                        .bg(rgba_hex(INK, 0.92))
+                        .bg(rgba_hex(ink_color(), 0.92))
                         .shadow(shadow(10., 28., 0.22))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(surface_color()))
                         .child(text),
                 )
             })
@@ -3309,7 +3316,7 @@ impl Card {
             card = card.child(if index == 0 {
                 row
             } else {
-                row.border_t_1().border_color(black(BORDER_ALPHA))
+                row.border_t_1().border_color(neutral_tint(BORDER_ALPHA))
             });
         }
         card
@@ -3322,9 +3329,9 @@ fn card_shell() -> Div {
         .flex()
         .flex_col()
         .rounded(px(14.))
-        .bg(rgb(BG_SURFACE))
+        .bg(rgb(surface_color()))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
         .shadow(shadow(1., 3., 0.05))
 }
 
@@ -3332,7 +3339,7 @@ fn row_label(label: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(INK_SECONDARY))
+        .text_color(rgb(secondary_color()))
         .child(label.into())
 }
 
@@ -3341,7 +3348,7 @@ fn section_heading(text: &str) -> Div {
     div()
         .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
-        .text_color(rgb(INK_TERTIARY))
+        .text_color(rgb(tertiary_color()))
         .child(tracked(text, 0.66))
 }
 
@@ -3419,7 +3426,7 @@ pub(crate) fn item_badge(kind: ItemKind, title: &str, first_url: &str, size: Bad
         .rounded(px(radius))
         .bg(rgb(background))
         .border_1()
-        .border_color(black(0.06))
+        .border_color(neutral_tint(0.06))
         .text_size(px(font))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(foreground))

@@ -27,8 +27,8 @@ use crate::engine::Engine;
 use crate::main_screen::initials;
 use crate::settings::PRIMARY_ACCOUNT_ID;
 use crate::ui::{
-    ACCENT, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, BORDER_ALPHA, ButtonTone, DANGER, FONT_MONO, FONT_SANS, INK,
-    INK_SECONDARY, black, icon, icon_button, paths, rgba_hex, shadow, tracked,
+    accent_color, surface_color, subtle_color, window_color, BORDER_ALPHA, ButtonTone, danger_color, FONT_MONO, FONT_SANS, ink_color,
+    secondary_color, neutral_tint, icon, icon_button, paths, rgba_hex, shadow, tracked,
 };
 
 const SHIPPED_APP_OPEN: &str = "LocalVault est ouvert : quittez-le avant de modifier les comptes ici.";
@@ -242,7 +242,7 @@ fn swatch(id: impl Into<ElementId>, color: &str, chosen: bool) -> Stateful<Div> 
         .flex_none()
         .rounded_full()
         .border_2()
-        .border_color(if chosen { rgb(ACCENT).into() } else { black(0.) })
+        .border_color(if chosen { rgb(accent_color()).into() } else { neutral_tint(0.) })
         .flex()
         .items_center()
         .justify_center()
@@ -251,7 +251,7 @@ fn swatch(id: impl Into<ElementId>, color: &str, chosen: bool) -> Stateful<Div> 
 
 /// A password field with the eye that shows what is typed.
 fn password_field(id: &'static str, state: &Entity<InputState>, revealed: bool) -> (Div, Stateful<Div>) {
-    (field(state), icon_button(id, if revealed { paths::EYE_OFF } else { paths::EYE }, 16., INK_SECONDARY))
+    (field(state), icon_button(id, if revealed { paths::EYE_OFF } else { paths::EYE }, 16., secondary_color()))
 }
 
 /// `.segmented`: two choices side by side, the chosen one raised.
@@ -265,13 +265,13 @@ fn segment(id: &'static str, label: &'static str, chosen: bool) -> Stateful<Div>
         .items_center()
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(if chosen { INK } else { INK_SECONDARY }))
-        .when(chosen, |segment| segment.bg(rgb(BG_SURFACE)).shadow(shadow(1., 3., 0.12)))
+        .text_color(rgb(if chosen { ink_color() } else { secondary_color() }))
+        .when(chosen, |segment| segment.bg(rgb(surface_color())).shadow(shadow(1., 3., 0.12)))
         .child(label)
 }
 
 fn segmented() -> Div {
-    div().flex().flex_none().p(px(3.)).gap(px(2.)).rounded(px(9.)).bg(rgb(BG_SURFACE_SUBTLE))
+    div().flex().flex_none().p(px(3.)).gap(px(2.)).rounded(px(9.)).bg(rgb(subtle_color()))
 }
 
 /// `.check-inline` and the switches of the forms: a box, ticked or not, and its text.
@@ -288,8 +288,8 @@ fn check(id: &'static str, on: bool, label: impl Into<SharedString>) -> Stateful
                 .flex_none()
                 .rounded(px(5.))
                 .border_1()
-                .border_color(if on { rgb(ACCENT).into() } else { black(0.3) })
-                .bg(if on { rgb(ACCENT) } else { rgb(BG_SURFACE) })
+                .border_color(if on { rgb(accent_color()).into() } else { neutral_tint(0.3) })
+                .bg(if on { rgb(accent_color()) } else { rgb(surface_color()) })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -325,8 +325,8 @@ fn strength_block(password: &str, confirm: &str) -> Div {
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    div().flex_1().h(px(6.)).rounded_full().bg(rgb(BG_SURFACE_SUBTLE)).border_1().border_color(black(BORDER_ALPHA)).overflow_hidden().child(
-                        div().h_full().rounded_full().w(relative(found.map_or(0., |found| found.ratio))).bg(rgb(found.map_or(INK_SECONDARY, |found| found.color))),
+                    div().flex_1().h(px(6.)).rounded_full().bg(rgb(subtle_color())).border_1().border_color(neutral_tint(BORDER_ALPHA)).overflow_hidden().child(
+                        div().h_full().rounded_full().w(relative(found.map_or(0., |found| found.ratio))).bg(rgb(found.map_or(secondary_color(), |found| found.color))),
                     ),
                 )
                 .child(
@@ -334,7 +334,7 @@ fn strength_block(password: &str, confirm: &str) -> Div {
                         .flex_none()
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(found.map_or(INK_SECONDARY, |found| found.color)))
+                        .text_color(rgb(found.map_or(secondary_color(), |found| found.color)))
                         .child(said),
                 ),
         )
@@ -640,7 +640,7 @@ impl Render for RecoveryModal {
         veil("recovery-veil")
             .track_focus(&self.focus)
             .font_family(FONT_SANS)
-            .text_color(rgb(INK))
+            .text_color(rgb(ink_color()))
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.close(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -1071,8 +1071,8 @@ impl AccountsPage {
         }
         column.child(
             sidebar_row("accounts-add", self.shown == Shown::Add)
-                .text_color(rgb(ACCENT))
-                .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(icon(paths::PLUS, 15., ACCENT)))
+                .text_color(rgb(accent_color()))
+                .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(icon(paths::PLUS, 15., accent_color())))
                 .child(div().flex_1().min_w_0().truncate().child("Ajouter un compte"))
                 .on_click(cx.listener(|this, _, window, cx| this.show(Shown::Add, window, cx))),
         )
@@ -1150,9 +1150,9 @@ impl AccountsPage {
                     .px(px(13.))
                     .py(px(11.))
                     .rounded(px(10.))
-                    .bg(rgb(BG_SURFACE_SUBTLE))
+                    .bg(rgb(subtle_color()))
                     .border_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .font_family(FONT_MONO)
                     .text_size(px(12.))
                     .child(SharedString::from(row.path.clone())),
@@ -1234,7 +1234,7 @@ impl AccountsPage {
                 } else if is_valid_email(email) {
                     note("Adresse valide (stockée localement et sur le Kit d'urgence PDF).").text_color(rgb(OK_GREEN))
                 } else {
-                    note("Format d'adresse e-mail invalide (ex. nom@domaine.fr).").text_color(rgb(DANGER))
+                    note("Format d'adresse e-mail invalide (ex. nom@domaine.fr).").text_color(rgb(danger_color()))
                 })
                 .child(field_label("Couleur"))
                 .child(swatches)
@@ -1288,8 +1288,8 @@ impl Render for AccountsPage {
                 }
             }))
             .font_family(FONT_SANS)
-            .bg(rgb(BG_WINDOW))
-            .text_color(rgb(INK))
+            .bg(rgb(window_color()))
+            .text_color(rgb(ink_color()))
             // A click here is not a click outside a menu of the screen underneath.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.sidebar(cx))

@@ -151,7 +151,7 @@ impl MainScreen {
             return None;
         }
         let names = self.links.rows.iter().map(|row| format!("« {} »", row.vault)).collect::<Vec<_>>().join(", ");
-        let mut banner = div().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(12.)).bg(rgba_hex(ACCENT, 0.08))
+        let mut banner = div().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(12.)).bg(rgba_hex(accent_color(), 0.08))
             .child(div().flex().items_center().justify_between().gap(px(12.))
                 .child(div().flex_1().min_w_0().child(note(format!("Aussi dans {names}."))))
                 .child(button("unlink-item", "Détacher", ButtonTone::Secondary, true)

@@ -24,7 +24,7 @@ use crate::share_ui::{
     page_header, problem, qr_box, read_only_text, section_card, segment, segmented, select_face, select_list, select_option, svg_picture,
     switch_row, system_is_french,
 };
-use crate::ui::{BORDER_ALPHA, ButtonTone, INK_SECONDARY, black};
+use crate::ui::{BORDER_ALPHA, ButtonTone, secondary_color, neutral_tint};
 use crate::vault_dialogs::{Proof, ProofDialog, ProofEvent, ProofRequest, vault_picture};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -817,7 +817,7 @@ impl SharingPage {
                     .id("card-way")
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(if self.card_way { "▾ Inviter avec la carte d'identité de la personne" } else { "▸ Inviter avec la carte d'identité de la personne" })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.card_way = !this.card_way;
@@ -945,10 +945,10 @@ impl SharingPage {
                 .mt(px(1.))
                 .pt(px(12.))
                 .border_t_1()
-                .border_color(black(BORDER_ALPHA))
+                .border_color(neutral_tint(BORDER_ALPHA))
                 .flex()
                 .flex_col()
-                .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(INK_SECONDARY)).child("Invitations envoyées"));
+                .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child("Invitations envoyées"));
             for (index, invite) in sent.into_iter().enumerate() {
                 let line = sent_invitation_line(invite, &local_day(invite.expires_unix));
                 let mut row = member_row(index == 0).child(member_info(invite.email.clone(), [line.into()]));
@@ -1014,7 +1014,7 @@ impl SharingPage {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).line_height(relative(1.2)).truncate().child(vault.name.clone()))
-                            .child(div().mt(px(2.)).text_size(px(13.)).text_color(rgb(INK_SECONDARY)).child(about)),
+                            .child(div().mt(px(2.)).text_size(px(13.)).text_color(rgb(secondary_color())).child(about)),
                     ),
             )
             .child(actions)
@@ -1278,9 +1278,9 @@ impl SharingPage {
                 .px(px(8.))
                 .rounded(px(12.))
                 .border_1()
-                .border_color(black(BORDER_ALPHA))
+                .border_color(neutral_tint(BORDER_ALPHA))
                 .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(title))
-                .child(div().min_h(px(34.)).text_size(px(12.)).text_center().text_color(rgb(INK_SECONDARY)).child(detail));
+                .child(div().min_h(px(34.)).text_size(px(12.)).text_center().text_color(rgb(secondary_color())).child(detail));
             if soon.is_empty() {
                 link = link
                     .when_some(self.link_codes.get(index).cloned().flatten(), |link, code| link.child(qr_box(&code, 96.).p(px(8.))))
@@ -1308,7 +1308,7 @@ impl SharingPage {
                         );
                     })));
             } else {
-                link = link.child(div().text_size(px(12.5)).text_center().text_color(rgb(INK_SECONDARY)).child(soon));
+                link = link.child(div().text_size(px(12.5)).text_center().text_color(rgb(secondary_color())).child(soon));
             }
             grid = grid.child(link);
         }

@@ -9,7 +9,7 @@ use serde_json::json;
 use vault_desktop_engine::Command;
 
 use super::{SettingsPage, button, card, divider, heading, logic, note};
-use crate::ui::{ACCENT, BG_SURFACE, BG_SURFACE_SUBTLE, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, INK_SECONDARY, black, icon, paths, rgba_hex, small_button};
+use crate::ui::{accent_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, secondary_color, neutral_tint, icon, paths, rgba_hex, small_button};
 
 /// The keys this window answers to, under the names of the shipped app's list.
 const SHORTCUTS: [(&str, &str); 3] =
@@ -46,11 +46,11 @@ pub(super) fn shortcuts() -> Vec<AnyElement> {
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(6.))
-                        .bg(rgb(BG_SURFACE_SUBTLE))
+                        .bg(rgb(subtle_color()))
                         .border_1()
-                        .border_color(black(BORDER_ALPHA))
+                        .border_color(neutral_tint(BORDER_ALPHA))
                         .text_size(px(12.))
-                        .text_color(rgb(INK_SECONDARY))
+                        .text_color(rgb(secondary_color()))
                         .child(keys),
                 ),
         );
@@ -86,9 +86,9 @@ impl SettingsPage {
                     .flex_col()
                     .map(|choice| {
                         if active {
-                            choice.border_color(rgb(ACCENT)).bg(rgba_hex(ACCENT, 0.06))
+                            choice.border_color(rgb(accent_color())).bg(rgba_hex(accent_color(), 0.06))
                         } else {
-                            choice.border_color(black(BORDER_STRONG_ALPHA)).bg(rgb(BG_SURFACE))
+                            choice.border_color(neutral_tint(BORDER_STRONG_ALPHA)).bg(rgb(surface_color()))
                         }
                     })
                     .child(div().flex().flex_col().gap(px(gap)).children((0..3).map(|_| {
@@ -97,8 +97,8 @@ impl SettingsPage {
                             .items_center()
                             .gap(px(7.))
                             .text_size(px(11.))
-                            .text_color(rgb(INK_SECONDARY))
-                            .child(div().size(px(8.)).rounded_full().bg(black(0.22)))
+                            .text_color(rgb(secondary_color()))
+                            .child(div().size(px(8.)).rounded_full().bg(neutral_tint(0.22)))
                             .child("Aa")
                     })))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label))
@@ -117,8 +117,8 @@ impl SettingsPage {
                 .flex_none()
                 .rounded(px(8.))
                 .border_1()
-                .border_color(black(BORDER_STRONG_ALPHA))
-                .bg(rgb(BG_SURFACE))
+                .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                .bg(rgb(surface_color()))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -158,7 +158,7 @@ impl SettingsPage {
                 div()
                     .size(px(56.))
                     .rounded(px(15.))
-                    .bg(rgb(ACCENT))
+                    .bg(rgb(accent_color()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -170,7 +170,7 @@ impl SettingsPage {
                 div()
                     .max_w(px(520.))
                     .text_size(px(13.))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child("Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence source-available PolyForm Shield 1.0.0."),
             );
         let brand = card()
@@ -186,7 +186,7 @@ impl SettingsPage {
                             div()
                                 .flex()
                                 .gap(px(4.))
-                                .child(div().text_color(rgb(INK_SECONDARY)).child("Conçu par"))
+                                .child(div().text_color(rgb(secondary_color())).child("Conçu par"))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Soflution")),
                         )
                         .child(note("Structure. Products. Execution.")),

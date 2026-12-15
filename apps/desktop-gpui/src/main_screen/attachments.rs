@@ -127,7 +127,7 @@ impl MainScreen {
                 div()
                     .text_size(px(12.5))
                     .line_height(relative(1.5))
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child(
                         "Aucune pièce jointe. Certificats (.p12, .pem), clés privées, licences, fichiers .env ou PDF jusqu'à 25 Mo.",
                     ),
@@ -164,7 +164,7 @@ impl MainScreen {
             if !item.deleted {
                 let removed = name.clone();
                 actions = actions.child(
-                    small_button(("attachment-remove", index), "Supprimer", ButtonTone::Ghost).text_color(rgb(DANGER)).on_click(
+                    small_button(("attachment-remove", index), "Supprimer", ButtonTone::Ghost).text_color(rgb(danger_color())).on_click(
                         cx.listener(move |this, _, _, cx| {
                             let removed = removed.clone();
                             this.run_on_attachment(
@@ -191,8 +191,8 @@ impl MainScreen {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(INK)).child(name))
-                            .child(div().truncate().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(detail)),
+                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(ink_color())).child(name))
+                            .child(div().truncate().text_size(px(12.)).text_color(rgb(secondary_color())).child(detail)),
                     )
                     .child(actions),
             );
@@ -210,7 +210,7 @@ impl MainScreen {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(black(0.36))
+                .bg(crate::ui::rgba_hex(0, 0.36))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -230,7 +230,7 @@ impl MainScreen {
                         .flex_col()
                         .gap(px(14.))
                         .rounded(px(14.))
-                        .bg(rgb(BG_SURFACE))
+                        .bg(rgb(surface_color()))
                         .shadow(popover_shadow())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -245,14 +245,14 @@ impl MainScreen {
                                         .truncate()
                                         .text_size(px(16.))
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(INK))
+                                        .text_color(rgb(ink_color()))
                                         .child(if preview.name.is_empty() {
                                             SharedString::from("Aperçu de la pièce jointe")
                                         } else {
                                             preview.name.clone()
                                         }),
                                 )
-                                .child(div().flex_none().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(format_size(preview.size))),
+                                .child(div().flex_none().text_size(px(12.5)).text_color(rgb(secondary_color())).child(format_size(preview.size))),
                         )
                         .child(
                             div()
@@ -262,11 +262,11 @@ impl MainScreen {
                                 .overflow_y_scroll()
                                 .p(px(12.))
                                 .rounded(px(10.))
-                                .bg(rgb(BG_SURFACE_SUBTLE))
+                                .bg(rgb(subtle_color()))
                                 .font_family(FONT_MONO)
                                 .text_size(px(12.))
                                 .line_height(relative(1.5))
-                                .text_color(rgb(INK))
+                                .text_color(rgb(ink_color()))
                                 .child(preview.text.clone()),
                         )
                         .child(

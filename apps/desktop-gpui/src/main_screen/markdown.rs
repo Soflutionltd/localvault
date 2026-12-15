@@ -6,9 +6,6 @@ use std::ops::Range;
 
 use super::*;
 
-/// `--bg-sidebar`, without its translucency.
-const BG_SIDEBAR: u32 = 0xefeff3;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Inline {
     Text(String),
@@ -267,7 +264,7 @@ fn styled(lines: &[Vec<Inline>]) -> Marked {
                     out.text.push_str(text);
                     out.highlights.push((
                         start..out.text.len(),
-                        HighlightStyle { background_color: Some(rgb(BG_SIDEBAR).into()), ..Default::default() },
+                        HighlightStyle { background_color: Some(rgb(crate::ui::sidebar_color()).into()), ..Default::default() },
                     ));
                     out.mono.push((start..out.text.len(), FONT_MONO.into()));
                 }
@@ -276,8 +273,8 @@ fn styled(lines: &[Vec<Inline>]) -> Marked {
                     out.highlights.push((
                         start..out.text.len(),
                         HighlightStyle {
-                            color: Some(rgb(ACCENT).into()),
-                            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(ACCENT).into()), wavy: false }),
+                            color: Some(rgb(accent_color()).into()),
+                            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(rgb(accent_color()).into()), wavy: false }),
                             ..Default::default()
                         },
                     ));
@@ -308,7 +305,7 @@ fn text_of(id: ElementId, lines: &[Vec<Inline>]) -> AnyElement {
 
 /// `.markdown-body`: the note drawn block by block.
 pub(super) fn note(raw: &str) -> Div {
-    let mut body = div().flex().flex_col().gap(px(8.)).text_size(px(13.5)).line_height(relative(1.55)).text_color(rgb(INK));
+    let mut body = div().flex().flex_col().gap(px(8.)).text_size(px(13.5)).line_height(relative(1.55)).text_color(rgb(ink_color()));
     for (index, block) in blocks(raw).into_iter().enumerate() {
         let id = |line: usize| ElementId::from(("markdown", index * 1000 + line));
         body = body.child(match block {
@@ -318,15 +315,15 @@ pub(super) fn note(raw: &str) -> Div {
                 .py(px(10.))
                 .px(px(12.))
                 .rounded(px(8.))
-                .bg(rgb(BG_SIDEBAR))
+                .bg(rgb(crate::ui::sidebar_color()))
                 .border_1()
-                .border_color(black(BORDER_ALPHA))
+                .border_color(neutral_tint(BORDER_ALPHA))
                 .font_family(FONT_MONO)
                 .text_size(px(12.))
                 .whitespace_nowrap()
                 .children(code.split('\n').map(|line| div().child(if line.is_empty() { "\u{a0}".to_string() } else { line.replace(' ', "\u{a0}") })))
                 .into_any_element(),
-            Block::Rule => div().h(px(1.)).my(px(4.)).bg(black(BORDER_ALPHA)).into_any_element(),
+            Block::Rule => div().h(px(1.)).my(px(4.)).bg(neutral_tint(BORDER_ALPHA)).into_any_element(),
             Block::Heading { level, text } => div()
                 .mt(px(4.))
                 .font_weight(FontWeight::BOLD)
@@ -341,10 +338,10 @@ pub(super) fn note(raw: &str) -> Div {
                 .py(px(6.))
                 .px(px(12.))
                 .border_l_3()
-                .border_color(rgb(ACCENT))
-                .bg(rgb(BG_SIDEBAR))
+                .border_color(rgb(accent_color()))
+                .bg(rgb(crate::ui::sidebar_color()))
                 .rounded_r(px(8.))
-                .text_color(rgb(INK_SECONDARY))
+                .text_color(rgb(secondary_color()))
                 .child(text_of(id(0), &[text]))
                 .into_any_element(),
             Block::List { ordered, items } => {
@@ -355,7 +352,7 @@ pub(super) fn note(raw: &str) -> Div {
                             .w(px(16.))
                             .flex_none()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(ACCENT))
+                            .text_color(rgb(accent_color()))
                             .child(if done { "✓" } else { "○" }),
                         None => div().w(px(20.)).flex_none().pr(px(6.)).text_right().child(if ordered {
                             format!("{}.", line + 1)

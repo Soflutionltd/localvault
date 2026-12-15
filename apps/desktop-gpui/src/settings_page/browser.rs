@@ -8,7 +8,7 @@ use vault_desktop_engine::Command;
 use zeroize::Zeroizing;
 
 use super::{Restriction, SettingsEvent, SettingsPage, card, checkbox, code_block, divider, heading, labels, logic, note, switch};
-use crate::ui::{BG_SURFACE_SUBTLE, ButtonTone, FONT_MONO, INK_SECONDARY, INK_TERTIARY, icon, paths, rgba_hex, small_button};
+use crate::ui::{subtle_color, ButtonTone, FONT_MONO, secondary_color, tertiary_color, icon, paths, rgba_hex, small_button};
 
 const CHROME_WEB_STORE_URL: &str = "https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb";
 
@@ -128,7 +128,7 @@ impl SettingsPage {
                 .gap(px(8.))
                 .flex()
                 .items_center()
-                .child(icon(if self.manual_extension { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 13., INK_TERTIARY))
+                .child(icon(if self.manual_extension { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 13., tertiary_color()))
                 .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child("Extension chargée à la main (développement)"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.manual_extension = !this.manual_extension;
@@ -254,7 +254,7 @@ impl SettingsPage {
                     .pb(px(3.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(INK_SECONDARY))
+                    .text_color(rgb(secondary_color()))
                     .child("Coffres autorisés dans Chrome"),
             )
             .child(vaults)
@@ -425,7 +425,7 @@ impl SettingsPage {
                             .px(px(7.))
                             .py(px(2.))
                             .rounded(px(6.))
-                            .bg(rgb(BG_SURFACE_SUBTLE))
+                            .bg(rgb(subtle_color()))
                             .font_family(FONT_MONO)
                             .text_size(px(11.5))
                             .child(name),

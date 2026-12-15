@@ -14,7 +14,7 @@ use crate::app_menu::MenuCommand;
 use crate::otpauth_link::{OtpauthLink, match_key};
 use crate::settings_page::Pane;
 use crate::share_ui::{actions_row, backdrop, button, compact_modal, description, input_box, modal_title, note, problem};
-use crate::ui::{BG_SURFACE_SUBTLE, ButtonTone, HOVER_ALPHA, INK_SECONDARY, black, icon_button, paths};
+use crate::ui::{subtle_color, ButtonTone, HOVER_ALPHA, secondary_color, neutral_tint, icon_button, paths};
 
 /// The window "Ajouter un code 2FA", open over the screen for a link the system handed over.
 pub(super) struct OtpLinkModal {
@@ -296,7 +296,7 @@ impl MainScreen {
                 .py(px(8.))
                 .px(px(10.))
                 .rounded(px(10.))
-                .hover(|style| style.bg(black(HOVER_ALPHA)))
+                .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
         };
         let meta = |title: SharedString, sub: SharedString| {
             div()
@@ -305,7 +305,7 @@ impl MainScreen {
                 .flex()
                 .flex_col()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child(title))
-                .child(div().truncate().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(sub))
+                .child(div().truncate().text_size(px(12.5)).text_color(rgb(secondary_color())).child(sub))
         };
         let mut list = div().id("otp-link-list").flex().flex_col().gap(px(2.)).max_h(px(240.)).overflow_y_scroll();
         if candidates.is_empty() {
@@ -342,7 +342,7 @@ impl MainScreen {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div().flex().items_center().justify_between().child(modal_title("Ajouter un code 2FA")).child(
-                                icon_button("otp-link-close", paths::CLOSE, 16., INK_SECONDARY)
+                                icon_button("otp-link-close", paths::CLOSE, 16., secondary_color())
                                     .on_click(cx.listener(|this, _, window, cx| this.close_otp_link(window, cx))),
                             ),
                         )
@@ -351,13 +351,13 @@ impl MainScreen {
                                 .py(px(10.))
                                 .px(px(12.))
                                 .rounded(px(10.))
-                                .bg(rgb(BG_SURFACE_SUBTLE))
+                                .bg(rgb(subtle_color()))
                                 .child(meta(issuer.into(), account.into())),
                         )
                         .child(
                             option("otp-link-new".into())
                                 .border_1()
-                                .border_color(black(crate::ui::BORDER_ALPHA))
+                                .border_color(neutral_tint(crate::ui::BORDER_ALPHA))
                                 .child(meta("Nouvelle fiche".into(), "Créer une connexion avec ce code.".into()))
                                 .on_click(cx.listener(|this, _, window, cx| this.otp_link_to_new_entry(window, cx))),
                         )

@@ -23,8 +23,8 @@ use crate::editor::bare_input;
 use crate::engine::Engine;
 use crate::settings::Settings;
 use crate::ui::{
-    ACCENT, ACTIVE_ALPHA, BG_SURFACE, BG_SURFACE_SUBTLE, BG_WINDOW, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone,
-    DANGER, FONT_MONO, FONT_SANS, HOVER_ALPHA, INK, INK_SECONDARY, INK_TERTIARY, black, icon, icon_button, paths,
+    accent_color, ACTIVE_ALPHA, surface_color, subtle_color, window_color, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone,
+    danger_color, FONT_MONO, FONT_SANS, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint, icon, icon_button, paths,
     rgba_hex, shadow, small_button,
 };
 use logic::{AccountState, ExportFormat, Exported};
@@ -628,17 +628,17 @@ impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 /// `.setting-group`: the white card a section's rows sit in.
 fn card() -> Div {
-    div().flex_none().flex().flex_col().rounded(px(12.)).bg(rgb(BG_SURFACE)).border_1().border_color(black(BORDER_ALPHA))
+    div().flex_none().flex().flex_col().rounded(px(12.)).bg(rgb(surface_color())).border_1().border_color(neutral_tint(BORDER_ALPHA))
 }
 
 /// The title above a card.
 fn heading(text: impl Into<SharedString>) -> Div {
-    div().mt(px(10.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().mt(px(10.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.sec-note` and `.section-desc`: a quiet explanation.
 fn note(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(text.into())
+    div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(text.into())
 }
 
 /// `.code-block`: a path or a command, in the monospaced face.
@@ -647,9 +647,9 @@ fn code_block(text: impl Into<SharedString>) -> Div {
         .px(px(12.))
         .py(px(9.))
         .rounded(px(8.))
-        .bg(rgb(BG_SURFACE_SUBTLE))
+        .bg(rgb(subtle_color()))
         .border_1()
-        .border_color(black(BORDER_ALPHA))
+        .border_color(neutral_tint(BORDER_ALPHA))
         .font_family(FONT_MONO)
         .text_size(px(12.))
         .child(text.into())
@@ -657,7 +657,7 @@ fn code_block(text: impl Into<SharedString>) -> Div {
 
 /// The line between two rows of a card.
 fn divider() -> Div {
-    div().mx(px(16.)).h(px(1.)).flex_none().bg(black(BORDER_ALPHA))
+    div().mx(px(16.)).h(px(1.)).flex_none().bg(neutral_tint(BORDER_ALPHA))
 }
 
 /// `.btn.btn-sm` with a label made at run time.
@@ -674,7 +674,7 @@ fn switch(on: bool) -> Div {
         .rounded(px(11.))
         .p(px(2.))
         .flex()
-        .bg(if on { rgb(0x34c759).into() } else { black(0.16) })
+        .bg(if on { rgb(0x34c759).into() } else { neutral_tint(0.16) })
         .when(on, |track| track.justify_end())
         .child(div().size(px(18.)).rounded(px(9.)).bg(rgb(0xffffff)).shadow(shadow(1., 2., 0.18)))
 }
@@ -689,7 +689,7 @@ fn checkbox(on: bool) -> Div {
         .items_center()
         .justify_center()
         .map(|slot| {
-            if on { slot.bg(rgb(ACCENT)).child(icon(paths::CHECK, 12., 0xffffff)) } else { slot.border_1().border_color(black(0.28)).bg(rgb(BG_SURFACE)) }
+            if on { slot.bg(rgb(accent_color())).child(icon(paths::CHECK, 12., 0xffffff)) } else { slot.border_1().border_color(neutral_tint(0.28)).bg(rgb(surface_color())) }
         })
 }
 
@@ -703,7 +703,7 @@ fn labels(title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Di
         .flex_col()
         .gap(px(2.))
         .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
-        .when(!detail.is_empty(), |text| text.child(div().text_size(px(12.5)).text_color(rgb(INK_SECONDARY)).child(detail)))
+        .when(!detail.is_empty(), |text| text.child(div().text_size(px(12.5)).text_color(rgb(secondary_color())).child(detail)))
 }
 
 impl SettingsPage {
@@ -954,7 +954,7 @@ impl SettingsPage {
     }
 
     fn error_line(&self, form: &'static str) -> Option<Div> {
-        self.errors.get(form).map(|message| div().text_size(px(12.5)).text_color(rgb(DANGER)).child(message.clone()))
+        self.errors.get(form).map(|message| div().text_size(px(12.5)).text_color(rgb(danger_color())).child(message.clone()))
     }
 
     /// `.field-group`: a label over a framed text field. A secret one has an eye to show it.
@@ -976,7 +976,7 @@ impl SettingsPage {
             .flex_col()
             .gap(px(5.))
             .when_some(label, |column, label| {
-                column.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(INK_SECONDARY)).child(label))
+                column.child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(secondary_color())).child(label))
             })
             .child(
                 div()
@@ -987,8 +987,8 @@ impl SettingsPage {
                     .gap(px(4.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(black(BORDER_STRONG_ALPHA))
-                    .bg(rgb(BG_SURFACE))
+                    .border_color(neutral_tint(BORDER_STRONG_ALPHA))
+                    .bg(rgb(surface_color()))
                     .flex()
                     .items_center()
                     .cursor_text()
@@ -1002,7 +1002,7 @@ impl SettingsPage {
                     )
                     .when(secret, |row| {
                         row.child(
-                            icon_button((id, 1usize), if shown { paths::EYE_OFF } else { paths::EYE }, 15., INK_SECONDARY).on_click(
+                            icon_button((id, 1usize), if shown { paths::EYE_OFF } else { paths::EYE }, 15., secondary_color()).on_click(
                                 cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     let id = to_toggle.entity_id();
@@ -1102,14 +1102,14 @@ impl SettingsPage {
                     .items_center()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|style| style.bg(black(HOVER_ALPHA)))
-                    .child(icon(paths::ARROW_LEFT, 16., INK_SECONDARY))
+                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                    .child(icon(paths::ARROW_LEFT, 16., secondary_color()))
                     .child("Réglages")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
             )
             .children(self.panes().enumerate().flat_map(|(index, entry)| {
                 let (pane, active) = (entry.pane, self.pane == entry.pane);
-                let line = entry.separated.then(|| div().my(px(6.)).mx(px(9.)).h(px(1.)).flex_none().bg(black(BORDER_ALPHA)).into_any_element());
+                let line = entry.separated.then(|| div().my(px(6.)).mx(px(9.)).h(px(1.)).flex_none().bg(neutral_tint(BORDER_ALPHA)).into_any_element());
                 let row = div()
                     .id(("settings-pane", index))
                     .h(px(34.))
@@ -1121,7 +1121,7 @@ impl SettingsPage {
                     .items_center()
                     .text_size(px(13.5))
                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .map(|row| if active { row.bg(black(ACTIVE_ALPHA)) } else { row.hover(|style| style.bg(black(HOVER_ALPHA))) })
+                    .map(|row| if active { row.bg(neutral_tint(ACTIVE_ALPHA)) } else { row.hover(|style| style.bg(neutral_tint(HOVER_ALPHA))) })
                     .child(
                         div()
                             .size(px(22.))
@@ -1191,14 +1191,14 @@ impl SettingsPage {
                             .flex_none()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(black(BORDER_ALPHA))
-                            .bg(rgb(BG_SURFACE))
+                            .border_color(neutral_tint(BORDER_ALPHA))
+                            .bg(rgb(surface_color()))
                             .flex()
                             .items_center()
                             .text_size(px(13.))
                             // A value no choice stands for (a vault that is gone) is said, not hidden.
                             .child(shown.unwrap_or_else(|| "Autre valeur".into()))
-                            .child(icon(paths::CHEVRON_DOWN, 13., INK_TERTIARY)),
+                            .child(icon(paths::CHEVRON_DOWN, 13., tertiary_color())),
                     )
                     .when(usable, |row| {
                         row.on_click(cx.listener(move |this, _, _, cx| {
@@ -1220,8 +1220,8 @@ impl SettingsPage {
                             .flex()
                             .items_center()
                             .text_size(px(13.))
-                            .hover(|style| style.bg(black(HOVER_ALPHA)))
-                            .child(div().size(px(15.)).flex_none().when(chosen, |slot| slot.child(icon(paths::CHECK, 15., ACCENT))))
+                            .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                            .child(div().size(px(15.)).flex_none().when(chosen, |slot| slot.child(icon(paths::CHECK, 15., accent_color()))))
                             .child(label)
                             .on_click(cx.listener(move |this, _, window, cx| this.set(key, value.clone(), window, cx)))
                     },
@@ -1264,9 +1264,9 @@ impl SettingsPage {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .hover(|style| style.bg(black(HOVER_ALPHA)))
+                        .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(preset.label))
-                        .child(div().text_size(px(12.)).text_color(rgb(INK_SECONDARY)).child(preset.description))
+                        .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(preset.description))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.save(preset.values(), Some(format!("Préréglage « {} » appliqué.", preset.label).into()), window, cx);
                         }))
@@ -1418,7 +1418,7 @@ impl SettingsPage {
                                 .id("recovery-link")
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(ACCENT))
+                                .text_color(rgb(accent_color()))
                                 .hover(|style| style.opacity(0.75))
                                 .child(label)
                                 // The recovery key is made and revoked in the pane of the account.
@@ -1542,7 +1542,7 @@ impl Render for SettingsPage {
             .gap(px(10.))
             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).mb(px(6.)).child(title))
             .when_some(self.problem.clone(), |column, problem| {
-                column.child(div().text_size(px(13.)).text_color(rgb(DANGER)).child(problem))
+                column.child(div().text_size(px(13.)).text_color(rgb(danger_color())).child(problem))
             })
             .children(blocks);
         div()
@@ -1556,8 +1556,8 @@ impl Render for SettingsPage {
                 }
             }))
             .font_family(FONT_SANS)
-            .bg(rgb(BG_WINDOW))
-            .text_color(rgb(INK))
+            .bg(rgb(window_color()))
+            .text_color(rgb(ink_color()))
             // A click here is not a click outside a menu of the screen underneath.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.sidebar(cx))
@@ -1585,8 +1585,8 @@ impl Render for SettingsPage {
                         .py(px(10.))
                         .px(px(16.))
                         .rounded(px(18.))
-                        .bg(rgba_hex(INK, 0.92))
-                        .text_color(rgb(0xffffff))
+                        .bg(rgba_hex(ink_color(), 0.92))
+                        .text_color(rgb(surface_color()))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .shadow(shadow(10., 28., 0.22))

@@ -14,7 +14,7 @@ use vault_desktop_engine::Command;
 
 use crate::engine::Engine;
 use crate::main_screen::{BadgeSize, fold};
-use crate::ui::{black, kind_art};
+use crate::ui::{neutral_tint, kind_art};
 
 #[derive(serde::Deserialize)]
 struct Brand {
@@ -259,7 +259,7 @@ impl Badge<'_> {
     pub(crate) fn draw(self, size: BadgeSize) -> Option<Div> {
         let (side, radius) = match size { BadgeSize::Compact => (28., 8.), BadgeSize::Medium => (34., 8.), BadgeSize::Large => (46., 12.) };
         let plate = || div().size(px(side)).rounded(px(radius)).flex_none().overflow_hidden()
-            .flex().items_center().justify_center().border_1().border_color(black(0.06));
+            .flex().items_center().justify_center().border_1().border_color(neutral_tint(0.06));
         let picture = |image: &Arc<Image>| plate().bg(rgb(0xffffff)).child(img(image.clone()).size(px(side - 8.)));
         if let Some(image) = self.custom {
             return Some(picture(image));

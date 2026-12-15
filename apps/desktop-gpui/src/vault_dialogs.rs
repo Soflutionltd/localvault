@@ -13,7 +13,7 @@ use vault_desktop_engine::Command;
 use crate::main_screen::vault_icon;
 use crate::share_data::{Backend, VaultInfo, photo_bytes};
 use crate::share_ui::{actions_row, area_box, backdrop, button, compact_modal, field_label, in_background, input_box, modal_title, note, problem};
-use crate::ui::{ACCENT, BG_SURFACE_SUBTLE, BORDER_ALPHA, ButtonTone, HOVER_ALPHA, INK_SECONDARY, INK_TERTIARY, black, icon_button, paths, rgba_hex};
+use crate::ui::{accent_color, subtle_color, BORDER_ALPHA, ButtonTone, HOVER_ALPHA, secondary_color, tertiary_color, neutral_tint, icon_button, paths, rgba_hex};
 
 /// `FLUENT_VAULT_ICONS`: the pictures a vault can take, with the name read aloud.
 pub const FLUENT_VAULT_ICONS: [(&str, &str); 72] = [
@@ -452,7 +452,7 @@ impl Render for EditVault {
             .p(px(6.))
             .rounded(px(12.))
             .border_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .flex()
             .flex_wrap()
             .gap(px(6.));
@@ -470,9 +470,9 @@ impl Render for EditVault {
                     .border_2()
                     .map(|tile| {
                         if selected {
-                            tile.border_color(rgb(ACCENT)).bg(rgba_hex(ACCENT, 0.1))
+                            tile.border_color(rgb(accent_color())).bg(rgba_hex(accent_color(), 0.1))
                         } else {
-                            tile.border_color(black(0.)).hover(|style| style.bg(black(HOVER_ALPHA)))
+                            tile.border_color(neutral_tint(0.)).hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                         }
                     })
                     .when_some(tile.picture.clone(), |tile, picture| tile.child(img(picture).size(px(30.)).flex_none()))
@@ -491,7 +491,7 @@ impl Render for EditVault {
                     .justify_between()
                     .gap(px(12.))
                     .child(modal_title("Modifier le coffre"))
-                    .child(icon_button("edit-vault-close", paths::CLOSE, 16., INK_SECONDARY).on_click(close())),
+                    .child(icon_button("edit-vault-close", paths::CLOSE, 16., secondary_color()).on_click(close())),
             )
             .child(
                 div()
@@ -511,7 +511,7 @@ impl Render for EditVault {
                                     .size(px(64.))
                                     .flex_none()
                                     .rounded(px(16.))
-                                    .bg(rgb(BG_SURFACE_SUBTLE))
+                                    .bg(rgb(subtle_color()))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -527,7 +527,7 @@ impl Render for EditVault {
                     .when(self.vault.shared, |body| {
                         body.child(note("Les membres du coffre verront ces changements à leur prochaine synchronisation."))
                     })
-                    .child(div().text_size(px(11.5)).text_color(rgb(INK_TERTIARY)).child("Icônes 3D : Fluent Emoji de Microsoft, sous licence MIT.")),
+                    .child(div().text_size(px(11.5)).text_color(rgb(tertiary_color())).child("Icônes 3D : Fluent Emoji de Microsoft, sous licence MIT.")),
             )
             .child(
                 div()

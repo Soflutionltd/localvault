@@ -10,8 +10,6 @@ use crate::share_ui::{backdrop, button, switch_row};
 
 /// `ICONS.collection`.
 pub(super) const COLLECTION_ICON: &str = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z";
-/// `--bg-sidebar`, without its translucency.
-const BG_SIDEBAR: u32 = 0xefeff3;
 
 /// The collections of the settings and the one the screen is narrowed to.
 #[derive(Default)]
@@ -188,9 +186,9 @@ impl Collections {
 fn check_box(state: Check) -> Div {
     let mark = div().size(px(16.)).flex_none().rounded(px(4.)).flex().items_center().justify_center();
     match state {
-        Check::Off => mark.border_1().border_color(black(0.3)).bg(rgb(BG_SURFACE)),
-        Check::On => mark.bg(rgb(ACCENT)).child(icon(paths::CHECK, 12., 0xffffff)),
-        Check::Mixed => mark.bg(rgb(ACCENT)).child(div().w(px(8.)).h(px(2.)).rounded_full().bg(rgb(0xffffff))),
+        Check::Off => mark.border_1().border_color(neutral_tint(0.3)).bg(rgb(surface_color())),
+        Check::On => mark.bg(rgb(accent_color())).child(icon(paths::CHECK, 12., 0xffffff)),
+        Check::Mixed => mark.bg(rgb(accent_color())).child(div().w(px(8.)).h(px(2.)).rounded_full().bg(rgb(0xffffff))),
     }
 }
 
@@ -393,7 +391,7 @@ impl MainScreen {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(black(BORDER_ALPHA)))
+            .child(div().flex_none().h(px(1.)).my(px(4.)).mx(px(6.)).bg(neutral_tint(BORDER_ALPHA)))
             .child(
                 div()
                     .pt(px(4.))
@@ -401,7 +399,7 @@ impl MainScreen {
                     .pb(px(2.))
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK_TERTIARY))
+                    .text_color(rgb(tertiary_color()))
                     .child(tracked("COLLECTIONS", 0.44)),
             );
         for (index, collection) in self.collections.all.iter().enumerate() {
@@ -417,7 +415,7 @@ impl MainScreen {
                     .rounded(px(9.))
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .hover(|style| style.bg(black(HOVER_ALPHA)))
+                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                     .child(collection_badge(22., 6., 12.))
                     .child(
                         div()
@@ -431,11 +429,11 @@ impl MainScreen {
                                 div()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::NORMAL)
-                                    .text_color(rgb(INK_TERTIARY))
+                                    .text_color(rgb(tertiary_color()))
                                     .child(format!("{} coffre(s)", collection.vault_ids.len())),
                             ),
                     )
-                    .when(self.collections.active_id == collection.id, |row| row.child(icon(paths::CHECK, 15., ACCENT)))
+                    .when(self.collections.active_id == collection.id, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(cx.listener(move |this, _, window, cx| this.choose_collection(id.clone(), window, cx))),
             );
         }
@@ -456,9 +454,9 @@ impl MainScreen {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .bg(rgb(BG_SIDEBAR))
+            .bg(rgb(crate::ui::sidebar_color()))
             .border_r_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .py(px(16.))
             .px(px(14.))
             .flex()
@@ -470,9 +468,9 @@ impl MainScreen {
                     .h(px(34.))
                     .flex_none()
                     .rounded(px(10.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(surface_color()))
                     .border_1()
-                    .border_color(black(BORDER_STRONG_ALPHA))
+                    .border_color(neutral_tint(BORDER_STRONG_ALPHA))
                     .shadow(shadow(1., 3., 0.05))
                     .flex()
                     .items_center()
@@ -480,8 +478,8 @@ impl MainScreen {
                     .gap(px(6.))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .hover(|style| style.bg(rgb(0xf3f3f3)))
-                    .child(icon(paths::PLUS, 14., INK))
+                    .hover(|style| style.bg(rgb(crate::ui::hover_color())))
+                    .child(icon(paths::PLUS, 14., ink_color()))
                     .child("Nouvelle collection")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.edit_collection(Draft::fresh(now_ms()), String::new(), window, cx);
@@ -504,17 +502,17 @@ impl MainScreen {
                         .text_size(px(13.))
                         .map(|row| {
                             if active {
-                                row.bg(rgb(ACCENT)).text_color(rgb(0xffffff))
+                                row.bg(rgb(accent_color())).text_color(rgb(0xffffff))
                             } else {
-                                row.hover(|style| style.bg(black(HOVER_ALPHA)))
+                                row.hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                             }
                         })
-                        .child(icon(COLLECTION_ICON, 14., if active { 0xffffff } else { INK }))
+                        .child(icon(COLLECTION_ICON, 14., if active { 0xffffff } else { ink_color() }))
                         .child(div().flex_1().min_w_0().truncate().child(collection.name.clone()))
                         .child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(if active { rgba_hex(0xffffff, 0.85) } else { rgb(INK_TERTIARY).into() })
+                                .text_color(if active { rgba_hex(0xffffff, 0.85) } else { rgb(tertiary_color()).into() })
                                 .child(collection.vault_ids.len().to_string()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -529,7 +527,7 @@ impl MainScreen {
                 .mt(px(6.))
                 .text_size(px(12.))
                 .line_height(relative(1.45))
-                .text_color(rgb(INK_SECONDARY))
+                .text_color(rgb(secondary_color()))
                 .child("Utilisez les collections pour regrouper et organiser les coffres associés."),
         );
 
@@ -544,7 +542,7 @@ impl MainScreen {
                 .px(px(4.))
                 .rounded(px(8.))
                 .text_size(px(13.5))
-                .hover(|style| style.bg(black(HOVER_ALPHA)))
+                .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
         };
         let everything = all_vaults.clone();
         let mut children = div().flex().flex_col().gap(px(4.)).pl(px(24.));
@@ -556,10 +554,10 @@ impl MainScreen {
                     .child(check_box(if ticked { Check::On } else { Check::Off }))
                     .child(match &vault.icon {
                         Some(image) => img(image.clone()).size(px(18.)).flex_none().into_any_element(),
-                        None => icon(paths::LOCK, 14., INK_SECONDARY).into_any_element(),
+                        None => icon(paths::LOCK, 14., secondary_color()).into_any_element(),
                     })
                     .child(div().flex_1().min_w_0().truncate().child(vault.name.clone()))
-                    .when(!vault.personal, |row| row.child(icon(paths::USERS, 13., INK_TERTIARY)))
+                    .when(!vault.personal, |row| row.child(icon(paths::USERS, 13., tertiary_color())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(open) = this.collections.window.as_mut() {
                             open.draft.toggle(&id);
@@ -592,7 +590,7 @@ impl MainScreen {
             .flex_none()
             .pt(px(8.))
             .border_t_1()
-            .border_color(black(BORDER_ALPHA))
+            .border_color(neutral_tint(BORDER_ALPHA))
             .flex()
             .items_center()
             .justify_between()
@@ -644,7 +642,7 @@ impl MainScreen {
                 switch_row("collection-include", "Inclure les nouveaux coffres", "", draft.include_new_vaults, true)
                     .pt(px(8.))
                     .border_t_1()
-                    .border_color(black(BORDER_ALPHA))
+                    .border_color(neutral_tint(BORDER_ALPHA))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(open) = this.collections.window.as_mut() {
                             open.draft.include_new_vaults = !open.draft.include_new_vaults;
@@ -671,7 +669,7 @@ impl MainScreen {
                         .h(px(560.))
                         .max_h(relative(0.84))
                         .rounded(px(16.))
-                        .bg(rgb(BG_SURFACE))
+                        .bg(rgb(surface_color()))
                         .shadow(crate::ui::modal_shadow())
                         .overflow_hidden()
                         .flex()
@@ -686,9 +684,9 @@ impl MainScreen {
                                 .py(px(14.))
                                 .px(px(20.))
                                 .border_b_1()
-                                .border_color(black(BORDER_ALPHA))
+                                .border_color(neutral_tint(BORDER_ALPHA))
                                 .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child("Collections"))
-                                .child(icon_button("collections-close", paths::CLOSE, 16., INK_SECONDARY).on_click(cx.listener(
+                                .child(icon_button("collections-close", paths::CLOSE, 16., secondary_color()).on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.close_collections(window, cx);
                                     },
