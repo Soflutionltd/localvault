@@ -9796,7 +9796,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["ok"], true, "Temporary test vault could not open: {}", ok["error"]);
         assert_eq!(ok["unlocked"], true);
 
         // Even while Desktop is unlocked, force_verify must reject a wrong password (independent Chrome lock)

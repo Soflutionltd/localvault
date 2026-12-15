@@ -241,7 +241,9 @@ pub(crate) fn set_open(state: &AppState, vault_id: Uuid, open: bool) -> Result<V
         save_entries(state, next)?;
         return Ok(json!({ "ok": true, "open": false }));
     }
-    if !available() {
+    // Non-persistent unit tests use the in-memory secret store on every OS.
+    // Installed builds always require the actual platform keychain.
+    if !available() && !(cfg!(test) && !state.persist_settings) {
         return Err("Cette option n'est pas encore disponible sur ce système.".into());
     }
     let account_id = find_account_for_vault(state, vault_id)?;
