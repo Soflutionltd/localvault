@@ -123,7 +123,10 @@ fn ensure_wrapped(account_id: &str, key: &[u8; 32], secret: &[u8; 32]) -> Result
 
 /// After an account opened with its master password (typed or released by Touch ID): keeps
 /// what lets the next unlock of any account of this device open this one too.
-pub(crate) fn remember(state: &AppState, account_id: &str, password: &str) -> Result<(), String> {
+pub(crate) fn remember(state: &AppState, account_id: &str, password: &str, generation: u64) -> Result<(), String> {
+    if cfg!(feature = "gpui-unlock") {
+        return Ok(());
+    }
     let key = with_account_store(state, account_id, |store| ui(store.account_link_key()))?;
     let other_keys: Vec<(String, Zeroizing<[u8; 32]>)> = crate::ordered_unlocked_account_ids(state)
         .into_iter()
@@ -135,6 +138,9 @@ pub(crate) fn remember(state: &AppState, account_id: &str, password: &str) -> Re
         .collect();
     // One unlock at a time decides the secret, so two accounts opening together never pick two.
     let mut held = LINK_SECRET.lock().unwrap_or_else(|err| err.into_inner());
+    if generation != state.generation() {
+        return Err("coffre verrouillé".into());
+    }
     if held.is_none() {
         *held = unwrap_secret(account_id, &key);
     }
@@ -192,15 +198,18 @@ pub fn done_opening_others() {
 }
 
 /// Returns whether any account was opened.
-pub(crate) async fn open_others(state: &AppState) -> bool {
+pub(crate) async fn open_others(state: &AppState, generation: u64) -> bool {
     OPENING_OTHERS.store(true, Ordering::SeqCst);
-    let opened_any = open_others_now(state, None).await;
+    let opened_any = open_others_now(state, None, generation).await;
     OPENING_OTHERS.store(false, Ordering::SeqCst);
     opened_any
 }
 
 /// `only`: open these accounts and no other (the ones open before an update restart).
-async fn open_others_now(state: &AppState, only: Option<&[String]>) -> bool {
+async fn open_others_now(state: &AppState, only: Option<&[String]>, generation: u64) -> bool {
+    if cfg!(feature = "gpui-unlock") || generation != state.generation() {
+        return false;
+    }
     let Some(secret) = current_secret() else {
         return false;
     };
@@ -247,14 +256,15 @@ async fn open_others_now(state: &AppState, only: Option<&[String]>) -> bool {
             Ok(Err(_)) | Err(_) => continue,
         };
         // Everything was locked while this account was being opened: it stays locked.
-        if current_secret().is_none() {
-            continue;
+        if current_secret().is_none() || generation != state.generation() {
+            break;
         }
         OPENING_LINKED
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .push(account_id.clone());
-        if bind_account_store(state, &account_id, store, &db_path, false, true, None)
+        let opening = crate::VaultOpening { create: false, via_master_password: false, ensure_personal: true, totp_code: None };
+        if bind_account_store(state, &account_id, store, &db_path, opening, generation)
             .await
             .is_ok()
         {
@@ -279,7 +289,7 @@ pub(crate) fn is_resuming() -> bool {
 /// Windows, whose credential store any program of the session can read, nor on Linux: the app
 /// then starts locked, as before.
 pub fn hand_over_for_update(state: &AppState) {
-    if !cfg!(target_os = "macos") {
+    if cfg!(feature = "gpui-unlock") || !cfg!(target_os = "macos") {
         return;
     }
     let open = crate::ordered_unlocked_account_ids(state);
@@ -297,7 +307,9 @@ pub fn hand_over_for_update(state: &AppState) {
 
 /// The update did not restart the app after all: nothing stays in the keychain.
 pub fn drop_hand_over() {
-    crate::agent_open::keychain::delete(RESUME_ENTRY);
+    if !cfg!(feature = "gpui-unlock") {
+        crate::agent_open::keychain::delete(RESUME_ENTRY);
+    }
 }
 
 /// Reads the secret an update left in the keychain, erasing it at once: it is used once, and
@@ -335,7 +347,8 @@ fn parse_hand_over(entry: &str, now: u64) -> Option<(Zeroizing<[u8; 32]>, Vec<St
 /// At launch after an update: opens again the accounts that were open before the restart.
 /// Returns whether any account was opened.
 pub async fn resume_after_update(state: &AppState) -> bool {
-    if !cfg!(target_os = "macos") || !state.persist_settings {
+    let generation = state.generation();
+    if cfg!(feature = "gpui-unlock") || !cfg!(target_os = "macos") || !state.persist_settings {
         return false;
     }
     let Some((secret, accounts)) = take_hand_over() else {
@@ -344,7 +357,7 @@ pub async fn resume_after_update(state: &AppState) -> bool {
     *LINK_SECRET.lock().unwrap_or_else(|err| err.into_inner()) = Some(secret);
     OPENING_OTHERS.store(true, Ordering::SeqCst);
     RESUMING.store(true, Ordering::SeqCst);
-    let opened_any = open_others_now(state, Some(&accounts)).await;
+    let opened_any = open_others_now(state, Some(&accounts), generation).await;
     RESUMING.store(false, Ordering::SeqCst);
     OPENING_OTHERS.store(false, Ordering::SeqCst);
     if !opened_any {

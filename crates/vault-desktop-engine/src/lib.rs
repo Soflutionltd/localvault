@@ -75,6 +75,8 @@ pub struct AppState {
     /// The version of the application around this backend, as the interface shows it.
     app_version: &'static str,
     pub sessions: Mutex<HashMap<String, Session>>,
+    /// Invalidates an unlock started before a lock, even before a session exists.
+    lock_generation: std::sync::atomic::AtomicU64,
     pub last_activity: Mutex<Instant>,
     pub server: IpcServer,
     copied: Mutex<Copied>,
@@ -102,18 +104,31 @@ pub struct AppState {
 }
 
 /// Keeps an opened account as the one commands run on; one it replaces stops syncing.
-async fn keep_session(state: &AppState, account_id: &str, node: Node, path: &Path, via_master_password: bool) {
-    let previous = state
-        .sessions
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(
-            account_id.to_string(),
-            Session {
-                node,
-                path: path.to_path_buf(),
-            },
-        );
+async fn keep_session(
+    state: &AppState,
+    account_id: &str,
+    node: Node,
+    path: &Path,
+    via_master_password: bool,
+    generation: u64,
+) -> Result<(), String> {
+    // Check under the same mutex used to remove sessions. Either the lock
+    // removes this session or this operation observes the newer generation.
+    let previous = {
+        let mut sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        if state.generation() == generation {
+            Ok(sessions.insert(account_id.to_string(), Session { node, path: path.to_path_buf() }))
+        } else {
+            Err(node)
+        }
+    };
+    let previous = match previous {
+        Ok(previous) => previous,
+        Err(node) => {
+            node.shutdown().await;
+            return Err("coffre verrouillé".into());
+        }
+    };
     if let Some(old) = previous {
         old.node.shutdown().await;
     }
@@ -124,15 +139,26 @@ async fn keep_session(state: &AppState, account_id: &str, node: Node, path: &Pat
             .unwrap_or_else(|err| err.into_inner())
             .insert(account_id.to_string());
     }
+    Ok(())
 }
 
 impl AppState {
+    fn generation(&self) -> u64 {
+        self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn cancel_openings(&self) {
+        self.lock_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.touch_awaiting_code.lock().unwrap_or_else(|err| err.into_inner()).take();
+    }
+
     /// Takes in an account the shell opened by itself: commands then run on it, until
     /// [`lock_account`]. Nothing is written to the settings: the shell that checked the password
     /// keeps its own record of it.
-    pub async fn adopt_session(&self, account_id: &str, node: Node, path: &Path, via_master_password: bool) {
-        keep_session(self, account_id, node, path, via_master_password).await;
+    pub async fn adopt_session(&self, account_id: &str, node: Node, path: &Path, via_master_password: bool) -> Result<(), String> {
+        keep_session(self, account_id, node, path, via_master_password, self.generation()).await?;
         touch(self);
+        Ok(())
     }
 
     /// The sync node of an account that is open, for a shell that shows its vault by itself.
@@ -156,6 +182,7 @@ impl AppState {
         Self {
             app_version,
             sessions: Mutex::new(HashMap::new()),
+            lock_generation: std::sync::atomic::AtomicU64::new(0),
             last_activity: Mutex::new(Instant::now()),
             server: IpcServer::new(trusted),
             copied: Mutex::new(Copied {
@@ -1573,13 +1600,12 @@ pub async fn dispatch(
             let resolved_path = resolve_account_path(state, &acc_id, path.as_deref());
             let recovery_code = Zeroizing::new(recovery_code);
             let new_password = Zeroizing::new(new_password);
+            let generation = state.generation();
             let store = ui(Store::recover_with_code(
                 &resolved_path,
                 &recovery_code,
                 &new_password,
             ))?;
-            let value =
-                bind_account_store(state, &acc_id, store, &resolved_path, true, true, None).await?;
             // Recovery has already replaced the master password. Never leave a session
             // open behind an error, or invite the user to repeat a completed recovery.
             let remembered = if remember_touch_id {
@@ -1591,7 +1617,7 @@ pub async fn dispatch(
                 lock_account(state, Some(&acc_id)).await;
                 return Err("Compte récupéré. Le déverrouillage biométrique n’a pas pu être mis à jour. Utilisez votre nouveau mot de passe.".into());
             }
-            Ok(value)
+            bind_account_store(state, &acc_id, store, &resolved_path, VaultOpening::recovered(), generation).await
         }
         Command::ChangeMasterPassword {
             account_id,
@@ -1617,7 +1643,7 @@ pub async fn dispatch(
             if touch::is_enabled_for(&acc_id) {
                 let _ = touch::store_password_for(&acc_id, &new_password);
             }
-            let _ = account_link::remember(state, &acc_id, &new_password);
+            let _ = account_link::remember(state, &acc_id, &new_password, state.generation());
             if let Ok(node) = node_for_account(state, Some(&acc_id)) {
                 let _ = node.backup_folder_now();
             }
@@ -4056,9 +4082,11 @@ pub async fn dispatch(
             new_master_password,
             target_path,
         } => {
+            let generation = state.generation();
             let bytes = std::fs::read(path.trim()).map_err(|err| err.to_string())?;
             restore_vault_bytes_and_open(
                 state,
+                generation,
                 &bytes,
                 passphrase,
                 recovery_code,
@@ -4126,11 +4154,13 @@ pub async fn dispatch(
             new_master_password,
             target_path,
         } => {
+            let generation = state.generation();
             let bytes = vault_sync::fetch_backup_from_guardian(&restore_qr, SyncMode::Relay)
                 .await
                 .map_err(|err| err.to_string())?;
             restore_vault_bytes_and_open(
                 state,
+                generation,
                 &bytes,
                 passphrase,
                 recovery_code,
@@ -4336,6 +4366,7 @@ pub async fn handle_ipc_async(
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
     let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
+    let generation = state.generation();
     // The extension asks for the lock state on its own every minute: that is not a use.
     if !matches!(cmd, "status" | "ping" | "hello" | "version") {
         note_use();
@@ -4480,22 +4511,12 @@ pub async fn handle_ipc_async(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let _guard = state.touch_unlock_lock.lock().await;
-            let already = !state
-                .sessions
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .is_empty();
+            let Some((primary_id, already)) = browser_unlock_target(&state, &request) else {
+                return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": "Compte introuvable dans LocalVault." }));
+            };
             if already && !force_biometric {
                 return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
             }
-            let primary_id = state
-                .settings
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .accounts
-                .first()
-                .map(|a| a.id.clone())
-                .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
             let resolved_path = resolve_account_path(&state, &primary_id, None);
             if !resolved_path.exists() {
                 return Ok(json!({
@@ -4529,8 +4550,9 @@ pub async fn handle_ipc_async(
             if already {
                 return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
             }
-            match open_account_vault(
+            match open_account_vault_at(
                 &state,
+                generation,
                 &primary_id,
                 &resolved_path,
                 &password,
@@ -4548,7 +4570,7 @@ pub async fn handle_ipc_async(
                         .unwrap_or_else(|err| err.into_inner())
                         .clear();
                     if let Some(handle) = host.as_ref() {
-                        handle.emit("vault-unlocked", Value::Null);
+                        handle.emit("vault-unlocked", if cfg!(feature = "gpui-unlock") { json!(primary_id) } else { Value::Null });
                     }
                     return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
                 }
@@ -4565,11 +4587,9 @@ pub async fn handle_ipc_async(
                 .get("force_verify")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let already = !state
-                .sessions
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .is_empty();
+            let Some((primary_id, already)) = browser_unlock_target(&state, &request) else {
+                return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": "Compte introuvable dans LocalVault." }));
+            };
             if already && !force_verify {
                 return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
             }
@@ -4604,14 +4624,6 @@ pub async fn handle_ipc_async(
                     "error": "Saisissez votre mot de passe."
                 }));
             }
-            let primary_id = state
-                .settings
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .accounts
-                .first()
-                .map(|a| a.id.clone())
-                .unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string());
             if already {
                 let verified = with_account_store(&state, &primary_id, |store| {
                     let ok = ui(store.verify_master_password(&password))?;
@@ -4650,8 +4662,9 @@ pub async fn handle_ipc_async(
                     "error": "Aucun coffre configuré. Ouvrez LocalVault pour créer votre coffre."
                 }));
             }
-            match open_account_vault(
+            match open_account_vault_at(
                 &state,
+                generation,
                 &primary_id,
                 &resolved_path,
                 &password,
@@ -4669,7 +4682,7 @@ pub async fn handle_ipc_async(
                         .unwrap_or_else(|err| err.into_inner())
                         .clear();
                     if let Some(handle) = host.as_ref() {
-                        handle.emit("vault-unlocked", Value::Null);
+                        handle.emit("vault-unlocked", if cfg!(feature = "gpui-unlock") { json!(primary_id) } else { Value::Null });
                     }
                     return Ok(json!({ "id": id, "ok": true, "unlocked": true }));
                 }
@@ -4716,6 +4729,24 @@ pub async fn handle_ipc_async(
     handle_ipc(&state, request)
 }
 
+/// A session for a different account is never proof for the requested
+/// account on a desktop with independent unlocks.
+fn browser_unlock_target(state: &AppState, request: &Value) -> Option<(String, bool)> {
+    let separate = cfg!(feature = "gpui-unlock");
+    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    let id = match request.get("account_id") {
+        Some(Value::String(id)) if separate && !id.is_empty() => {
+            settings.accounts.iter().find(|row| row.id == *id)?.id.clone()
+        }
+        Some(value) if separate && !value.is_null() && !value.is_string() => return None,
+        _ => settings.accounts.first().map(|row| row.id.clone()).unwrap_or_else(|| PRIMARY_ACCOUNT_ID.to_string()),
+    };
+    drop(settings);
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    let open = if separate { sessions.contains_key(&id) } else { !sessions.is_empty() };
+    Some((id, open))
+}
+
 fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, String> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
@@ -4737,6 +4768,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
     }
 
     if cmd == "lock" {
+        state.cancel_openings();
         agent_open::refresh_unlocked(state);
         state
             .keep_awake
@@ -5817,6 +5849,12 @@ struct VaultOpening<'a> {
     totp_code: Option<&'a str>,
 }
 
+impl VaultOpening<'_> {
+    fn recovered() -> Self {
+        Self { create: false, via_master_password: true, ensure_personal: true, totp_code: None }
+    }
+}
+
 async fn open_account_vault(
     state: &Arc<AppState>,
     account_id: &str,
@@ -5824,12 +5862,21 @@ async fn open_account_vault(
     password: &str,
     opening: VaultOpening<'_>,
 ) -> Result<Value, String> {
-    let VaultOpening {
-        create,
-        via_master_password,
-        ensure_personal,
-        totp_code,
-    } = opening;
+    open_account_vault_at(state, state.generation(), account_id, path, password, opening).await
+}
+
+async fn open_account_vault_at(
+    state: &Arc<AppState>,
+    generation: u64,
+    account_id: &str,
+    path: &Path,
+    password: &str,
+    opening: VaultOpening<'_>,
+) -> Result<Value, String> {
+    if generation != state.generation() {
+        return Err("coffre verrouillé".into());
+    }
+    let VaultOpening { create, via_master_password, .. } = opening;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
@@ -5859,21 +5906,15 @@ async fn open_account_vault(
             return Err(err.to_string());
         }
     };
-    let opened = bind_account_store(
-        state,
-        account_id,
-        store,
-        path,
-        via_master_password,
-        ensure_personal,
-        totp_code,
-    )
-    .await;
+    let opened = bind_account_store(state, account_id, store, path, opening, generation).await;
     {
         let mut awaiting = state
             .touch_awaiting_code
             .lock()
             .unwrap_or_else(|err| err.into_inner());
+        if generation != state.generation() {
+            return Err("coffre verrouillé".into());
+        }
         match &opened {
             Err(err) if !via_master_password && err.as_str() == NEW_DEVICE_NEEDS_TOTP => {
                 *awaiting = Some(TouchAwaitingCode {
@@ -5887,10 +5928,12 @@ async fn open_account_vault(
             Err(_) => {}
         }
     }
-    if opened.is_ok() {
+    // The Rust desktop requires a separate proof for every account, even
+    // when an older installation has left a link on this device.
+    if opened.is_ok() && !cfg!(feature = "gpui-unlock") {
         // One unlock opens every account of this device. Each opening derives that account's
         // key, which takes a while: the unlock answers first and the others open behind it.
-        let _ = account_link::remember(state, account_id, password);
+        let _ = account_link::remember(state, account_id, password, generation);
         let handle = state
             .host
             .lock()
@@ -5901,13 +5944,13 @@ async fn open_account_vault(
                 account_link::will_open_others();
                 let shared = Arc::clone(state);
                 tokio::spawn(async move {
-                    if account_link::open_others(&shared).await {
+                    if account_link::open_others(&shared, generation).await {
                         handle.emit("vault-changed", Value::Null);
                     }
                 });
             }
             None => {
-                account_link::open_others(state).await;
+                account_link::open_others(state, generation).await;
             }
         }
     }
@@ -5942,10 +5985,10 @@ async fn bind_account_store(
     account_id: &str,
     mut store: Store,
     path: &Path,
-    via_master_password: bool,
-    ensure_personal: bool,
-    totp_code: Option<&str>,
+    opening: VaultOpening<'_>,
+    generation: u64,
 ) -> Result<Value, String> {
+    let VaultOpening { via_master_password, ensure_personal, totp_code, .. } = opening;
     store.set_app(vault_core::AppKind::Desktop);
     store
         .set_device_id(&this_device_id()?)
@@ -6047,7 +6090,7 @@ async fn bind_account_store(
             }
         });
     }
-    keep_session(state, account_id, node, path, via_master_password).await;
+    keep_session(state, account_id, node, path, via_master_password, generation).await?;
     if via_master_password {
         let now = now_epoch_secs();
         let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -6174,6 +6217,7 @@ fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
 }
 
 pub async fn lock_account(state: &AppState, account_id: Option<&str>) {
+    state.cancel_openings();
     match account_id.filter(|s| !s.is_empty()) {
         Some(acc_id) => {
             agent_open::refresh_account(state, acc_id);
@@ -8021,12 +8065,16 @@ pub fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> 
 
 async fn restore_vault_bytes_and_open(
     state: &Arc<AppState>,
+    generation: u64,
     bytes: &[u8],
     passphrase: Option<String>,
     recovery_code: Option<String>,
     new_master_password: Option<String>,
     target_path: Option<String>,
 ) -> Result<Value, String> {
+    if state.generation() != generation {
+        return Err("coffre verrouillé".into());
+    }
     let dest = resolve_account_path(state, PRIMARY_ACCOUNT_ID, target_path.as_deref());
 
     // Close any open session on primary account before replacing the DB file.
@@ -8067,6 +8115,10 @@ async fn restore_vault_bytes_and_open(
         unlock_password = Zeroizing::new(pass);
     }
 
+    if state.generation() != generation {
+        let _ = std::fs::remove_file(&staging);
+        return Err("coffre verrouillé".into());
+    }
     // Keep an automatic safety copy if a DB already existed at destination.
     if dest.exists() {
         let backup_old = dest.with_extension(format!("pre-restore-{}.db", now_epoch_secs()));
@@ -8081,7 +8133,7 @@ async fn restore_vault_bytes_and_open(
     }
 
     let store = ui(Store::open(&dest, &unlock_password))?;
-    bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, true, true, None).await
+    bind_account_store(state, PRIMARY_ACCOUNT_ID, store, &dest, VaultOpening::recovered(), generation).await
 }
 
 fn civil_date_from_unix(secs: u64) -> (i64, u32, u32) {
@@ -8679,6 +8731,7 @@ mod tests {
         AppState {
             app_version: env!("CARGO_PKG_VERSION"),
             sessions: Mutex::new(HashMap::new()),
+            lock_generation: std::sync::atomic::AtomicU64::new(0),
             last_activity: Mutex::new(Instant::now()),
             server: IpcServer::new(Default::default()),
             copied: Mutex::new(Copied {
@@ -9456,6 +9509,56 @@ mod tests {
 
         lock_account(&state, None).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_lock_during_guardian_download_leaves_the_destination_untouched() {
+        let state = Arc::new(test_state(Settings::default()));
+        let generation = state.generation();
+        let path = std::env::temp_dir().join(format!("lv-restore-{}.db", Uuid::new_v4()));
+        lock_account(&state, None).await;
+        let result = restore_vault_bytes_and_open(
+            &state, generation, &[], None, None, None, Some(path.display().to_string()),
+        ).await;
+        assert_eq!(result, Err("coffre verrouillé".into()));
+        assert!(!path.exists());
+    }
+
+    #[cfg(feature = "gpui-unlock")]
+    #[tokio::test]
+    async fn independent_browser_unlock_does_not_accept_another_session() {
+        let (state, _, dir) = agent_test_state().await;
+        state.settings.lock().unwrap().accounts.push(settings::AccountRecord {
+            id: "another".into(), name: "Camille".into(), email: String::new(),
+            color: "blue".into(), db_path: String::new(), sync_folder_path: String::new(),
+        });
+        let requested = browser_unlock_target(&state, &json!({ "account_id": "another" }));
+        assert_eq!(requested, Some(("another".into(), false)));
+        assert!(browser_unlock_target(&state, &json!({ "account_id": "unknown" })).is_none());
+        assert!(!account_link::open_others(&state, state.generation()).await);
+        assert!(state.session_node("another").is_none());
+        lock_account(&state, None).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_lock_during_a_browser_unlock_rejects_the_late_session() {
+        let state = test_state(Settings::default());
+        let generation = state.generation();
+        let dir = std::env::temp_dir().join(format!("lv-ipc-lock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vault.db");
+        let params = KdfParams { memory_kib: 8 * 1024, iterations: 1, parallelism: 1 };
+        let store = Store::create(&path, "test-password", &params).unwrap();
+        let mut options = NodeOptions::new("Test", dir.join("peers.db"));
+        options.auto_sync = false;
+        let node = Node::bind(store, options).await.unwrap();
+        lock_account(&state, None).await;
+        let late = keep_session(&state, PRIMARY_ACCOUNT_ID, node, &path, true, generation).await;
+        assert_eq!(late, Err("coffre verrouillé".into()));
+        assert!(state.session_node(PRIMARY_ACCOUNT_ID).is_none());
+        assert!(state.master_unlocked_this_run.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

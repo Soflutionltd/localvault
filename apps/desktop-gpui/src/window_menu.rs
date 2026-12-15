@@ -79,7 +79,7 @@ impl UnlockScreen {
         self.gate_text = Look::saved().base_text();
     }
 
-    fn menu_error(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(super) fn menu_error(&mut self, message: String, cx: &mut Context<Self>) {
         match &mut self.phase {
             Phase::Locked { error } => *error = Some(message.into()),
             Phase::Open(screen) => screen.update(cx, |screen, cx| screen.say(message, cx)),
@@ -108,22 +108,21 @@ impl UnlockScreen {
         }
         match command {
             MenuCommand::Lock => {
-                if matches!(self.phase, Phase::Open(_)) {
-                    self.lock(window, cx);
-                }
+                self.lock(window, cx);
             }
             MenuCommand::Hide => cx.hide(),
             MenuCommand::HideOthers => cx.hide_other_apps(),
             MenuCommand::ShowAll => cx.unhide_other_apps(),
             MenuCommand::Quit => cx.quit(),
-            MenuCommand::CloseWindow => window.remove_window(),
+            MenuCommand::CloseWindow => {
+                if self.may_close(window, cx) {
+                    window.remove_window();
+                }
+            }
             MenuCommand::Minimize => window.minimize_window(),
             MenuCommand::ZoomWindow => window.zoom_window(),
             MenuCommand::Fullscreen => window.toggle_fullscreen(),
-            MenuCommand::ShowWindow => {
-                cx.activate(true);
-                window.activate_window();
-            }
+            MenuCommand::ShowWindow => tray::show(window, cx),
             MenuCommand::Account(id) => {
                 if let Phase::Open(screen) = &self.phase
                     && screen.read(cx).busy_with_form(cx)
@@ -180,6 +179,17 @@ mod tests {
         screen.read_with(cx, |screen, _| {
             assert!(matches!(&screen.phase, Phase::Locked { error: Some(message) } if message.as_str() == app_menu::LOCKED_ACTION));
             assert!(screen.engine.is_none());
+        });
+        let generation = screen.update(cx, |screen, _| {
+            screen.phase = Phase::Opening;
+            screen.unlock_generation
+        });
+        cx.dispatch_action(localvault_gpui::main_screen::LockVault);
+        cx.run_until_parked();
+        screen.read_with(cx, |screen, _| {
+            assert_ne!(screen.unlock_generation, generation);
+            assert!(matches!(screen.phase, Phase::Locked { .. }));
+            assert!(screen.awaiting_code.is_none());
         });
     }
 }

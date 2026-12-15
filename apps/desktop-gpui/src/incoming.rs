@@ -52,8 +52,7 @@ impl UnlockScreen {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(incoming) = requests.recv().await {
                 if this.update_in(cx, |this, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
+                    tray::show(window, cx);
                     if incoming.link.is_some() {
                         this.incoming.link = incoming.link;
                     }
