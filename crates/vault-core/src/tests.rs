@@ -282,6 +282,9 @@ fn readonly_cannot_write_and_last_owner_stays() {
     let bundle = alice.export_ops_since(&[vault], &[]).unwrap();
     let mut bob = bob;
     bob.apply_remote_ops(&bundle).unwrap();
+    let csv = "name,url,username,password,note\nDemo,https://example.com,demo,demo,Test\n";
+    assert!(matches!(bob.import_csv_smart(vault, csv), Err(Error::AccessDenied)));
+    assert!(bob.list_items(vault).unwrap().is_empty());
     assert!(matches!(
         bob.put_item(vault, login("X", "https://x.example", "no"))
             .unwrap_err(),
@@ -1095,6 +1098,16 @@ fn import_1pux_attachments_and_attach_only_mode() {
     assert_eq!(cert.attachments[0].name, "cert.p12");
     assert_eq!(cert.attachments[0].decode_bytes().unwrap().as_slice(), b"P12-BYTES");
 
+    // Attach-only must not leak a private attachment into a shared namesake or create a missing record.
+    let (_isolated, mut scoped) = fresh("scoped-1pux.db");
+    let private = scoped.ensure_personal_vault().unwrap();
+    let shared = scoped.create_vault("Other", VaultKind::Shared).unwrap();
+    let namesake = scoped.put_item(shared, login("Certificat CI", "", "")).unwrap();
+    let skipped = scoped.import_1password_1pux_bytes(&bytes, OnePuxImportMode::AttachOnly).unwrap();
+    assert_eq!(skipped.items_updated + skipped.imported, 0);
+    assert!(scoped.get_item(namesake.id).unwrap().attachments.is_empty());
+    assert!(scoped.list_items(private).unwrap().is_empty());
+
     // Second scenario: items already exist WITHOUT attachments -> AttachOnly attaches without duplicating!
     let (_dir2, mut store2) = fresh("att-1pux-only.db");
     let personal2 = store2.ensure_personal_vault().unwrap();
@@ -1394,6 +1407,13 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
     assert_eq!(second.items_updated, 0);
     assert_eq!(second.passkeys_imported, 0);
     assert_eq!(second.passkeys_skipped, 2);
+
+    // Matching credentials outside an explicitly selected destination must not swallow an import.
+    let separate = store.create_vault("Separate", VaultKind::Shared).unwrap();
+    let isolated = store.import_cxf_json(cxf, Some(separate)).unwrap();
+    assert_eq!(isolated.items_created, 2);
+    assert_eq!(isolated.items_updated, 0);
+    assert_eq!(store.list_items(separate).unwrap().len(), 2);
 
     // Updating the item with empty draft.passkeys preserves existing passkeys
     let edited = store

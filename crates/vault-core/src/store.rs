@@ -3699,6 +3699,7 @@ impl Store {
         csv_text: &str,
     ) -> Result<CsvImportReport> {
         let parsed = parse_csv_universal(csv_text)?;
+        self.ensure_can_write_vault(vault_id)?;
         let mut existing = self.list_items(vault_id)?;
         for arch in self.list_archived_items()? {
             if arch.vault_id == vault_id && !existing.iter().any(|it| it.id == arch.id) {
@@ -3785,33 +3786,26 @@ impl Store {
 
         if matches!(mode, OnePuxImportMode::AttachOnly) {
             let existing_vaults = self.list_vaults()?;
-            let mut all_existing = Vec::new();
-            for v in &existing_vaults {
-                all_existing.extend(self.list_items(v.id)?);
-                all_existing.extend(self.list_archived_items()?);
-            }
-            // Deduplicate existing items by id
-            let mut seen_ids = HashSet::new();
-            all_existing.retain(|item| seen_ids.insert(item.id));
-
+            let archived_items = self.list_archived_items()?;
             for vault in parsed.vaults {
-                let target_vault_id = existing_vaults
-                    .iter()
-                    .find(|v| {
-                        let lower = vault.name.trim().to_lowercase();
-                        let is_personal = vault.vault_type.eq_ignore_ascii_case("P")
-                            || matches!(
-                                lower.as_str(),
-                                "personal" | "personnel" | "private" | "privé"
-                            );
-                        (is_personal && v.kind == VaultKind::Personal)
-                            || v.name.trim().eq_ignore_ascii_case(vault.name.trim())
-                    })
-                    .map(|v| v.id);
-
+                let lower = vault.name.trim().to_lowercase();
+                let personal = vault.vault_type.eq_ignore_ascii_case("P")
+                    || matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
+                let mut candidates = existing_vaults.iter().filter(|v| {
+                    if personal { v.kind == VaultKind::Personal }
+                    else { v.kind != VaultKind::Personal && !lower.is_empty() && v.name.trim().to_lowercase() == lower }
+                });
+                // A missing or ambiguous source vault must never redirect secrets to a namesake.
+                let Some(target) = candidates.next().filter(|_| candidates.next().is_none()) else {
+                    items_skipped += vault.items.len() as u64;
+                    continue;
+                };
+                self.ensure_can_write_vault(target.id)?;
+                let mut all_existing = self.list_items(target.id)?;
+                all_existing.extend(archived_items.iter().filter(|item| item.vault_id == target.id).cloned());
                 for entry in vault.items {
                     if let Some(match_idx) =
-                        find_matching_1pux_item_index(&all_existing, &entry.draft, target_vault_id, true)
+                        find_matching_1pux_item_index(&all_existing, &entry.draft, Some(target.id), true)
                     {
                         let existing_id = all_existing[match_idx].id;
                         let current = self.get_item(existing_id)?;
@@ -3825,26 +3819,6 @@ impl Store {
                         } else {
                             items_skipped += 1;
                         }
-                    } else if !entry.draft.attachments.is_empty() {
-                        let vid = match target_vault_id {
-                            Some(id) => id,
-                            None => self.resolve_1pux_target_vault(
-                                &vault.name,
-                                &vault.vault_type,
-                                &mut vaults_created,
-                            )?,
-                        };
-                        let att_count = entry.draft.attachments.len() as u64;
-                        let pk_count = entry.draft.passkeys.len() as u64;
-                        let item = self.put_item(vid, entry.draft)?;
-                        if entry.archived {
-                            self.archive_item(item.id, true)?;
-                            archived += 1;
-                        }
-                        all_existing.push(item);
-                        imported += 1;
-                        attachments_imported += att_count;
-                        passkeys_imported += pk_count;
                     } else {
                         items_skipped += 1;
                     }
@@ -3878,6 +3852,7 @@ impl Store {
                 OnePuxImportMode::AttachOnly => unreachable!(),
             };
 
+            self.ensure_can_write_vault(target_vault_id)?;
             let mut existing_in_vault = self.list_items(target_vault_id)?;
             for arch in &archived_all {
                 if arch.vault_id == target_vault_id
@@ -4101,11 +4076,12 @@ impl Store {
             .filter(|v| v.role.can_write())
             .map(|v| v.id)
             .collect();
+        if !writable_vaults.contains(&default_vault_id) { return Err(Error::AccessDenied) }
         let mut vaults_created = Vec::new();
         let mut all_existing: Vec<Item> = self
             .list_all_items()?
             .into_iter()
-            .filter(|item| writable_vaults.contains(&item.vault_id))
+            .filter(|item| writable_vaults.contains(&item.vault_id) && target_vault_id.is_none_or(|id| id == item.vault_id))
             .collect();
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
