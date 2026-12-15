@@ -1,6 +1,6 @@
 # LocalVault Privacy Policy
 
-Last updated: December 12, 2026
+Last updated: December 15, 2026
 
 LocalVault is published by Soflution Ltd ("Soflution", "we"). This policy covers the LocalVault apps for iPhone, iPad, Android, Mac, Windows and Linux, and the LocalVault browser extension.
 
@@ -12,7 +12,9 @@ LocalVault keeps your vault on your own devices. We do not run a LocalVault acco
 
 Everything you put in LocalVault (logins, passwords, passkeys, two-factor secrets, notes, cards, identities, files and settings) is stored on your device in a vault encrypted with your master password. Your master password never leaves your device and is never sent to Soflution. If you enable Face ID, Touch ID or fingerprint unlock, the key that opens your vault is kept in your device's secure storage (Keychain on Apple devices, Keystore on Android). Biometric data itself is handled by your operating system and is never accessible to LocalVault.
 
-## Data that leaves your device, and only when you choose it
+## When data leaves your device
+
+- **Browser extension icons.** When you open the unlocked extension on an HTTPS site and an icon is missing, the extension can fetch it directly from that site. You can also request another site's icon from its entry menu. The site sees the request and your IP address. Icon requests omit cookies, referrer information, query parameters and fragments. Up to 256 icons can remain in the browser profile outside the encrypted vault. See the [extension privacy policy](https://github.com/Soflutionltd/privacy/blob/main/localvault.md) for details.
 
 - **Sync between your devices.** When you pair two of your devices, they exchange your encrypted vault directly with each other over your local network. If the devices are not on the same network, the connection can pass through a relay server of the open-source iroh network. The connection is end-to-end encrypted: the relay only forwards encrypted traffic and cannot read it.
 - **iCloud Drive (Apple devices).** If you save a backup or export to iCloud Drive, the file is stored in your own iCloud account under Apple's terms. Soflution has no access to it.
