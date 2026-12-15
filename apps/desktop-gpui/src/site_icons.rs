@@ -72,6 +72,11 @@ fn brand_for(title: &str, hosts: &[String]) -> Option<usize> {
             return Some(index);
         }
     }
+    // A URL used as a title must not lend its redirect target's brand to the page.
+    let raw = title.trim();
+    if raw.contains("://") || (!raw.contains(char::is_whitespace) && raw.contains('.')) {
+        return normalize_host(raw).and_then(|host| brand_for("", &[host]));
+    }
     let title = fold(title);
     BRANDS.iter().position(|(brand, _)| {
         brand.keywords.iter().any(|key| word(&title, key, false))
@@ -320,6 +325,7 @@ mod tests {
         for url in ["https://login.microsoftonline.com.exemple.fr/", "https://exemple.fr/?site=google.com",
                     "https://exemple.fr@google.com/", "https://faux-google.com"] {
             assert_eq!(brand_for("", &hosts(&[url.into()])), None);
+            assert_eq!(brand_for(url, &hosts(&[url.into()])), None);
         }
     }
 

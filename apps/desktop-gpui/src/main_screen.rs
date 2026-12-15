@@ -581,6 +581,7 @@ pub struct MainScreen {
     journal: insights::Journal,
     check_health: bool,
     search: Entity<InputState>,
+    results_scroll: ScrollHandle,
     focus: FocusHandle,
     empty_art: Arc<Image>,
     toast: Option<SharedString>,
@@ -644,7 +645,16 @@ impl MainScreen {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
         let subscriptions = [
-            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.results_scroll.set_offset(point(px(0.), px(0.)));
+                    if let Some(selected) = this.selected
+                        && !this.visible_items(cx).iter().any(|row| row.id == selected) {
+                        this.close_entry(cx);
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
         let focus = cx.focus_handle();
@@ -704,6 +714,7 @@ impl MainScreen {
             journal: insights::Journal::Closed,
             check_health: settings.check_password_health,
             search,
+            results_scroll: ScrollHandle::new(),
             focus,
             empty_art: Arc::new(Image::from_bytes(
                 ImageFormat::Svg,
@@ -2391,6 +2402,7 @@ impl MainScreen {
 
         let mut list = div()
             .id("items-list")
+            .track_scroll(&self.results_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -3754,6 +3766,32 @@ mod tests {
         };
         search(cx, "VIDEO");
         assert_eq!(titles(cx), ["Vidéo à la demande"]);
+        // A recent unrelated tag, secondary URL or redirect cannot outrank the service.
+        screen.update(cx, |s, _| {
+            let id = s.items[0].id;
+            for (index, (title, url)) in [
+                ("www.instagram.com", "https://instagram.com"),
+                ("Compte Instagram", "https://exemple.fr"),
+                ("Global", "https://exemple.fr/installation"),
+                ("http://exemple.fr", "https://exemple.fr/?redirect=instagram.com"),
+            ].into_iter().enumerate() {
+                let mut item = s.vault.store().get_item_any(id).unwrap();
+                item.id = uuid::Uuid::new_v4();
+                item.title = title.into();
+                item.username = "camille".into();
+                item.updated.ts = index as u64;
+                item.urls = vec![url.into(), "https://instagram.com".into()];
+                item.tags = vec!["Instagram".into()];
+                s.items.push(super::item_row(item, None));
+            }
+        });
+        search(cx, "INSTA");
+        screen.read_with(cx, |s, cx| {
+            let results = s.visible_items(cx);
+            let visible: Vec<_> = results.iter().map(|r| r.title.as_str()).collect();
+            assert_eq!(visible, ["www.instagram.com", "Compte Instagram"]);
+        });
+        screen.update(cx, |s, _| s.items.truncate(8));
         // A click in the sidebar ends the search; from the bin, a search stays in the bin.
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Trash, window, cx));
         assert!(titles(cx).is_empty());
