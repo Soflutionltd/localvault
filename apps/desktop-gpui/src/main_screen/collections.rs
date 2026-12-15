@@ -31,8 +31,6 @@ pub(super) struct Draft {
 struct CollectionsWindow {
     draft: Draft,
     name: Entity<InputState>,
-    /// The profile the vaults are listed under: its name and its colour.
-    profile: (String, String),
     _watch: Subscription,
 }
 
@@ -221,7 +219,7 @@ impl MainScreen {
     pub(super) fn scope_badge(&self) -> Div {
         match self.collections.active() {
             Some(_) => collection_badge(28., 8., 14.),
-            None => account_avatar(&self.account_name),
+            None => self.avatar.draw(28.),
         }
     }
 
@@ -301,17 +299,9 @@ impl MainScreen {
             cx.notify();
         });
         name.update(cx, |state, cx| state.focus(window, cx));
-        // A demo or secondary account must never show the primary user's system name.
-        let profile_color = match self.account_id.as_deref() {
-            None => "blue".into(),
-            Some(id) if id == crate::settings::PRIMARY_ACCOUNT_ID => Settings::load().profile_color,
-            Some(id) => Settings::load().accounts.into_iter().find(|record| record.id == id)
-                .map_or_else(|| "blue".into(), |record| record.color),
-        };
         self.collections.window = Some(CollectionsWindow {
             draft: Draft::fresh(now_ms()),
             name,
-            profile: (self.account_name.to_string(), profile_color),
             _watch: watch,
         });
         cx.notify();
@@ -447,7 +437,6 @@ impl MainScreen {
         let draft = &open.draft;
         let all_vaults: Vec<String> = self.vaults.iter().map(|vault| vault.id.to_string()).collect();
         let can_save = !open.name.read(cx).value().trim().is_empty();
-        let (profile_name, profile_color) = &open.profile;
 
         let mut left = div()
             .id("collections-sidebar")
@@ -576,8 +565,8 @@ impl MainScreen {
             .child(
                 tree_row("collection-parent".into())
                     .child(check_box(draft.parent_check(&all_vaults)))
-                    .child(crate::accounts_page::avatar(profile_name, profile_color, 22.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(profile_name.clone()))
+                    .child(self.avatar.draw(22.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.account_name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(open) = this.collections.window.as_mut() {
                             open.draft.toggle_all(&everything);

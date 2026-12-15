@@ -23,11 +23,11 @@ use crate::devices_page::{
     note, problem, sidebar, sidebar_back, sidebar_row, veil,
 };
 use crate::engine::Engine;
-use crate::main_screen::initials;
+use crate::avatar::Avatar;
 use crate::settings::PRIMARY_ACCOUNT_ID;
 use crate::ui::{
     accent_color, surface_color, subtle_color, window_color, BORDER_ALPHA, ButtonTone, danger_color, FONT_MONO, FONT_SANS, ink_color,
-    secondary_color, neutral_tint, icon, icon_button, paths, rgba_hex, shadow, tracked,
+    secondary_color, neutral_tint, icon, icon_button, paths, rgba_hex, shadow,
 };
 
 const SHIPPED_APP_OPEN: &str = "LocalVault est ouvert : quittez-le avant de modifier les comptes ici.";
@@ -55,6 +55,7 @@ fn text(value: &Value) -> String {
 /// One account of this computer, in the answer of `Status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountRow {
+    avatar: Avatar,
     pub id: String,
     pub name: String,
     pub email: String,
@@ -74,6 +75,7 @@ pub fn accounts_of(status: &Value) -> Vec<AccountRow> {
         .map(|row| {
             let (name, color) = (text(&row["name"]), text(&row["color"]));
             AccountRow {
+                avatar: Avatar::load(&text(&row["id"])),
                 id: text(&row["id"]),
                 name: if name.is_empty() { "Compte".into() } else { name },
                 email: text(&row["email"]),
@@ -200,24 +202,6 @@ pub fn recovery_problem(code: &str, password: &str, confirm: &str) -> Option<&'s
 }
 
 // ---- Pieces --------------------------------------------------------------------------------
-
-/// `.profile-avatar.pav-*`: the two letters of an account on its colour.
-pub(crate) fn avatar(name: &str, color: &str, size: f32) -> Div {
-    let (_, _, from, to) = COLORS.iter().find(|(key, ..)| *key == color).copied().unwrap_or(COLORS[0]);
-    let large = size > 30.;
-    div()
-        .size(px(size))
-        .flex_none()
-        .rounded(px(if large { 12. } else { 8. }))
-        .bg(linear_gradient(155., linear_color_stop(rgb(from), 0.), linear_color_stop(rgb(to), 1.)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(if large { 15. } else { 11. }))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(tracked(&initials(name), if large { 0.3 } else { 0.22 }))
-}
 
 /// `.color-swatch`: a disc of one colour, ringed when it is the chosen one.
 fn swatch(id: impl Into<ElementId>, color: &str, chosen: bool) -> Stateful<Div> {
@@ -1049,7 +1033,7 @@ impl AccountsPage {
                 let id = row.id.clone();
                 column = column.child(
                     sidebar_row(("accounts-row", index), self.shown == Shown::Account(row.id.clone()))
-                        .child(avatar(&row.name, &row.color, 22.))
+                        .child(row.avatar.draw(22.))
                         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.name.clone())))
                         .on_click(cx.listener(move |this, _, window, cx| this.show(Shown::Account(id.clone()), window, cx))),
                 );
@@ -1066,8 +1050,6 @@ impl AccountsPage {
 
     fn account_pane(&self, row: &AccountRow, cx: &mut Context<Self>) -> Div {
         let open_here = self.open_id.as_deref() == Some(row.id.as_str());
-        let typed = self.name.read(cx).value();
-        let shown_name = if typed.trim().is_empty() { "Compte personnel" } else { typed.trim() };
         let mut swatches = div().flex().gap(px(6.));
         for (index, (color, ..)) in COLORS.iter().enumerate() {
             swatches = swatches.child(swatch(("account-color", index), color, self.color == *color).on_click(cx.listener(move |this, _, _, cx| {
@@ -1077,7 +1059,7 @@ impl AccountsPage {
         }
         let profile = group()
             .child(
-                div().flex().items_center().gap(px(12.)).child(avatar(shown_name, &self.color, 44.)).child(
+                div().flex().items_center().gap(px(12.)).child(row.avatar.draw(44.)).child(
                     div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(group_title("Profil & adresse e-mail")).child(note(
                         "Informations stockées localement pour ce compte, affichées dans le sélecteur et sur son Kit d'urgence PDF.",
                     )),

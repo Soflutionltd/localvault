@@ -599,7 +599,8 @@ pub struct MainScreen {
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// The account shown, none for the demo vault, and the other accounts of this computer.
     account_id: Option<String>,
-    other_accounts: Vec<(String, SharedString, String)>,
+    avatar: crate::avatar::Avatar,
+    other_accounts: Vec<(String, SharedString, crate::avatar::Avatar)>,
     /// The devices and the accounts, each shown over the whole screen while it is open.
     devices: Option<(Entity<DevicesPage>, Subscription)>,
     accounts: Option<(Entity<AccountsPage>, Subscription)>,
@@ -717,6 +718,7 @@ impl MainScreen {
             modal: None,
             engine: snapshot.engine,
             settings: None,
+            avatar: snapshot.account_id.as_deref().map_or(crate::avatar::Avatar::Glasses, crate::avatar::Avatar::load),
             other_accounts: other_accounts(snapshot.account_id.as_deref()),
             account_id: snapshot.account_id,
             devices: None,
@@ -1365,6 +1367,7 @@ impl MainScreen {
     fn settings_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = Settings::load();
         crate::ui::apply(&settings.theme, window, cx);
+        if let Some(id) = &self.account_id { self.avatar = crate::avatar::Avatar::load(id); }
         self.look = crate::look::Look::of(&settings);
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
@@ -2584,15 +2587,15 @@ impl MainScreen {
             )
             .child(
                 row("menu-account".into())
-                    .child(account_avatar(&self.account_name))
+                    .child(self.avatar.draw(28.))
                     .child(label(self.account_name.clone()))
                     .when(!self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(false)),
             )
-            .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, color))| {
+            .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, avatar))| {
                 let id = id.clone();
                 row(("menu-other-account", index).into())
-                    .child(crate::accounts_page::avatar(name, color, 28.))
+                    .child(avatar.draw(28.))
                     .child(label(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_popover(cx);
@@ -3282,35 +3285,11 @@ impl Render for MainScreen {
 
 // ---- Pieces without state ------------------------------------------------------------------
 
-/// The accounts of this computer besides the one shown: their id, name and colour. The demo
-/// vault belongs to none and lists none.
-fn other_accounts(shown: Option<&str>) -> Vec<(String, SharedString, String)> {
-    let Some(shown) = shown else {
-        return Vec::new();
-    };
-    let settings = Settings::load();
-    let color = |id: &str| match settings.accounts.iter().find(|record| record.id == id) {
-        Some(record) if !record.color.is_empty() => record.color.clone(),
-        _ => settings.profile_color.clone(),
-    };
-    let listed = crate::accounts::accounts().into_iter().filter(|account| account.id != shown);
-    listed.map(|account| (account.id.clone(), account.name.into(), color(&account.id))).collect()
-}
-
-/// `.profile-avatar-md.pav-blue`: the two letters of the account on its blue.
-fn account_avatar(name: &str) -> Div {
-    div()
-        .size(px(28.))
-        .flex_none()
-        .rounded(px(8.))
-        .bg(linear_gradient(155., linear_color_stop(rgb(0x2563eb), 0.), linear_color_stop(rgb(0x3b82f6), 1.)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(tracked(&initials(name), 0.22))
+/// Load illustrations once when opening or updating the account list.
+fn other_accounts(shown: Option<&str>) -> Vec<(String, SharedString, crate::avatar::Avatar)> {
+    let Some(shown) = shown else { return Vec::new() };
+    crate::accounts::accounts().into_iter().filter(|a| a.id != shown)
+        .map(|a| (a.id.clone(), a.name.into(), crate::avatar::Avatar::load(&a.id))).collect()
 }
 
 /// Puts a value in the clipboard marked as a secret, as the shipped app does: clipboard managers
@@ -3563,7 +3542,8 @@ fn monogram_letters(label: &str) -> String {
     }
 }
 
-/// The web build's `initials()` for the account avatar.
+/// Retain the compatibility check for legacy profile initials.
+#[cfg(test)]
 pub(crate) fn initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     if words.len() >= 2 {

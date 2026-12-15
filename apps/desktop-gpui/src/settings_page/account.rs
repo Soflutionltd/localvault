@@ -46,35 +46,34 @@ impl SettingsPage {
         let Some(account) = self.account.clone() else { return Vec::new() };
         let state = self.account_state();
         vec![
-            self.account_banner(&account.name, &state.email),
+            self.account_banner(&account.name, &state.email, cx),
             self.totp_card(&account, state.has_totp_guard, cx),
             self.password_card(&account, state.has_totp_guard, cx),
             self.kit_card(&account, state.has_totp_guard, state.has_recovery_code, cx),
         ]
     }
 
-    /// The account these settings belong to: its initial, its name and its address.
-    fn account_banner(&self, name: &SharedString, email: &str) -> AnyElement {
-        let initial = name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
+    fn account_banner(&self, name: &SharedString, email: &str, cx: &mut Context<Self>) -> AnyElement {
+        let options = crate::avatar::STYLES.into_iter().enumerate().map(|(index, style)| {
+            div().id(("profile-style", index)).p(px(2.)).rounded(px(11.)).border_2()
+                .border_color(if self.avatar == style { rgb(accent_color()) } else { rgba(0) })
+                .cursor_pointer().child(style.draw(30.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(account) = &this.account else { return };
+                    if style.save(&account.id).is_err() {
+                        return this.say("Impossible d’enregistrer l’icône du profil.", cx);
+                    }
+                    this.avatar = style;
+                    cx.emit(SettingsEvent::Saved);
+                    cx.notify();
+                }))
+        });
         card()
             .p(px(14.))
             .gap(px(12.))
             .flex_row()
             .items_center()
-            .child(
-                div()
-                    .size(px(40.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(rgb(accent_color()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(initial),
-            )
+            .child(self.avatar.draw(44.))
             .child(
                 div()
                     .flex_1()
@@ -85,6 +84,8 @@ impl SettingsPage {
                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                     .child(note(if email.is_empty() { "Aucune adresse e-mail renseignée".to_string() } else { email.to_string() })),
             )
+            .child(div().flex().flex_col().gap(px(4.)).child(note("Icône du profil"))
+                .child(div().flex().gap(px(4.)).children(options)))
             .into_any_element()
     }
 
