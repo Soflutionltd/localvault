@@ -457,7 +457,7 @@ impl UnlockScreen {
         } else if login {
             body = body.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                 .child(if email && !self.entry.alternate {
-                    "Saisissez votre adresse e-mail et votre mot de passe, puis confirmez la connexion avec un code à six chiffres."
+                    "Saisissez votre adresse e-mail et votre mot de passe, puis confirmez la connexion avec votre 2FA."
                 } else if self.entry.prompt == Prompt::Required {
                     "Vos réglages de sécurité exigent votre mot de passe."
                 } else { "Déverrouiller avec le mot de passe" }));
