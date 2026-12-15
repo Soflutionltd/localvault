@@ -377,8 +377,14 @@ impl UnlockScreen {
             .detach();
             // The browser extension and the agents talk to the accounts of this computer: the
             // demo vault is none of theirs.
-            if matches!(self.target, Target::Account(_)) {
-                engine.serve_extension();
+            if matches!(self.target, Target::Account(_)) && engine.serve_extension() {
+                let backend = engine.clone();
+                let registration = cx.background_spawn(async move { localvault_gpui::login::register_browser(&backend) });
+                cx.spawn(async move |this, cx| {
+                    if let Err(message) = registration.await {
+                        this.update(cx, |this, cx| this.menu_error(message, cx)).ok();
+                    }
+                }).detach();
             }
             self.engine = Some(engine);
         }
@@ -1051,7 +1057,7 @@ impl UnlockScreen {
                             .size_full(),
                     )
                     // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
-                    .when(!self.touch_active, |slot| slot.child(icon(paths::TOUCH, 26., ink_color())))
+                    .when(!self.touch_active, |slot| slot.child(icon(if cfg!(target_os = "macos") { paths::TOUCH } else { paths::LOCK }, 26., ink_color())))
                     .on_click(cx.listener(|this, _, window, cx| {
                         #[cfg(target_os = "macos")]
                         this.start_touch(window, cx);
@@ -1064,7 +1070,11 @@ impl UnlockScreen {
                     .text_size(px(12.))
                     .text_color(rgb(ink_color()))
                     .text_center()
-                    .child("Déverrouiller avec Touch ID ou le mot de passe"),
+                    .child(if cfg!(target_os = "macos") {
+                        "Déverrouiller avec Touch ID ou le mot de passe"
+                    } else {
+                        "Déverrouiller avec le mot de passe"
+                    }),
             )
     }
 
@@ -1433,6 +1443,29 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "macos"))]
+    #[gpui_kit::test]
+    fn the_lock_on_other_systems_focuses_the_password(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let path = std::env::temp_dir().join("localvault-gpui-click-test").join("vault.db");
+        let slot_for_screen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = slot_for_screen.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| super::UnlockScreen::new(crate::Target::Demo(path), window, cx));
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = slot_for_screen.borrow().clone().unwrap();
+        cx.run_until_parked();
+        let slot = screen.read_with(cx, |screen, _| screen.touch_slot.get());
+        assert!(slot.size.width > px(0.));
+        cx.simulate_click(slot.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(screen.read(cx).password.focus_handle(cx).is_focused(window)));
+    }
+
+    #[cfg(target_os = "macos")]
     #[gpui_kit::test]
     fn a_click_on_the_fingerprint_reaches_touch_id(cx: &mut gpui_kit::TestAppContext) {
         use super::{Phase, UnlockScreen};

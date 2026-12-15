@@ -25,6 +25,41 @@ fn installed(exe: &Path) -> bool {
             && exe.file_stem().and_then(|stem| stem.to_str()).is_some_and(|name| name.starts_with("LocalVault")))
 }
 
+/// Native messaging must still work when the AppImage mount disappears.
+fn host_path(exe: &Path, image: Option<&Path>, home: &Path) -> std::io::Result<std::path::PathBuf> {
+    let source = exe.with_file_name(if cfg!(windows) { "vault-native-host.exe" } else { "vault-native-host" });
+    if image.is_none() {
+        return Ok(source);
+    }
+    let dir = home.join(".local/share/localvault/bin");
+    std::fs::create_dir_all(&dir)?;
+    let mut helper = tempfile::NamedTempFile::new_in(&dir)?;
+    std::io::copy(&mut std::fs::File::open(&source)?, &mut helper)?;
+    helper.as_file().set_permissions(source.metadata()?.permissions())?;
+    helper.as_file().sync_all()?;
+    let destination = dir.join("vault-native-host");
+    helper.persist(&destination)?;
+    Ok(destination)
+}
+
+pub fn register_browser(engine: &crate::engine::Engine) -> Result<(), String> {
+    if cfg!(debug_assertions) || cfg!(test) || std::env::args_os().any(|arg| arg == "--demo") {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let image = std::env::var_os("APPIMAGE").filter(|_| cfg!(target_os = "linux")).map(std::path::PathBuf::from);
+    if !installed(image.as_deref().unwrap_or(&exe)) {
+        return Ok(());
+    }
+    let home = std::env::home_dir().ok_or("Dossier personnel introuvable.")?;
+    let host = host_path(&exe, image.as_deref(), &home).map_err(|err| err.to_string())?;
+    engine.run(vault_desktop_engine::Command::InstallHost {
+        host_path: host.to_str().ok_or("Chemin de l’hôte illisible.")?.to_owned(),
+        extension_id: vault_native_host::CHROME_STORE_EXTENSION_ID.to_owned(),
+    })?;
+    Ok(())
+}
+
 pub fn apply(enabled: bool) -> Result<(), String> {
     if cfg!(debug_assertions) || cfg!(test) || std::env::args_os().any(|arg| arg == "--demo") {
         return Ok(());
@@ -51,6 +86,19 @@ pub fn apply(enabled: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_host_survives_the_end_of_an_appimage_mount() {
+        let home = tempfile::tempdir().unwrap();
+        let mount = tempfile::tempdir().unwrap();
+        let exe = mount.path().join("localvault");
+        let source = host_path(&exe, None, home.path()).unwrap();
+        std::fs::write(&source, b"host").unwrap();
+        let stable = host_path(&exe, Some(Path::new("/opt/LocalVault.AppImage")), home.path()).unwrap();
+        drop(mount);
+        assert!(stable.starts_with(home.path()));
+        assert_eq!(std::fs::read(stable).unwrap(), b"host");
+    }
 
     #[test]
     fn only_the_installed_replacement_can_own_the_login_item_on_mac() {
