@@ -1371,6 +1371,10 @@ fn prepare_demo_vault(path: &Path) -> Result<(), String> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--version") {
+        println!("LocalVault GPUI {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if std::env::args_os().any(|arg| arg == localvault_gpui::login::HIDDEN) && accounts::shipped_app_running() {
         return;
     }

@@ -5,8 +5,9 @@
 # update artifacts (.app.tar.gz + .sig) as the Tauri app built by
 # apps/desktop/scripts/build-macos-app.sh. Publishes nothing and installs nothing.
 #
-# Usage: ./apps/desktop-gpui/scripts/build-macos-app.sh [--skip-notarize] [--unsigned] [--dmg] [--out DIR]
+# Usage: ./apps/desktop-gpui/scripts/build-macos-app.sh [--local] [--skip-notarize] [--unsigned] [--dmg] [--out DIR]
 #
+#   --local          sign for this Mac only, without release keys or notarisation.
 #   --skip-notarize  sign with Developer ID but do not send the app to Apple (internal test).
 #   --unsigned       assemble only: no Developer ID signature, no provisioning profile, no
 #                    notarisation, no update artifacts. Needs no credential; used by CI and to
@@ -23,6 +24,7 @@
 
 set -euo pipefail
 
+LOCAL_BUILD=0
 SKIP_NOTARIZE=0
 UNSIGNED=0
 MAKE_DMG=0
@@ -30,6 +32,7 @@ OUT_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-notarize) SKIP_NOTARIZE=1 ;;
+    --local) LOCAL_BUILD=1; SKIP_NOTARIZE=1 ;;
     --unsigned) UNSIGNED=1 ;;
     --dmg) MAKE_DMG=1 ;;
     --out)
@@ -57,7 +60,7 @@ export MACOSX_DEPLOYMENT_TARGET="12.0"
 
 # The GPUI crate is outside the cargo workspace: each has its own target directory.
 GPUI_TARGET_DIR="${CARGO_TARGET_DIR:-$GPUI_DIR/target}"
-SIDECAR_TARGET_DIR="${LOCALVAULT_SIDECAR_TARGET_DIR:-$REPO_ROOT/target}"
+SIDECAR_TARGET_DIR="${LOCALVAULT_SIDECAR_TARGET_DIR:-$GPUI_TARGET_DIR}"
 BUNDLE_ROOT="${OUT_DIR:-$GPUI_TARGET_DIR/universal-apple-darwin/release/bundle}"
 mkdir -p "$BUNDLE_ROOT"
 BUNDLE_ROOT="$(cd "$BUNDLE_ROOT" && pwd)"
@@ -76,7 +79,7 @@ if [[ "$(printf '%s\n%s\n' "$VERSION" "$TAURI_VERSION" | sort -t. -k1,1n -k2,2n 
   echo "WARNING: version $VERSION is lower than the Tauri app's ($TAURI_VERSION): raise it in Cargo.toml before any delivery." >&2
 fi
 
-if [[ "$UNSIGNED" -eq 0 ]]; then
+if [[ "$UNSIGNED" -eq 0 && "$LOCAL_BUILD" -eq 0 ]]; then
   # Updater key and Apple credentials, and the notarize() function. Expects SKIP_NOTARIZE.
   # shellcheck source=../../desktop/scripts/release-env.sh
   source "$DESKTOP_DIR/scripts/release-env.sh"
@@ -86,7 +89,7 @@ echo "▶ LocalVault $VERSION (Rust interface) -> $APP_BUNDLE"
 
 for triple in "${ARCH_TRIPLES[@]}"; do
   (cd "$GPUI_DIR" && CARGO_TARGET_DIR="$GPUI_TARGET_DIR" cargo build --release --locked --target "$triple" --bin localvault-gpui)
-  (cd "$REPO_ROOT" && CARGO_TARGET_DIR="$SIDECAR_TARGET_DIR" cargo build --release --target "$triple" \
+  (cd "$REPO_ROOT" && CARGO_TARGET_DIR="$SIDECAR_TARGET_DIR" cargo build --release --locked --target "$triple" \
     -p vault-mcp -p vault-native-host -p vault-cli)
 done
 
@@ -172,9 +175,11 @@ fi
 
 # Update artifacts in Tauri's format (no ._ files, no extended attributes). The signature is
 # bound to the version: the Rust updater refuses an archive signed for another one.
+if [[ "$LOCAL_BUILD" -eq 0 ]]; then
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$TAR_FILE" -C "$BUNDLE_DIR" LocalVault.app
 (cd "$DESKTOP_DIR/src-tauri" && cargo tauri signer sign --app-version "$VERSION" "$TAR_FILE" >/dev/null)
 [[ -f "$TAR_FILE.sig" ]] || { echo "ERROR: no update signature ($TAR_FILE.sig)." >&2; exit 1; }
+fi
 
 if [[ "$MAKE_DMG" -eq 1 ]]; then
   make_dmg

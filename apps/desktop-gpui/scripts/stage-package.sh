@@ -26,7 +26,7 @@ SIDECAR_RELEASE_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/release"
 STAGE_DIR="$GPUI_DIR/target/package-stage"
 
 (cd "$GPUI_DIR" && cargo build --release --locked --bin localvault-gpui)
-(cd "$REPO_ROOT" && cargo build --release -p vault-mcp -p vault-native-host -p vault-cli)
+(cd "$REPO_ROOT" && cargo build --release --locked -p vault-mcp -p vault-native-host -p vault-cli)
 
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
