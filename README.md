@@ -89,7 +89,7 @@ Use a personal account and a work account on the same website? Choose the one yo
 - **Fill forms** with saved identities and payment cards. Choose which vaults the browser can access.
 - **Use the keyboard.** Press <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Mac or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Windows and Linux to request autofill.
 
-**Browser setup:** Install LocalVault Desktop first. The [0.1.19 release](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.19) includes `LocalVault-Browser-Extension.zip`. Extract it and select the folder containing `manifest.json` when you [load the extension](apps/desktop/README.md#chrome).
+**Browser setup:** Install [LocalVault Desktop](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.19) first. Use the [Chrome Web Store](https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb) for automatic browser updates. For a manual installation, download [LocalVault Browser Extension 0.2.110](https://github.com/Soflutionltd/localvault/releases/tag/extension-v0.2.110), extract the ZIP and [load the folder](apps/desktop/README.md#chrome) containing `manifest.json`. Use one installation method per browser profile.
 
 **Choose a vault in your browser.** The extension remembers your selection across restarts. If that vault becomes unavailable, suggestions stop until you reconnect or choose another vault. Choose **All vaults** to see suggestions from every enabled vault you can access.
 
