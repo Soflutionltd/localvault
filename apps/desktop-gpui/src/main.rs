@@ -29,6 +29,7 @@ use vault_desktop_engine::host::PathChosen;
 use localvault_gpui::main_screen::{MainEvent, MainScreen, Snapshot};
 
 mod window_menu;
+mod approvals;
 mod incoming;
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
@@ -108,6 +109,7 @@ const NEW_DEVICE_INTRO: &str = "C'est la première fois que ce compte s'ouvre su
 
 struct UnlockScreen {
     gate_text: f32,
+    approvals: approvals::Approvals,
     incoming: incoming::Incoming,
     password: Entity<InputState>,
     /// The two-factor code of an account this computer opens for the first time.
@@ -193,6 +195,7 @@ impl UnlockScreen {
         let (choices, has_recovery_code) = accounts_to_choose(&target);
         let mut screen = Self {
             gate_text: 14.,
+            approvals: approvals::Approvals::default(),
             incoming: incoming::Incoming::default(),
             choices,
             has_recovery_code,
@@ -590,6 +593,7 @@ impl UnlockScreen {
                     MainEvent::Lock => this.lock(window, cx),
                     MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));
+                self.approvals.browser_opened();
                 self.phase = Phase::Open(screen);
                 self.refresh_menu(cx);
                 self.deliver_external(window, cx);
@@ -652,6 +656,7 @@ impl UnlockScreen {
         if !matches!(self.phase, Phase::Open(_)) || !matches!(self.target, Target::Account(_)) {
             return;
         }
+        self.poll_client(cx);
         if accounts::shipped_app_running() {
             self.lock_saying(Some("LocalVault vient de s'ouvrir : ce compte a été refermé ici."), window, cx);
         } else if (accounts::locks_with_the_screen() && (slept || accounts::screen_locked()))
@@ -666,6 +671,7 @@ impl UnlockScreen {
     }
 
     fn lock_saying(&mut self, reason: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_approvals(cx);
         if let (Some(engine), Target::Account(account)) = (&self.engine, &self.target) {
             engine.lock(&account.id);
         }
@@ -688,6 +694,9 @@ impl UnlockScreen {
 
     /// Closes what is shown and offers to unlock another account of this computer.
     fn show_account(&mut self, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recovery.is_some() || self.browser_busy() {
+            return;
+        }
         let Some(account) = accounts::accounts().into_iter().find(|account| account.id == account_id) else {
             return;
         };
@@ -696,6 +705,8 @@ impl UnlockScreen {
         }
         self.stop_touch();
         self.lock_saying(None, window, cx);
+        self.password.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        self.code.update(cx, |state, cx| state.set_value(String::new(), window, cx));
         self.awaiting_code = None;
         self.password_given = false;
         self.target = Target::Account(account);
@@ -1062,6 +1073,12 @@ impl UnlockScreen {
         match request {
             Request::Event(event, payload) => match event.as_str() {
                 "refresh-app-menu" => self.refresh_menu(cx),
+                "browser-unlock-request" => self.browser_request(&payload, window, cx),
+                "browser-unlock-request-ended" => {
+                    if let Some(id) = payload.as_str() {
+                        self.end_request(id, cx);
+                    }
+                }
                 "vault-unlocked" => self.show_opened_by_engine(window, cx),
                 "vault-locked" if matches!(self.phase, Phase::Open(_)) && matches!(self.target, Target::Account(_)) => {
                     self.lock(window, cx);
@@ -1110,12 +1127,15 @@ impl UnlockScreen {
     /// Turns the locked window to the account the browser asks to open.
     fn turn_to(&mut self, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_it = matches!(&self.target, Target::Account(account) if account.id == account_id);
-        if on_it || !matches!(self.phase, Phase::Locked { .. }) || self.awaiting_code.is_some() {
+        if on_it || !matches!(self.phase, Phase::Locked { .. }) || self.awaiting_code.is_some()
+            || self.browser_busy() || self.recovery.is_some() || !self.password.read(cx).value().is_empty()
+        {
             return;
         }
         if let Some(account) = accounts::accounts().into_iter().find(|account| account.id == account_id) {
             self.stop_touch();
             self.target = Target::Account(account);
+            (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
             self.password_given = false;
             self.phase = Phase::Locked { error: None };
             self.password.update(cx, |state, cx| state.focus(window, cx));
@@ -1169,6 +1189,9 @@ impl Render for UnlockScreen {
             } else {
                 self.head("LocalVault", "Votre coffre-fort universel local.")
             });
+        if let Some(request) = self.gate_request(cx) {
+            card = card.child(request);
+        }
         match &self.phase {
             Phase::Locked { .. } | Phase::Opening if self.awaiting_code.is_some() => {
                 card = card.child(self.code_step(window, cx));
@@ -1201,6 +1224,7 @@ impl Render for UnlockScreen {
                     .capture_any_mouse_down(move |_, _, _| pressed.set(Instant::now()))
                     .capture_key_down(move |_, _, _| typed.set(Instant::now()))
                     .child(screen.clone())
+                    .when_some(self.permission_layer(cx), |body, layer| body.child(layer))
                     .into_any_element();
             }
         }

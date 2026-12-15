@@ -215,15 +215,12 @@ fn pending_browser_unlock_account(state: &AppState, request_id: &str) -> Result<
 
 /// Lets the browser in once the person confirmed in the app (Touch ID or master password).
 fn approve_browser_unlock(state: &AppState, request_id: &str) -> Result<(), String> {
-    pending_browser_unlock_account(state, request_id)?;
-    if let Some(req) = state
-        .browser_unlocks
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .get_mut(request_id)
-    {
-        req.approved = Some(true);
-    }
+    // A refusal or expiry during biometric verification must win.
+    let mut requests = state.browser_unlocks.lock().unwrap_or_else(|err| err.into_inner());
+    let req = requests.get_mut(request_id).filter(|req| {
+        req.needs_verify && req.approved.is_none() && req.created.elapsed() < BROWSER_UNLOCK_TTL
+    }).ok_or("Cette demande du navigateur a expiré.")?;
+    req.approved = Some(true);
     Ok(())
 }
 
@@ -988,6 +985,8 @@ pub enum Command {
     PendingHost,
     ApproveHost {
         accept: bool,
+        #[serde(default)]
+        expected_key: Option<String>,
     },
     ClearMcpAuth,
     InstallHost {
@@ -4207,16 +4206,12 @@ pub async fn dispatch(
             Ok(json!({ "path": out_path }))
         }
         Command::PendingHost => Ok(json!({ "public_key": state.server.pending_key() })),
-        Command::ApproveHost { accept } => {
-            if accept && let Some(key) = state.server.pending_key() {
-                let bytes = decode_key(&key).map_err(|err| err.to_string())?;
-                state.server.trust(bytes);
-                let mut trusted = load_trusted_hosts(&trusted_hosts_path()).unwrap_or_default();
-                trusted.insert(bytes);
-                save_trusted_hosts(&trusted_hosts_path(), &trusted)
-                    .map_err(|err| err.to_string())?;
+        Command::ApproveHost { accept, expected_key } => {
+            if !state.server.decide_host(expected_key.as_deref(), accept, &trusted_hosts_path())
+                .map_err(|err| err.to_string())?
+            {
+                return Err("Cette demande d’autorisation a expiré.".into());
             }
-            let _ = state.server.decide(accept);
             Ok(json!({ "ok": true }))
         }
         Command::ClearMcpAuth => {

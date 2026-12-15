@@ -68,7 +68,26 @@ impl IpcServer {
     pub fn pending_key(&self) -> Option<String> {
         lock(&self.pending)
             .as_ref()
+            .filter(|pending| !pending.decision.is_closed())
             .map(|pending| pending.public_key.clone())
+    }
+
+    /// Bind consent to the key on screen and keep it stable until persistence succeeds.
+    /// Older clients send no key, in which case they answer the current prompt.
+    pub fn decide_host(&self, expected: Option<&str>, accept: bool, hosts: &Path) -> Result<bool> {
+        let mut slot = lock(&self.pending);
+        let Some(request) = slot.as_ref() else { return Ok(false) };
+        if request.decision.is_closed() || expected.is_some_and(|key| request.public_key != key) {
+            return Ok(false);
+        }
+        if accept {
+            let bytes = decode_key(&request.public_key)?;
+            let mut trusted = load_trusted_hosts(hosts)?;
+            trusted.insert(bytes);
+            save_trusted_hosts(hosts, &trusted)?;
+            self.trust(bytes);
+        }
+        Ok(slot.take().is_some_and(|request| request.decision.send(accept).is_ok()))
     }
 
     pub fn decide(&self, accept: bool) -> bool {
@@ -423,4 +442,27 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+#[cfg(test)]
+mod consent_tests {
+    use super::{IpcServer, Pending, lock, oneshot};
+
+    #[test]
+    fn only_the_prompted_key_can_be_approved_or_refused() {
+        let server = IpcServer::new(Default::default());
+        let (decision, mut answer) = oneshot::channel();
+        let key = hex::encode([1u8; 32]);
+        *lock(&server.pending) = Some(Pending { public_key: key.clone(), decision });
+        let file = std::env::temp_dir().join(format!("localvault-unused-hosts-{}", std::process::id()));
+        for accept in [false, true] {
+            assert!(!server.decide_host(Some("older"), accept, &file).unwrap());
+            assert_eq!(server.pending_key().as_deref(), Some(key.as_str()));
+            assert_eq!(server.trusted_count(), 0);
+        }
+        assert!(server.decide_host(Some(&key), false, &file).unwrap());
+        assert!(!answer.try_recv().unwrap());
+        assert!(server.pending_key().is_none());
+        assert!(!file.exists());
+    }
 }

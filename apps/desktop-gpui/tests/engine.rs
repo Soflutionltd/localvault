@@ -27,6 +27,9 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
 
     let engine = Engine::start("0.0.0-test").unwrap();
     let before = engine.run(Command::Status).unwrap();
+    assert!(engine.run(Command::PendingHost).unwrap()["public_key"].is_null());
+    assert!(engine.run(Command::ApproveHost { accept: true, expected_key: Some("absent".into()) }).is_err());
+    assert!(engine.run(Command::BrowserUnlockApprove { request_id: "expired".into(), password: None }).is_err());
     let path = home.join("invalide.localvault");
     std::fs::write(&path, "{}").unwrap();
     assert!(engine.run(Command::ReceiveInvitationFile { path, replace_later: false }).is_err());

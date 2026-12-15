@@ -89,6 +89,9 @@ impl UnlockScreen {
     }
 
     fn handle_menu(&mut self, command: MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser_busy() && (!command.works_locked() || matches!(command, MenuCommand::Account(_))) {
+            return;
+        }
         if !command.works_locked() {
             if let Phase::Open(screen) = &self.phase {
                 self.last_activity.set(Instant::now());

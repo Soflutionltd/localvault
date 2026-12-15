@@ -59,6 +59,7 @@ impl SettingsPage {
     /// The program that asks to talk to LocalVault, with the two answers. `None`: nobody waits.
     fn pending_host(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let key = self.status["pending_host"].as_str().filter(|key| !key.is_empty())?;
+        let (allow, deny) = (key.to_string(), key.to_string());
         Some(
             div()
                 .flex_none()
@@ -72,11 +73,11 @@ impl SettingsPage {
                 .flex()
                 .items_center()
                 .child(div().flex_1().min_w_0().text_size(px(13.)).child(logic::pending_host_label(key)))
-                .child(self.armed(small_button("host-allow", "Autoriser", ButtonTone::Primary), true, cx, |this, window, cx| {
-                    this.act("host", Command::ApproveHost { accept: true }, Some("Client autorisé."), window, cx);
+                .child(self.armed(small_button("host-allow", "Autoriser", ButtonTone::Primary), true, cx, move |this, window, cx| {
+                    this.act("host", Command::ApproveHost { accept: true, expected_key: Some(allow.clone()) }, Some("Client autorisé."), window, cx);
                 }))
-                .child(self.armed(small_button("host-refuse", "Refuser", ButtonTone::Danger), true, cx, |this, window, cx| {
-                    this.act("host", Command::ApproveHost { accept: false }, None, window, cx);
+                .child(self.armed(small_button("host-refuse", "Refuser", ButtonTone::Danger), true, cx, move |this, window, cx| {
+                    this.act("host", Command::ApproveHost { accept: false, expected_key: Some(deny.clone()) }, None, window, cx);
                 }))
                 .into_any_element(),
         )
