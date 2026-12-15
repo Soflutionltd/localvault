@@ -853,7 +853,15 @@ pub enum Command {
     GiveUpInvitation {
         vault_id: String,
     },
+    /// Only the native invitation screen can present a signed file after confirmation.
+    #[serde(skip)]
+    PresentPreparedInvitation {
+        contents: String,
+        draft: Option<(String, String)>,
+    },
     CreateEmailInvitation {
+        #[serde(skip)]
+        prepare_only: bool,
         vault_id: String,
         #[serde(default)]
         retry_token: Option<String>,
@@ -3591,7 +3599,24 @@ pub async fn dispatch(
             }
             Ok(json!({ "ok": true }))
         }
+        Command::PresentPreparedInvitation { contents, draft } => {
+            let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
+            let vid = parse_uuid(&file.vault_id)?;
+            let pending = node_for_vault(state, vid)?.sent_invitations().map_err(|err| err.to_string())?;
+            if !pending.iter().any(|row| row.token == file.token && row.vault_id == vid
+                && row.email == file.email && row.role.as_str() == file.role && row.requested.is_none()) {
+                return Err("Cette invitation n’est plus en attente.".into());
+            }
+            if let Some((subject, body)) = draft {
+                compose_vault_invitation(state, &file, &contents, subject, body)
+            } else {
+                let path = invitation_file::write_outgoing(&file.vault_name, &file.token, &contents)?;
+                open_path_in_os(&path, true)?;
+                Ok(json!({ "revealed": true }))
+            }
+        }
         Command::CreateEmailInvitation {
+            prepare_only,
             vault_id,
             retry_token,
             email,
@@ -3637,36 +3662,15 @@ pub async fn dispatch(
             }
             .map_err(|err| err.to_string())?;
             let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
-            let file_name = invitation_file::file_name_for(&file.vault_name);
-            let body = body.replace("{file}", &file_name);
-            #[cfg(all(target_os = "macos", feature = "gpui-unlock", not(feature = "app-store")))]
-            if let Some(result) = macos_mail_compose::courly::compose(
-                &file.email, &subject, &body, Some((&file_name, &contents)),
-            ) {
-                return Ok(match result {
-                    Ok(()) => json!({"composed":true, "attached":true, "file_name":file_name}),
-                    Err(_) => json!({"composed":false, "attached":false, "retry":true,
-                        "error":"Courly n’a pas confirmé l’ouverture du brouillon. Vérifiez la fenêtre et la version de Courly, puis cliquez sur « Rouvrir » dans les invitations en attente."}),
-                });
+            if prepare_only {
+                // Keep the signed file in the native page until the user chooses a destination.
+                return Ok(json!({
+                    "contents": contents, "token": file.token, "email": file.email, "vault_name": file.vault_name,
+                    "role": file.role, "expires_unix": file.expires_unix, "all_vaults": all_vaults,
+                    "subject": subject, "body": body,
+                }));
             }
-            let path = invitation_file::write_outgoing(&file.vault_name, &file.token, &contents)?;
-            let handle = state
-                .host
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone()
-                .ok_or("Fenêtre LocalVault indisponible.")?;
-            let composed = invitation_file::compose_email(handle.as_ref(), &file.email, &subject, &body, &path);
-            if composed.is_err() {
-                let _ = open_path_in_os(&path, true);
-            }
-            Ok(json!({
-                "composed": composed.is_ok(),
-                // Windows opens the message without the file: it is shown in Explorer instead.
-                "attached": composed.is_ok() && !cfg!(target_os = "windows"),
-                "error": composed.err(),
-                "file_name": file_name,
-            }))
+            compose_vault_invitation(state, &file, &contents, subject, body)
         }
         Command::WithdrawFullAccess { vault_id, ed25519 } => {
             let vid = parse_uuid(&vault_id)?;
@@ -6647,7 +6651,46 @@ fn with_account_store_mut<T>(
     outcome
 }
 
-/// Invitations by email reach the other person's device through the encrypted relay.
+/// Open a draft only on an explicit mail action or for the legacy desktop client.
+fn compose_vault_invitation(
+    state: &AppState,
+    file: &vault_sync::InvitationFile,
+    contents: &str,
+    subject: String,
+    body: String,
+) -> Result<Value, String> {
+    let file_name = invitation_file::file_name_for(&file.vault_name);
+    let body = body.replace("{file}", &file_name);
+    #[cfg(all(target_os = "macos", feature = "gpui-unlock", not(feature = "app-store")))]
+    if let Some(result) = macos_mail_compose::courly::compose(
+        &file.email, &subject, &body, Some((&file_name, contents)),
+    ) {
+        return Ok(match result {
+            Ok(()) => json!({"composed":true, "attached":true, "file_name":file_name}),
+            Err(_) => json!({"composed":false, "attached":false, "retry":true,
+                "error":"Courly n’a pas confirmé l’ouverture du brouillon. Vérifiez la fenêtre et la version de Courly, puis cliquez sur « Rouvrir » dans les invitations en attente."}),
+        });
+    }
+    let path = invitation_file::write_outgoing(&file.vault_name, &file.token, contents)?;
+    let handle = state
+        .host
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+        .ok_or("Fenêtre LocalVault indisponible.")?;
+    let composed = invitation_file::compose_email(handle.as_ref(), &file.email, &subject, &body, &path);
+    if composed.is_err() {
+        let _ = open_path_in_os(&path, true);
+    }
+    Ok(json!({
+        "composed": composed.is_ok(),
+        // Windows opens the message without the file: it is shown in Explorer instead.
+        "attached": composed.is_ok() && !cfg!(target_os = "windows"),
+        "error": composed.err(),
+        "file_name": file_name,
+    }))
+}
+
 /// The invitation a command names belongs to the vault whose access it confirmed.
 fn require_invitation_of_vault(state: &AppState, vault_id: Uuid, token: &str) -> Result<(), String> {
     let sent = node_for_vault(state, vault_id)?

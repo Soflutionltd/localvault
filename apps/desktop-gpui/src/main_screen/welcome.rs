@@ -21,7 +21,7 @@ const STEPS: &[(Target, &str, &str)] = &[
     (Target::Audit, "Vérifier vos mots de passe", "Watchtower réunit les alertes du coffre. Sur chaque fiche concernée, cliquez sur la cloche pour voir les conseils et les actions à effectuer."),
     (Target::Settings, "Vos réglages", "La roue dentée ouvre les réglages. Vous y trouverez votre compte, les invitations, les sauvegardes et les options de sécurité."),
     (Target::Organisation, "Inviter une personne", "Dans Réglages, choisissez « Organisation » sous « Mon compte ». Saisissez l’adresse e-mail de la personne et sélectionnez le coffre à partager."),
-    (Target::Roles, "Choisir les droits", "Choisissez le niveau d’accès, puis « Inviter par e-mail ». Quand la demande arrive, vérifiez l’identité de la personne avant de l’approuver."),
+    (Target::Roles, "Choisir les droits", "Choisissez les droits, puis « Préparer l’invitation ». Transmettez le fichier ou ouvrez un brouillon. Vérifiez l’identité de la personne avant d’accepter sa demande."),
     (Target::Kit, "Préparer votre kit d’urgence", "Dans Réglages, ouvrez « Mon compte » et générez le kit d’urgence PDF. Conservez-le hors du coffre pour retrouver l’accès si vous oubliez votre mot de passe."),
 ];
 

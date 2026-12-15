@@ -24,7 +24,7 @@ use crate::share_ui::{
     page_header, problem, qr_box, read_only_text, section_card, segment, segmented, select_face, select_list, select_option, svg_picture,
     switch_row, system_is_french,
 };
-use crate::ui::{BORDER_ALPHA, ButtonTone, secondary_color, neutral_tint};
+use crate::ui::{icon, paths, rgba_hex, BORDER_ALPHA, ButtonTone, secondary_color, neutral_tint};
 use crate::vault_dialogs::{Proof, ProofDialog, ProofEvent, ProofRequest, vault_picture};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +72,7 @@ struct Loaded {
     /// The members of the vault the page is about.
     members: MemberList,
     invitations: Vec<SentInvitation>,
+    invitations_loaded: bool,
     transfers: Vec<Transfer>,
     joined: Vec<Joined>,
     /// For "Organisation": the members of every vault that is not Personal.
@@ -99,7 +100,9 @@ fn load(backend: &Backend, mode: Mode, wanted: &str) -> Result<Loaded, String> {
         _ => MemberList::default(),
     };
     // Invitations, hand-overs and waiting requests are reminders: the page works without them.
-    let invitations = backend(Command::ListEmailInvitations).map(|answer| invitations_of(&answer)).unwrap_or_default();
+    let list = backend(Command::ListEmailInvitations).ok().filter(|answer| answer["invitations"].is_array());
+    let invitations_loaded = list.is_some();
+    let invitations = list.as_ref().map(invitations_of).unwrap_or_default();
     let transfers = backend(Command::ListVaultTransfers).map(|answer| transfers_of(&answer)).unwrap_or_default();
     let joined = backend(Command::JoinedInvitations).map(|answer| joined_of(&answer)).unwrap_or_default();
     let (mut all_members, mut link_codes) = (Vec::new(), Vec::new());
@@ -113,7 +116,7 @@ fn load(backend: &Backend, mode: Mode, wanted: &str) -> Result<Loaded, String> {
             link_codes.push(code.and_then(|answer| answer["svg"].as_str().map(str::to_string)));
         }
     }
-    Ok(Loaded { status, vaults, members, invitations, transfers, joined, all_members, link_codes })
+    Ok(Loaded { status, vaults, members, invitations, invitations_loaded, transfers, joined, all_members, link_codes })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -129,22 +132,69 @@ enum Select {
 /// What a confirmed proof sets off.
 struct Pending {
     command: Box<dyn FnOnce(Proof) -> Command + Send>,
-    /// What the person reads once it is done, from the backend's answer.
-    done: Box<dyn FnOnce(&Value) -> String + Send>,
-    /// Where a refusal is shown: under the invitation form, or in a toast.
-    inline_error: bool,
-    /// An invitation was sent: its address leaves the form.
-    clears_email: bool,
-    /// The answer carries an invitation to copy and show.
-    shows_invitation: bool,
+    completion: Completion,
     /// The account's 2FA code is asked with the proof: every change but accepting a vault.
     needs_totp: bool,
 }
 
+enum Completion {
+    Toast(String),
+    NewInvitation,
+    ReopenedInvitation,
+    CopyInvitation,
+}
+
 impl Pending {
     fn new(command: impl FnOnce(Proof) -> Command + Send + 'static, done: impl Into<String>) -> Self {
-        let done = done.into();
-        Self { command: Box::new(command), done: Box::new(move |_| done), inline_error: false, clears_email: false, shows_invitation: false, needs_totp: true }
+        Self { command: Box::new(command), completion: Completion::Toast(done.into()), needs_totp: true }
+    }
+}
+
+/// Only the page that obtained the proof can present this signed invitation.
+struct PreparedInvitation {
+    email: String,
+    detail: String,
+    file: Option<PreparedFile>,
+    subject: String,
+    body: String,
+}
+
+struct PreparedFile {
+    token: String,
+    contents: String,
+}
+
+impl PreparedInvitation {
+    fn from_answer(answer: &Value) -> Result<Self, String> {
+        let missing = || "Impossible de relire l’invitation. Vérifiez les invitations en attente.".to_string();
+        let field = |key: &str| answer[key].as_str().ok_or_else(missing);
+        let role = field("role")?;
+        let scope = match (answer["all_vaults"].as_bool().ok_or_else(missing)?, role) {
+            (true, "manager") => "Tous les coffres partagés actuels et futurs",
+            (true, _) => "Tous les coffres partagés actuels",
+            _ => field("vault_name")?,
+        };
+        let expiry = answer["expires_unix"].as_i64().and_then(|v| v.checked_mul(1000)).ok_or_else(missing)?;
+        Ok(Self {
+            email: field("email")?.into(),
+            detail: format!("{scope} · {} · Valable jusqu’au {}", role_label(role), local_moment(expiry)),
+            file: Some(PreparedFile { token: field("token")?.into(), contents: field("contents")?.into() }),
+            subject: field("subject")?.into(),
+            body: field("body")?.into(),
+        })
+    }
+
+    fn action(&self, mail: bool) -> Option<Command> {
+        if let Some(file) = &self.file {
+            Some(Command::PresentPreparedInvitation {
+                contents: file.contents.clone(),
+                draft: mail.then(|| (self.subject.clone(), self.body.clone())),
+            })
+        } else {
+            mail.then(|| Command::ComposeAppInvitation {
+                email: self.email.clone(), subject: self.subject.clone(), body: self.body.clone(),
+            })
+        }
     }
 }
 
@@ -156,6 +206,7 @@ pub struct SharingPage {
     data: Option<Loaded>,
     return_opacity: f32,
     load_error: Option<SharedString>,
+    reload_id: u64,
     pictures: HashMap<String, Option<Arc<Image>>>,
     link_codes: Vec<Option<Arc<Image>>>,
     email: Entity<InputState>,
@@ -168,6 +219,8 @@ pub struct SharingPage {
     card: Option<(SharedString, Arc<Image>)>,
     invitation: Option<SharedString>,
     invite_error: Option<SharedString>,
+    prepared: Option<PreparedInvitation>,
+    delivery_note: Option<SharedString>,
     accept_error: Option<SharedString>,
     card_way: bool,
     select: Option<Select>,
@@ -192,6 +245,7 @@ impl SharingPage {
             data: None,
             return_opacity: 1.,
             load_error: None,
+            reload_id: 0,
             pictures: HashMap::new(),
             link_codes: Vec::new(),
             email: line("prenom@exemple.fr", window, cx),
@@ -203,6 +257,8 @@ impl SharingPage {
             card: None,
             invitation: None,
             invite_error: None,
+            prepared: None,
+            delivery_note: None,
             accept_error: None,
             card_way: false,
             select: None,
@@ -226,10 +282,12 @@ impl SharingPage {
 
     /// Reads everything again: after a change made here, or one the window was told of.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_id += 1;
+        let reload_id = self.reload_id;
         let (mode, wanted) = (self.mode, self.vault_id.clone());
         in_background(self.backend.clone(), window, cx, move |backend| load(backend, mode, &wanted), move |this, loaded, _, cx| {
             // The page moved on while the backend answered: that answer is for another page.
-            if this.mode != mode {
+            if this.mode != mode || this.reload_id != reload_id {
                 return;
             }
             match loaded {
@@ -255,6 +313,13 @@ impl SharingPage {
         // A disappearing selection never grants a different vault.
         if !invite_targets(&loaded.vaults).iter().any(|(target, _)| *target == self.target) {
             self.target = InviteTarget::AppOnly;
+        }
+        // A missing list on a transient failure is not proof of cancellation.
+        if loaded.invitations_loaded
+            && let Some(file) = self.prepared.as_ref().and_then(|invite| invite.file.as_ref())
+            && !loaded.invitations.iter().any(|invite| invite.token == file.token && invite.requested.is_none())
+        {
+            self.reset_invitation();
         }
         self.pictures = loaded.vaults.iter().map(|vault| (vault.id.clone(), vault_picture(&vault.icon, &vault.id, vault.personal))).collect();
         self.link_codes = loaded.link_codes.iter().map(|code| code.as_deref().map(svg_picture)).collect();
@@ -294,6 +359,7 @@ impl SharingPage {
     fn return_to_organisation(&mut self, cx: &mut Context<Self>) {
         self.mode = Mode::Organisation;
         self.select = None;
+        if self.prepared.is_some() { self.reset_invitation(); }
         self.invite_error = None;
         self.return_opacity = 0.72;
         cx.spawn(async move |this, cx| {
@@ -313,6 +379,7 @@ impl SharingPage {
             self.vault_id = vault_id;
         }
         self.select = None;
+        if self.prepared.is_some() { self.reset_invitation(); }
         self.invite_error = None;
         self.reload(window, cx);
         cx.notify();
@@ -365,7 +432,7 @@ impl SharingPage {
             window.focus(&this.focus, cx);
             match (event, this.pending.take()) {
                 (ProofEvent::Confirmed(proof), Some(pending)) => this.run(pending, proof.clone(), window, cx),
-                (_, Some(pending)) if pending.clears_email => {
+                (_, Some(pending)) if matches!(pending.completion, Completion::NewInvitation) => {
                     this.return_to_organisation(cx);
                     this.reload(window, cx);
                 }
@@ -379,8 +446,9 @@ impl SharingPage {
     }
 
     fn run(&mut self, pending: Pending, proof: Proof, window: &mut Window, cx: &mut Context<Self>) {
-        let Pending { command, done, inline_error, clears_email, shows_invitation, .. } = pending;
-        let mail = inline_error && !shows_invitation;
+        let Pending { command, completion, .. } = pending;
+        let mail = matches!(completion, Completion::NewInvitation | Completion::ReopenedInvitation);
+        let shows_invitation = matches!(completion, Completion::CopyInvitation);
         if mail { self.composing = true; }
         in_background(
             self.backend.clone(),
@@ -391,22 +459,30 @@ impl SharingPage {
                 if shows_invitation && let Some(payload) = answer["payload"].as_str() {
                     backend(Command::Copy { text: payload.to_string() })?;
                 }
-                Ok((done(&answer), answer))
+                Ok(answer)
             },
             move |this, outcome, window, cx| {
                 if mail { this.composing = false; }
                 match outcome {
-                    Ok((done, answer)) => {
-                        if answer["retry"] == true { this.invite_error = Some(done.clone().into()); }
-                        if clears_email {
-                            this.email.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                    Ok(answer) => match completion {
+                        Completion::NewInvitation | Completion::ReopenedInvitation => {
+                            match PreparedInvitation::from_answer(&answer) {
+                                Ok(prepared) => {
+                                    this.prepared = Some(prepared);
+                                    this.delivery_note = None;
+                                    this.invite_error = None;
+                                    this.select = None;
+                                }
+                                Err(message) => this.invite_error = Some(message.into()),
+                            }
                         }
-                        if shows_invitation {
+                        Completion::Toast(done) => this.toast(done, cx),
+                        Completion::CopyInvitation => {
                             this.invitation = answer["payload"].as_str().map(|payload| payload.to_string().into());
+                            this.toast("Invitation copiée. Envoyez-la par message, e-mail ou AirDrop.", cx);
                         }
-                        this.toast(done, cx);
-                    }
-                    Err(message) if inline_error => this.invite_error = Some(message.into()),
+                    },
+                    Err(message) if mail || shows_invitation => this.invite_error = Some(message.into()),
                     Err(message) => this.toast(message, cx),
                 }
                 cx.emit(SharingEvent::Changed);
@@ -431,10 +507,10 @@ impl SharingPage {
         self.invite_error.clone()
     }
 
-    /// "Inviter par e-mail": to the vault of the page, or to what "Coffre" names on the
-    /// Organisation page. Nothing leaves without the person's own mail and their proof.
+    /// Prepare a signed file for to the vault of the page, or to what "Coffre" names on the
+    /// Organisation page. File and mail actions require a separate click.
     pub fn invite_by_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing || self.proof.is_some() { return; }
+        if self.composing || self.proof.is_some() || self.prepared.is_some() { return; }
         self.invite_error = None;
         cx.notify();
         let address = self.email.read(cx).value().trim().to_string();
@@ -468,33 +544,27 @@ impl SharingPage {
         let Some(vault) = vault else {
             // Only the app: a message to send, with no vault and so no proof.
             let text = app_invitation_email_text(&inviter, french);
-            self.composing = true;
-            in_background(
-                self.backend.clone(),
-                window,
-                cx,
-                move |backend| backend(Command::ComposeAppInvitation { email: address, subject: text.subject, body: text.body }),
-                |this, composed, window, cx| {
-                    this.composing = false;
-                    match composed {
-                    Ok(_) => {
-                        this.email.update(cx, |state, cx| state.set_value(String::new(), window, cx));
-                        this.toast("Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.", cx);
-                    }
-                    Err(message) => this.invite_error = Some(message.into()),
-                    }
-                },
-            );
+            self.prepared = Some(PreparedInvitation {
+                email: address, subject: text.subject, body: text.body,
+                detail: "Application uniquement · Aucun coffre partagé".into(), file: None,
+            });
+            self.delivery_note = None;
             return;
         };
-        let what = if all_vaults { format!("tous vos coffres partagés ({}),", role_label(&self.role)) } else { format!("« {} »", vault.name) };
+        let scope = match (all_vaults, self.role.as_str()) {
+            (true, "manager") => "tous vos coffres partagés actuels et futurs".to_string(),
+            (true, _) => "vos coffres partagés actuels".to_string(),
+            _ => format!("le coffre « {} »", vault.name),
+        };
         let detail = format!(
-            "Un message à {address} s'ouvrira dans votre messagerie, avec l'invitation à {what} en pièce jointe (valable 7 jours). Rien ne part sans vous, et la personne n'entre qu'après votre accord."
+            "Après votre accord, {address} aura le droit « {} » sur {scope}. L’invitation sera valable 7 jours. Vous choisirez comment la transmettre.",
+            role_label(&self.role),
         );
         let text = scoped_email_text(&vault.name, &inviter, all_vaults, french, &self.role);
         let (vault_id, role) = (vault.id.clone(), self.role.clone());
         let pending = Pending {
             command: Box::new(move |proof| Command::CreateEmailInvitation {
+                prepare_only: true,
                 vault_id,
                 retry_token: None,
                 email: address,
@@ -505,13 +575,10 @@ impl SharingPage {
                 totp_code: proof.totp_code,
                 current_password: proof.current_password,
             }),
-            done: Box::new(invitation_sent_toast),
-            inline_error: true,
-            clears_email: true,
-            shows_invitation: false,
+            completion: Completion::NewInvitation,
             needs_totp: true,
         };
-        self.ask("Inviter par e-mail".into(), detail, &vault.account_id, pending, window, cx);
+        self.ask("Préparer l’invitation".into(), detail, &vault.account_id, pending, window, cx);
     }
 
     fn reopen_mail(&mut self, invite: &SentInvitation, window: &mut Window, cx: &mut Context<Self>) {
@@ -521,11 +588,12 @@ impl SharingPage {
         let account = vault.account_id.clone();
         let inviter = data.status.email_of(&account);
         let text = scoped_email_text(&vault.name, &inviter, invite.full_access, system_is_french(), &invite.role);
-        let detail = format!("Rouvrir le message pour {} avec la même invitation, sans prolonger sa validité.", invite.email);
+        let detail = format!("Retrouvez l’invitation de {} et choisissez comment la transmettre. Sa date d’expiration reste inchangée.", invite.email);
         let invite = invite.clone();
         self.invite_error = None;
         let pending = Pending {
             command: Box::new(move |proof| Command::CreateEmailInvitation {
+                prepare_only: true,
                 vault_id: invite.vault_id,
                 retry_token: Some(invite.token),
                 email: invite.email,
@@ -536,10 +604,7 @@ impl SharingPage {
                 totp_code: proof.totp_code,
                 current_password: proof.current_password,
             }),
-            done: Box::new(invitation_sent_toast),
-            inline_error: true,
-            clears_email: false,
-            shows_invitation: false,
+            completion: Completion::ReopenedInvitation,
             needs_totp: true,
         };
         self.ask("Rouvrir l’invitation".into(), detail, &account, pending, window, cx);
@@ -564,10 +629,7 @@ impl SharingPage {
                 totp_code: proof.totp_code,
                 current_password: proof.current_password,
             }),
-            done: Box::new(|_| "Invitation copiée. Envoyez-la par message, email ou AirDrop.".into()),
-            inline_error: true,
-            clears_email: false,
-            shows_invitation: true,
+            completion: Completion::CopyInvitation,
             needs_totp: true,
         };
         self.ask("Confirmer l'invitation".into(), detail, &vault.account_id, pending, window, cx);
@@ -828,14 +890,92 @@ impl SharingPage {
         roles
     }
 
+    #[cfg(test)]
+    pub(crate) fn prepared_summary(&self) -> Option<(&str, &str)> {
+        self.prepared.as_ref().map(|p| (p.email.as_str(), p.detail.as_str()))
+    }
+
+    pub(crate) fn present_prepared(&mut self, mail: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing || self.proof.is_some() { return; }
+        let Some(command) = self.prepared.as_ref().and_then(|invite| invite.action(mail)) else { return };
+        let app_only = matches!(&command, Command::ComposeAppInvitation { .. });
+        self.composing = true;
+        self.invite_error = None;
+        self.delivery_note = None;
+        cx.notify();
+        in_background(self.backend.clone(), window, cx, move |backend| backend(command), move |this, result, _, _| {
+            this.composing = false;
+            match result {
+                Err(message) => this.invite_error = Some(message.into()),
+                Ok(_) if !mail => this.delivery_note = Some("Fichier affiché. Transmettez-le en privé à la personne invitée.".into()),
+                Ok(_) if app_only => this.delivery_note = Some("Brouillon ouvert. Vérifiez le message avant de l’envoyer.".into()),
+                Ok(answer) if answer["composed"] == true => this.delivery_note = Some(invitation_sent_toast(&answer).into()),
+                Ok(answer) => this.invite_error = Some(invitation_sent_toast(&answer).into()),
+            }
+        });
+    }
+
+    fn reset_invitation(&mut self) {
+        self.prepared = None;
+        self.invite_error = None;
+        self.delivery_note = None;
+        self.target = InviteTarget::AppOnly;
+        self.role = "editor".into();
+    }
+
+    pub(crate) fn invite_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composing { return; }
+        self.reset_invitation();
+        self.email.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn prepared_card(&self, prepared: &PreparedInvitation, cx: &mut Context<Self>) -> Div {
+        let green = 0x22a65a;
+        let has_file = prepared.file.is_some();
+        let badge = div().size(px(34.)).flex_none().rounded_full().flex().items_center().justify_center()
+            .bg(rgba_hex(green, 0.13)).child(icon(paths::CHECK, 20., green));
+        let header = div().flex().items_center().gap(px(12.)).child(badge)
+            .child(div().flex().flex_col().gap(px(3.)).min_w_0()
+                .child(card_title("Invitation préparée"))
+                .child(div().text_size(px(14.)).child(prepared.email.clone())));
+        let actions = actions_row()
+            .when(has_file, |row| row.child(
+                button("invite-show-file", "Afficher le fichier", ButtonTone::Primary, false)
+                    .on_click(cx.listener(|this, _, window, cx| this.present_prepared(false, window, cx))),
+            ))
+            .child(button("invite-draft", "Ouvrir un brouillon", if has_file { ButtonTone::Secondary } else { ButtonTone::Primary }, false)
+                .on_click(cx.listener(|this, _, window, cx| this.present_prepared(true, window, cx))))
+            .child(button("invite-next", "Inviter une autre personne", ButtonTone::Ghost, false)
+                .on_click(cx.listener(|this, _, window, cx| this.invite_another(window, cx))));
+        section_card().child(header)
+            .child(description(prepared.detail.clone()))
+            .when(self.delivery_note.is_none() && self.invite_error.is_none(), |card| card.child(note(if self.composing {
+                "Ouverture…"
+            } else if has_file {
+                "Aucun e-mail envoyé. Transmettez l’invitation en privé, puis validez la demande d’accès dans LocalVault."
+            } else {
+                "Aucun e-mail envoyé. Ouvrez un brouillon pour transmettre le lien de téléchargement."
+            })))
+            .when_some(self.delivery_note.clone(), |card, message| card.child(note(message)))
+            .when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
+            .child(actions)
+    }
+
     /// "Inviter une personne": on the page of a vault (`embedded`) the vault is not asked.
     fn invite_card(&self, data: &Loaded, embedded: bool, cx: &mut Context<Self>) -> Div {
+        if let Some(prepared) = &self.prepared {
+            return self.prepared_card(prepared, cx);
+        }
         let mut card = section_card()
             .child(card_title(if embedded { "Inviter une personne" } else { "2. Inviter une personne sur un coffre" }))
             .child(description(if embedded {
-                "Saisissez l'adresse e-mail et le niveau d'accès : l'invitation part en pièce jointe depuis votre messagerie, et vous confirmez l'arrivée de la personne avec votre code 2FA."
+                "Indiquez l’adresse et le niveau d’accès. Vous pourrez ensuite transmettre le fichier ou ouvrir un brouillon."
             } else {
-                "Choisissez le coffre (jamais Personnel), l'adresse e-mail et le niveau d'accès. L'invitation part en pièce jointe depuis votre propre messagerie, et vous confirmez l'arrivée de la personne avec votre code 2FA."
+                "Choisissez le coffre, l’adresse et les droits. Vous pourrez ensuite transmettre le fichier ou ouvrir un brouillon."
             }));
         let shareable: Vec<&VaultInfo> = data.vaults.iter().filter(|vault| !vault.personal).collect();
         if shareable.is_empty() {
@@ -881,7 +1021,7 @@ impl SharingPage {
             .child(input_box("invite-email", &self.email, false))
             .child(self.role_buttons(cx))
             .child(actions_row().child(
-                button("invite-mail", if self.composing { "Ouverture…" } else { "Inviter par e-mail" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
+                button("invite-mail", if self.composing { "Préparation…" } else { "Préparer l’invitation" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
             ))
             .when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(
@@ -1253,6 +1393,9 @@ impl SharingPage {
     }
 
     fn organisation_invite(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
+        if let Some(prepared) = &self.prepared {
+            return self.prepared_card(prepared, cx);
+        }
         let targets = invite_targets(&data.vaults);
         let open = self.select == Some(Select::Target);
         let shown = targets.iter().find(|(target, _)| *target == self.target).map(|(_, label)| label.clone()).unwrap_or_default();
@@ -1294,7 +1437,7 @@ impl SharingPage {
         };
         card.when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(actions_row().child(
-                button("invite-mail", if self.composing { "Ouverture…" } else { "Inviter par e-mail" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
+                button("invite-mail", if self.composing { "Préparation…" } else { "Préparer l’invitation" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
             ))
             .when(targets.len() == 1, |card| {
                 card.child(description(

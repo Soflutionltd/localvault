@@ -761,6 +761,7 @@ mod tests {
     /// A backend that answers like the shipped one on fictitious data, and writes down every
     /// change it is asked for.
     fn scripted(asked: Arc<Mutex<Vec<String>>>, has_totp: bool, pending: Value) -> Backend {
+        let invitations = Mutex::new(Vec::<Value>::new());
         Arc::new(move |command| {
             let note = |line: String| asked.lock().unwrap().push(line);
             Ok(match command {
@@ -775,7 +776,7 @@ mod tests {
                     { "ed25519": "aa", "role": "admin", "label": "Camille Martin", "me": true },
                     { "ed25519": "bb", "role": "editor", "label": "Dominique Petit" },
                 ]}),
-                Command::ListEmailInvitations => json!({ "invitations": [] }),
+                Command::ListEmailInvitations => json!({ "invitations": *invitations.lock().unwrap() }),
                 Command::ListVaultTransfers => json!([]),
                 Command::JoinedInvitations => json!({ "invitations": [] }),
                 Command::PendingInvitationFile => pending.clone(),
@@ -803,9 +804,24 @@ mod tests {
                     note("dismiss".into());
                     json!({})
                 }
-                Command::CreateEmailInvitation { vault_id, email, role, all_vaults, totp_code, current_password, .. } => {
+                Command::CreateEmailInvitation { vault_id, email, role, all_vaults, totp_code, current_password, prepare_only, .. } => {
+                    assert!(prepare_only, "confirmation must not open another app");
                     note(format!("invite {email} to {vault_id} as {role} all={all_vaults} code={totp_code:?} password={}", current_password.is_some()));
+                    invitations.lock().unwrap().push(json!({
+                        "email": email, "role": role, "full_access": all_vaults,
+                        "vault_id": vault_id, "token": "test-invitation", "expires_unix": 1900000000,
+                    }));
+                    json!({ "email": email, "role": role, "all_vaults": all_vaults, "vault_name": "Famille", "token": "test-invitation",
+                        "expires_unix": 1900000000, "contents": "signed-file", "subject": "Invitation", "body": "Hello" })
+                }
+                Command::PresentPreparedInvitation { contents, draft } => {
+                    assert_eq!(contents, "signed-file");
+                    note(if draft.is_some() { "draft".into() } else { "file".into() });
                     json!({ "composed": true, "attached": true })
+                }
+                Command::ComposeAppInvitation { email, .. } => {
+                    note(format!("app {email}"));
+                    json!({ "ok": true })
                 }
                 Command::PreviewCsv { .. } => json!({ "source_label": "Google Chrome", "total_items": 3, "with_totp": 1 }),
                 Command::ImportCsvFile { vault_id, path, delete_source } => {
@@ -1012,8 +1028,43 @@ mod tests {
             *asked.lock().unwrap(),
             [format!("invite dominique@exemple.fr to {FAMILY} as editor all=false code=Some(\"123456\") password=true")]
         );
-        assert!(said.borrow().contains(&"Message prêt dans votre messagerie : vérifiez-le puis envoyez-le.".to_string()));
+        assert!(!said.borrow().iter().any(|text| text.contains("messagerie")));
+        page.read_with(cx, |page, _| {
+            let (email, detail) = page.prepared_summary().expect("persistent receipt after reload");
+            assert_eq!(email, "dominique@exemple.fr");
+            assert!(detail.starts_with("Famille · Édition · Valable"));
+        });
+        page.update_in(cx, |page, window, cx| page.present_prepared(false, window, cx));
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| page.present_prepared(true, window, cx));
+        cx.run_until_parked();
+        assert_eq!(&asked.lock().unwrap()[1..], ["file", "draft"]);
+        page.update_in(cx, |page, window, cx| {
+            assert!(page.prepared_summary().is_some());
+            page.invite_another(window, cx);
+            assert!(page.prepared_summary().is_none());
+        });
         assert!(page.read_with(cx, |page, _| page.proof_dialog()).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn organisation_prepares_an_app_link_without_opening_mail(cx: &mut gpui_kit::TestAppContext) {
+        let Bench { center, asked, cx, _watch, .. } = bench(cx, true, Value::Null);
+        center.update_in(cx, |center, window, cx| center.open_organisation(window, cx));
+        cx.run_until_parked();
+        let page = center.read_with(cx, |center, _| center.sharing_page()).unwrap();
+        page.update_in(cx, |page, window, cx| {
+            page.type_email("contact@example.org", window, cx);
+            page.invite_by_email(window, cx);
+            assert_eq!(page.mode(), crate::sharing_page::Mode::Organisation);
+            assert_eq!(page.prepared_summary().unwrap().0, "contact@example.org");
+            page.present_prepared(false, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(asked.lock().unwrap().is_empty());
+        page.update_in(cx, |page, window, cx| page.present_prepared(true, window, cx));
+        cx.run_until_parked();
+        assert_eq!(*asked.lock().unwrap(), ["app contact@example.org"]);
     }
 
     #[gpui_kit::test]
