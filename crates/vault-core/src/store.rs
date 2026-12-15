@@ -417,6 +417,28 @@ impl Store {
         Ok(created.map(|value| value.max(0) as u64))
     }
 
+    /// Enroll a new store before publishing its private staging directory. Verify
+    /// the submitted code against our clock before the potentially slow key derivation.
+    pub fn create_with_account_totp(
+        path: &Path,
+        master_password: &str,
+        params: &KdfParams,
+        device_id: &str,
+        secret_base32: &str,
+        verification_code: &str,
+    ) -> Result<Self> {
+        let submitted = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Totp("horloge indisponible".into()))?
+            .as_secs();
+        let matched_step = crate::totp::verify_totp_code(secret_base32, verification_code, submitted, None)?
+            .ok_or_else(|| Error::Totp("code 2FA à 6 chiffres invalide".into()))?;
+        let mut store = Self::create(path, master_password, params)?;
+        store.set_device_id(device_id)?;
+        store.install_verified_totp(secret_base32, store.now(), matched_step)?;
+        Ok(store)
+    }
+
     pub fn enable_account_totp(
         &mut self,
         current_master_password: &str,
@@ -432,6 +454,10 @@ impl Store {
         let matched_step =
             crate::totp::verify_totp_code(secret_base32, verification_code, now_secs, None)?
                 .ok_or_else(|| Error::Totp("code 2FA à 6 chiffres invalide".into()))?;
+        self.install_verified_totp(secret_base32, now, matched_step)
+    }
+
+    fn install_verified_totp(&mut self, secret_base32: &str, now: u64, matched_step: u64) -> Result<u64> {
         let clean_secret = Zeroizing::new(
             secret_base32
                 .chars()

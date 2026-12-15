@@ -2073,6 +2073,29 @@ fn export_cxf_roundtrip_preserves_passkeys_passwords_totp_vaults_and_lvbk_backup
 }
 
 #[test]
+fn signup_checks_the_code_before_creating_the_database_and_consumes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("signup.db");
+    let secret = crate::generate_totp_secret().unwrap();
+    let create = |code: &str| Store::create_with_account_totp(
+        &db, "test-password", &KdfParams::testing(), "test-device", &secret, code,
+    );
+    assert!(matches!(create("not a code"), Err(Error::Totp(_))));
+    assert!(!db.exists());
+    let code = crate::totp_now(&secret).unwrap().code.to_string();
+    let mut store = create(&code).unwrap();
+    assert!(store.has_account_totp().unwrap().is_some());
+    assert!(!store.needs_totp_on_this_device().unwrap());
+    store.set_device_id("second-device").unwrap();
+    assert!(store.needs_totp_on_this_device().unwrap());
+    assert!(!store.verify_account_totp(&code).unwrap());
+    drop(store);
+    assert!(Store::open(&db, "incorrect").is_err());
+    let store = Store::open(&db, "test-password").unwrap();
+    assert!(store.has_account_totp().unwrap().is_some());
+}
+
+#[test]
 fn account_totp_guard_lifecycle_anti_replay_and_recovery_reset() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("totp-guard.db");

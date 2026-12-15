@@ -56,13 +56,13 @@ pub(super) fn register(
     let result = (|| {
         let staged = staging.join("vault.db");
         {
-            let mut store = ui(Store::create(&staged, &password, &KdfParams::default()))?;
-            store.set_app(vault_core::AppKind::Desktop);
-            ui(store.set_device_id(&this_device_id()?))?;
-            store.enable_account_totp(&password, &secret, &code).map_err(|error| match error {
+            let mut store = Store::create_with_account_totp(
+                &staged, &password, &KdfParams::default(), &this_device_id()?, &secret, &code,
+            ).map_err(|error| match error {
                 vault_core::Error::Totp(_) => "Code incorrect ou expiré. Saisissez le nouveau code à six chiffres.".to_owned(),
                 other => other.to_string(),
             })?;
+            store.set_app(vault_core::AppKind::Desktop);
             ui(store.ensure_personal_vault())?;
         }
         fs::create_dir_all(&folder).map_err(io)?;
