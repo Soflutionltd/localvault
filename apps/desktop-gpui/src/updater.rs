@@ -51,8 +51,8 @@ pub enum UpdateError {
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Network(detail) => write!(f, "Impossible de vérifier les mises à jour : {detail}"),
-            Self::Manifest(detail) => write!(f, "Manifeste de mise à jour illisible : {detail}"),
+            Self::Network(_) => write!(f, "Impossible de vérifier les mises à jour."),
+            Self::Manifest(_) => write!(f, "Manifeste de mise à jour illisible."),
             Self::Version(version) => write!(f, "Numéro de version illisible : {version}"),
             Self::NoPlatform(platform) => {
                 write!(f, "Aucune mise à jour publiée pour cet ordinateur ({platform}).")
@@ -338,7 +338,10 @@ pub(crate) fn download(offer: AvailableUpdate) -> Result<Installer, String> {
         verify_archive(&bytes, &offer.signature, &offer.version)?;
         check_filename(&offer.signature, &name)?;
         Ok(bytes)
-    }).map_err(|err| err.to_string())?;
+    }).map_err(|err| match err {
+        UpdateError::Network(_) => "Impossible de télécharger la mise à jour.".to_string(),
+        _ => err.to_string(),
+    })?;
     stage(&bytes, &name, ext).map_err(|_| "Impossible d’enregistrer la mise à jour.".to_string())
 }
 

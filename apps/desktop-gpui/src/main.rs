@@ -1075,7 +1075,7 @@ impl UnlockScreen {
                     .text_size(px(12.))
                     .text_color(rgb(ink_color()))
                     .text_center()
-                    .child(if cfg!(target_os = "macos") {
+                    .child(if self.touch_ready() {
                         "Déverrouiller avec Touch ID ou le mot de passe"
                     } else {
                         "Déverrouiller avec le mot de passe"
