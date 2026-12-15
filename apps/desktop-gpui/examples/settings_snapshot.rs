@@ -107,6 +107,7 @@ pub(super) fn run() {
 
     for (pane, name) in [
         (Pane::Account, "account"),
+        (Pane::Organisation, "organisation"),
         (Pane::General, "general"),
         (Pane::Backup, "backup"),
         (Pane::Appearance, "appearance"),

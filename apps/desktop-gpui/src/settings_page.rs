@@ -19,6 +19,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use vault_desktop_engine::Command;
 
+use crate::center::{Center, CenterEvent};
 use crate::editor::bare_input;
 use crate::engine::Engine;
 use crate::settings::Settings;
@@ -34,6 +35,8 @@ pub enum SettingsEvent {
     Close,
     /// A change was saved: what the window reads from the settings may have moved.
     Saved,
+    VaultsChanged,
+    ShowVault(uuid::Uuid),
 }
 
 /// The account the window has open: the settings of an account (its password, its backup…)
@@ -47,6 +50,7 @@ pub struct OpenAccount {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pane {
     Account,
+    Organisation,
     General,
     Backup,
     Appearance,
@@ -90,8 +94,9 @@ const fn entry(pane: Pane, label: &'static str, path: &'static str, tint: u32) -
 }
 
 /// The panes this window has, in the order, under the names and in the tints of the shipped app.
-const PANES: [PaneEntry; 13] = [
+const PANES: [PaneEntry; 14] = [
     PaneEntry { needs_account: true, ..entry(Pane::Account, "Mon compte", glyphs::USER, 0x0ea5e9) },
+    PaneEntry { needs_account: true, ..entry(Pane::Organisation, "Organisation", paths::USERS, 0x9254de) },
     entry(Pane::General, "Général", paths::SETTINGS, 0x3b82f6),
     PaneEntry { needs_account: true, ..entry(Pane::Backup, "Sauvegarde", paths::SHIELD, 0x22c55e) },
     entry(Pane::Appearance, "Apparence", glyphs::PALETTE, 0xec4899),
@@ -475,7 +480,7 @@ fn sections(pane: Pane) -> Vec<Section> {
                 "Permet de synchroniser vos coffres partagés et révocations à distance (en plus du Wi-Fi local). Le relais ne transmet que des paquets QUIC chiffrés de bout en bout, sans jamais pouvoir lire vos données. Effet au prochain déverrouillage.",
             )],
         )],
-        Pane::Account | Pane::Backup | Pane::Shortcuts | Pane::About => Vec::new(),
+        Pane::Account | Pane::Organisation | Pane::Backup | Pane::Shortcuts | Pane::About => Vec::new(),
     }
 }
 
@@ -585,6 +590,7 @@ struct Loaded {
 }
 
 pub struct SettingsPage {
+    organisation: Option<(Entity<Center>, Subscription)>,
     engine: Option<Engine>,
     /// The settings as last read or saved.
     values: Value,
@@ -727,6 +733,7 @@ impl SettingsPage {
         // What is typed moves the strength bar and wakes the buttons of its form.
         let watch = fields.all().into_iter().map(|field| cx.subscribe(field, |_, _, _: &InputEvent, cx| cx.notify())).collect();
         let mut page = Self {
+            organisation: None,
             engine,
             values: json!(Settings::load().normalized()),
             vaults,
@@ -770,6 +777,9 @@ impl SettingsPage {
     }
 
     pub fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if pane != Pane::Organisation {
+            self.organisation = None;
+        }
         self.pane = pane;
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.open = None;
@@ -1522,7 +1532,24 @@ impl SettingsPage {
 }
 
 impl Render for SettingsPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Reuse the full sharing UI and its proof dialogs. Only the main window polls invitations.
+        if self.pane == Pane::Organisation && self.organisation.is_none() {
+            let center = cx.new(|cx| Center::new(None, window, cx));
+            let watch = cx.subscribe(&center, |this, _, event: &CenterEvent, cx| match event {
+                CenterEvent::Toast(text) => this.say(text.clone(), cx),
+                CenterEvent::Closed | CenterEvent::ShowAll => cx.emit(SettingsEvent::Close),
+                CenterEvent::Changed => cx.emit(SettingsEvent::VaultsChanged),
+                CenterEvent::ShowVault(id) => cx.emit(SettingsEvent::ShowVault(*id)),
+            });
+            center.update(cx, |center, cx| {
+                if let Some(engine) = self.engine.clone() {
+                    center.use_backend(crate::share_data::backend_of(engine));
+                }
+                center.open_organisation(window, cx);
+            });
+            self.organisation = Some((center, watch));
+        }
         let title = PANES.iter().find(|entry| entry.pane == self.pane).map_or("", |entry| entry.label);
         let blocks = match self.pane {
             Pane::Account => self.account_pane(cx),
@@ -1571,7 +1598,9 @@ impl Render for SettingsPage {
             // A click here is not a click outside a menu of the screen underneath.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.sidebar(cx))
-            .child(
+            .child(if let Some((center, _)) = &self.organisation {
+                div().relative().flex_1().min_w_0().h_full().child(center.clone()).into_any_element()
+            } else {
                 div()
                     .id("settings-content")
                     .flex_1()
@@ -1582,8 +1611,8 @@ impl Render for SettingsPage {
                     .pt(px(46.))
                     .pb(px(40.))
                     .px(px(28.))
-                    .child(content),
-            )
+                    .child(content).into_any_element()
+            })
             .when_some(self.notice.clone(), |root, text| {
                 // `.toast`, as the main screen shows it.
                 root.child(
@@ -1647,7 +1676,7 @@ mod tests {
     #[test]
     fn the_panes_of_an_account_are_the_only_ones_that_need_one_and_each_pane_is_listed_once() {
         let needing: Vec<&str> = PANES.iter().filter(|entry| entry.needs_account).map(|entry| entry.label).collect();
-        assert_eq!(needing, ["Mon compte", "Sauvegarde"]);
+        assert_eq!(needing, ["Mon compte", "Organisation", "Sauvegarde"]);
         for entry in &PANES {
             assert_eq!(PANES.iter().filter(|other| other.pane == entry.pane).count(), 1, "{} is listed twice", entry.label);
         }
