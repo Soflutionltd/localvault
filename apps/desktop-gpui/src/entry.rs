@@ -15,6 +15,27 @@ pub(super) enum Form {
     Pair,
 }
 
+/// Presentation only. Authorization is checked again for every biometric attempt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Prompt {
+    Password,
+    Touch,
+    Fallback,
+    Setup,
+    Required,
+}
+
+impl Prompt {
+    fn for_account(known_login: bool, enabled: bool, allowed: bool, available: bool) -> Self {
+        match (known_login, enabled, allowed, available) {
+            (true, true, true, true) => Self::Touch,
+            (true, false, true, true) => Self::Setup,
+            (true, true, false, _) => Self::Required,
+            _ => Self::Password,
+        }
+    }
+}
+
 struct Enrollment {
     email: String,
     password: Zeroizing<String>,
@@ -25,6 +46,10 @@ struct Enrollment {
 
 pub(super) struct Entry {
     pub form: Form,
+    pub prompt: Prompt,
+    // Neither choice survives a lock or follows the user to another account.
+    manual_for: Option<String>,
+    setup_for: Option<String>,
     pub email: Entity<InputState>,
     confirm: Entity<InputState>,
     pairing: Entity<InputState>,
@@ -70,8 +95,12 @@ impl Entry {
                 cx.notify();
             })
         }).collect();
-        Self { form: Form::Login, email, confirm, pairing, enrollment: None, invited: None,
+        Self { form: Form::Login, prompt: Prompt::Password, manual_for: None, setup_for: None, email, confirm, pairing, enrollment: None, invited: None,
             alternate: false, welcome: None, _watch: watch }
+    }
+
+    pub(super) fn cancel_setup(&mut self) {
+        self.setup_for = None;
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
@@ -79,6 +108,9 @@ impl Entry {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
         self.form = Form::Login;
+        self.prompt = Prompt::Password;
+        self.manual_for = None;
+        self.setup_for = None;
         self.enrollment = None;
         self.alternate = false;
         self.invited = None;
@@ -100,7 +132,50 @@ impl UnlockScreen {
         self.entry.form != Form::Login || self.entry.invited.is_some() || self.entry.alternate
     }
 
-    pub(super) fn focus_entry(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn prefer_password(&mut self) {
+        if let Target::Account(account) = &self.target
+            && matches!(self.entry.prompt, Prompt::Touch | Prompt::Fallback)
+        {
+            self.entry.manual_for = Some(account.id.clone());
+            self.entry.prompt = if macos_embedded_touch::is_available() { Prompt::Fallback } else { Prompt::Password };
+        }
+    }
+
+    pub(super) fn requested_touch(&self, id: &str, proof: Proof) -> bool {
+        self.entry.prompt == Prompt::Setup && self.entry.setup_for.as_deref() == Some(id)
+            && proof == Proof::Password && !self.form_active()
+    }
+
+    fn login_prompt(&self) -> Prompt {
+        let Target::Account(account) = &self.target else { return Prompt::Password };
+        let known_login = cfg!(target_os = "macos") && !self.form_active() && !self.email_needed();
+        if !known_login { return Prompt::Password }
+        let enabled = vault_desktop_engine::touch::is_enabled_for(&account.id);
+        let policy = accounts::touch_policy(account, self.password_given);
+        let allowed = if enabled {
+            policy.allowed && policy.allow_biometrics
+        } else {
+            let settings = Settings::load();
+            settings.unlock_with_touch_id && settings.unlock_with_device != "never"
+        };
+        let prompt = Prompt::for_account(known_login, enabled, allowed, macos_embedded_touch::is_available());
+        if prompt == Prompt::Touch && self.entry.manual_for.as_deref() == Some(&account.id) {
+            return Prompt::Fallback;
+        }
+        prompt
+    }
+
+    pub(super) fn focus_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.entry.cancel_setup();
+        self.entry.prompt = self.login_prompt();
+        if self.entry.prompt == Prompt::Touch {
+            window.blur(cx);
+            self.schedule_touch(window, cx);
+            return;
+        }
+        if matches!(self.target, Target::Demo(_)) && self.entry.form == Form::Login {
+            self.schedule_touch(window, cx);
+        }
         let field = if self.entry.form == Form::Verify { &self.code }
             else if self.entry.invited.is_none() && (self.email_needed() || self.entry.form != Form::Login) { &self.entry.email }
             else { &self.password };
@@ -125,7 +200,9 @@ impl UnlockScreen {
         if self.entry.invited.take().is_some() && let Some(engine) = self.engine.clone() {
             cx.background_spawn(async move { engine.run(Command::DismissInvitationFile) }).detach();
         }
+        let manual = self.entry.manual_for.take();
         self.entry.clear(window, cx);
+        self.entry.manual_for = manual;
         self.change_form(Form::Login, window, cx);
     }
 
@@ -291,6 +368,7 @@ impl UnlockScreen {
         if let Err(message) = self.start_engine(window, cx) { return self.menu_error(message, cx) }
         let Some(engine) = self.engine.clone() else { return };
         self.stop_touch();
+        self.entry.cancel_setup();
         self.phase = Phase::Opening;
         self.unlock_generation = self.unlock_generation.wrapping_add(1);
         let generation = self.unlock_generation;
@@ -348,7 +426,8 @@ impl UnlockScreen {
         let email = self.email_needed();
         let invited = self.entry.invited.is_some();
         let link = |id: &'static str, label: &'static str| button(id, label, ButtonTone::Ghost, false).text_color(rgb(accent_color())).self_center();
-        if login && (matches!(self.target, Target::Demo(_)) || self.touch_ready()) {
+        let touch_first = login && !email && self.entry.prompt == Prompt::Touch && self.touch_ready();
+        if touch_first || (login && matches!(self.target, Target::Demo(_))) {
             body = body.child(self.touch_panel(cx));
         } else if login && matches!(self.target, Target::Empty) {
             body = body.child(description("Pour commencer, inscrivez-vous ou associez votre autre appareil."));
@@ -356,6 +435,8 @@ impl UnlockScreen {
             body = body.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                 .child(if email && !self.entry.alternate {
                     "Pour la première connexion, déverrouillez avec votre mot de passe."
+                } else if self.entry.prompt == Prompt::Required {
+                    "Vos réglages de sécurité exigent votre mot de passe."
                 } else { "Déverrouiller avec le mot de passe" }));
         }
         if verifying {
@@ -363,6 +444,9 @@ impl UnlockScreen {
                 body = body.child(div().self_center().child(qr_box(&data.qr, 184.)))
                     .child(self.line(&self.code, window, cx));
             }
+        } else if touch_first {
+            body = body.child(link("use-password", "Utiliser le mot de passe")
+                .on_click(cx.listener(|this, _, window, cx| this.use_password(None, window, cx))));
         } else if !login || !matches!(self.target, Target::Empty) {
             if let Some(email) = &self.entry.invited {
                 body = body.child(description("Invitation reçue pour")).child(div().font_weight(FontWeight::SEMIBOLD).child(email.clone()));
@@ -371,6 +455,31 @@ impl UnlockScreen {
             }
             if pairing { body = body.child(self.line(&self.entry.pairing, window, cx)) }
             body = body.child(self.unlock_row(window, cx));
+            if login && !email && self.entry.prompt == Prompt::Setup {
+                let checked = self.entry.setup_for.is_some();
+                let mark = div().size(px(17.)).rounded(px(5.)).flex().items_center().justify_center()
+                    .when(checked, |m| m.bg(rgb(accent_color())).child(icon(paths::CHECK, 12., 0xffffff)))
+                    .when(!checked, |m| m.bg(rgb(surface_color())).border_1().border_color(rgba_hex(0x808080, 0.45)));
+                body = body.child(div().id("enable-touch").self_center().flex().items_center().gap(px(8.))
+                    .cursor_pointer().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
+                    .child(mark).child("Activer Touch ID sur ce Mac")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Target::Account(account) = &this.target {
+                            this.entry.setup_for = this.entry.setup_for.is_none().then(|| account.id.clone());
+                            cx.notify();
+                        }
+                    })))
+                    .child(description("Si vous cochez cette case, votre mot de passe sera enregistré dans le trousseau de ce Mac après vérification."));
+            } else if login && self.entry.prompt == Prompt::Fallback && self.touch_ready() {
+                body = body.child(link("retry-touch", "Utiliser Touch ID")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.entry.manual_for = None;
+                        this.reset_inputs(window, cx);
+                        this.phase = Phase::Locked { error: None };
+                        this.focus_entry(window, cx);
+                        cx.notify();
+                    })));
+            }
             if !login { body = body.child(self.line(&self.entry.confirm, window, cx)) }
             if signup {
                 body = body.child(localvault_gpui::accounts_page::strength_block(
@@ -440,8 +549,58 @@ fn offer_first_import(invitation: Option<&str>, command: &Command) -> bool {
 }
 
 #[cfg(test)]
-mod import_tests {
-    use super::{Command, offer_first_import};
+mod tests {
+    use super::{Command, Prompt, offer_first_import};
+
+    #[test]
+    fn only_a_known_account_with_its_own_enabled_and_allowed_sensor_starts_with_touch() {
+        for enabled in [false, true] {
+            for allowed in [false, true] {
+                for available in [false, true] {
+                    assert_eq!(Prompt::for_account(false, enabled, allowed, available), Prompt::Password);
+                }
+            }
+        }
+        assert_eq!(Prompt::for_account(true, true, true, true), Prompt::Touch);
+        assert_eq!(Prompt::for_account(true, true, false, true), Prompt::Required);
+        assert_eq!(Prompt::for_account(true, false, true, true), Prompt::Setup);
+        assert_eq!(Prompt::for_account(true, false, false, true), Prompt::Password);
+        assert_eq!(Prompt::for_account(true, false, true, false), Prompt::Password);
+        assert_eq!(Prompt::for_account(true, true, true, false), Prompt::Password);
+    }
+
+    #[gpui_kit::test]
+    fn touch_setup_needs_explicit_consent_for_the_verified_account(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Form, Proof, Target, UnlockScreen};
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let path = std::env::temp_dir().join("localvault-gpui-consent-test").join("vault.db");
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = saved.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| UnlockScreen::new(Target::Demo(path), window, cx));
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = saved.borrow().clone().unwrap();
+        screen.update_in(cx, |screen, window, cx| {
+            screen.entry.prompt = super::Prompt::Setup;
+            assert!(!screen.requested_touch("one", Proof::Password));
+            screen.entry.setup_for = Some("one".into());
+            assert!(screen.requested_touch("one", Proof::Password));
+            assert!(!screen.requested_touch("two", Proof::Password));
+            assert!(!screen.requested_touch("one", Proof::TouchId));
+            screen.entry.form = Form::Signup;
+            assert!(!screen.requested_touch("one", Proof::Password));
+            screen.entry.form = Form::Login;
+            screen.entry.cancel_setup();
+            assert!(!screen.requested_touch("one", Proof::Password));
+            screen.entry.setup_for = Some("one".into());
+            screen.entry.manual_for = Some("one".into());
+            screen.entry.clear(window, cx);
+            assert!(screen.entry.setup_for.is_none() && screen.entry.manual_for.is_none());
+        });
+    }
 
     #[test]
     fn import_is_only_offered_on_independent_signup() {

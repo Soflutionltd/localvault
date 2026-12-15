@@ -33,7 +33,7 @@ mod tray;
 mod approvals;
 mod incoming;
 mod entry;
-use entry::{Entry, Form};
+use entry::{Entry, Form, Prompt};
 use localvault_gpui::vault::Vault;
 use localvault_gpui::ui::{
     accent_color, accent_hover_color, surface_color, subtle_color, window_color, danger_color, FONT_SANS, ink_color,
@@ -165,7 +165,6 @@ impl UnlockScreen {
                 _ => cx.notify(),
             }
         });
-        password.update(cx, |state, cx| state.focus(window, cx));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code 2FA à 6 chiffres"));
         let code_subscription = cx.subscribe_in(&code, window, |this, _, event: &InputEvent, window, cx| {
             match event {
@@ -199,14 +198,7 @@ impl UnlockScreen {
             }
         })
         .detach();
-        cx.spawn_in(window, async move |this, cx| {
-            // After the first paint, once the fingerprint has a place on screen.
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(150))
-                .await;
-            this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
-        })
-        .detach();
+
         let (choices, has_recovery_code) = accounts_to_choose(&target);
         let mut screen = Self {
             entry: Entry::new(window, cx),
@@ -357,6 +349,7 @@ impl UnlockScreen {
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
                     if proof == Proof::Password { entry::remember(&opened) }
+                    let setup = this.requested_touch(&opened.id, proof);
                     let welcome = std::mem::take(&mut this.entry.welcome);
                     this.entry.clear(window, cx);
                     this.entry.welcome = welcome;
@@ -367,11 +360,38 @@ impl UnlockScreen {
                         if let Some(engine) = &this.engine {
                             engine.lock(&opened.id);
                         }
+                    } else if setup {
+                        this.enable_touch_after_login(opened.id, password, window, cx);
                     }
                 }
             })
         })
         .detach();
+    }
+
+    /// Only after the password and any required second factor opened this exact account.
+    fn enable_touch_after_login(&self, id: String, password: Zeroizing<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.as_ref().map(|engine| engine.for_account(&id)) else { return };
+        let generation = self.unlock_generation;
+        let task = cx.background_spawn(async move {
+            use vault_desktop_engine::Command;
+            macos_embedded_touch::is_available() && engine.run(Command::EnableTouchId {
+                account_id: Some(id), password: password.to_string(),
+            }).is_ok()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let enabled = task.await;
+            this.update_in(cx, |this, _, cx| {
+                if generation == this.unlock_generation && let Phase::Open(screen) = &this.phase {
+                    let message = if enabled {
+                        "Touch ID est activé pour ce compte."
+                    } else {
+                        "Impossible d’activer Touch ID. Réessayez dans Réglages → Sécurité."
+                    };
+                    screen.update(cx, |screen, cx| screen.say(message, cx));
+                }
+            })
+        }).detach();
     }
 
     /// Starts the backend the first time a vault opens, and begins serving what it asks of the
@@ -468,7 +488,15 @@ impl UnlockScreen {
             return;
         }
         self.awaiting_code = None;
-        self.phase = Phase::Locked { error: None };
+        self.entry.cancel_setup();
+        self.use_password(None, window, cx);
+    }
+
+    /// Keep a manual choice or failed attempt in password mode until retry or a fresh lock.
+    fn use_password(&mut self, error: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_touch();
+        self.prefer_password();
+        self.phase = Phase::Locked { error };
         self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -483,18 +511,10 @@ impl UnlockScreen {
         // The Keychain itself is only read once the finger is recognised, and off this thread:
         // macOS may hold that read while it asks for an authorisation.
         if !self.touch_ready() {
-            self.phase = Phase::Locked {
-                error: Some(self.touch_refusal().into()),
-            };
-            cx.notify();
-            return;
+            return self.use_password(Some(self.touch_refusal().into()), window, cx);
         }
         let Some(ns_window) = ns_window_ptr(window) else {
-            self.phase = Phase::Locked {
-                error: Some("Fenêtre macOS introuvable pour Touch ID.".into()),
-            };
-            cx.notify();
-            return;
+            return self.use_password(Some("Fenêtre macOS introuvable pour Touch ID.".into()), window, cx);
         };
         let slot = self.touch_slot.get();
         let rect = ViewRect {
@@ -505,11 +525,7 @@ impl UnlockScreen {
         };
         let generation = macos_embedded_touch::next_generation();
         if !macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect) {
-            self.phase = Phase::Locked {
-                error: Some("Touch ID indisponible sur ce Mac.".into()),
-            };
-            cx.notify();
-            return;
+            return self.use_password(Some("Touch ID indisponible sur ce Mac.".into()), window, cx);
         }
         self.touch_active = true;
         self.phase = Phase::Locked { error: None };
@@ -520,7 +536,10 @@ impl UnlockScreen {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(40))
                 .await;
-            this.update_in(cx, |_, window, _| {
+            this.update_in(cx, |this, window, _| {
+                if !this.touch_active || macos_embedded_touch::current_generation() != generation {
+                    return;
+                }
                 if let Some(ns_window) = ns_window_ptr(window) {
                     macos_embedded_touch::evaluate_on_main_thread(
                         ns_window,
@@ -539,15 +558,12 @@ impl UnlockScreen {
                 }
                 this.stop_touch();
                 match outcome {
-                    Some(TouchOutcome::Success) => this.open_remembered(window, cx),
-                    Some(TouchOutcome::Failed { canceled: true, .. }) | None => {}
-                    Some(TouchOutcome::Failed { message, .. }) => {
-                        this.phase = Phase::Locked { error: Some(message.into()) };
-                    }
+                    Some(TouchOutcome::Success) if this.touch_ready() => this.open_remembered(window, cx),
+                    Some(TouchOutcome::Success) => this.use_password(Some(this.touch_refusal().into()), window, cx),
+                    Some(TouchOutcome::Failed { canceled: true, .. }) | None => this.use_password(None, window, cx),
+                    Some(TouchOutcome::Failed { message, .. }) => this.use_password(Some(message.into()), window, cx),
                     Some(TouchOutcome::Unavailable) => {
-                        this.phase = Phase::Locked {
-                            error: Some("Touch ID indisponible sur ce Mac.".into()),
-                        };
+                        this.use_password(Some("Touch ID indisponible sur ce Mac.".into()), window, cx);
                     }
                 }
                 cx.notify();
@@ -563,6 +579,8 @@ impl UnlockScreen {
             && matches!(self.phase, Phase::Locked { .. })
             && self.awaiting_code.is_none()
             && self.recovery.is_none()
+            && self.touch_slot.get().size.width > px(0.)
+            && (self.entry.prompt == Prompt::Touch || matches!(self.target, Target::Demo(_)))
             && self.touch_ready()
         {
             self.start_touch(window, cx);
@@ -664,10 +682,7 @@ impl UnlockScreen {
                 self.refresh_menu(cx);
                 self.deliver_external(window, cx);
             }
-            Err(message) => {
-                self.password.update(cx, |state, cx| state.focus(window, cx));
-                self.phase = Phase::Locked { error: Some(message.into()) };
-            }
+            Err(message) => self.use_password(Some(message.into()), window, cx),
         }
         cx.notify();
     }
@@ -779,6 +794,10 @@ impl UnlockScreen {
         self.refresh_menu(cx);
         self.focus_entry(window, cx);
         cx.notify();
+    }
+
+    fn schedule_touch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Wait until the fingerprint slot has been laid out.
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(150))
@@ -849,6 +868,7 @@ impl UnlockScreen {
             _ => return,
         };
         self.stop_touch();
+        self.entry.cancel_setup();
         let modal = cx.new(|cx| RecoveryModal::new(engine, account, None, false, if restore { Way::File } else { Way::Code }, window, cx));
         modal.update(cx, |modal, cx| modal.focus(window, cx));
         let generation = self.unlock_generation;
@@ -858,7 +878,7 @@ impl UnlockScreen {
             }
             this.recovery = None;
             match event {
-                RecoveryEvent::Close => this.password.update(cx, |state, cx| state.focus(window, cx)),
+                RecoveryEvent::Close => this.focus_entry(window, cx),
                 // The account is back under this password: it opens like any other.
                 RecoveryEvent::Done { account_id, password } => {
                     if let Some(account) = accounts::accounts().into_iter().find(|account| &account.id == account_id) {
@@ -1063,7 +1083,9 @@ impl UnlockScreen {
                     .text_size(px(12.))
                     .text_color(rgb(ink_color()))
                     .text_center()
-                    .child(if self.touch_ready() {
+                    .child(if self.entry.prompt == Prompt::Touch {
+                        "Posez votre doigt sur Touch ID pour déverrouiller LocalVault."
+                    } else if self.touch_ready() {
                         "Déverrouiller avec Touch ID ou le mot de passe"
                     } else {
                         "Déverrouiller avec le mot de passe"
