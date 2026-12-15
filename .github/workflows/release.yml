@@ -1,9 +1,7 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  # A release tag already has artifacts built on the Mac and the Soflution VPS.
   workflow_dispatch:
     inputs:
       tag:

@@ -2,13 +2,13 @@
 
 <a href="https://github.com/Soflutionltd/localvault/releases/latest"><img src="docs/assets/localvault-banner.png" width="100%" alt="LocalVault by Soflution. Your passwords. Your computer. Your control."></a>
 
-### Download LocalVault 0.1.12
+### Download LocalVault 0.1.19
 
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/localvault-0.1.12-macos-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_x64-setup.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_amd64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-darwin-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-windows-x86_64.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-linux-x86_64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
 
-[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_x64_en-US.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/LocalVault_0.1.12_amd64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.12/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
+[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-windows-x86_64.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/LocalVault-GPUI-0.1.19-linux-x86_64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.19/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
 
 **A free, local-first password manager. No cloud account. No subscription.**
 
@@ -87,9 +87,9 @@ Use a personal account and a work account on the same website? Choose the one yo
 - **Fill forms** with saved identities and payment cards. Choose which vaults the browser can access.
 - **Use the keyboard.** Press <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Mac or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Windows and Linux to request autofill.
 
-**Browser setup:** Install LocalVault Desktop first. The [0.1.12 release](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.12) includes `LocalVault-Browser-Extension.zip`. Extract it and select the folder containing `manifest.json` when you [load the extension](apps/desktop/README.md#chrome).
+**Browser setup:** Install LocalVault Desktop first. The [0.1.19 release](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.19) includes `LocalVault-Browser-Extension.zip`. Extract it and select the folder containing `manifest.json` when you [load the extension](apps/desktop/README.md#chrome).
 
-**New on `main`, not in 0.1.12:** approval for a new browser with your master password, an offer to save newly generated API keys and tokens, and a dedicated API key or token field on any item.
+**New on `main`, not in 0.1.19:** approval for a new browser with your master password, an offer to save newly generated API keys and tokens, and a dedicated API key or token field on any item.
 
 ### Everything that goes with a login
 
