@@ -272,7 +272,7 @@ fn check(id: &'static str, on: bool, label: impl Into<SharedString>) -> Stateful
 pub fn strength_block(password: &str, confirm: &str) -> Div {
     let found = strength(password);
     let said: SharedString = match found {
-        None => "12 caractères min. recommandés".into(),
+        None => "12 caractères minimum".into(),
         Some(found) if is_solid_master_password(password) => format!("{} ✓", found.label).into(),
         Some(found) => format!("{} (renforcez-le)", found.label).into(),
     };
@@ -1138,7 +1138,7 @@ impl AccountsPage {
         }
         if !joining {
             return form
-                .child(note("Votre compte actuel sera verrouillé. Pour créer le suivant, choisissez un mot de passe puis validez un code dans une autre application d’authentification."))
+                .child(note("Votre compte actuel sera verrouillé. Pour créer le suivant, choisissez un mot de passe, puis saisissez dans LocalVault le code affiché par votre application d’authentification."))
                 .child(actions().justify_end().child(
                     button("start-signup", "S’inscrire", ButtonTone::Primary, !self.busy)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1150,7 +1150,7 @@ impl AccountsPage {
             .child(note("Collez le code d’appairage affiché dans « Configurer un autre appareil » sur votre autre appareil."))
             .child(field_label("Nom du compte"))
             .child(field(&self.join_name))
-            .child(field_label("Adresse e-mail (facultatif)"))
+            .child(field_label("Adresse e-mail (facultative)"))
             .child(field(&self.join_email))
             .child(field_label("Couleur"))
             .child(swatches)
