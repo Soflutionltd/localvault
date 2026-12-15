@@ -10456,6 +10456,72 @@ mod tests {
 mod protected_restore_tests {
     use super::*;
 
+    // By default both profiles and the transport directory are local and disposable.
+    // Opt in to a mounted sync folder only for an explicitly requested round trip.
+    #[test]
+    fn backup_round_trip_in_a_fresh_profile_keeps_login_and_attachment() {
+        use std::{fs, io::Write};
+        struct TestFile(PathBuf);
+        impl Drop for TestFile {
+            fn drop(&mut self) {
+                fs::remove_file(&self.0).expect("remove only the test snapshot");
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("lv-profile-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let cloud = std::env::var_os("LV_TEST_BACKUP_DIRECTORY").map(PathBuf::from);
+        let path = cloud.as_deref().unwrap_or(&root)
+            .join(format!("LocalVault-test-{}.lvbk", Uuid::new_v4()));
+        let secret = generate_totp_secret().unwrap();
+        let credential = Zeroizing::new(Uuid::new_v4().to_string());
+        let original_password = Zeroizing::new(Uuid::new_v4().to_string());
+        let new_password = Zeroizing::new(Uuid::new_v4().to_string());
+        let mut source = Store::create(&root.join("source.db"), &original_password, &KdfParams::testing()).unwrap();
+        let past = now_epoch_secs() - 180;
+        source.set_time_ms(past * 1000);
+        let otp = vault_core::totp_for_base32_at(&secret, past).unwrap();
+        source.enable_account_totp(&original_password, &secret, &otp).unwrap();
+        let vault = source.ensure_personal_vault().unwrap();
+        let contents = b"LocalVault synthetic attachment";
+        let item = source.put_item(vault, vault_core::ItemDraft {
+            id: None, kind: vault_core::ItemKind::Login, title: "Synthetic login".into(),
+            urls: vec!["https://example.invalid".into()], username: "test@example.invalid".into(),
+            password: credential.clone(), totp_uri: None, notes: Zeroizing::new(String::new()),
+            custom_fields: Vec::new(), tags: Vec::new(), favorite: false, passkeys: Vec::new(),
+            attachments: vec![vault_core::Attachment::from_bytes("example.txt", None, contents).unwrap()],
+        }).unwrap().id;
+        let key = source.create_recovery_code().unwrap();
+        let bytes = source.export_auto_backup().unwrap();
+        drop(source);
+        for value in [credential.as_bytes(), contents.as_slice(), secret.as_bytes(), key.as_bytes(), b"test@example.invalid"] {
+            assert!(!bytes.windows(value.len()).any(|part| part == value));
+        }
+        let mut output = fs::File::create_new(&path).unwrap();
+        let snapshot = TestFile(path);
+        output.write_all(&bytes).unwrap();
+        output.sync_all().unwrap();
+        drop(output);
+        if cloud.is_some() {
+            eprintln!("Test snapshot ready: {}", snapshot.0.file_name().unwrap().to_string_lossy());
+            std::thread::sleep(std::time::Duration::from_secs(45));
+        }
+        let fresh = root.join("fresh").join("vault.db");
+        let downloaded = root.join("download.lvbk");
+        fs::copy(&snapshot.0, &downloaded).unwrap();
+        assert!(fs::read(&downloaded).unwrap() == bytes);
+        drop(snapshot);
+        let code = totp_now(&secret).unwrap().code;
+        restore_on_new_device(&fresh, &downloaded, &new_password, key.to_string(), "fresh", &code).unwrap();
+        let restored = Store::open(&fresh, &new_password).unwrap();
+        let login = restored.get_item(item).unwrap();
+        assert!(login.password.as_str() == credential.as_str());
+        assert_eq!(login.attachments.len(), 1);
+        assert!(login.attachments[0].decode_bytes().unwrap().as_slice() == contents);
+        drop(restored);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn new_device_validates_before_publication_and_never_overwrites() {
         let dir = std::env::temp_dir().join(format!("lv-restore-{}", Uuid::new_v4()));
