@@ -698,6 +698,8 @@ pub enum Command {
         digits: bool,
         symbols: bool,
     },
+    #[cfg(feature = "gpui-unlock")]
+    AuthenticatorImport { payload: String, apply: bool },
     ImportCsv {
         vault_id: String,
         csv: String,
@@ -2674,9 +2676,25 @@ pub async fn dispatch(
             let password = ui(generate_password(options))?;
             Ok(json!({ "password": password }))
         }
+        #[cfg(feature = "gpui-unlock")]
+        Command::AuthenticatorImport { payload, apply } => {
+            let payload = Zeroizing::new(payload);
+            let id = resolve_account_id(state, None);
+            if apply {
+                with_account_store_mut(state, &id, |store| {
+                    let (preview, personal, decisions) = authenticator_preview(store, &payload)?;
+                    let done = ui(store.apply_google_auth_import(decisions, personal))?;
+                    Ok(json!({"created": done.created, "skipped": preview["total"].as_u64().unwrap_or_default().saturating_sub(done.created as u64)}))
+                })
+            } else {
+                with_account_store(state, &id, |store| Ok(authenticator_preview(store, &payload)?.0))
+            }
+        }
         Command::ImportCsv { vault_id, csv } => {
             let vid = parse_uuid(&vault_id)?;
             with_vault_store_mut(state, vid, |store| {
+                #[cfg(feature = "gpui-unlock")]
+                check_import_destination(store, vid)?;
                 let rep = ui(store.import_csv_smart(vid, &csv))?;
                 Ok(json!({
                     "count": rep.imported + rep.items_updated,
@@ -2773,6 +2791,14 @@ pub async fn dispatch(
                 .await
                 .map_err(|err| err.to_string())?;
             let preview = ui(preview)?;
+            #[cfg(feature = "gpui-unlock")]
+            {
+                let id = resolve_account_id(state, None);
+                let mut value = json!(preview);
+                value["multi_allowed"] = json!(with_account_store(state, &id, multi_import_allowed)?);
+                Ok(value)
+            }
+            #[cfg(not(feature = "gpui-unlock"))]
             Ok(json!(preview))
         }
         Command::Import1Pux {
@@ -2798,7 +2824,10 @@ pub async fn dispatch(
             let imported_account_id = resolve_account_id(state, account_id.as_deref());
             let mut report = match (&import_mode, vault_id.as_deref()) {
                 (OnePuxImportMode::SingleVault(vid), _) => {
-                    with_vault_store_mut(state, *vid, |store| {
+                    let vid = *vid;
+                    with_vault_store_mut(state, vid, |store| {
+                        #[cfg(feature = "gpui-unlock")]
+                        check_import_destination(store, vid)?;
                         let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
                         imported_account_name = Some(rep.account_name.clone());
                         Ok(json!(rep))
@@ -2807,6 +2836,10 @@ pub async fn dispatch(
                 _ => {
                     let acc_id = imported_account_id.clone();
                     with_account_store_mut(state, &acc_id, |store| {
+                        #[cfg(feature = "gpui-unlock")]
+                        if !multi_import_allowed(store)? {
+                            return Err("Choisissez un seul coffre accessible en écriture.".into());
+                        }
                         let rep = ui(store.import_1password_1pux_file(&file_path, import_mode))?;
                         imported_account_name = Some(rep.account_name.clone());
                         Ok(json!(rep))
@@ -2904,6 +2937,8 @@ pub async fn dispatch(
                 .transpose()?;
             let mut report = if let Some(vid) = target_vid {
                 with_vault_store_mut(state, vid, |store| {
+                    #[cfg(feature = "gpui-unlock")]
+                    check_import_destination(store, vid)?;
                     let rep = ui(store.import_cxf_file(&file_path, Some(vid)))?;
                     Ok(json!(rep))
                 })?
@@ -3154,6 +3189,8 @@ pub async fn dispatch(
                 .map_err(|err| err.to_string())?;
             let csv = ui(csv)?;
             let mut report = with_vault_store_mut(state, vid, |store| {
+                #[cfg(feature = "gpui-unlock")]
+                check_import_destination(store, vid)?;
                 let rep = ui(store.import_csv_smart(vid, &csv))?;
                 Ok(json!({
                     "count": rep.imported + rep.items_updated,
@@ -8564,8 +8601,58 @@ fn copy_text_to_clipboard(text: &str) -> bool {
         .is_ok()
 }
 
+#[cfg(feature = "gpui-unlock")]
+fn multi_import_allowed(store: &Store) -> Result<bool, String> {
+    let vaults = ui(store.member_vaults())?;
+    Ok(!vaults.is_empty() && vaults.iter().all(|v| v.access.desktop && v.role.can_write()))
+}
+
+#[cfg(feature = "gpui-unlock")]
+fn check_import_destination(store: &Store, id: Uuid) -> Result<(), String> {
+    if ui(store.list_vaults())?.iter().any(|v| v.id == id && v.access.desktop && v.role.can_write()) {
+        Ok(())
+    } else {
+        Err("Vous ne pouvez pas importer dans ce coffre depuis cet ordinateur.".into())
+    }
+}
+
+#[cfg(feature = "gpui-unlock")]
+fn authenticator_preview(store: &Store, payload: &str) -> Result<(Value, Uuid, Vec<vault_core::GoogleAuthDecision>), String> {
+    if payload.len() > 8192 { return Err("Code QR trop volumineux.".into()) }
+    let batch = vault_core::parse_google_auth_qr(payload).map_err(|_| "Ce code QR ne contient pas d’export compatible.".to_string())?;
+    let personal = ui(store.list_vaults())?.into_iter().find(|v| v.kind == vault_core::VaultKind::Personal && v.access.desktop && v.role.can_write())
+        .ok_or("Coffre Personnel introuvable.")?.id;
+    let mut labels = Vec::new();
+    let mut decisions = Vec::new();
+    for row in ui(store.preview_google_auth_entries(&batch.entries))? {
+        // Never overwrite, attach to a guessed login or put a second factor in a shared vault.
+        if row.is_hotp || row.suggested_action == "skip_duplicate"
+            || row.issuer.trim().eq_ignore_ascii_case("LocalVault")
+            || row.account.to_ascii_lowercase().starts_with("localvault:") { continue }
+        let title = if row.issuer.is_empty() { row.account.clone() } else { row.issuer };
+        labels.push(json!({"title": title, "account": row.account}));
+        decisions.push(vault_core::GoogleAuthDecision {
+            action: "create".into(), target_item_id: None, vault_id: None,
+            title, username: row.account, totp_uri: row.totp_uri,
+        });
+    }
+    Ok((json!({"entries":labels, "total":batch.entries.len(), "part":batch.batch_index.saturating_add(1), "parts":batch.batch_size}), personal, decisions))
+}
+
 fn open_browser_export_target(source: &str) -> Value {
     let key = source.trim().to_ascii_lowercase();
+    // Pass only a fixed, browser-internal settings URL. Chrome keeps control of
+    // authentication and export. A running Chrome forwards this to its own window.
+    #[cfg(all(feature = "gpui-unlock", target_os = "macos"))]
+    if key == "chrome" {
+        use std::process::{Command as Process, Stdio};
+        let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+        if let Ok(mut child) = Process::new(chrome).arg("chrome://password-manager/settings")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            std::thread::spawn(move || { let _ = child.wait(); });
+            return json!({"launched":true,"direct":true});
+        }
+    }
     let (clipboard_url, launched) = match key.as_str() {
         "apple" | "safari" => {
             #[cfg(target_os = "macos")]

@@ -17,6 +17,8 @@ use crate::share_ui::{
 };
 use crate::ui::{accent_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone, FONT_MONO, ink_color, secondary_color, neutral_tint, icon, paths, rgba_hex};
 
+mod authenticator;
+
 pub enum ImportEvent {
     Close,
     /// Entries were written: the lists of the window are out of date.
@@ -27,7 +29,8 @@ pub enum ImportEvent {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Source {
+pub(crate) enum Source {
+    Authenticator,
     Chrome,
     Apple,
     Firefox,
@@ -37,13 +40,14 @@ enum Source {
 }
 
 /// `IMPORT_SOURCE_CARDS`.
-const SOURCES: [(Source, &str, &str); 6] = [
+const SOURCES: [(Source, &str, &str); 7] = [
     (Source::Chrome, "Chrome & Chromium", "Chrome, Brave, Edge, Arc"),
     (Source::Apple, "Safari & Apple", "Apple Mots de passe (CSV / CXF)"),
     (Source::Firefox, "Firefox", "Export about:logins"),
     (Source::OnePassword, "1Password", ".1pux complet ou CSV"),
     (Source::Managers, "Autres gestionnaires", "Bitwarden, Proton, KeePass, Dashlane"),
     (Source::Cxf, "Passkeys (CXF)", "FIDO / Apple / 1Password"),
+    (Source::Authenticator, "Google Authenticator", "Transférer mes codes 2FA par QR"),
 ];
 
 /// `CHROMIUM_VARIANTS`: what the backend calls the browser, its name, the page of its exports.
@@ -294,9 +298,15 @@ impl Mode {
     }
 }
 
+fn can_import(vault: &VaultInfo) -> bool {
+    vault.access.desktop && vault_core::Role::parse(&vault.role).is_some_and(|role| role.can_write())
+}
+
 pub struct ImportPage {
+    qr: Option<zeroize::Zeroizing<String>>,
     backend: Option<Backend>,
     vaults: Vec<VaultInfo>,
+    multi_allowed: bool,
     source: Source,
     variant: usize,
     format: Format,
@@ -329,8 +339,10 @@ impl ImportPage {
             TextareaState::new(window, cx).rows(5).placeholder("Collez ici le contenu CSV (Chrome, Firefox, Safari, Bitwarden, 1Password…)")
         });
         let page = Self {
+            qr: None,
             backend: backend.clone(),
             vaults: Vec::new(),
+            multi_allowed: false,
             source: Source::Chrome,
             variant: 0,
             format: Format::Csv,
@@ -338,7 +350,7 @@ impl ImportPage {
             preview: None,
             loading: false,
             importing: false,
-            mode: Mode::Preserve,
+            mode: Mode::Single,
             target: selected.unwrap_or_default(),
             delete_source: true,
             csv,
@@ -354,11 +366,12 @@ impl ImportPage {
         };
         in_background(backend.clone(), window, cx, |backend| backend(Command::ListVaults), |this, vaults, _, _| match vaults {
             Ok(vaults) => {
-                this.vaults = vaults_of(&vaults);
-                // The vault shown, else Personal, else the first one.
+                let listed = vaults_of(&vaults);
+                this.vaults = listed.into_iter().filter(can_import).collect();
+                // Never fall back to an arbitrary shared vault.
                 if !this.vaults.iter().any(|vault| vault.id == this.target) {
                     this.target =
-                        this.vaults.iter().find(|vault| vault.personal).or(this.vaults.first()).map(|vault| vault.id.clone()).unwrap_or_default();
+                        this.vaults.iter().find(|vault| vault.personal).map(|vault| vault.id.clone()).unwrap_or_default();
                 }
             }
             Err(message) => this.error = Some(message.into()),
@@ -394,7 +407,7 @@ impl ImportPage {
     }
 
     fn waits_for_a_file(&self) -> bool {
-        !self.importing && !self.loading && self.preview.is_none() && self.report.is_none()
+        self.source != Source::Authenticator && !self.importing && !self.loading && self.preview.is_none() && self.report.is_none()
     }
 
     fn show_detected(&mut self, found: &Value, cx: &mut Context<Self>) {
@@ -415,7 +428,7 @@ impl ImportPage {
         self.report = None;
         self.error = None;
         self.loading = false;
-        self.mode = Mode::Preserve;
+        self.mode = Mode::Single;
         self.delete_source = true;
         self.paste_open = false;
         self.select_open = false;
@@ -429,8 +442,21 @@ impl ImportPage {
         cx.notify();
     }
 
+    pub(crate) fn begin(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_source(source, cx);
+        match source {
+            Source::Chrome if cfg!(target_os = "macos") => self.open_source("chrome", CHROMIUM_VARIANTS[0].2, String::new(), window, cx),
+            Source::Apple if cfg!(target_os = "macos") => self.open_source("apple", "", String::new(), window, cx),
+            Source::OnePassword if cfg!(target_os = "macos") => self.open_source("1password", "", String::new(), window, cx),
+            _ => {}
+        }
+    }
+
     fn choose_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.qr = None;
         self.source = source;
+        self.mode = Mode::Single;
+        self.select_open = false;
         self.error = None;
         self.report = None;
         self.preview = None;
@@ -446,9 +472,11 @@ impl ImportPage {
 
     /// `handleImportFileSelected()`: reads what a file holds, whichever source was picked.
     pub fn use_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if path.is_empty() {
+        if path.is_empty() || self.loading || self.importing {
             return;
         }
+        self.mode = Mode::Single;
+        self.multi_allowed = false;
         self.error = None;
         self.report = None;
         match file_kind(&path) {
@@ -473,6 +501,7 @@ impl ImportPage {
             match found {
                 Ok((format, found)) => {
                     this.format = format;
+                    this.multi_allowed = format == Format::OnePux && found["multi_allowed"] == true;
                     this.preview = Some(found);
                 }
                 Err(message) => this.error = Some(message.into()),
@@ -482,6 +511,7 @@ impl ImportPage {
 
     /// The system's panel: any export for a CSV or a 1Password file, a passkey file otherwise.
     fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source == Source::Authenticator { return self.pick_qr(window, cx) }
         let command = if self.format == Format::Cxf { Command::PickCxfFile } else { Command::PickImportFile };
         in_background(self.backend.clone(), window, cx, move |backend| backend(command), |this, picked, window, cx| match picked {
             Ok(picked) => {
@@ -509,8 +539,12 @@ impl ImportPage {
 
     /// Imports the file that was previewed, the way its format asks.
     pub fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.importing || self.file_path.is_empty() {
+        if self.importing || self.loading || self.preview.is_none() || self.file_path.is_empty() {
             return;
+        }
+        if self.target.is_empty() || (self.format == Format::OnePux && self.mode != Mode::Single && !self.multi_allowed) {
+            self.error = Some("Choisissez un coffre dans lequel vous pouvez écrire.".into());
+            return cx.notify();
         }
         let (format, path, delete_source) = (self.format, self.file_path.clone(), self.delete_source);
         let attach_only = format == Format::OnePux && self.mode == Mode::AttachOnly;
@@ -520,9 +554,9 @@ impl ImportPage {
                 path,
                 mode: self.mode.name().to_string(),
                 vault_id: (self.mode == Mode::Single).then(|| self.target.clone()),
-                delete_source,
+                delete_source: delete_source && !attach_only,
             },
-            Format::Cxf => Command::ImportCxf { account_id: None, path, vault_id: None, delete_source },
+            Format::Cxf => Command::ImportCxf { account_id: None, path, vault_id: Some(self.target.clone()), delete_source },
             Format::Csv => {
                 if self.target.is_empty() {
                     return;
@@ -567,6 +601,12 @@ impl ImportPage {
             move |backend| backend(Command::OpenBrowserExport { source: source.to_string() }),
             move |this, opened, _, cx| match opened {
                 Ok(opened) => {
+                    if opened["launched"] == false {
+                        this.error = Some("Ouverture impossible. Ouvrez l’application, puis suivez les étapes indiquées.".into());
+                        return;
+                    }
+                    this.error = None;
+                    if opened["direct"] == true { this.url_hint.clear(); return }
                     if !fallback_hint.is_empty() {
                         this.url_hint = opened["clipboard_url"].as_str().filter(|url| !url.is_empty()).unwrap_or(fallback_hint).to_string();
                     }
@@ -574,8 +614,6 @@ impl ImportPage {
                         cx.emit(ImportEvent::Toast(toast));
                     }
                 }
-                // Opening 1Password is a convenience: the shipped app says nothing when it fails.
-                Err(_) if source == "1password" => {}
                 Err(message) => this.error = Some(message.into()),
             },
         );
@@ -669,7 +707,7 @@ impl ImportPage {
 
     /// "Importer" and "Annuler" under a preview. Nothing to import leaves the first one deaf.
     fn run_row(&self, label: String, total: u64, cancel: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Div {
-        let enabled = !self.importing && total > 0;
+        let enabled = !self.importing && total > 0 && !self.target.is_empty();
         actions_row()
             .child(
                 button("import-run", label, ButtonTone::Primary, false)
@@ -691,7 +729,7 @@ impl ImportPage {
 
     /// "Coffre de destination" and its list.
     fn vault_select(&self, cx: &mut Context<Self>) -> Div {
-        let shown = self.vaults.iter().find(|vault| vault.id == self.target).map(|vault| vault.name.clone()).unwrap_or_default();
+        let shown = self.vaults.iter().find(|vault| vault.id == self.target).map_or_else(|| "Choisir un coffre".into(), |vault| vault.name.clone());
         let mut select = div().flex().flex_col().gap(px(6.)).child(select_face("import-vault", shown, self.select_open).on_click(cx.listener(
             |this, _, _, cx| {
                 if !this.importing {
@@ -819,13 +857,14 @@ impl ImportPage {
         }
         let mut modes = div().flex().flex_col().gap(px(9.));
         for (index, (mode, label)) in [
-            (Mode::Preserve, "Conserver les coffres de 1Password (recommandé : ignore les doublons et complète les 2FA / mots de passe manquants)"),
+            (Mode::Preserve, "Conserver les coffres de 1Password et compléter les fiches correspondantes"),
             (Mode::Single, "Tout fusionner dans un seul coffre (sans doublons) :"),
             (Mode::AttachOnly, "Compléter uniquement les fiches déjà importées (2FA, mots de passe, pièces jointes, sans créer de nouveaux éléments)"),
         ]
         .into_iter()
         .enumerate()
         {
+            if !self.multi_allowed && mode != Mode::Single { continue }
             modes = modes.child(tick_row(("import-mode", index), label, self.mode == mode, true).on_click(cx.listener(move |this, _, _, cx| {
                 if !this.importing {
                     this.mode = mode;
@@ -845,7 +884,8 @@ impl ImportPage {
             format!("Importer et fusionner ({total} élément(s))")
         };
         card.child(modes)
-            .child(self.delete_option("Supprimer le fichier .1pux du disque dès que l'import a réussi (fichier en clair)", cx))
+            .when(self.mode != Mode::AttachOnly, |card| card.child(self.delete_option("Supprimer le fichier .1pux du disque dès que l’import a réussi (fichier en clair)", cx)))
+            .when(self.mode == Mode::AttachOnly, |card| card.child(note("Seules les fiches du coffre correspondant seront complétées. L’archive reste sur le disque. Supprimez-la après vérification.")))
             .child(self.run_row(label, total, |this, window, cx| this.start_over(false, window, cx), cx))
     }
 
@@ -875,6 +915,7 @@ impl ImportPage {
             format!("Importer {} passkey(s) / élément(s)", if passkeys > 0 { passkeys } else { total })
         };
         card.child(self.file_head(found, cx))
+            .child(self.vault_select(cx))
             .child(self.delete_option("Supprimer le fichier CXF du disque après l'import (contient des clés en clair)", cx))
             .child(self.run_row(
                 label,
@@ -924,7 +965,11 @@ impl ImportPage {
                 guide = guide.child(pills).child(Self::guide_head(
                     Self::guide(
                         format!("Importer depuis {name} (2 étapes)"),
-                        format!("1. Cliquez sur « Ouvrir {name} » puis collez l'adresse copiée ({url}) dans la barre d'adresse (⌘L, ⌘V, Entrée). 2. Cliquez sur « Exporter les mots de passe » et enregistrez dans Téléchargements : LocalVault le détecte tout seul."),
+                        if id == "chrome" && cfg!(target_os = "macos") {
+                            format!("Dans les paramètres du Gestionnaire de mots de passe, choisissez « Exporter les mots de passe » puis « Télécharger le fichier ». Enregistrez-le dans Téléchargements. Si les paramètres ne s’ouvrent pas, saisissez {url} dans Chrome.")
+                        } else {
+                            format!("Ouvrez {name}, puis collez {url} dans la barre d’adresse. Exportez vos mots de passe dans Téléchargements.")
+                        },
                     ),
                     button("open-browser", format!("Ouvrir {name}"), ButtonTone::Primary, true).on_click(cx.listener(move |this, _, window, cx| {
                         this.open_source(id, url, format!("Adresse copiée ({url}) : collez-la avec ⌘L puis ⌘V."), window, cx)
@@ -935,7 +980,7 @@ impl ImportPage {
                 guide = guide.child(Self::guide_head(
                     Self::guide(
                         "Importer depuis Safari et Apple Mots de passe (2 étapes)",
-                        "1. Ouvrez Apple Mots de passe > menu Fichier > « Exporter tous les mots de passe… » (CSV) ou « Exporter des données vers une autre app… » (ZIP / CXF avec passkeys). 2. Enregistrez dans Téléchargements : LocalVault le détecte automatiquement.",
+                        "Dans Mots de passe, choisissez Fichier › Exporter tous les mots de passe vers un fichier. Confirmez puis enregistrez le CSV dans Téléchargements. Revenez ici pour vérifier l’aperçu.",
                     ),
                     button("open-browser", "Ouvrir Apple Mots de passe", ButtonTone::Primary, true).on_click(cx.listener(|this, _, window, cx| {
                         this.open_source("apple", "", "Apple Mots de passe ouvert : menu Fichier > Exporter.".into(), window, cx)
@@ -1132,28 +1177,28 @@ impl Render for ImportPage {
                         })
                         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(label))
                         .child(div().text_size(px(11.5)).text_color(rgb(secondary_color())).child(detail))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.importing {
-                                this.choose_source(source, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if !this.importing && !this.loading {
+                                this.begin(source, window, cx);
                             }
                         })),
                 );
             }
             grid = grid.child(row);
         }
-        let part = match self.format {
+        let part = if self.source == Source::Authenticator { self.authenticator(cx) } else { match self.format {
             Format::OnePux => self.one_pux(cx),
             Format::Cxf => self.cxf(cx),
             Format::Csv => self.csv_part(cx),
-        };
+        } };
         let card = section_card()
-            .children(self.detected_banner(cx))
+            .when(self.source != Source::Authenticator, |card| card.children(self.detected_banner(cx)))
             .child(part)
             .when_some(self.error.clone(), |card, message| card.child(problem(message)));
         let content = div()
             .child(page_header(
-                "Importer des mots de passe",
-                "Import express depuis Chrome, Safari, Apple Mots de passe, Firefox ou un autre gestionnaire. Tout est chiffré en local.",
+                "Importer mes mots de passe",
+                "Vérifiez l’aperçu avant de confirmer. Les fichiers exportés peuvent être lisibles en clair. Supprimez-les après l’import.",
                 button("page-close", "Fermer", ButtonTone::Secondary, true).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Close))),
             ))
             .child(grid)
@@ -1170,7 +1215,8 @@ impl Render for ImportPage {
                 if let Some(path) = dropped.paths().first()
                     && !this.importing
                 {
-                    this.use_file(path.display().to_string(), window, cx);
+                    if this.source == Source::Authenticator { this.read_qr(path.to_owned(), window, cx) }
+                    else { this.use_file(path.display().to_string(), window, cx) }
                 }
             }))
     }
@@ -1247,5 +1293,19 @@ mod tests {
         );
         assert_eq!(import_toast(Format::OnePux, true, &pux), "0 fiche(s) complétée(s) · 1 déjà à jour.");
         assert!(source_note(Format::OnePux, &pux, true).unwrap().0.contains("(accès refusé)"));
+    }
+}
+
+#[cfg(test)]
+mod rights_tests {
+    #[test]
+    fn only_a_known_write_role_can_be_a_destination() {
+        let blocked = super::vaults_of(&serde_json::json!([{"role":"admin","access":{"desktop":false}}]));
+        assert!(!super::can_import(&blocked[0]));
+        for (role, allowed) in [("admin", true), ("manager", true), ("owner", true), ("editor", true),
+            ("readonly", false), ("autofill", false), ("", false)] {
+            let vaults = super::vaults_of(&serde_json::json!([{"role":role}]));
+            assert_eq!(super::can_import(&vaults[0]), allowed);
+        }
     }
 }

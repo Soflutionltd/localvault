@@ -51,4 +51,17 @@ fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
     assert_eq!(Settings::load().account_identity("primary").1, first);
     engine.run(Command::DismissInvitationFile).unwrap();
     assert!(engine.run(Command::PendingInvitationFile).unwrap().is_null());
+
+    engine.adopt(&primary.id, &vault, &primary.db_path, true).unwrap();
+    let pinned = engine.for_account(&primary.id);
+    let sample = generate_totp_secret().unwrap();
+    let import = |issuer, apply| pinned.run(Command::AuthenticatorImport {
+        payload: build_totp_otpauth_uri(issuer, first, &sample), apply,
+    }).unwrap();
+    assert_eq!(import("LocalVault", false)["entries"].as_array().unwrap().len(), 0);
+    let preview = import("Exemple", false);
+    assert_eq!(preview["entries"].as_array().unwrap().len(), 1);
+    assert!(!preview.to_string().contains(sample.as_str()));
+    assert_eq!(import("Exemple", true)["created"], 1);
+    assert_eq!(import("Exemple", true)["created"], 0);
 }
