@@ -178,6 +178,9 @@ pub struct Settings {
     #[serde(default = "default_profile_color")]
     pub profile_color: String,
     pub accounts: Vec<AccountRecord>,
+    /// Offline references only. Never enumerate these as active accounts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disconnected_accounts: Vec<AccountRecord>,
     pub active_account_id: String,
     pub collections: Vec<VaultCollection>,
     pub active_collection_id: String,
@@ -309,6 +312,7 @@ impl Default for Settings {
                 db_path: primary_db_path().display().to_string(),
                 sync_folder_path: String::new(),
             }],
+            disconnected_accounts: Vec::new(),
             active_account_id: String::new(),
             collections: Vec::new(),
             active_collection_id: String::new(),
@@ -369,6 +373,35 @@ impl Default for Settings {
 }
 
 impl Settings {
+    #[cfg(feature = "gpui-unlock")]
+    pub fn disconnect_secondary(&mut self, id: &str) -> Result<(), String> {
+        if id.is_empty() || id == PRIMARY_ACCOUNT_ID {
+            return Err("Impossible de déconnecter le compte principal.".into());
+        }
+        let index = self.accounts.iter().position(|a| a.id == id).ok_or("Compte introuvable.")?;
+        let record = self.accounts.remove(index);
+        self.disconnected_accounts.retain(|a| a.id != id);
+        self.disconnected_accounts.push(record);
+        if self.active_account_id == id {
+            self.active_account_id.clear();
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "gpui-unlock")]
+    pub fn reconnect_secondary(&mut self, id: &str) -> Result<(), String> {
+        let index = self.disconnected_accounts.iter().position(|a| a.id == id).ok_or("Compte introuvable.")?;
+        let record = &self.disconnected_accounts[index];
+        if id.is_empty() || id == PRIMARY_ACCOUNT_ID || self.accounts.iter().any(|a| a.id == id || a.db_path == record.db_path) {
+            return Err("Compte déjà présent.".into());
+        }
+        if !std::path::Path::new(&record.db_path).is_file() {
+            return Err("Fichier du compte introuvable.".into());
+        }
+        self.accounts.push(self.disconnected_accounts.remove(index));
+        Ok(())
+    }
+
     pub fn normalized(mut self) -> Self {
         self.profile_name = self.profile_name.trim().to_string();
         if self.profile_name.is_empty()

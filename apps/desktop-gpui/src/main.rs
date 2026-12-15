@@ -262,7 +262,7 @@ impl UnlockScreen {
         let password = Zeroizing::new(self.password.read(cx).value().to_string());
         if password.is_empty() {
             self.phase = Phase::Locked {
-                error: Some("Saisissez votre mot de passe.".into()),
+                error: Some("Mot de passe incorrect".into()),
             };
             cx.notify();
             return;
@@ -680,6 +680,11 @@ impl UnlockScreen {
                         }
                     }
                     MainEvent::Lock => this.lock(window, cx),
+                    MainEvent::AccountsChanged => {
+                        this.choices = accounts::accounts();
+                        this.holds.retain(|id, _| this.choices.iter().any(|a| &a.id == id));
+                        this.refresh_menu(cx);
+                    }
                     MainEvent::ShowAccount(account_id) => this.show_account(account_id, window, cx),
                 }));
                 self.approvals.browser_opened();
@@ -829,9 +834,14 @@ impl UnlockScreen {
         self.stop_touch();
         self.stop_approvals(cx);
         self.unlock_generation = self.unlock_generation.wrapping_add(1);
+        let switching = match (&self.phase, &self.target) {
+            (Phase::Open(_), Target::Account(from)) => Some((from.id.clone(), account.id.clone())),
+            _ => None,
+        };
         self._main = None;
         self.phase = Phase::Locked { error: None };
         self.entry.clear(window, cx);
+        self.entry.switching = switching;
         self.reset_inputs(window, cx);
         self.awaiting_code = None;
         self.password_given = false;

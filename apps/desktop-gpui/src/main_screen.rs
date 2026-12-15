@@ -63,6 +63,7 @@ const TRASH_DAYS: u64 = 30;
 const MASK: &str = "••••••••••••";
 
 pub enum MainEvent {
+    AccountsChanged,
     Signup,
     Lock,
     /// Another account of this computer is to be shown: this one closes, that one is unlocked.
@@ -1406,6 +1407,7 @@ impl MainScreen {
             self.search.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
         }
         self.other_accounts = other_accounts(Some(&account_id));
+        cx.emit(MainEvent::AccountsChanged);
         cx.notify();
     }
 
@@ -2636,7 +2638,7 @@ impl MainScreen {
             })
         };
         let narrowed = self.collections.active().is_some();
-        let accounts = |start: Start| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.open_accounts(start, window, cx));
+        let accounts = |start: Start| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.open_accounts(start.clone(), window, cx));
         div()
             .id("account-menu")
             .absolute()
@@ -2670,13 +2672,21 @@ impl MainScreen {
             )
             .children(self.other_accounts.iter().enumerate().map(|(index, (id, name, avatar))| {
                 let id = id.clone();
-                row(("menu-other-account", index).into())
+                let manage = id.clone();
+                let secondary = id != crate::settings::PRIMARY_ACCOUNT_ID;
+                div().flex().items_center().child(row(("menu-other-account", index).into()).flex_1().min_w_0()
                     .child(avatar.draw(28.))
                     .child(label(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_popover(cx);
                         cx.emit(MainEvent::ShowAccount(id.clone()));
-                    }))
+                    })))
+                    .when(secondary, |line| line.child(
+                        icon_button(("manage-account", index), paths::SETTINGS, 16., secondary_color())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_accounts(Start::Manage(manage.clone()), window, cx);
+                            })),
+                    ))
             }))
             .child(
                 row("menu-add-account".into())
@@ -3922,7 +3932,7 @@ mod tests {
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&screen, move |_, event: &MainEvent, _| match event {
                 MainEvent::Lock => locked_by_event.set(true),
-                MainEvent::ShowAccount(_) | MainEvent::Signup => {}
+                MainEvent::ShowAccount(_) | MainEvent::Signup | MainEvent::AccountsChanged => {}
             })
         });
         cx.dispatch_action(LockVault);
@@ -4008,7 +4018,7 @@ mod tests {
             cx.subscribe(&screen, move |_, event: &MainEvent, _| match event {
                 MainEvent::ShowAccount(account_id) => *shown_by_event.borrow_mut() = Some(account_id.clone()),
                 MainEvent::Signup => *shown_by_event.borrow_mut() = Some("signup".into()),
-                MainEvent::Lock => {}
+                MainEvent::Lock | MainEvent::AccountsChanged => {}
             })
         });
         screen.update_in(cx, |screen, window, cx| screen.open_accounts(Start::List, window, cx));

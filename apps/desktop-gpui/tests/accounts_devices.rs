@@ -170,6 +170,29 @@ fn the_pages_read_the_devices_and_the_accounts_of_a_computer_from_the_backend() 
     close_others(&engine, Some(PRIMARY_ACCOUNT_ID), &[]);
     assert_eq!(accounts::accounts().len(), 2, "a join that failed leaves no account behind");
 
+    // Exercise the same list transition without touching a real Keychain entry.
+    let mut settings = localvault_gpui::settings::Settings::load();
+    let record = settings.accounts.iter().find(|a| a.id == added_id).unwrap().clone();
+    let before = std::fs::read(&record.db_path).unwrap();
+    assert!(settings.disconnect_secondary(PRIMARY_ACCOUNT_ID).is_err());
+    assert!(settings.disconnect_secondary("").is_err());
+    settings.disconnect_secondary(&added_id).unwrap();
+    assert!(settings.disconnect_secondary(&added_id).is_err());
+    settings.save().unwrap();
+    assert_eq!(accounts::accounts().len(), 1);
+    assert_eq!(accounts_of(&engine.run(Command::Status).unwrap()).len(), 1);
+    assert!(engine.opened_vault(PRIMARY_ACCOUNT_ID).is_some());
+    let reconnect = || Command::ReconnectAccount { account_id: added_id.clone() };
+    let restored = accounts_of(&first.run(reconnect()).unwrap());
+    assert_eq!(restored.len(), 2);
+    assert!(restored.iter().any(|row| row.id == added_id && !row.unlocked));
+    assert!(first.run(reconnect()).is_err());
+    assert!(engine.opened_vault(&added_id).is_none());
+    assert_eq!(std::fs::read(&record.db_path).unwrap(), before);
+    let restored = localvault_gpui::settings::Settings::load();
+    assert!(restored.disconnected_accounts.is_empty());
+    assert!(restored.accounts.contains(&record));
+
     engine.lock(&account.id);
     engine.wait_closed();
     assert_eq!(engine.run(Command::Status).unwrap()["unlocked"], false);

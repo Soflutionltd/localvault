@@ -238,8 +238,7 @@ fn open_with_clock(
     clock: impl FnOnce() -> Instant,
 ) -> Result<Store, OpenError> {
     let mut store = Store::open(&account.db_path, password).map_err(|err| match err {
-        vault_core::Error::ShortPassword => "Mot de passe invalide.".to_string(),
-        vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
+        vault_core::Error::ShortPassword | vault_core::Error::BadPassword => "Mot de passe incorrect".to_string(),
         other => other.to_string(),
     })?;
     store.set_app(AppKind::Desktop);
@@ -355,10 +354,12 @@ mod tests {
         let account = account("plain");
         drop(Store::create(&account.db_path, "correct-horse", &KdfParams::default()).unwrap());
 
-        assert_eq!(
-            open_unheld(&account, "wrong-battery", Proof::Password, None).err(),
-            Some(OpenError::Refused("Mot de passe incorrect.".into()))
-        );
+        for wrong in ["abc", "wrong-battery"] {
+            assert_eq!(
+                open_unheld(&account, wrong, Proof::Password, None).err(),
+                Some(OpenError::Refused("Mot de passe incorrect".into()))
+            );
+        }
         let attempt = |proof, factor| open_unheld(&account, "correct-horse", proof, factor);
         crate::device::remember_login(&account.db_path);
         assert_eq!(attempt(Proof::Password, None).err(), Some(OpenError::NeedsEnrollment));

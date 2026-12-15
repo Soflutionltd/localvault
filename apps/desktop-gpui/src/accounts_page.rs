@@ -713,8 +713,9 @@ pub enum AccountsEvent {
 }
 
 /// What the page shows first.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Start {
+    Manage(String),
     /// The accounts, the open one first.
     List,
     /// The name, the e-mail and the colour of the open account.
@@ -743,6 +744,8 @@ pub struct AccountsPage {
     /// Whether this computer has its main account: without it an account can only be joined.
     has_primary: bool,
     start: Option<Start>,
+    confirming_disconnect: bool,
+    disconnected: Vec<(String, String)>,
     shown: Shown,
     name: Entity<InputState>,
     email: Entity<InputState>,
@@ -778,8 +781,14 @@ impl AccountsPage {
             open_id,
             rows: Listing::Loading,
             has_primary: true,
+            shown: match &start {
+                Start::Add => Shown::Add,
+                Start::Manage(id) => Shown::Account(id.clone()),
+                _ => Shown::Account(String::new()),
+            },
             start: Some(start),
-            shown: if start == Start::Add { Shown::Add } else { Shown::Account(String::new()) },
+            confirming_disconnect: false,
+            disconnected: Vec::new(),
             name,
             email: line("prenom@exemple.fr", false, window, cx),
             color: "blue".into(),
@@ -850,6 +859,9 @@ impl AccountsPage {
                 return;
             }
         };
+        self.disconnected = crate::settings::Settings::load().disconnected_accounts.into_iter()
+            .filter(|a| a.id != PRIMARY_ACCOUNT_ID && !a.id.is_empty())
+            .map(|a| (a.id, a.name)).collect();
         self.has_primary = status["exists"].as_bool().unwrap_or(false);
         let rows = accounts_of(&status);
         if self.start.take().is_some() {
@@ -885,6 +897,7 @@ impl AccountsPage {
     }
 
     fn show(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy { return }
         if let Shown::Account(id) = &shown
             && let Some(row) = self.row(id).cloned()
         {
@@ -895,6 +908,7 @@ impl AccountsPage {
         if shown != self.shown {
             self.hint = None;
         }
+        self.confirming_disconnect = false;
         self.shown = shown;
         cx.notify();
     }
@@ -932,32 +946,49 @@ impl AccountsPage {
     }
 
     /// Takes an account off the list of this computer; its encrypted file stays on the disk.
-    fn remove(&mut self, account_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.busy, true) {
+    fn set_connected(&mut self, account_id: String, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if account_id == PRIMARY_ACCOUNT_ID || self.open_id.as_ref() == Some(&account_id) || self.busy {
             return;
         }
-        let name = self.row(&account_id).map(|row| row.name.clone()).unwrap_or_default();
-        self.ask(
-            window,
-            cx,
-            move |engine| {
-                if shipped_app_running() {
-                    return Err(SHIPPED_APP_OPEN.to_string());
-                }
-                engine.run(Command::RemoveAccount { account_id })
-            },
-            move |this, status, window, cx| {
-                this.busy = false;
-                match status {
-                    Ok(status) => {
-                        this.show_status(Ok(status), window, cx);
-                        cx.emit(AccountsEvent::Toast(format!("Compte « {name} » retiré de l'application.").into()));
-                        cx.emit(AccountsEvent::Changed);
+        if !connect && (!self.confirming_disconnect || self.shown_account() != Some(&account_id)) {
+            return;
+        }
+        self.busy = true;
+        self.add_error = None;
+        self.hint = None;
+        let command = if connect {
+            Command::ReconnectAccount { account_id: account_id.clone() }
+        } else {
+            Command::RemoveAccount { account_id: account_id.clone() }
+        };
+        self.ask(window, cx, move |engine| {
+            if shipped_app_running() {
+                return Err(SHIPPED_APP_OPEN.to_string());
+            }
+            engine.run(command)
+        }, move |this, status, window, cx| {
+            this.busy = false;
+            match status {
+                Ok(status) => {
+                    if connect {
+                        this.shown = Shown::Account(account_id.clone());
                     }
-                    Err(message) => cx.emit(AccountsEvent::Toast(message.into())),
+                    this.show_status(Ok(status), window, cx);
+                    cx.emit(AccountsEvent::Changed);
+                    if connect {
+                        cx.emit(AccountsEvent::ShowAccount(account_id));
+                    } else {
+                        cx.emit(AccountsEvent::Toast("Compte déconnecté de cet ordinateur.".into()));
+                        cx.emit(AccountsEvent::Close);
+                    }
                 }
-            },
-        );
+                Err(message) if connect => this.add_error = Some(message.into()),
+                Err(message) => {
+                    this.confirming_disconnect = false;
+                    this.hint = Some((message.into(), Hint::Wrong));
+                }
+            }
+        });
     }
 
     /// Pair an existing account. All new accounts go through the shared signup flow.
@@ -1050,7 +1081,11 @@ impl AccountsPage {
     }
 
     fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.recovery.is_none() {
+        if self.busy { return }
+        if self.confirming_disconnect {
+            self.confirming_disconnect = false;
+            cx.notify();
+        } else if self.recovery.is_none() {
             cx.emit(AccountsEvent::Close);
         }
     }
@@ -1058,7 +1093,7 @@ impl AccountsPage {
     // ---- Drawing ---------------------------------------------------------------------------
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut column = sidebar().child(sidebar_back("accounts-back", "Comptes").on_click(cx.listener(|_, _, _, cx| cx.emit(AccountsEvent::Close))));
+        let mut column = sidebar().child(sidebar_back("accounts-back", "Comptes").on_click(cx.listener(|this, _, _, cx| this.escape(cx))));
         if let Listing::Ready(rows) = &self.rows {
             for (index, row) in rows.iter().enumerate() {
                 let id = row.id.clone();
@@ -1136,10 +1171,23 @@ impl AccountsPage {
                 );
             }
         }
-        if row.id != PRIMARY_ACCOUNT_ID && !open_here && !row.unlocked {
+        if row.id != PRIMARY_ACCOUNT_ID && !open_here {
+            if self.confirming_disconnect {
+                return group()
+                    .child(group_title("Déconnecter ce compte de cet ordinateur ?"))
+                    .child(note("Les coffres chiffrés resteront sur cet ordinateur. Pour retrouver le compte, choisissez « Ajouter ou rejoindre un compte… » puis « Reconnecter »."))
+                    .child(actions()
+                        .child(button("cancel-disconnect", "Annuler", ButtonTone::Secondary, !self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.escape(cx))))
+                        .child(button("confirm-disconnect", "Déconnecter", ButtonTone::Danger, !self.busy)
+                            .on_click(cx.listener(move |this, _, window, cx| this.set_connected(id.clone(), false, window, cx)))));
+            }
             choices = choices.child(
-                button("account-remove", "Retirer", ButtonTone::Danger, !self.busy)
-                    .on_click(cx.listener(move |this, _, window, cx| this.remove(id.clone(), window, cx))),
+                button("account-remove", "Déconnecter…", ButtonTone::Danger, !self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirming_disconnect = true;
+                        cx.notify();
+                    })),
             );
         }
         let state = group()
@@ -1159,9 +1207,9 @@ impl AccountsPage {
             .child(choices)
             .when(row.id != PRIMARY_ACCOUNT_ID, |state| {
                 state.child(note(if open_here {
-                    "Pour retirer ce compte de la liste, ouvrez d'abord un autre compte dans cette fenêtre."
+                    "Pour déconnecter ce compte, ouvrez d’abord un autre compte."
                 } else {
-                    "Retirer ce compte de la liste (le fichier chiffré sur disque reste conservé)"
+                    "La déconnexion concerne uniquement cet ordinateur."
                 }))
             });
         div().flex().flex_col().gap(px(12.)).child(profile).child(state)
@@ -1189,6 +1237,19 @@ impl AccountsPage {
             })));
         }
         let mut form = group().gap(px(8.));
+        if !self.disconnected.is_empty() {
+            form = form.child(group_title("Comptes déconnectés sur cet ordinateur"));
+            for (index, (id, name)) in self.disconnected.iter().enumerate() {
+                let id = id.clone();
+                form = form.child(actions()
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(button(("reconnect", index), "Reconnecter", ButtonTone::Secondary, !self.busy)
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_connected(id.clone(), true, window, cx)))));
+            }
+            if !joining && let Some(message) = &self.add_error {
+                form = form.child(problem(message.clone()));
+            }
+        }
         // Without its main account, this computer can only join an account that exists.
         if self.has_primary {
             form = form.child(

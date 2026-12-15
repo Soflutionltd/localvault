@@ -132,10 +132,17 @@ pub(super) fn run() {
     // The menu of the account, with the other account of this computer.
     click(&mut cx, 116., 69.);
     shoot(&mut cx, "menu-account.png");
+    click(&mut cx, 285., 213.);
+    shoot(&mut cx, "accounts-manage.png");
+    click(&mut cx, 431., 509.);
+    shoot(&mut cx, "accounts-confirm-disconnect.png");
+    escape(&mut cx);
+    escape(&mut cx);
+    click(&mut cx, 116., 69.);
 
     // "Configurer un autre appareil…": the demo account administers a protected vault, so its
     // code waits for a proof; then the sync folder and the guardians.
-    click(&mut cx, 120., 419.);
+    click(&mut cx, 120., 456.);
     shoot(&mut cx, "devices-pairing.png");
     click(&mut cx, 379., 327.);
     shoot(&mut cx, "devices-proof.png");
@@ -150,22 +157,22 @@ pub(super) fn run() {
 
     // "Gérer les comptes…": the open account, the other one, then a new one.
     click(&mut cx, 116., 69.);
-    click(&mut cx, 90., 382.);
+    click(&mut cx, 90., 419.);
     shoot(&mut cx, "accounts-open.png");
     click(&mut cx, 120., 141.);
     shoot(&mut cx, "accounts-other.png");
     click(&mut cx, 120., 177.);
     shoot(&mut cx, "accounts-add.png");
-    // What is typed moves the strength of the password; nothing is created.
-    click(&mut cx, 600., 246.);
-    cx.simulate_input(window.into(), "Atelier");
-    click(&mut cx, 600., 316.);
-    cx.simulate_input(window.into(), "atelier@exemple.fr");
-    click(&mut cx, 580., 480.);
-    cx.simulate_input(window.into(), "Tournesol-Vert-42");
-    shoot(&mut cx, "accounts-add-typed.png");
     click(&mut cx, 532., 129.);
     shoot(&mut cx, "accounts-join.png");
+    escape(&mut cx);
+    // Keep the fictitious account's file, without accessing the system Keychain.
+    let mut settings = localvault_gpui::settings::Settings::load();
+    settings.disconnect_secondary(&team_id).unwrap();
+    settings.save().unwrap();
+    click(&mut cx, 116., 69.);
+    click(&mut cx, 120., 256.);
+    shoot(&mut cx, "accounts-reconnect.png");
 
     // The window that gives an account back: with its recovery code, then from a guardian.
     for (way, name) in [(Way::Code, "recovery-code.png"), (Way::Guardian, "recovery-guardian.png")] {

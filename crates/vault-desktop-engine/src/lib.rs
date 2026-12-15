@@ -452,6 +452,11 @@ pub enum Command {
     RemoveAccount {
         account_id: String,
     },
+    #[cfg(feature = "gpui-unlock")]
+    #[serde(skip)]
+    ReconnectAccount {
+        account_id: String,
+    },
     UpdateAccount {
         account_id: String,
         name: String,
@@ -1427,7 +1432,7 @@ pub async fn dispatch(
             Ok(reply)
         }
         Command::RemoveAccount { account_id } => {
-            if account_id == PRIMARY_ACCOUNT_ID {
+            if account_id.is_empty() || account_id == PRIMARY_ACCOUNT_ID {
                 return Err("le compte principal ne peut pas être retiré".into());
             }
             lock_account(state, Some(&account_id)).await;
@@ -1436,12 +1441,27 @@ pub async fn dispatch(
             agent_open::forget_account(state, &account_id)?;
             {
                 let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-                current.accounts.retain(|a| a.id != account_id);
-                if current.active_account_id == account_id {
-                    current.active_account_id.clear();
-                }
-                *current = current.clone().normalized();
-                current.save()?;
+                let mut next = current.clone();
+                #[cfg(feature = "gpui-unlock")]
+                next.disconnect_secondary(&account_id)?;
+                #[cfg(not(feature = "gpui-unlock"))]
+                next.accounts.retain(|a| a.id != account_id);
+                let next = next.normalized();
+                next.save()?;
+                *current = next;
+            }
+            state.master_unlocked_this_run.lock().unwrap_or_else(|e| e.into_inner()).remove(&account_id);
+            Ok(status(state))
+        }
+        #[cfg(feature = "gpui-unlock")]
+        Command::ReconnectAccount { account_id } => {
+            // Restore the reference only. The regular unlock flow still owns authentication.
+            {
+                let mut current = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+                let mut next = current.clone();
+                next.reconnect_secondary(&account_id)?;
+                next.save()?;
+                *current = next;
             }
             Ok(status(state))
         }

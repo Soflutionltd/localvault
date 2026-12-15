@@ -26,6 +26,9 @@ pub(super) fn register(
         .open(root.join("registration.lock")).map_err(io)?;
     lock.try_lock().map_err(|_| "Une inscription est déjà en cours.")?;
     let mut next = Settings::load().normalized();
+    if next.disconnected_accounts.iter().any(|a| a.email.trim().eq_ignore_ascii_case(email) && Path::new(&a.db_path).is_file()) {
+        return Err("Ce compte existe déjà sur cet ordinateur. Utilisez « Reconnecter ».".into());
+    }
     if next.accounts.iter().any(|a| a.email.trim().eq_ignore_ascii_case(email) && Path::new(&a.db_path).is_file()) {
         return Err("Ce compte existe déjà sur cet appareil. Déverrouillez-le.".into());
     }

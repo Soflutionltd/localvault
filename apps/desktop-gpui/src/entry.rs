@@ -57,6 +57,8 @@ pub(super) struct Entry {
     enrollment: Option<Enrollment>,
     invited: Option<String>,
     alternate: bool,
+    // A choice from an unlocked window identifies the target, never authenticates it.
+    pub(super) switching: Option<(String, String)>,
     pub welcome: Option<bool>,
     _watch: Vec<Subscription>,
 }
@@ -87,7 +89,7 @@ impl Entry {
             })
         }).collect();
         Self { form: Form::Login, prompt: Prompt::Password, manual_for: None, setup_for: None, email, confirm, pairing, enrollment: None, invited: None,
-            alternate: false, welcome: None, _watch: watch }
+            alternate: false, switching: None, welcome: None, _watch: watch }
     }
 
     pub(super) fn cancel_setup(&mut self) {
@@ -104,18 +106,28 @@ impl Entry {
         self.setup_for = None;
         self.enrollment = None;
         self.alternate = false;
+        self.switching = None;
         self.invited = None;
         self.welcome = None;
     }
 }
 
 impl UnlockScreen {
+    fn switch_origin(&self) -> Option<&str> {
+        let (origin, destination) = self.entry.switching.as_ref()?;
+        match &self.target {
+            Target::Account(account) if &account.id == destination && !self.form_active() => Some(origin),
+            _ => None,
+        }
+    }
+
     pub(super) fn email_needed(&self) -> bool {
         match &self.target {
             Target::Demo(_) => false,
             Target::Empty => true,
             Target::Account(a) => self.entry.alternate || self.entry.invited.is_some()
-                || (!self.password_given && !localvault_gpui::device::login_seen(&a.db_path) && !address(a, &Settings::load()).is_empty()),
+                || (self.switch_origin().is_none() && !self.password_given
+                    && !localvault_gpui::device::login_seen(&a.db_path) && !address(a, &Settings::load()).is_empty()),
         }
     }
 
@@ -139,6 +151,7 @@ impl UnlockScreen {
 
     fn login_prompt(&self) -> Prompt {
         let Target::Account(account) = &self.target else { return Prompt::Password };
+        if self.switch_origin().is_some() { return Prompt::Password }
         let known_login = cfg!(target_os = "macos") && !self.form_active() && !self.email_needed();
         if !known_login { return Prompt::Password }
         let enabled = vault_desktop_engine::touch::is_enabled_for(&account.id);
@@ -201,7 +214,7 @@ impl UnlockScreen {
         if !self.email_needed() { return true }
         let email = self.entry.email.read(cx).value().trim().to_owned();
         if !is_valid_email(&email) {
-            self.menu_error("Saisissez une adresse e-mail valide.".into(), cx);
+            self.menu_error("Email incorrect".into(), cx);
             return false;
         }
         let matches = matching(&self.choices, &Settings::load(), &email);
@@ -210,7 +223,7 @@ impl UnlockScreen {
             _ => matches.into_iter().find(|a| matches!(&self.target, Target::Account(t) if t.id == a.id)),
         };
         let Some(account) = selected.cloned() else {
-            self.menu_error("Aucun compte correspondant sur cet appareil. Associez un appareil existant ou inscrivez-vous.".into(), cx);
+            self.menu_error("Email incorrect".into(), cx);
             return false;
         };
         if !matches!(&self.target, Target::Account(t) if t.id == account.id) {
@@ -232,7 +245,12 @@ impl UnlockScreen {
         let email = self.entry.email.read(cx).value().trim().to_owned();
         let password = Zeroizing::new(self.password.read(cx).value().to_string());
         let confirm = Zeroizing::new(self.entry.confirm.read(cx).value().to_string());
-        if !matching(&self.choices, &Settings::load(), &email).is_empty() {
+        let settings = Settings::load();
+        if settings.disconnected_accounts.iter().any(|a| a.email.trim().eq_ignore_ascii_case(&email)
+            && !email.is_empty() && std::path::Path::new(&a.db_path).is_file()) {
+            return self.menu_error("Ce compte existe déjà sur cet ordinateur. Utilisez « Reconnecter ».".into(), cx);
+        }
+        if !matching(&self.choices, &settings, &email).is_empty() {
             return self.menu_error("Cette adresse est déjà utilisée sur cet appareil. Déverrouillez votre compte.".into(), cx);
         }
         if let Some(message) = create_problem("LocalVault", &email, &password, &confirm) {
@@ -525,6 +543,18 @@ impl UnlockScreen {
             })));
         }
         if self.browser_busy() || matches!(self.target, Target::Demo(_)) { return body }
+        if let Some(origin) = self.switch_origin().filter(|id| self.holds.contains_key(*id)) {
+            let origin = origin.to_owned();
+            if self.has_recovery_code {
+                body = body.child(link("switch-recover", "Mot de passe oublié ?")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_recovery(window, cx))));
+            }
+            return body.child(link("cancel-switch", "Annuler").on_click(cx.listener(move |this, _, window, cx| {
+                if this.holds.contains_key(&origin) {
+                    this.show_account(&origin, window, cx);
+                }
+            })));
+        }
         if login && !invited {
             let signup = if matches!(self.target, Target::Empty) {
                 button("signup", "S’inscrire", ButtonTone::Primary, false)
@@ -631,6 +661,110 @@ mod tests {
             screen.entry.manual_for = Some("one".into());
             screen.entry.clear(window, cx);
             assert!(screen.entry.setup_for.is_none() && screen.entry.manual_for.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn selected_account_uses_password_and_explicit_address_changes_are_checked(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Account, Phase, Target, UnlockScreen};
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let folder = tempfile::tempdir().unwrap();
+        let db_path = folder.path().join("vault.db");
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = saved.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| UnlockScreen::new(Target::Demo(db_path.clone()), window, cx));
+            screen.update(cx, |screen, _| {
+                screen.target = Target::Account(Account { id: "team".into(), name: "Team".into(), db_path });
+                screen.entry.switching = Some(("first".into(), "team".into()));
+            });
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = saved.borrow().clone().unwrap();
+        screen.update_in(cx, |screen, window, cx| {
+            assert!(!screen.email_needed());
+            assert_eq!(screen.switch_origin(), Some("first"));
+            assert_eq!(screen.login_prompt(), super::Prompt::Password);
+            assert!(screen.pick_login(cx));
+            assert!(!screen.password_given);
+            screen.unlock(window, cx);
+            assert!(matches!(&screen.phase, Phase::Locked { error: Some(e) } if e.as_str() == "Mot de passe incorrect"));
+            screen.entry.alternate = true;
+            assert!(screen.email_needed());
+            for input in ["invalid", "unknown@example.invalid"] {
+                screen.entry.email.update(cx, |state, cx| state.set_value(input, window, cx));
+                assert!(!screen.pick_login(cx));
+                assert!(matches!(&screen.phase, Phase::Locked { error: Some(e) } if e.as_str() == "Email incorrect"));
+            }
+            screen.entry.clear(window, cx);
+            assert!(screen.switch_origin().is_none());
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn cancelling_a_switch_resumes_the_held_session(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Phase, Target, UnlockScreen, accounts};
+        use gpui_kit::*;
+        use localvault_gpui::{demo::open_demo_vault, settings::{AccountRecord, Settings}, vault::Vault};
+        // Isolate the global account registry without changing HOME for parallel tests.
+        const CHILD: &str = "LOCALVAULT_SWITCH_TEST_HOME";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let folder = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "entry::tests::cancelling_a_switch_resumes_the_held_session"])
+                .env(CHILD, folder.path()).env("HOME", folder.path()).status().unwrap();
+            assert!(status.success());
+            return;
+        };
+        let mut settings = Settings { remote_relay_sync: false, labs_lan_auto_sync: false, ..Default::default() };
+        let first = std::path::PathBuf::from(home).join(".localvault").join("vault.db");
+        assert_eq!(localvault_gpui::settings::primary_db_path(), first);
+        let other = first.with_file_name("other").join("vault.db");
+        let store = open_demo_vault(&first, "snapshot").unwrap();
+        drop(open_demo_vault(&other, "different").unwrap());
+        settings.accounts.push(AccountRecord {
+            id: "team".into(), name: "Team".into(), email: "team@example.invalid".into(),
+            db_path: other.display().to_string(), ..Default::default()
+        });
+        settings.save().unwrap();
+        let account = accounts::accounts().into_iter().find(|a| a.db_path == first).unwrap();
+        let hold = accounts::hold_opened(&account).unwrap();
+        let mut vault = Vault::synced(&account, store).unwrap();
+        cx.update(gpui_kit::component::init);
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = saved.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            // The test scheduler cannot receive callbacks from the sync runtime. Supply
+            // the isolated backend directly, without subscribing to its native menu events.
+            let screen = cx.new(|cx| UnlockScreen::new(Target::Demo(first.clone()), window, cx));
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = saved.borrow().clone().unwrap();
+        screen.update_in(cx, |screen, window, cx| {
+            screen.target = Target::Account(account.clone());
+            screen.engine = Some(localvault_gpui::engine::Engine::start("0.0.0-test").unwrap());
+            screen.hand_to_engine(&account, &vault, true, window, cx).unwrap();
+            vault.managed_by_engine();
+            screen.holds.insert(account.id.clone(), hold);
+            screen.show_vault(Ok(vault), window, cx);
+            assert!(matches!(screen.phase, Phase::Open(_)));
+            screen.show_account("team", window, cx);
+            assert!(!screen.email_needed());
+            assert!(matches!(screen.phase, Phase::Locked { .. }));
+            assert!(screen.engine.as_ref().unwrap().opened_vault("team").is_none());
+            let origin = screen.switch_origin().unwrap().to_owned();
+            assert!(screen.holds.contains_key(&origin));
+            screen.show_account(&origin, window, cx);
+            assert!(matches!(screen.phase, Phase::Open(_)));
+            assert!(matches!(&screen.target, Target::Account(a) if a.id == account.id));
+            screen.lock(window, cx);
+            assert!(screen.holds.is_empty());
+            assert!(screen.switch_origin().is_none());
+            screen.engine.as_ref().unwrap().wait_closed();
         });
     }
 
