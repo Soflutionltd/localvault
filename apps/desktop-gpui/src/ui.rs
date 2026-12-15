@@ -212,6 +212,20 @@ pub fn column_popover_shadow() -> Vec<BoxShadow> {
     vec![shadow_layer(12., 32., 0., 0.16), shadow_layer(2., 6., 0., 0.08)]
 }
 
+pub(crate) fn settings_header(title: &'static str, back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            icon_button("settings-back", paths::ARROW_LEFT, 20., secondary_color())
+                .debug_selector(|| "settings-back".into())
+                .on_click(back),
+        )
+        .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).line_height(relative(1.2)).child(title))
+}
+
 pub fn icon_button(id: impl Into<ElementId>, path: &str, icon_size: f32, color: u32) -> Stateful<Div> {
     div()
         .id(id)

@@ -1115,21 +1115,15 @@ impl SettingsPage {
             .gap(px(2.))
             .child(
                 div()
-                    .id("settings-back")
                     .h(px(34.))
                     .flex_none()
                     .px(px(9.))
                     .mb(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(8.))
                     .flex()
                     .items_center()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
-                    .child(icon(paths::ARROW_LEFT, 16., secondary_color()))
-                    .child("Réglages")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                    .child("Réglages"),
             )
             .children(self.panes().enumerate().flat_map(|(index, entry)| {
                 let (pane, active) = (entry.pane, self.pane == entry.pane);
@@ -1581,7 +1575,7 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).mb(px(6.)).child(title))
+            .child(crate::ui::settings_header(title, cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))).mb(px(6.)))
             .when_some(self.problem.clone(), |column, problem| {
                 column.child(div().text_size(px(13.)).text_color(rgb(danger_color())).child(problem))
             })

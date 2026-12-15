@@ -1212,6 +1212,27 @@ mod tests {
         assert!(calls[5].starts_with("invite other@example.org"));
     }
 
+    // GPUI records the button bounds only in debug builds.
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn organisation_back_leaves_the_receipt_without_reopening_the_draft(cx: &mut gpui_kit::TestAppContext) {
+        let Bench { center, asked, said, cx, _watch } = bench(cx, true, Value::Null);
+        center.update_in(cx, |center, window, cx| center.open_organisation(window, cx));
+        cx.run_until_parked();
+        let page = center.read_with(cx, |center, _| center.sharing_page()).unwrap();
+        page.update_in(cx, |page, window, cx| {
+            page.type_email("contact@example.org", window, cx);
+            page.invite_by_email(window, cx);
+        });
+        cx.run_until_parked();
+        let back = cx.debug_bounds("settings-back").expect("back arrow next to Organisation");
+        cx.simulate_click(back.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert!(center.read_with(cx, |center, _| center.sharing_page()).is_none());
+        assert_eq!(said.borrow().iter().filter(|event| *event == "closed").count(), 1);
+        assert_eq!(*asked.lock().unwrap(), ["app contact@example.org"]);
+    }
+
     #[gpui_kit::test]
     fn organisation_opens_an_app_draft_once_without_a_file(cx: &mut gpui_kit::TestAppContext) {
         let Bench { center, asked, cx, _watch, .. } = bench(cx, true, Value::Null);

@@ -1592,10 +1592,12 @@ impl SharingPage {
             .child(grid)
     }
 
-    fn organisation_page(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
-        div()
+    fn organisation_page(&self, cx: &mut Context<Self>) -> Div {
+        let page = div()
             .opacity(self.return_opacity)
-            .child(page_header("Organisation", "", self.close_button(cx)))
+            .child(crate::ui::settings_header("Organisation", cx.listener(|_, _, _, cx| cx.emit(SharingEvent::Close))));
+        let Some(data) = &self.data else { return page };
+        page
             .child(self.organisation_invite(data, cx))
             .when(!data.invitations.is_empty(), |page| {
                 page.child(self.pending_rows(section_card(), data.invitations.iter().collect(), data, cx))
@@ -1608,20 +1610,12 @@ impl SharingPage {
 
 impl Render for SharingPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.data {
-            Some(data) => match self.mode {
-                Mode::Vault(tab) => self.vault_page(data, tab, cx),
-                Mode::Share => self.share_page(data, cx),
-                Mode::Organisation => self.organisation_page(data, cx),
-            },
-            None => {
-                let title = match self.mode {
-                    Mode::Vault(_) => "Coffre",
-                    Mode::Share => "Partage de coffre",
-                    Mode::Organisation => "Organisation",
-                };
-                div().child(page_header(title, "", self.close_button(cx)))
-            }
+        let content = match (self.mode, &self.data) {
+            (Mode::Organisation, _) => self.organisation_page(cx),
+            (Mode::Vault(tab), Some(data)) => self.vault_page(data, tab, cx),
+            (Mode::Share, Some(data)) => self.share_page(data, cx),
+            (Mode::Vault(_), None) => div().child(page_header("Coffre", "", self.close_button(cx))),
+            (Mode::Share, None) => div().child(page_header("Partage de coffre", "", self.close_button(cx))),
         };
         let content = content.when_some(self.load_error.clone(), |content, message| content.child(problem(message)));
         let leave = |this: &mut Self, cx: &mut Context<Self>| {
