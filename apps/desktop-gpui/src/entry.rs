@@ -251,7 +251,16 @@ impl UnlockScreen {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
-                if this.unlock_generation != generation { return }
+                if this.unlock_generation != generation {
+                    // A completed registration is durable, but a lock cancels auto-opening.
+                    if matches!(this.phase, Phase::Locked { .. }) && let Ok(account) = result {
+                        if matches!(this.target, Target::Empty) { this.target = Target::Account(account); }
+                        (this.choices, this.has_recovery_code) = accounts_to_choose(&this.target);
+                        this.focus_entry(window, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
                 match result {
                     Ok(account) => {
                         this.entry.clear(window, cx);
