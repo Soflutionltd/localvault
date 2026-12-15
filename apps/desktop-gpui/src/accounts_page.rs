@@ -9,13 +9,12 @@
 //! backend as soon as the command is over, and is opened here with its password when chosen.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
-use vault_desktop_engine::{Command, linked_accounts_opening, needs_new_device_code};
+use vault_desktop_engine::{Command, needs_new_device_code};
 use zeroize::Zeroizing;
 
 use crate::accounts::shipped_app_running;
@@ -98,24 +97,11 @@ pub fn open_elsewhere(status: &Value, keep: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Closes, for the backend, every account but the one this window shows: those the last command
-/// opened (`opened`), and those an unlock opens behind it. Blocks until they are closed: call it
-/// off the window's thread.
+/// Close only the temporary sessions opened by creation or recovery.
+/// Other sessions were independently unlocked by the user.
 pub fn close_others(engine: &Engine, keep: Option<&str>, opened: &[&str]) {
-    for _ in 0..1200 {
-        if !linked_accounts_opening() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let mut closing: Vec<String> = opened.iter().filter(|id| Some(**id) != keep).map(|id| (*id).to_string()).collect();
-    if let Ok(status) = engine.run(Command::Status) {
-        closing.extend(open_elsewhere(&status, keep));
-    }
-    closing.sort();
-    closing.dedup();
-    for account_id in closing.iter().filter(|id| !id.is_empty()) {
-        engine.lock(account_id);
+    for id in opened.iter().copied().filter(|id| !id.is_empty() && Some(*id) != keep) {
+        engine.lock(id);
     }
     engine.wait_closed();
 }
@@ -1127,24 +1113,24 @@ impl AccountsPage {
         } else {
             let (shown, recovered) = (id.clone(), id.clone());
             choices = choices.child(
-                button("account-open", "Déverrouiller", ButtonTone::Primary, true)
+                button("account-open", if row.unlocked { "Afficher" } else { "Déverrouiller" }, ButtonTone::Primary, true)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(AccountsEvent::ShowAccount(shown.clone())))),
             );
-            if row.has_recovery_code {
+            if !row.unlocked && row.has_recovery_code {
                 choices = choices.child(
                     button("account-recover", "Mot de passe oublié ? Utiliser un code de récupération", ButtonTone::Ghost, true)
                         .on_click(cx.listener(move |this, _, window, cx| this.recover(recovered.clone(), window, cx))),
                 );
             }
         }
-        if row.id != PRIMARY_ACCOUNT_ID && !open_here {
+        if row.id != PRIMARY_ACCOUNT_ID && !open_here && !row.unlocked {
             choices = choices.child(
                 button("account-remove", "Retirer", ButtonTone::Danger, !self.busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.remove(id.clone(), window, cx))),
             );
         }
         let state = group()
-            .child(group_title(if open_here { "Ouvert dans cette fenêtre" } else { "Verrouillé" }))
+            .child(group_title(if open_here { "Ouvert dans cette fenêtre" } else if row.unlocked { "Déverrouillé" } else { "Verrouillé" }))
             .child(
                 div()
                     .px(px(13.))

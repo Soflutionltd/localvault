@@ -102,7 +102,25 @@ fn the_pages_read_the_devices_and_the_accounts_of_a_computer_from_the_backend() 
         QrAnswer::NeedsProof { .. } => panic!("a new account shows its pairing code at once"),
     }
     assert!(open_elsewhere(&engine.run(Command::Status).unwrap(), Some(PRIMARY_ACCOUNT_ID)).contains(&added_id));
+    // The active account in settings is now the second one. A pending
+    // action from the first screen must still write to the first account.
+    let first = engine.for_account(PRIMARY_ACCOUNT_ID);
+    let second = engine.for_account(&added_id);
+    for (screen, id) in [(&first, PRIMARY_ACCOUNT_ID), (&second, added_id.as_str())] {
+        let list = screen.run(Command::ListVaults).unwrap();
+        let rows = list.as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| row["account_id"] == id));
+    }
+    let create = || Command::CreateVault { account_id: None, name: "Essai".into(), kind: "shared".into() };
+    assert_eq!(first.run(create()).unwrap()["account_id"], PRIMARY_ACCOUNT_ID);
+    assert_eq!(second.run(create()).unwrap()["account_id"], added_id);
+    drop(engine.opened_vault(PRIMARY_ACCOUNT_ID).unwrap());
+    assert!(engine.opened_vault(PRIMARY_ACCOUNT_ID).is_some());
+    close_others(&engine, Some(PRIMARY_ACCOUNT_ID), &[]);
+    assert!(engine.opened_vault(&added_id).is_some());
     close_others(&engine, Some(PRIMARY_ACCOUNT_ID), &[&added_id]);
+    assert!(second.run(create()).is_err(), "never fall back to another account");
     let status = engine.run(Command::Status).unwrap();
     assert!(open_elsewhere(&status, Some(PRIMARY_ACCOUNT_ID)).is_empty());
     let rows = accounts_of(&status);

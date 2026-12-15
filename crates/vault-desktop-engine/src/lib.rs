@@ -1051,6 +1051,25 @@ pub enum Command {
     },
 }
 
+tokio::task_local! {
+    /// Local to a single screen command, never shared with a browser or another screen.
+    static SCREEN_ACCOUNT: String;
+}
+
+pub async fn dispatch_for_account(
+    state: &Arc<AppState>,
+    host: &Arc<dyn Host>,
+    account_id: String,
+    command: Command,
+) -> Result<Value, String> {
+    SCREEN_ACCOUNT.scope(account_id, dispatch(state, host, command)).await
+}
+
+fn screen_account_ids(state: &AppState) -> Vec<String> {
+    SCREEN_ACCOUNT.try_with(|id| vec![id.clone()])
+        .unwrap_or_else(|_| ordered_unlocked_account_ids(state))
+}
+
 /// Answers one command of the interface.
 pub async fn dispatch(
     state: &Arc<AppState>,
@@ -1181,13 +1200,18 @@ pub async fn dispatch(
                 },
             )
             .await?;
-            {
-                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+            let saved = {
+                let mut guard = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                let mut current = guard.clone();
                 current.accounts.push(record);
                 current.active_account_id = account_id.clone();
                 current.active_collection_id.clear();
-                *current = current.clone().normalized();
-                current.save()?;
+                let current = current.normalized();
+                current.save().map(|()| *guard = current)
+            };
+            if let Err(message) = saved {
+                lock_account(state, Some(&account_id)).await;
+                return Err(message);
             }
             if remember_touch_id {
                 let _ = touch::store_password_for(&account_id, &password);
@@ -1260,13 +1284,18 @@ pub async fn dispatch(
                 db_path: db_path.display().to_string(),
                 sync_folder_path: String::new(),
             };
-            {
-                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+            let saved = {
+                let mut guard = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                let mut current = guard.clone();
                 current.accounts.push(record);
                 current.active_account_id = account_id.clone();
                 current.active_collection_id.clear();
-                *current = current.clone().normalized();
-                current.save()?;
+                let current = current.normalized();
+                current.save().map(|()| *guard = current)
+            };
+            if let Err(message) = saved {
+                lock_account(state, Some(&account_id)).await;
+                return Err(message);
             }
             if remember_touch_id {
                 let _ = touch::store_password_for(&account_id, &password);
@@ -1333,8 +1362,9 @@ pub async fn dispatch(
             }
             let trimmed_name = name.trim().to_string();
             let trimmed_email = email.trim().to_string();
-            {
-                let mut current = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+            let saved = {
+                let mut guard = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+                let mut current = guard.clone();
                 if !trimmed_name.is_empty() {
                     current.profile_name = trimmed_name.clone();
                     if let Some(primary) = current
@@ -1357,8 +1387,12 @@ pub async fn dispatch(
                 }
                 current.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
                 current.active_collection_id.clear();
-                *current = current.clone().normalized();
-                current.save()?;
+                let current = current.normalized();
+                current.save().map(|()| *guard = current)
+            };
+            if let Err(message) = saved {
+                lock_account(state, Some(PRIMARY_ACCOUNT_ID)).await;
+                return Err(message);
             }
             if remember_touch_id {
                 let _ = touch::store_password_for(PRIMARY_ACCOUNT_ID, &password);
@@ -2164,7 +2198,7 @@ pub async fn dispatch(
             Ok(status(state))
         }
         Command::ListVaults => {
-            let ids = ordered_unlocked_account_ids(state);
+            let ids = screen_account_ids(state);
             if ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
@@ -2286,7 +2320,7 @@ pub async fn dispatch(
             )))
         }
         Command::ListAllItems => {
-            let ids = ordered_unlocked_account_ids(state);
+            let ids = screen_account_ids(state);
             if ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
@@ -2309,7 +2343,7 @@ pub async fn dispatch(
             Ok(json!(all))
         }
         Command::ListArchivedItems => {
-            let ids = ordered_unlocked_account_ids(state);
+            let ids = screen_account_ids(state);
             if ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
@@ -2332,7 +2366,7 @@ pub async fn dispatch(
             Ok(json!(all))
         }
         Command::ListDeletedItems => {
-            let ids = ordered_unlocked_account_ids(state);
+            let ids = screen_account_ids(state);
             if ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
@@ -2542,7 +2576,7 @@ pub async fn dispatch(
         Command::EmptyTrash { account_id } => {
             let targets = match account_id.as_deref().filter(|s| !s.is_empty()) {
                 Some(id) => vec![id.to_string()],
-                None => ordered_unlocked_account_ids(state),
+                None => screen_account_ids(state),
             };
             if targets.is_empty() {
                 return Err("coffre verrouillé".into());
@@ -2583,7 +2617,7 @@ pub async fn dispatch(
             Ok(json!({ "ok": true }))
         }
         Command::Search { query } => {
-            let ids = ordered_unlocked_account_ids(state);
+            let ids = screen_account_ids(state);
             if ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
@@ -3435,7 +3469,7 @@ pub async fn dispatch(
         }
         Command::JoinedInvitations => {
             let mut list = Vec::new();
-            for node in all_unlocked_nodes(state) {
+            for node in screen_nodes(state) {
                 for joined in node.joined_invitations().map_err(|err| err.to_string())? {
                     list.push(json!({
                         "vault_id": joined.vault_id.to_string(),
@@ -3450,7 +3484,7 @@ pub async fn dispatch(
         }
         Command::GiveUpInvitation { vault_id } => {
             let vid = parse_uuid(&vault_id)?;
-            for node in all_unlocked_nodes(state) {
+            for node in screen_nodes(state) {
                 node.cancel_joined_invitation(vid)
                     .map_err(|err| err.to_string())?;
             }
@@ -3527,7 +3561,7 @@ pub async fn dispatch(
         }
         Command::ListEmailInvitations => {
             let mut list = Vec::new();
-            for node in all_unlocked_nodes(state) {
+            for node in screen_nodes(state) {
                 for sent in node.sent_invitations().map_err(|err| err.to_string())? {
                     list.push(json!({
                         "token": sent.token,
@@ -3678,7 +3712,7 @@ pub async fn dispatch(
         }
         Command::ListVaultTransfers => {
             let mut transfers = Vec::new();
-            for acc_id in ordered_unlocked_account_ids(state) {
+            for acc_id in screen_account_ids(state) {
                 let listed = with_account_store(state, &acc_id, |store| {
                     let me = ui(store.identity())?.ed25519;
                     let mut rows = Vec::new();
@@ -6355,6 +6389,9 @@ fn resolve_account_id(state: &AppState, requested: Option<&str>) -> String {
     if let Some(id) = requested.filter(|s| !s.is_empty()) {
         return id.to_string();
     }
+    if let Ok(id) = SCREEN_ACCOUNT.try_with(Clone::clone) {
+        return id;
+    }
     let active = state
         .settings
         .lock()
@@ -6479,7 +6516,7 @@ fn account_email_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, S
 }
 
 fn find_account_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, String> {
-    let ids = ordered_unlocked_account_ids(state);
+    let ids = screen_account_ids(state);
     if ids.is_empty() {
         return Err("coffre verrouillé".into());
     }
@@ -6502,7 +6539,7 @@ fn find_account_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, St
 }
 
 fn find_account_for_item(state: &AppState, item_id: Uuid) -> Result<String, String> {
-    let ids = ordered_unlocked_account_ids(state);
+    let ids = screen_account_ids(state);
     if ids.is_empty() {
         return Err("coffre verrouillé".into());
     }
@@ -6590,6 +6627,10 @@ fn node_for_account(state: &AppState, requested: Option<&str>) -> Result<Node, S
 fn node_for_vault(state: &AppState, vault_id: Uuid) -> Result<Node, String> {
     let acc_id = find_account_for_vault(state, vault_id)?;
     node_for_account(state, Some(&acc_id))
+}
+
+fn screen_nodes(state: &AppState) -> Vec<Node> {
+    screen_account_ids(state).into_iter().filter_map(|id| state.session_node(&id)).collect()
 }
 
 fn all_unlocked_nodes(state: &AppState) -> Vec<Node> {
@@ -9534,6 +9575,10 @@ mod tests {
         });
         let requested = browser_unlock_target(&state, &json!({ "account_id": "another" }));
         assert_eq!(requested, Some(("another".into(), false)));
+        SCREEN_ACCOUNT.scope("another".into(), async {
+            assert!(screen_nodes(&state).is_empty());
+            assert_eq!(all_unlocked_nodes(&state).len(), 1);
+        }).await;
         assert!(browser_unlock_target(&state, &json!({ "account_id": "unknown" })).is_none());
         assert!(!account_link::open_others(&state, state.generation()).await);
         assert!(state.session_node("another").is_none());

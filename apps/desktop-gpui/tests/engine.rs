@@ -66,7 +66,8 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     // An account the backend holds open can be shown by the window: same vault, same entries.
     let shown = engine.opened_vault(&account.id).expect("the open account has a vault to show");
     assert_eq!(shown.store().list_all_items().unwrap().len(), entries);
-    std::mem::forget(shown);
+    drop(shown);
+    assert!(engine.opened_vault(&account.id).is_some());
     assert!(engine.opened_vault("inconnu").is_none());
 
     // The window answers the browser extension: its own socket is not "another LocalVault".

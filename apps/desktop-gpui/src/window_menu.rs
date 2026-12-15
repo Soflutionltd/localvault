@@ -72,8 +72,7 @@ impl UnlockScreen {
         let accounts: Vec<_> = self.choices.iter().map(|account| MenuAccount {
             id: account.id.clone(),
             name: account.name.clone(),
-            unlocked: matches!(self.phase, Phase::Open(_))
-                && matches!(&self.target, Target::Account(active) if active.id == account.id),
+            unlocked: self.holds.contains_key(&account.id),
         }).collect();
         cx.set_menus(app_menu::menus(&accounts));
         self.gate_text = Look::saved().base_text();
@@ -182,6 +181,7 @@ mod tests {
         });
         let generation = screen.update(cx, |screen, _| {
             screen.phase = Phase::Opening;
+            screen.revealed = true;
             screen.unlock_generation
         });
         cx.dispatch_action(localvault_gpui::main_screen::LockVault);
@@ -190,6 +190,7 @@ mod tests {
             assert_ne!(screen.unlock_generation, generation);
             assert!(matches!(screen.phase, Phase::Locked { .. }));
             assert!(screen.awaiting_code.is_none());
+            assert!(!screen.revealed);
         });
     }
 }

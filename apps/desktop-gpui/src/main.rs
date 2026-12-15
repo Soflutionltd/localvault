@@ -121,7 +121,7 @@ struct UnlockScreen {
     /// to try the opening again with the code.
     awaiting_code: Option<(Zeroizing<String>, Proof, Instant)>,
     /// Kept while an account is open here: no other window opens it meanwhile.
-    hold: Option<accounts::Hold>,
+    holds: std::collections::HashMap<String, accounts::Hold>,
     /// The backend of the shipped app, started with the first account opened here.
     engine: Option<Engine>,
     /// The last gesture in the window, for the lock after a time without any.
@@ -215,7 +215,7 @@ impl UnlockScreen {
             password,
             code,
             awaiting_code: None,
-            hold: None,
+            holds: Default::default(),
             engine: None,
             last_activity: Rc::new(Cell::new(Instant::now())),
             last_look: Cell::new(SystemTime::now()),
@@ -334,19 +334,20 @@ impl UnlockScreen {
                     this.ask_code(password, proof, Some(message), window, cx);
                 }
                 Err(OpenError::Refused(message)) => this.show_vault(Err(message), window, cx),
-                Ok((vault, hold)) => {
+                Ok((mut vault, hold)) => {
                     // The backend takes the account in: without it nothing but the entries works.
                     if let Err(message) = this.hand_to_engine(&opened, &vault, proof == Proof::Password, window, cx) {
                         return this.show_vault(Err(message), window, cx);
                     }
-                    this.hold = Some(hold);
+                    vault.managed_by_engine();
+                    this.holds.insert(opened.id.clone(), hold);
                     this.last_activity.set(Instant::now());
                     this.awaiting_code = None;
                     this.password_given |= proof == Proof::Password;
                     this.show_vault(Ok(vault), window, cx);
                     // A vault that could not be shown is closed for the backend as well.
                     if !matches!(this.phase, Phase::Open(_)) {
-                        this.hold = None;
+                        this.holds.remove(&opened.id);
                         if let Some(engine) = &this.engine {
                             engine.lock(&opened.id);
                         }
@@ -613,7 +614,10 @@ impl UnlockScreen {
                 Target::Demo(_) => snapshot,
             })
             .map(|snapshot| match self.engine.clone() {
-                Some(engine) => snapshot.with_engine(engine),
+                Some(engine) => match &self.target {
+                    Target::Account(account) => snapshot.with_engine(engine.for_account(&account.id)),
+                    Target::Demo(_) => snapshot.with_engine(engine),
+                },
                 None => snapshot,
             })
             .map(|snapshot| cx.new(|cx| MainScreen::new(snapshot, window, cx)));
@@ -683,10 +687,12 @@ impl UnlockScreen {
         // Looked at on every round, open or not, so the gap is always one round long.
         let now = SystemTime::now();
         let slept = accounts::slept_since(self.last_look.replace(now), now);
-        if !matches!(self.phase, Phase::Open(_)) || !matches!(self.target, Target::Account(_)) {
+        if self.holds.is_empty() {
             return;
         }
-        self.poll_client(cx);
+        if matches!(self.phase, Phase::Open(_)) {
+            self.poll_client(cx);
+        }
         if accounts::shipped_app_running() {
             self.lock_saying(Some("LocalVault vient de s'ouvrir : ce compte a été refermé ici."), window, cx);
         } else if (accounts::locks_with_the_screen() && (slept || accounts::screen_locked()))
@@ -694,6 +700,15 @@ impl UnlockScreen {
         {
             self.lock_saying(None, window, cx);
         }
+    }
+
+    fn reset_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.revealed = false;
+        self.password.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.set_masked(true, window, cx);
+        });
+        self.code.update(cx, |state, cx| state.set_value("", window, cx));
     }
 
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -706,14 +721,13 @@ impl UnlockScreen {
         self.unlock_generation = self.unlock_generation.wrapping_add(1);
         self.recovery = None;
         self.awaiting_code = None;
-        self.password.update(cx, |state, cx| state.set_value("", window, cx));
-        self.code.update(cx, |state, cx| state.set_value("", window, cx));
+        self.reset_inputs(window, cx);
         if let Some(engine) = &self.engine {
             engine.lock_all();
         }
         // Dropping the main screen closes the vault and forgets its keys.
         self._main = None;
-        self.hold = None;
+        self.holds.clear();
         (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
         self.phase = Phase::Locked { error: reason.map(SharedString::from) };
         self.refresh_menu(cx);
@@ -728,7 +742,7 @@ impl UnlockScreen {
         .detach();
     }
 
-    /// Closes what is shown and offers to unlock another account of this computer.
+    /// Switch views without retaining the old screen, its draft or any revealed password.
     fn show_account(&mut self, account_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.recovery.is_some() || self.browser_busy() {
             return;
@@ -740,13 +754,31 @@ impl UnlockScreen {
             return;
         }
         self.stop_touch();
-        self.lock_saying(None, window, cx);
-        self.password.update(cx, |state, cx| state.set_value(String::new(), window, cx));
-        self.code.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        self.stop_approvals(cx);
+        self.unlock_generation = self.unlock_generation.wrapping_add(1);
+        self._main = None;
+        self.phase = Phase::Locked { error: None };
+        self.reset_inputs(window, cx);
         self.awaiting_code = None;
         self.password_given = false;
         self.target = Target::Account(account);
         (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
+        self.refresh_menu(cx);
+        if self.holds.contains_key(account_id) {
+            if let Some(vault) = self.engine.as_ref().and_then(|engine| engine.opened_vault(account_id)) {
+                self.last_activity.set(Instant::now());
+                self.show_vault(Ok(vault), window, cx);
+                if matches!(self.phase, Phase::Open(_)) {
+                    return;
+                }
+                if let Some(engine) = &self.engine {
+                    engine.lock(account_id);
+                }
+            }
+            self.holds.remove(account_id);
+            self.refresh_menu(cx);
+        }
+        self.password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -1120,7 +1152,7 @@ impl UnlockScreen {
                         self.end_request(id, cx);
                     }
                 }
-                "vault-unlocked" => self.show_opened_by_engine(window, cx),
+                "vault-unlocked" => self.show_opened_by_engine(payload.as_str(), window, cx),
                 "vault-locked" if matches!(self.target, Target::Account(_)) => {
                     self.lock(window, cx);
                 }
@@ -1137,33 +1169,41 @@ impl UnlockScreen {
     }
 
     /// Shows the account of this window once the backend opened it by itself.
-    fn show_opened_by_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.phase, Phase::Open(_)) {
+    fn show_opened_by_engine(&mut self, opened: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Target::Account(current) = &self.target else { return };
+        let Some(engine) = self.engine.clone() else { return };
+        let id = opened.unwrap_or(&current.id);
+        if self.holds.contains_key(id) {
             return;
         }
-        let Target::Account(account) = self.target.clone() else {
-            return;
-        };
-        let Some(engine) = self.engine.clone() else {
-            return;
-        };
         if engine.closing() {
+            let id = id.to_owned();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_spawn(async move { engine.wait_closed() }).await;
+                this.update_in(cx, |this, window, cx| this.show_opened_by_engine(Some(&id), window, cx))
+            }).detach();
             return;
         }
-        let Some(vault) = engine.opened_vault(&account.id) else {
-            return;
+        let Some(vault) = engine.opened_vault(id) else { return };
+        let Some(account) = accounts::accounts().into_iter().find(|account| account.id == id) else {
+            return engine.lock(id);
         };
+        let Ok(hold) = accounts::hold_opened(&account) else {
+            return engine.lock(id);
+        };
+        let visible = current.id == id;
+        self.holds.insert(account.id.clone(), hold);
+        self.last_activity.set(Instant::now());
+        self.refresh_menu(cx);
+        if !visible {
+            return;
+        }
         self.stop_touch();
-        let shown = accounts::hold_opened(&account).map(|hold| {
-            self.hold = Some(hold);
-            self.last_activity.set(Instant::now());
-            self.awaiting_code = None;
-            vault
-        });
-        self.show_vault(shown, window, cx);
-        // A vault that could not be shown is closed for the backend as well.
+        self.unlock_generation = self.unlock_generation.wrapping_add(1);
+        self.awaiting_code = None;
+        self.show_vault(Ok(vault), window, cx);
         if !matches!(self.phase, Phase::Open(_)) {
-            self.hold = None;
+            self.holds.remove(&account.id);
             engine.lock(&account.id);
         }
     }
@@ -1176,15 +1216,7 @@ impl UnlockScreen {
         {
             return;
         }
-        if let Some(account) = accounts::accounts().into_iter().find(|account| account.id == account_id) {
-            self.stop_touch();
-            self.target = Target::Account(account);
-            (self.choices, self.has_recovery_code) = accounts_to_choose(&self.target);
-            self.password_given = false;
-            self.phase = Phase::Locked { error: None };
-            self.password.update(cx, |state, cx| state.focus(window, cx));
-            cx.notify();
-        }
+        self.show_account(account_id, window, cx);
     }
 }
 
