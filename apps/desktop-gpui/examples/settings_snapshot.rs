@@ -85,8 +85,10 @@ pub(super) fn run() {
             .save(folder.join(name))
             .unwrap_or_else(|err| panic!("{name}: {err}"));
     };
+    // Click relative to the centered settings column in the 1140 px window.
     let click = |cx: &mut VisualTestAppContext, x: f32, y: f32| {
-        cx.simulate_click(window.into(), point(px(x), px(y)), Modifiers::none());
+        let left = 232. + (1140. - 232. - 680.) / 2.;
+        cx.simulate_click(window.into(), point(px(left + x), px(y)), Modifiers::none());
         settle(cx);
     };
     let scroll = |cx: &mut VisualTestAppContext, down: f32| {
@@ -107,22 +109,22 @@ pub(super) fn run() {
 
     if std::env::args().nth(2).as_deref() == Some("--company") {
         show(&mut cx, Pane::Organisation);
-        click(&mut cx, 973., 317.);
+        click(&mut cx, 627., 315.);
         shoot(&mut cx, "company-menu.png");
-        click(&mut cx, 590., 458.);
-        click(&mut cx, 857., 362.);
+        click(&mut cx, 244., 454.);
+        click(&mut cx, 511., 359.);
         shoot(&mut cx, "company.png");
         return;
     }
     if std::env::args().nth(2).as_deref() == Some("--profiles") {
         show(&mut cx, Pane::Account);
         shoot(&mut cx, "profile-personal.png");
-        click(&mut cx, 878., 126.);
+        click(&mut cx, 618., 126.);
         shoot(&mut cx, "profile-business.png");
-        click(&mut cx, 896., 166.);
+        click(&mut cx, 636., 166.);
         shoot(&mut cx, "profile-crew.png");
-        click(&mut cx, 788., 126.);
-        click(&mut cx, 878., 126.);
+        click(&mut cx, 528., 126.);
+        click(&mut cx, 618., 126.);
         shoot(&mut cx, "profile-return.png");
         assert_eq!(std::fs::read_to_string(home.join(".localvault").join(format!("avatar-{}", hex::encode(&account.id)))).unwrap(), "crew");
         return;
@@ -152,17 +154,17 @@ pub(super) fn run() {
     // What only shows once asked for: the presets, the form of an extension loaded by hand, the
     // export of a table, and the QR code of the account's 2FA.
     show(&mut cx, Pane::Security);
-    click(&mut cx, 848., 124.);
+    click(&mut cx, 588., 124.);
     shoot(&mut cx, "settings-security-presets.png");
     show(&mut cx, Pane::Browser);
-    click(&mut cx, 460., 419.);
+    click(&mut cx, 200., 419.);
     shoot(&mut cx, "settings-browser-manual.png");
     show(&mut cx, Pane::Backup);
     scroll(&mut cx, 620.);
-    click(&mut cx, 600., 572.);
+    click(&mut cx, 340., 572.);
     shoot(&mut cx, "settings-backup-csv.png");
     show(&mut cx, Pane::Account);
-    click(&mut cx, 396., 345.);
+    click(&mut cx, 136., 345.);
     shoot(&mut cx, "settings-account-2fa.png");
     scroll(&mut cx, 620.);
     shoot(&mut cx, "settings-account-2fa-end.png");

@@ -983,7 +983,8 @@ impl SharingPage {
                 button("invite-show-file", "Afficher le fichier", ButtonTone::Secondary, true)
                     .on_click(cx.listener(|this, _, window, cx| this.present_prepared(false, window, cx))),
             ));
-        section_card().child(header)
+        let card = if self.mode == Mode::Organisation { Self::organisation_card() } else { section_card() };
+        card.child(header)
             .child(description(prepared.detail.clone()))
             .when(self.composing, |card| card.child(note("Ouverture en cours…")))
             .when_some(self.delivery_note.clone(), |card, message| card.child(note(message)))
@@ -1430,6 +1431,10 @@ impl SharingPage {
             .child(self.members_card(data, cx))
     }
 
+    fn organisation_card() -> Div {
+        crate::ui::settings_card().p(px(16.)).gap(px(13.))
+    }
+
     fn organisation_invite(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
         if let Some(prepared) = &self.prepared {
             return self.prepared_card(prepared, cx);
@@ -1437,7 +1442,7 @@ impl SharingPage {
         let targets = invite_targets(&data.vaults);
         let open = self.select == Some(Select::Target);
         let shown = targets.iter().find(|(target, _)| *target == self.target).map(|(_, label)| label.clone()).unwrap_or_default();
-        let mut card = section_card()
+        let mut card = Self::organisation_card()
             .child(card_title("Inviter une personne"))
             .child(description(
                 if targets.iter().any(|(target, _)| matches!(target, InviteTarget::AllVaults(_))) {
@@ -1491,7 +1496,7 @@ impl SharingPage {
     }
 
     fn organisation_people(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
-        let mut card = section_card().child(card_title("Personnes de vos coffres"));
+        let mut card = Self::organisation_card().child(card_title("Personnes de vos coffres"));
         let everyone = people(&data.vaults, &data.all_members, &[], local_day);
         if everyone.is_empty() {
             return card.child(description("Personne ne partage encore un coffre avec vous."));
@@ -1586,7 +1591,7 @@ impl SharingPage {
             }
             grid = grid.child(link);
         }
-        section_card()
+        Self::organisation_card()
             .child(card_title("Partager LocalVault"))
             .child(description("Le lien ou le QR code de chaque version, à envoyer ou à faire scanner."))
             .child(grid)
@@ -1600,7 +1605,7 @@ impl SharingPage {
         page
             .child(self.organisation_invite(data, cx))
             .when(!data.invitations.is_empty(), |page| {
-                page.child(self.pending_rows(section_card(), data.invitations.iter().collect(), data, cx))
+                page.child(self.pending_rows(Self::organisation_card(), data.invitations.iter().collect(), data, cx))
             })
             .child(self.organisation_people(data, cx))
             .child(self.organisation_links(cx))
@@ -1634,7 +1639,19 @@ impl Render for SharingPage {
                     leave(this, cx);
                 }
             }))
-            .child(page("sharing-page", &self.focus, false, content))
+            .child(if self.mode == Mode::Organisation {
+                crate::ui::settings_content("organisation-content", content)
+                    .w_full()
+                    .track_focus(&self.focus)
+                    .font_family(crate::ui::FONT_SANS)
+                    .text_size(px(14.))
+                    .line_height(relative(1.45))
+                    .bg(rgb(crate::ui::window_color()))
+                    .text_color(rgb(crate::ui::ink_color()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            } else {
+                page("sharing-page", &self.focus, false, content)
+            })
             .when_some(self.proof.as_ref(), |root, (dialog, _)| root.child(dialog.clone()))
     }
 }

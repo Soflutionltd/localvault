@@ -212,18 +212,53 @@ pub fn column_popover_shadow() -> Vec<BoxShadow> {
     vec![shadow_layer(12., 32., 0., 0.16), shadow_layer(2., 6., 0., 0.08)]
 }
 
+/// `.setting-group`: the white card a section's rows sit in.
+pub(crate) fn settings_card() -> Div {
+    div().flex_none().flex().flex_col().rounded(px(12.)).bg(rgb(surface_color())).border_1().border_color(neutral_tint(BORDER_ALPHA))
+}
+
+/// Keep the same centered column even when a pane owns its own scroll view.
+pub(crate) fn settings_content(id: &'static str, content: Div) -> Stateful<Div> {
+    div()
+        .id(id)
+        .min_w_0()
+        .h_full()
+        .overflow_y_scroll()
+        .pt(px(46.))
+        .pb(px(40.))
+        .px(px(28.))
+        .child(
+            content
+                .debug_selector(|| "settings-column".into())
+                .w_full()
+                .max_w(px(680.))
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .gap(px(10.)),
+        )
+}
+
 pub(crate) fn settings_header(title: &'static str, back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(8.))
+        .mb(px(6.))
         .child(
             icon_button("settings-back", paths::ARROW_LEFT, 20., secondary_color())
                 .debug_selector(|| "settings-back".into())
                 .on_click(back),
         )
-        .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).line_height(relative(1.2)).child(title))
+        .child(
+            div()
+                .debug_selector(|| "settings-title".into())
+                .text_size(px(22.))
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.2))
+                .child(title),
+        )
 }
 
 pub fn icon_button(id: impl Into<ElementId>, path: &str, icon_size: f32, color: u32) -> Stateful<Div> {

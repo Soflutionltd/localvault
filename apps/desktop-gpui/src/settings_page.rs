@@ -26,7 +26,7 @@ use crate::settings::Settings;
 use crate::ui::{
     accent_color, ACTIVE_ALPHA, surface_color, subtle_color, window_color, BORDER_ALPHA, BORDER_STRONG_ALPHA, ButtonTone,
     danger_color, FONT_MONO, FONT_SANS, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint, icon, icon_button, paths,
-    rgba_hex, shadow, small_button,
+    rgba_hex, settings_card as card, shadow, small_button,
 };
 use logic::{AccountState, ExportFormat, Exported};
 
@@ -642,11 +642,6 @@ pub struct SettingsPage {
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
-
-/// `.setting-group`: the white card a section's rows sit in.
-fn card() -> Div {
-    div().flex_none().flex().flex_col().rounded(px(12.)).bg(rgb(surface_color())).border_1().border_color(neutral_tint(BORDER_ALPHA))
-}
 
 /// The title above a card.
 fn heading(text: impl Into<SharedString>) -> Div {
@@ -1570,12 +1565,7 @@ impl Render for SettingsPage {
             }
         };
         let content = div()
-            .w_full()
-            .max_w(px(680.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(crate::ui::settings_header(title, cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))).mb(px(6.)))
+            .child(crate::ui::settings_header(title, cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))))
             .when_some(self.problem.clone(), |column, problem| {
                 column.child(div().text_size(px(13.)).text_color(rgb(danger_color())).child(problem))
             })
@@ -1599,17 +1589,10 @@ impl Render for SettingsPage {
             .child(if let Some((center, _)) = &self.organisation {
                 div().relative().flex_1().min_w_0().h_full().child(center.clone()).into_any_element()
             } else {
-                div()
-                    .id("settings-content")
+                crate::ui::settings_content("settings-content", content)
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .pt(px(46.))
-                    .pb(px(40.))
-                    .px(px(28.))
-                    .child(content).into_any_element()
+                    .into_any_element()
             })
             .when_some(self.notice.clone(), |root, text| {
                 // `.toast`, as the main screen shows it.
@@ -1638,6 +1621,37 @@ mod tests {
     // Named one by one: the interface kit exports a `test` attribute of its own.
     use super::{Choices, PANES, Row, Settings, changed, sections};
     use serde_json::json;
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn switching_panes_keeps_the_title_and_column_aligned(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, component, px, size};
+
+        cx.update(component::init);
+        let mut settings = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let account = super::OpenAccount { id: "layout-test".into(), name: "Demo".into() };
+            let page = cx.new(|cx| super::SettingsPage::new(None, Vec::new(), Some(account), window, cx));
+            settings = Some(page.clone());
+            component::Root::new(page, window, cx)
+        });
+        let page = settings.unwrap();
+        for width in [1140., 900.] {
+            cx.simulate_resize(size(px(width), px(760.)));
+            let mut reference = None;
+            for entry in PANES {
+                page.update(cx, |page, cx| page.show(entry.pane, cx));
+                cx.run_until_parked();
+                let column = cx.debug_bounds("settings-column").unwrap();
+                let title = cx.debug_bounds("settings-title").unwrap();
+                let back = cx.debug_bounds("settings-back").unwrap();
+                let layout = (column.origin, column.size.width, title.origin, back);
+                assert_eq!(*reference.get_or_insert(layout), layout, "{}", entry.label);
+                assert_eq!(column.size.width, px((width - 232. - 56.).min(680.)));
+                assert_eq!(column.center().x, px((width + 232.) / 2.));
+            }
+        }
+    }
 
     #[test]
     fn every_row_names_a_setting_of_the_kind_it_saves() {
