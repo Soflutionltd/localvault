@@ -30,6 +30,8 @@ use crate::ui::{
 };
 use logic::{AccountState, ExportFormat, Exported};
 
+const VERSION_LABEL: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+
 pub enum SettingsEvent {
     /// The person leaves the settings.
     Close,
@@ -1118,7 +1120,16 @@ impl SettingsPage {
                     .items_center()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Réglages"),
+                    .justify_between()
+                    .child("Réglages")
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-version".into())
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(secondary_color()))
+                            .child(VERSION_LABEL),
+                    ),
             )
             .children(self.panes().enumerate().flat_map(|(index, entry)| {
                 let (pane, active) = (entry.pane, self.pane == entry.pane);
@@ -1645,7 +1656,10 @@ mod tests {
                 let column = cx.debug_bounds("settings-column").unwrap();
                 let title = cx.debug_bounds("settings-title").unwrap();
                 let back = cx.debug_bounds("settings-back").unwrap();
-                let layout = (column.origin, column.size.width, title.origin, back);
+                let version = cx.debug_bounds("settings-version").unwrap();
+                assert!(version.size.width > px(0.) && version.right() <= px(232.));
+                assert!(version.top() >= px(46.) && version.bottom() <= px(80.));
+                let layout = (column.origin, column.size.width, title.origin, back, version);
                 assert_eq!(*reference.get_or_insert(layout), layout, "{}", entry.label);
                 assert_eq!(column.size.width, px((width - 232. - 56.).min(680.)));
                 assert_eq!(column.center().x, px((width + 232.) / 2.));

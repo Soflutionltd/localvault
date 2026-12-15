@@ -188,7 +188,6 @@ impl SettingsPage {
     }
 
     pub(super) fn about_pane(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let version = self.status["version"].as_str().filter(|version| !version.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"));
         let hero = div()
             .flex_none()
             .py(px(8.))
@@ -207,7 +206,7 @@ impl SettingsPage {
                     .child(icon(paths::LOCK, 26., 0xffffff)),
             )
             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("LocalVault"))
-            .child(note(format!("LocalVault · version {version}")))
+            .child(note(super::VERSION_LABEL))
             .child(
                 div()
                     .max_w(px(520.))
