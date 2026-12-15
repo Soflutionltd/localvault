@@ -27,7 +27,23 @@ before(async () => {
     + readFileSync(file('popup-boot.js'), 'utf8'));
   writeFileSync(file('control.html'), '<!doctype html><title>Test</title>');
   writeFileSync(file('background.js'), readFileSync(file('background.js'), 'utf8') + `
-    queueNative = async (command) => {
+    // Keep the worker's real queue, port lifetime and timers in the test.
+    // The test manifest has no nativeMessaging permission.
+    chrome.runtime.connectNative = () => {
+      let receive, disconnected, closed = false;
+      return {
+        onMessage: { addListener(fn) { receive = fn; } },
+        onDisconnect: { addListener(fn) { disconnected = fn; } },
+        disconnect() { closed = true; },
+        async postMessage(command) {
+          const result = await fakeHost(command);
+          if (closed) return;
+          if (!result) disconnected();
+          else receive({ ...result, id: command.id });
+        }
+      };
+    };
+    async function fakeHost(command) {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
@@ -40,7 +56,20 @@ before(async () => {
       const { mode, calls } = await chrome.storage.local.get(['mode', 'calls']);
       if (command.cmd === 'unlock_touch_id') {
         await chrome.storage.local.set({ calls: [...(calls || []), command.biometric_only] });
-        if (mode === 'success') {
+        if (mode === 'disconnect') return null;
+        if (mode === 'delayed') {
+          await new Promise(resolve => {
+            const listener = (changes, area) => {
+              if (area !== 'local' || !changes.decision) return;
+              chrome.storage.onChanged.removeListener(listener);
+              resolve();
+            };
+            chrome.storage.onChanged.addListener(listener);
+          });
+          const {decision} = await chrome.storage.local.get('decision');
+          if (decision !== 'accept') return { ok: false, unlocked: false, error: 'Annulé' };
+        }
+        if (mode === 'success' || mode === 'delayed') {
           await chrome.storage.local.set({ mode: 'open' });
           return { ok: true, unlocked: true };
         }
@@ -84,6 +113,7 @@ async function until(expression) {
 
 async function open(mode, enrolled = true) {
   await popup('view.close()');
+  await control.evaluate('return chrome.storage.local.remove("decision")');
   await control.evaluate(`return chrome.storage.session.clear()`);
   await control.evaluate(`return chrome.storage.local.set({
     mode: '${mode}', calls: [], lv_browser_enrolled: ${enrolled}, lv_browser_locked: ${mode !== 'open'}
@@ -166,6 +196,41 @@ test('a destroyed popup resumes on password without looping', async () => {
   await until("view.document.querySelector('.touch-pending')");
   await popup('view.close()');
   await until("view.document.activeElement?.type === 'password'");
+  assert.deepEqual(await calls(), [true]);
+});
+
+test('a late Touch ID reply keeps the prompt alive and survives reopening', async () => {
+  await open('delayed');
+  await until("view.document.querySelector('.touch-pending')");
+  // Exercise both old 35-second deadlines with real timers on demand.
+  await wait(process.env.LV_LONG_TOUCH_TEST ? 37000 : 450);
+  assert.equal(await popup("!!view.document.querySelector('.touch-pending')"), true);
+  assert.deepEqual(await calls(), [true]);
+  const status = await control.evaluate("return chrome.runtime.sendMessage({cmd:'status'})");
+  assert.equal(status.unlocked, false);
+  await popup('view.close()');
+  await control.evaluate('return chrome.action.openPopup()');
+  await until("view.document.querySelector('.touch-pending')");
+  await control.evaluate("return chrome.storage.local.set({decision:'accept'})");
+  await until("view.document.querySelector('#left-pane')");
+  assert.deepEqual(await calls(), [true]);
+});
+
+test('a later browser lock wins over a delayed biometric success', async () => {
+  await open('delayed');
+  await until("view.document.querySelector('.touch-pending')");
+  await until("view.chrome.storage.local.get('calls').then(d => d.calls.length === 1)");
+  await control.evaluate("return chrome.runtime.sendMessage({cmd:'lock_browser'})");
+  await control.evaluate("return chrome.storage.local.set({decision:'accept'})");
+  await until("view.document.activeElement?.type === 'password'");
+  assert.equal(await control.evaluate("return chrome.storage.local.get('lv_browser_locked').then(d => d.lv_browser_locked)"), true);
+  assert.equal(await popup("!!view.document.querySelector('#left-pane')"), false);
+  assert.deepEqual(await calls(), [true]);
+});
+
+test('a real native disconnect stops the prompt without retrying it', async () => {
+  await open('disconnect');
+  await until("view.document.body.innerText.includes('interrompue')");
   assert.deepEqual(await calls(), [true]);
 });
 

@@ -474,7 +474,7 @@ function getVaultById(vaultId, accountId) {
 function sendOnce(message, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
-    const timer = setTimeout(() => {
+    const timer = timeoutMs == null ? null : setTimeout(() => {
       if (settled) return;
       settled = true;
       resolve({ ok: false, offline: true, error: "LocalVault ne répond pas à temps." });
@@ -508,7 +508,8 @@ function sendOnce(message, timeoutMs) {
 }
 
 async function send(message) {
-  const timeoutMs = message?.cmd === "unlock_touch_id" ? 35_000 : 8_000;
+  // The worker owns the Touch ID request and reports actual port failures.
+  const timeoutMs = message?.cmd === "unlock_touch_id" ? null : 8_000;
   const first = await sendOnce(message, timeoutMs);
   if (first && first.transient && message.cmd !== "unlock_touch_id") {
     await new Promise((r) => setTimeout(r, 120));
@@ -964,6 +965,10 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     snapshotVaultFilterKey = "";
     hydratedFromSnapshot = false;
     clearPopupSnapshot();
+    if (status?.touch_pending && !unlockBusy) {
+      await startTouchUnlock(true, true);
+      return;
+    }
     // Only the first live status of an actual toolbar popup may prompt.
     // Never prompt on a background poll, a first authorization or a lock.
     if (
@@ -3037,23 +3042,34 @@ async function startAppUnlock(accountId = null) {
  * Asks macOS for Touch ID (or the Mac password) straight away, as 1Password does: the LocalVault
  * app stays in the background and this popup unlocks in place.
  */
-async function startTouchUnlock(biometricOnly = false) {
+async function startTouchUnlock(biometricOnly = false, resumeTouch = false) {
   if (unlockBusy) return;
   unlockBusy = true;
   unlockBusyLabel = biometricOnly ? "biometric" : "touch";
   unlockError = "";
   draw();
-  const res = await send({ cmd: "unlock_touch_id", biometricOnly });
-  if (res && res.ok !== false && res.unlocked) {
+  const res = await send({ cmd: "unlock_touch_id", biometricOnly, resumeTouch });
+  // A result may have arrived between opening a new popup and joining the
+  // request. Recheck the live lock state without triggering another prompt.
+  if (res?.finished || (res?.ok === true && res.unlocked === true)) {
     stopUnlockWatch();
     unlockBusy = false;
     unlockBusyLabel = "";
     await loadState();
+    if (res.finished && !statusState.unlocked) showMasterForm = true;
     draw();
     return;
   }
   unlockBusy = false;
   unlockBusyLabel = "";
+  if (res?.offline || res?.hostMissing || res?.transient) {
+    statusState.hostMissing = Boolean(res.hostMissing);
+    statusState.offline = !res.hostMissing;
+    statusState.connectionError = res.connection_error || "unreachable";
+    if (statusState.connectionError === "denied") stopUnlockWatch();
+    draw();
+    return;
+  }
   showMasterForm = true;
   unlockShowPassword = false;
   const message = (res && res.error) || "";

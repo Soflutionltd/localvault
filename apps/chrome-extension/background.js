@@ -100,7 +100,19 @@ async function markBrowserEnrolled() {
     .catch(() => {});
 }
 
+async function finishBrowserUnlock(generation) {
+  await markBrowserEnrolled();
+  if (generation !== lockGeneration) return false;
+  setActionLockIcon("unlocked");
+  resolveTargetTab().then((tab) => {
+    if (tab?.id && tab.url) return updateBadgeForTab(tab.id, tab.url);
+  }).catch(() => {});
+  return true;
+}
+
 async function setBrowserLocked(locked) {
+  // A later explicit lock supersedes an outstanding biometric confirmation.
+  lockGeneration++;
   const flag = Boolean(locked);
   const payload = { [BROWSER_LOCK_KEY]: flag };
   if (!flag) {
@@ -686,16 +698,40 @@ async function sendNative(command) {
   }
 }
 
+// Touch ID waits for a human. Keep its native port alive until macOS answers
+// or the host actually disconnects. Routine requests retain their own deadlines
+// and must not queue behind a fingerprint prompt.
+function requestTouch(command) {
+  return new Promise((resolve) => {
+    let port;
+    try {
+      port = chrome.runtime.connectNative(HOST);
+      port.onDisconnect.addListener(() => {
+        resolve(nativeErrorFromMessage(chrome.runtime.lastError?.message));
+      });
+      port.onMessage.addListener((reply) => {
+        if (reply?.id !== command.id) resolve(nativeErrorFromMessage("unexpected reply"));
+        else resolve(reply);
+        port.disconnect();
+      });
+      port.postMessage(command);
+    } catch (error) {
+      resolve(nativeErrorFromMessage(error?.message));
+      port?.disconnect();
+    }
+  });
+}
+
 function queueNative(command) {
   const id = nextNativeReqId++;
   const payload = { ...command, id };
-  const timeoutMs = command?.cmd === "unlock_touch_id" ? 35_000 : 7_000;
+  if (command.cmd === "unlock_touch_id") return requestTouch(payload);
   return new Promise((resolve) => {
     const entry = {
       id,
       command: payload,
       resolve,
-      timeoutMs,
+      timeoutMs: 7_000,
       timer: null,
     };
     entry.timer = setTimeout(() => {
@@ -810,9 +846,10 @@ async function resolveTargetTab(explicitTabId = null) {
   return normalTabs.find((tab) => tab && !isExtensionPopupTab(tab)) || null;
 }
 
-// Touch ID can take focus and destroy the original popup. A replacement
-// must resume at the password field rather than starting another prompt.
-let touchInProgress = false;
+// A toolbar popup can disappear while macOS owns focus. Its replacement
+// can join the same attempt, but cannot replay the native request.
+let touchAttempt = null;
+let lockGeneration = 0;
 let resumePasswordUntil = 0;
 
 async function reopenPopupIfClosed(failed) {
@@ -1721,12 +1758,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     const popup = sender.url === chrome.runtime.getURL("popup.html") && !sender.tab;
     const touch = message.cmd === "unlock_touch_id";
-    if (touch && (!popup || touchInProgress)) {
+    if (touch && !popup) {
       sendResponse({ ok: false, unlocked: false });
       return;
     }
+    if (touchAttempt && popup && message.cmd === "status") {
+      sendResponse({ ok: true, unlocked: false, browser_locked: browserLocked,
+        touch_id_available: true, touch_pending: true });
+      return;
+    }
+    if (touch && (touchAttempt || message.resumeTouch)) {
+      sendResponse(touchAttempt ? await touchAttempt : { ok: false, finished: true });
+      return;
+    }
     const resumePassword = popup && message.cmd === "status" && message.opening &&
-      (touchInProgress || Date.now() < resumePasswordUntil);
+      Date.now() < resumePasswordUntil;
     if (resumePassword) resumePasswordUntil = 0;
 
     const command = {
@@ -1757,13 +1803,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.cmd === "browser_unlock_cancel") {
       await chrome.storage.session.remove(APP_UNLOCK_KEY).catch(() => {});
     }
-    if (touch) touchInProgress = true;
-    let response;
-    try {
-      response = await sendNative(command);
-    } finally {
-      if (touch) touchInProgress = false;
+    if (touch) {
+      const generation = lockGeneration;
+      touchAttempt = sendNative(command).then(async (reply) => {
+        if (generation !== lockGeneration) return { ok: false, unlocked: false };
+        if (reply?.ok === true && reply.unlocked === true) {
+          if (!await finishBrowserUnlock(generation)) return { ok: false, unlocked: false };
+        } else if (reply?.offline || reply?.hostMissing) {
+          setActionLockIcon("offline");
+        }
+        return reply;
+      }).catch(() => nativeErrorFromMessage("offline"));
+      const reply = await touchAttempt;
+      touchAttempt = null;
+      sendResponse(reply);
+      if (generation === lockGeneration) {
+        reopenPopupIfClosed(!reply?.unlocked || reply.ok !== true).catch(() => {});
+      }
+      return;
     }
+    const response = await sendNative(command);
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
@@ -1799,28 +1858,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (
-      (message.cmd === "unlock_touch_id" || message.cmd === "unlock_password") &&
+      message.cmd === "unlock_password" &&
       response &&
       response.ok !== false &&
       response.unlocked
     ) {
-      await markBrowserEnrolled();
-      setActionLockIcon("unlocked");
-      if (touch) reopenPopupIfClosed(false).catch(() => {});
-      resolveTargetTab()
-        .then((tab) => {
-          if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
-        })
-        .catch(() => {});
+      await finishBrowserUnlock(lockGeneration);
     } else if (response && (response.offline || response.hostMissing)) {
       setActionLockIcon("offline");
     } else if (response && response.locked) {
       setActionLockIcon("locked");
     } else if (response && response.ok !== false) {
       touchBrowserActivity().catch(() => {});
-    }
-    if (touch && (!response || !response.unlocked || response.ok === false)) {
-      reopenPopupIfClosed(true).catch(() => {});
     }
     if (message.cmd === "matches" && response && Array.isArray(response.matches)) {
       let merged = response.matches;
@@ -1859,7 +1908,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       recordItemUsage(savedId, savedUrl, savedTabId).catch(() => {});
     }
     if (
-      (message.cmd === "save" || message.cmd === "unlock_touch_id" || message.cmd === "unlock_password") &&
+      (message.cmd === "save" || message.cmd === "unlock_password") &&
       response &&
       response.ok !== false
     ) {
