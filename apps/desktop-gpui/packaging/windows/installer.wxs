@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="LocalVault" Manufacturer="Soflution" Language="1036" Version="@VERSION@" UpgradeCode="8BABBDFA-F605-4272-A8ED-325E48A04745">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
+    <MajorUpgrade DowngradeErrorMessage="Une version plus récente de LocalVault est déjà installée." />
+    <Media Id="1" Cabinet="localvault.cab" EmbedCab="yes"/>
+    <Icon Id="VaultIcon" SourceFile="icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="VaultIcon"/>
+    <Property Id="NSISINSTALLED">
+      <RegistrySearch Id="FindNSIS" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalVaultGPUI" Name="UninstallString" Type="raw" Win64="yes"/>
+    </Property>
+    <Condition Message="Utilisez le fichier EXE pour mettre à jour LocalVault.">Installed OR NOT NSISINSTALLED</Condition>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLDIR" Name="LocalVault">
+          <Component Id="Desktop" Guid="49A7ACDF-01D4-44E8-A3A1-A9208E79E88C" Win64="yes">
+            <File Id="App" Source="localvault.exe">
+              <Shortcut Id="Start" Directory="ProgramMenuFolder" Name="LocalVault" Advertise="yes" WorkingDirectory="INSTALLDIR" Icon="VaultIcon" />
+            </File>
+            <File Id="Host" Source="vault-native-host.exe"/>
+            <File Id="Cli" Source="vault-cli.exe"/>
+            <File Id="Mcp" Source="vault-mcp.exe"/>
+            <File Id="Marker" Source="installed-by-msi"/>
+            <RegistryValue Root="HKCU" Key="Software\Soflution\LocalVault" Name="Version" Value="@VERSION@" Type="string" KeyPath="yes"/>
+            <RegistryValue Root="HKCU" Key="Software\Classes\.localvault" Value="LocalVault.Invitation" Type="string"/>
+            <RegistryValue Root="HKCU" Key="Software\Classes\LocalVault.Invitation\shell\open\command" Value="&quot;[#App]&quot; &quot;%1&quot;" Type="string"/>
+            <RegistryValue Root="HKCU" Key="Software\Classes\otpauth" Value="URL:otpauth" Type="string"/>
+            <RegistryValue Root="HKCU" Key="Software\Classes\otpauth" Name="URL Protocol" Value="" Type="string"/>
+            <RegistryValue Root="HKCU" Key="Software\Classes\otpauth\shell\open\command" Value="&quot;[#App]&quot; &quot;%1&quot;" Type="string"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+    </Directory>
+    <Feature Id="LocalVault" Level="1"><ComponentRef Id="Desktop"/></Feature>
+  </Product>
+</Wix>
