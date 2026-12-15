@@ -208,7 +208,7 @@ impl SettingsPage {
                     .child(icon(paths::LOCK, 26., 0xffffff)),
             )
             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child("LocalVault"))
-            .child(note(super::VERSION_LABEL))
+            .child(note(concat!("Version ", env!("CARGO_PKG_VERSION"))).debug_selector(|| "settings-version".into()))
             .child(note("Gestionnaire de mots de passe avec chiffrement de bout en bout."))
             .child(
                 div()
