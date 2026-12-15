@@ -588,7 +588,33 @@ body {
   flex: 1;
 }
 
+.row-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.row-2fa {
+  flex: none;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: #dcfce7;
+  color: #116534;
+  font-size: 10px;
+  line-height: 15px;
+  font-weight: 700;
+}
+
+@media (prefers-color-scheme: dark) {
+  .list-row:not(.selected) .row-2fa {
+    background: #153d2b;
+    color: #86efac;
+  }
+}
+
 .row-title {
+  min-width: 0;
   font-weight: 600;
   font-size: 13px;
   white-space: nowrap;

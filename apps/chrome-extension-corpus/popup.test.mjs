@@ -366,6 +366,13 @@ test('Microsoft challenge matches the displayed address, toolbar keeps all site 
     await open('open');
     await until("view.document.querySelectorAll('.list-row .brand-logo img').length === 3");
     await until("Array.from(view.document.querySelectorAll('.list-row .brand-logo img')).every(img => img.complete && img.naturalWidth)");
+    const badges = () => popup("Array.from(view.document.querySelectorAll('.list-row'), row => [row.querySelector('.row-sub').textContent, row.querySelector('.row-2fa')?.textContent || '']).sort()");
+    const expected = items.map(item => [item.username, item.has_totp ? '2FA' : '']);
+    assert.deepEqual(await badges(), expected);
+    await popup("view.updateTotpBadge('ms0', true), view.renderPanesOnly()");
+    assert.deepEqual(await badges(), items.map(item => [item.username, '2FA']));
+    await popup("view.updateTotpBadge('ms0', false), view.renderPanesOnly()");
+    assert.deepEqual(await badges(), expected);
     assert.equal(await popup("view.buildPopupAvatar({title:'Microsoft',urls:['https://microsoft.com.example.org']}).textContent"), 'MI');
     assert.ok(await popup("!!view.buildPopupAvatar({title:'Microsoft Online'},true).querySelector('img')"));
     await popup('view.close()');

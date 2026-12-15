@@ -659,6 +659,7 @@ function persistPopupSnapshot() {
     kind: item.kind,
     title: item.title,
     username: item.username,
+    has_totp: Boolean(item.has_totp),
     favorite: Boolean(item.favorite),
     vault_id: item.vault_id,
     urls: Array.isArray(item.urls) ? item.urls.slice(0, 2) : [],
@@ -1150,6 +1151,7 @@ function getVisibleList() {
         kind: item.kind || "login",
         title: item.title,
         urls: item.urls,
+        has_totp: item.has_totp,
         subtitle: item.username || item.kind || "",
         favorite: Boolean(item.favorite),
       }));
@@ -1169,6 +1171,7 @@ function getVisibleList() {
         kind: item.kind || "login",
         title: item.title,
         urls: item.urls,
+        has_totp: item.has_totp,
         subtitle: item.username || "",
         favorite: true,
       }));
@@ -1181,6 +1184,7 @@ function getVisibleList() {
         kind: item.kind || "login",
         title: item.title,
         urls: item.urls,
+        has_totp: item.has_totp,
         subtitle: item.username || "",
         favorite: Boolean(item.favorite),
       }));
@@ -1194,6 +1198,7 @@ function getVisibleList() {
         kind: item.kind || "login",
         title: item.title,
         urls: item.urls,
+        has_totp: item.has_totp,
         subtitle: item.username || popupCategoryMeta(listFilter)?.label || "",
         favorite: Boolean(item.favorite),
       }));
@@ -1210,6 +1215,7 @@ function getVisibleList() {
       kind: m.kind || "login",
       title: m.title,
       urls: m.urls,
+      has_totp: m.has_totp,
       microsoft: m.microsoft,
       subtitle: m.username || pageInfo.domain,
       favorite: Boolean(m.favorite),
@@ -1224,6 +1230,7 @@ function getVisibleList() {
       kind: fav.kind || "login",
       title: fav.title,
       urls: fav.urls,
+      has_totp: fav.has_totp,
       subtitle: fav.username || (fav.kind === "identity" ? "Identité" : fav.kind === "card" ? "Carte" : ""),
       favorite: true,
     });
@@ -1536,10 +1543,12 @@ function renderLeftPane(left) {
       const av = buildPopupAvatar(item, false);
       row.append(av);
       const meta = el("div", "", "row-meta");
-      meta.append(
-        el("div", item.title || "Sans titre", "row-title"),
-        el("div", item.subtitle || "LocalVault", "row-sub"),
-      );
+      const heading = el("div", "", "row-heading");
+      heading.append(el("span", item.title || "Sans titre", "row-title"));
+      if (item.kind === "login" && item.has_totp) {
+        heading.append(el("span", "2FA", "row-2fa"));
+      }
+      meta.append(heading, el("div", item.subtitle || "LocalVault", "row-sub"));
       row.append(meta);
       row.addEventListener("click", () => {
         userManuallySelected = true;
@@ -2187,6 +2196,15 @@ function appendPasskeyRow(card, pk) {
   }
 }
 
+// Keep the list and its session snapshot current without caching a code or secret.
+function updateTotpBadge(itemId, enabled) {
+  for (const rows of [siteMatches, allItems, searchResults, ...Object.values(siteMatchesByDomain)]) {
+    const row = rows.find((entry) => entry.id === itemId);
+    if (row) row.has_totp = enabled;
+  }
+  persistPopupSnapshot();
+}
+
 async function saveTotpForItem(item, rawValue) {
   const normalized = detect.normalizeTotpInput(rawValue, {
     issuer: item.title || pageInfo.domain || "LocalVault",
@@ -2205,6 +2223,7 @@ async function saveTotpForItem(item, rawValue) {
     showToast(res?.error || "Impossible d'enregistrer la 2FA");
     return;
   }
+  updateTotpBadge(item.id, true);
   let filled = false;
   if (res.totp && pageInfo.url) {
     const fillRes = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
@@ -2629,6 +2648,7 @@ function renderEditItemPane(right, item) {
     const res = await send(payload);
     if (res && res.ok !== false) {
       editMode = false;
+      if (payload.totpUri || payload.clearTotp) updateTotpBadge(item.id, !payload.clearTotp);
       showToast("Modifications enregistrées");
       await loadState();
       await selectItem(item.id, false);
