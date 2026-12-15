@@ -3606,7 +3606,7 @@ pub async fn dispatch(
                     require_totp: true,
                 },
                 if all_vaults {
-                    "inviter un administrateur de tous vos coffres partagés"
+                    "inviter une personne sur vos coffres partagés"
                 } else {
                     "inviter une personne dans un coffre"
                 },
@@ -3615,7 +3615,7 @@ pub async fn dispatch(
             let inviter = account_email_for_vault(state, vid)?;
             let node = node_for_vault(state, vid)?;
             let contents = if all_vaults {
-                node.create_full_access_invitation(vid, &email, &inviter)
+                node.create_shared_invitation(vid, &email, role, &inviter)
             } else {
                 node.create_invitation(vid, &email, role, &inviter)
             }
@@ -3696,7 +3696,7 @@ pub async fn dispatch(
                     require_totp: true,
                 },
                 if all_vaults {
-                    "nommer un administrateur de tous vos coffres partagés"
+                    "confirmer les accès à vos coffres partagés"
                 } else {
                     "laisser entrer une personne dans un coffre"
                 },
@@ -6947,7 +6947,7 @@ async fn confirm_account_proof(
             return Err("Code 2FA à 6 chiffres requis.".into());
         }
     }
-    if touch::is_supported() {
+    if touch::is_supported() && (!cfg!(feature = "gpui-unlock") || touch::is_enabled_for(&account_id)) {
         let _guard = state.touch_unlock_lock.lock().await;
         touch::confirm_presence(&format!("LocalVault veut {reason}."))
             .await

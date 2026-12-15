@@ -209,6 +209,16 @@ impl Node {
         self.make_invitation(vault_id, email, Role::Manager, inviter_label, true)
     }
 
+    pub fn create_shared_invitation(
+        &self, vault_id: Uuid, email: &str, role: Role, inviter_label: &str,
+    ) -> Result<String> {
+        if role == Role::Manager {
+            return self.create_full_access_invitation(vault_id, email, inviter_label);
+        }
+        if !role.is_limited() { return Err(Error::Protocol); }
+        self.make_invitation(vault_id, email, role, inviter_label, true)
+    }
+
     fn make_invitation(
         &self,
         vault_id: Uuid,
@@ -220,7 +230,7 @@ impl Node {
         let email = member_email(email).ok_or_else(|| {
             Error::Core(vault_core::Error::Message("Adresse e-mail invalide.".into()))
         })?;
-        let (identity, vault_name, endpoint_signature) = {
+        let (identity, vault_name, endpoint_signature, selection) = {
             let store = lock_store(&self.inner);
             store.check_invite(vault_id, role)?;
             let vault_name = store
@@ -230,7 +240,15 @@ impl Node {
                 .map(|vault| vault.name)
                 .ok_or(Error::Core(vault_core::Error::VaultNotFound))?;
             let signature = store.sign_endpoint(&self.inner.device_name, &self.endpoint_id())?;
-            (store.identity()?, vault_name, signature)
+            let selection = if full_access {
+                let ids = store.full_access_vaults()?;
+                if !ids.contains(&vault_id) { return Err(Error::Protocol); }
+                if role.is_limited() {
+                    Some(serde_json::to_string(&ids).map_err(|_| Error::Protocol)?)
+                } else { None }
+            } else { None };
+            let name = if full_access { "Tous les coffres partagés".to_string() } else { vault_name };
+            (store.identity()?, name, signature, selection)
         };
         let token = format!("{INVITATION_TOKEN_PREFIX}{}", random_token()?);
         let expires = unix_now()?.saturating_add(INVITATION_TTL_SECS);
@@ -259,7 +277,8 @@ impl Node {
             role.as_str(),
             &email,
             expires,
-            full_access,
+            // Older clients must never interpret a limited grant as an administrator.
+            (full_access && role == Role::Manager, selection.as_deref()),
         )?;
         serde_json::to_string_pretty(&file).map_err(|_| Error::Protocol)
     }
@@ -301,7 +320,7 @@ impl Node {
                 email: row.email,
                 role,
                 expires_unix: row.expires_unix,
-                full_access: row.full_access,
+                full_access: row.full_access || row.selected_vaults.is_some(),
                 requested,
             });
         }
@@ -342,19 +361,28 @@ impl Node {
             .unwrap_or_default();
         {
             let mut store = lock_store(&self.inner);
-            match store.invite(vault_id, &IdentityPublic { x25519, ed25519 }, role) {
-                Ok(()) => {}
-                // A previous acceptance stopped halfway: the person is in, finish the rest.
-                Err(vault_core::Error::AlreadyMember)
-                    if store
-                        .list_members(vault_id)?
-                        .iter()
-                        .any(|member| member.ed25519 == ed25519 && !member.removed) => {}
-                Err(err) => return Err(err.into()),
-            }
-            store.set_member_label(vault_id, &ed25519, &row.email)?;
-            if row.full_access {
-                store.grant_full_access(&IdentityPublic { x25519, ed25519 }, &row.email)?;
+            if let Some(selected) = row.selected_vaults {
+                let ids: Vec<Uuid> = serde_json::from_str(&selected).map_err(|_| Error::Protocol)?;
+                if row.full_access || !ids.contains(&vault_id) { return Err(Error::Protocol); }
+                store.grant_shared_selection(&ids, &IdentityPublic { x25519, ed25519 }, &row.email, role)?;
+            } else {
+                if row.full_access && (role != Role::Manager || !store.full_access_vaults()?.contains(&vault_id)) {
+                    return Err(Error::Protocol);
+                }
+                match store.invite(vault_id, &IdentityPublic { x25519, ed25519 }, role) {
+                    Ok(()) => {}
+                    // A previous acceptance stopped halfway: the person is in, finish the rest.
+                    Err(vault_core::Error::AlreadyMember)
+                        if store
+                            .list_members(vault_id)?
+                            .iter()
+                            .any(|member| member.ed25519 == ed25519 && !member.removed) => {}
+                    Err(err) => return Err(err.into()),
+                }
+                store.set_member_label(vault_id, &ed25519, &row.email)?;
+                if row.full_access {
+                    store.grant_full_access(&IdentityPublic { x25519, ed25519 }, &row.email)?;
+                }
             }
         }
         {

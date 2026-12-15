@@ -282,7 +282,13 @@ const FULL_ACCESS_ROLE: &str = "Administrateur de tous les coffres partagés";
 
 /// What an invitation gives, in words.
 pub fn invitation_gives(invite: &SentInvitation) -> &'static str {
-    if invite.full_access { FULL_ACCESS_ROLE } else { role_label(&invite.role) }
+    if !invite.full_access { return role_label(&invite.role); }
+    match invite.role.as_str() {
+        "manager" => FULL_ACCESS_ROLE,
+        "editor" => "Édition sur tous les coffres partagés de l’invitation",
+        "autofill" => "Remplissage seul sur tous les coffres partagés de l’invitation",
+        _ => "Lecture seule sur tous les coffres partagés de l’invitation",
+    }
 }
 
 /// The second line of an invitation in "Invitations envoyées"; `until` is its last day.
@@ -299,13 +305,15 @@ pub fn sent_invitation_line(invite: &SentInvitation, until: &str) -> String {
 
 /// What the person who invited reads before letting someone in from the list of a vault.
 pub fn let_in_detail(invite: &SentInvitation, request: &JoinRequest, vault_name: &str) -> String {
-    let outcome = if invite.full_access {
+    let outcome = if invite.full_access && invite.role != "manager" {
+        format!("aura le droit « {} » sur les coffres partagés à la date de l’invitation", role_label(&invite.role))
+    } else if invite.full_access {
         "administrera tous vos coffres partagés, y compris ceux que vous créerez ensuite".to_string()
     } else {
         format!("rejoindra « {vault_name} » avec le rôle {}", role_label(&invite.role))
     };
     format!(
-        "Un e-mail peut être transféré : avant d'accepter, demandez à {email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être {code}. Si c'est bien le cas, cette personne {outcome}.",
+        "Un e-mail peut être transféré : avant d'accepter, demandez à {email} (par téléphone ou par message) le code d’invitation à 12 chiffres affiché dans LocalVault. Il doit être {code}. Ne demandez jamais son code 2FA à 6 chiffres. Si c'est bien le cas, cette personne {outcome}.",
         email = invite.email,
         code = request.code,
     )
@@ -318,13 +326,15 @@ pub fn join_request_detail(invite: &SentInvitation, request: &JoinRequest, vault
     } else {
         format!("sur l'appareil « {} »", request.device_name)
     };
-    let purpose = if invite.full_access {
+    let purpose = if invite.full_access && invite.role != "manager" {
+        format!("pour accéder aux coffres partagés à la date de l’invitation avec le droit « {} »", role_label(&invite.role))
+    } else if invite.full_access {
         "pour administrer tous vos coffres partagés, y compris ceux que vous créerez ensuite (là où elle avait un rôle plus bas ou avait été retirée, elle devient administratrice)".to_string()
     } else {
         format!("pour rejoindre « {vault_name} » avec le rôle {}", role_label(&invite.role))
     };
     format!(
-        "Elle a été ouverte {device}, {purpose}. Un e-mail peut être transféré : avant d'accepter, demandez à {email} (par téléphone ou par message) le code affiché dans son LocalVault. Il doit être {code}. S'il est différent, fermez cette fenêtre et refusez la demande dans la page du coffre, rubrique Invitations envoyées.",
+        "Elle a été ouverte {device}, {purpose}. Un e-mail peut être transféré : avant d'accepter, demandez à {email} (par téléphone ou par message) le code d’invitation à 12 chiffres affiché dans LocalVault. Il doit être {code}. Ne demandez jamais son code 2FA à 6 chiffres. S'il est différent, fermez cette fenêtre et refusez la demande dans Réglages > Organisation > Invitations envoyées.",
         email = invite.email,
         code = request.code,
     )
@@ -422,7 +432,7 @@ pub fn joined_of(answer: &Value) -> Vec<Joined> {
 
 pub fn joined_text(joined: &Joined) -> String {
     format!(
-        "En attente de l'accord de {} pour rejoindre « {} ». Si on vous le demande, votre code est {}. Le coffre apparaîtra dès que votre demande sera acceptée.",
+        "En attente de l'accord de {} pour rejoindre « {} ». Comparez ce code d’invitation avec la personne qui vous invite par un autre canal : {}. Ne lui donnez jamais votre code personnel à 6 chiffres. Le coffre apparaîtra dès que votre demande sera acceptée.",
         joined.inviter_label, joined.vault_name, joined.code
     )
 }
@@ -465,6 +475,7 @@ pub fn pending_text(pending: &PendingInvitation, until: &str) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountInfo {
+    pub touch_id: bool,
     pub id: String,
     pub name: String,
     pub email: String,
@@ -493,6 +504,7 @@ pub fn status_of(answer: &Value) -> Status {
                 accounts
                     .iter()
                     .map(|account| AccountInfo {
+                        touch_id: flag(account, "touch_id"),
                         id: text(account, "id"),
                         name: text(account, "name"),
                         email: text(account, "email").trim().to_string(),
@@ -553,9 +565,15 @@ pub struct EmailText {
 /// `invitationEmailText()`: in French on a French system, in English elsewhere. The backend
 /// puts the attached file's real name in place of `{file}`.
 pub fn invitation_email_text(vault_name: &str, inviter: &str, all_vaults: bool, french: bool) -> EmailText {
+    scoped_email_text(vault_name, inviter, all_vaults, french, "manager")
+}
+
+pub fn scoped_email_text(vault_name: &str, inviter: &str, all_vaults: bool, french: bool, role: &str) -> EmailText {
     let file = "{file}";
     if french {
-        let shares = if all_vaults {
+        let shares = if all_vaults && role != "manager" {
+            format!("Je vous donne accès à mes coffres partagés actuels avec le droit « {} ».", role_label(role))
+        } else if all_vaults {
             "Je vous nomme administrateur de tous mes coffres partagés.".to_string()
         } else {
             format!("Je partage avec vous le coffre « {vault_name} ».")
@@ -579,7 +597,10 @@ pub fn invitation_email_text(vault_name: &str, inviter: &str, all_vaults: bool, 
             .join("\n"),
         };
     }
-    let shares = if all_vaults {
+    let shares = if all_vaults && role != "manager" {
+        let access = match role { "editor" => "edit", "autofill" => "autofill-only", _ => "read-only" };
+        format!("I am giving you {access} access to my current shared vaults.")
+    } else if all_vaults {
         "I'm making you an administrator of all my shared vaults.".to_string()
     } else {
         format!("I'm sharing the “{vault_name}” vault with you.")
@@ -757,11 +778,11 @@ pub fn invite_targets(vaults: &[VaultInfo]) -> Vec<(InviteTarget, String)> {
         owners.push(&vault.account_id);
         let label = if several {
             format!(
-                "Tous les coffres partagés ({}), comme administrateur",
+                "Tous les coffres partagés ({})",
                 if vault.account_name.is_empty() { "Compte" } else { &vault.account_name }
             )
         } else {
-            "Tous les coffres partagés, comme administrateur".to_string()
+            "Tous les coffres partagés".to_string()
         };
         targets.push((InviteTarget::AllVaults(vault.account_id.clone()), label));
     }
@@ -777,6 +798,19 @@ pub fn invited_vault<'a>(vaults: &'a [VaultInfo], target: &InviteTarget) -> Opti
         InviteTarget::Vault(id) => manageable.find(|vault| vault.id == *id),
         InviteTarget::AllVaults(account) => manageable.find(|vault| vault.is_owner() && vault.account_id == *account),
     }
+}
+
+/// A recipient already in the anchor vault would dismiss the whole invitation as a duplicate.
+/// The label is a UI hint only. The store authorizes the actual device keys at acceptance.
+pub fn shared_invitation_anchor<'a>(
+    vaults: &'a [VaultInfo], members: &[(String, Vec<Member>)], account: &str, email: &str,
+) -> Option<&'a VaultInfo> {
+    vaults.iter().find(|vault| {
+        !vault.personal && vault.can_manage && vault.is_owner() && vault.account_id == account
+            && !members.iter().any(|(id, list)| id == &vault.id && list.iter().any(|person| {
+                !person.removed && person.label.trim().eq_ignore_ascii_case(email.trim())
+            }))
+    })
 }
 
 /// Decodes the picture of a vault stored as `data:image/…;base64,…`: its format and its bytes.
@@ -889,17 +923,28 @@ mod tests {
         let sent = invitations_of(&json!({ "invitations": [
             { "token": "t1", "vault_id": "f", "email": "lea@exemple.fr", "role": "readonly", "expires_unix": 0, "full_access": false, "requested": null },
             { "token": "t2", "vault_id": "f", "email": "noe@exemple.fr", "role": "manager", "expires_unix": 0, "full_access": true,
-              "requested": { "device_name": "Mac de Noé", "requested_unix": 1, "code": "4821" } },
+              "requested": { "device_name": "Mac de Noé", "requested_unix": 1, "code": "482 107 851 304" } },
         ]}));
         assert_eq!(sent_invitation_line(&sent[0], "12 mars"), "Lecture seule · en attente, valable jusqu'au 12 mars");
         assert_eq!(
             sent_invitation_line(&sent[1], "12 mars"),
-            "Administrateur de tous les coffres partagés · ouverte sur « Mac de Noé » · code 4821"
+            "Administrateur de tous les coffres partagés · ouverte sur « Mac de Noé » · code 482 107 851 304"
         );
         let request = sent[1].requested.clone().unwrap();
         let detail = join_request_detail(&sent[1], &request, "Famille");
         assert!(detail.starts_with("Elle a été ouverte sur l'appareil « Mac de Noé », pour administrer tous vos coffres partagés"));
-        assert!(detail.contains("Il doit être 4821."));
+        assert!(detail.contains("Il doit être 482 107 851 304."));
+        assert!(detail.contains("Ne demandez jamais son code 2FA à 6 chiffres"));
+        let mut limited = sent[1].clone();
+        limited.role = "readonly".into();
+        let confirmation = join_request_detail(&limited, &request, "Famille");
+        assert!(confirmation.contains("Lecture seule"));
+        assert!(!confirmation.contains("administrer") && !confirmation.contains("Famille"));
+        for french in [true, false] {
+            let text = super::scoped_email_text("Famille", "test@example.com", true, french, "readonly");
+            assert!(text.body.contains(if french { "Lecture seule" } else { "read-only" }));
+            assert!(!text.body.contains("administ") && !text.body.contains("Famille"));
+        }
     }
 
     #[test]
@@ -953,13 +998,33 @@ mod tests {
         let targets = invite_targets(&vaults);
         assert_eq!(
             targets.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
-            ["Aucun coffre pour l'instant (seulement l'application)", "Famille", "Tous les coffres partagés, comme administrateur"]
+            ["Aucun coffre pour l'instant (seulement l'application)", "Famille", "Tous les coffres partagés"]
         );
         assert_eq!(invited_vault(&vaults, &targets[0].0), None);
         assert_eq!(invited_vault(&vaults, &targets[2].0).map(|vault| vault.id.as_str()), Some("f"));
         // A vault this device does not manage, or the Personal one, is never invited to.
         assert_eq!(invited_vault(&vaults, &InviteTarget::Vault("a".into())), None);
         assert_eq!(invited_vault(&vaults, &InviteTarget::Vault("p".into())), None);
+    }
+
+    #[test]
+    fn a_known_employee_gets_an_invitation_for_a_missing_vault_in_the_right_account() {
+        let mut vaults = vaults_of(&vaults());
+        let known = members_of(&json!({"members": [member("key", "readonly", "staff@example.org")]}));
+        let members = vec![("f".to_string(), known.members)];
+        let anchor = |list: &[super::VaultInfo]| super::shared_invitation_anchor(
+            list, &members, "primary", "STAFF@example.org",
+        ).map(|vault| vault.id.clone());
+        assert_eq!(anchor(&vaults), None);
+        let mut next = vaults.iter().find(|v| v.id == "f").unwrap().clone();
+        next.id = "new".to_owned();
+        next.account_id = "other".to_owned();
+        vaults.push(next.clone());
+        assert_eq!(anchor(&vaults), None);
+        next.id = "new-primary".to_owned();
+        next.account_id = "primary".to_owned();
+        vaults.push(next);
+        assert_eq!(anchor(&vaults).as_deref(), Some("new-primary"));
     }
 
     #[test]

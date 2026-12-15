@@ -472,7 +472,7 @@ impl Center {
                 detail: join_request_detail(&invite, &request, &vault_name),
                 needs_totp: true,
                 has_totp: look.status.account(vault.map_or("", |vault| vault.account_id.as_str())).is_some_and(|account| account.has_totp),
-                biometric: look.status.biometric,
+                biometric: look.status.biometric && vault.and_then(|v| look.status.account(&v.account_id)).is_some_and(|a| a.touch_id),
                 biometric_label: look.status.biometric_label.clone(),
             };
             self.requests.push_back((invite, vault_name, proof));
@@ -502,7 +502,9 @@ impl Center {
     }
 
     fn let_in(&mut self, invite: SentInvitation, vault_name: String, proof: Proof, window: &mut Window, cx: &mut Context<Self>) {
-        let done = format!("{} a maintenant accès à « {vault_name} ».", invite.email);
+        let done = if invite.full_access {
+            format!("Accès accordé à {}. {}", invite.email, crate::share_data::invitation_gives(&invite))
+        } else { format!("{} a maintenant accès à « {vault_name} ».", invite.email) };
         let command = Command::AcceptEmailInvitation {
             vault_id: invite.vault_id,
             token: invite.token,

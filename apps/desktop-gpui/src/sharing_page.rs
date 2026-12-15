@@ -14,7 +14,7 @@ use vault_desktop_engine::Command;
 
 use crate::share_data::{
     Backend, CHROME_WEB_STORE_URL, DOWNLOAD_PAGE, InviteTarget, Joined, Member, MemberActions, MemberList, SentInvitation, Status, Transfer,
-    VaultInfo, app_invitation_email_text, invitation_email_text, invitation_roles, invitation_sent_toast, invitations_of, invite_targets,
+    VaultInfo, app_invitation_email_text, scoped_email_text, invitation_roles, invitation_sent_toast, invitations_of, invite_targets,
     invited_vault, is_valid_email, joined_of, joined_text, let_in_detail, local_day, local_moment, member_actions, member_name, members_of,
     people, role_label, sent_invitation_line, several_accounts, status_of, transfer_text, transfers_of, vault_label, vaults_of,
     visible_members,
@@ -154,6 +154,7 @@ pub struct SharingPage {
     /// The vault the page is about; empty until one is known.
     vault_id: String,
     data: Option<Loaded>,
+    return_opacity: f32,
     load_error: Option<SharedString>,
     pictures: HashMap<String, Option<Arc<Image>>>,
     link_codes: Vec<Option<Arc<Image>>>,
@@ -188,6 +189,7 @@ impl SharingPage {
             mode,
             vault_id,
             data: None,
+            return_opacity: 1.,
             load_error: None,
             pictures: HashMap::new(),
             link_codes: Vec::new(),
@@ -248,11 +250,9 @@ impl SharingPage {
                 self.vault_id = share_target(&loaded.vaults, &self.vault_id).map(|vault| vault.id.clone()).unwrap_or_default();
             }
         }
-        // The choice of "Coffre" starts on the first vault that can be shared, and survives a
-        // reading as long as its vault does.
-        let targets = invite_targets(&loaded.vaults);
-        if self.data.is_none() || !targets.iter().any(|(target, _)| *target == self.target) {
-            self.target = targets.get(1).map_or(InviteTarget::AppOnly, |(target, _)| target.clone());
+        // A disappearing selection never grants a different vault.
+        if !invite_targets(&loaded.vaults).iter().any(|(target, _)| *target == self.target) {
+            self.target = InviteTarget::AppOnly;
         }
         self.pictures = loaded.vaults.iter().map(|vault| (vault.id.clone(), vault_picture(&vault.icon, &vault.id, vault.personal))).collect();
         self.link_codes = loaded.link_codes.iter().map(|code| code.as_deref().map(svg_picture)).collect();
@@ -289,6 +289,22 @@ impl SharingPage {
         cx.emit(SharingEvent::Toast(text.into()));
     }
 
+    fn return_to_organisation(&mut self, cx: &mut Context<Self>) {
+        self.mode = Mode::Organisation;
+        self.select = None;
+        self.invite_error = None;
+        self.return_opacity = 0.72;
+        cx.spawn(async move |this, cx| {
+            for frame in 1..=8 {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                if this.update(cx, |page, cx| {
+                    page.return_opacity = 0.72 + 0.28 * frame as f32 / 8.;
+                    cx.notify();
+                }).is_err() { break; }
+            }
+        }).detach();
+    }
+
     fn switch_to(&mut self, mode: Mode, vault_id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = mode;
         if let Some(vault_id) = vault_id {
@@ -303,9 +319,13 @@ impl SharingPage {
     /// One command, then what the person reads, then everything read again.
     fn act(&mut self, command: Command, done: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         let done = done.into();
+        let cancelled = matches!(&command, Command::CancelEmailInvitation { .. });
         in_background(self.backend.clone(), window, cx, move |backend| backend(command), move |this, answer, window, cx| {
             match answer {
-                Ok(_) => this.toast(done, cx),
+                Ok(_) => {
+                    this.toast(done, cx);
+                    if cancelled { this.return_to_organisation(cx); }
+                }
                 Err(message) => this.toast(message, cx),
             }
             cx.emit(SharingEvent::Changed);
@@ -334,7 +354,7 @@ impl SharingPage {
             detail,
             needs_totp: pending.needs_totp,
             has_totp: data.status.account(account_id).is_some_and(|account| account.has_totp),
-            biometric: data.status.biometric,
+            biometric: data.status.biometric && data.status.account(account_id).is_some_and(|a| a.touch_id),
             biometric_label: data.status.biometric_label.clone(),
         };
         let dialog = cx.new(|cx| ProofDialog::new(request, window, cx));
@@ -343,7 +363,10 @@ impl SharingPage {
             window.focus(&this.focus, cx);
             match (event, this.pending.take()) {
                 (ProofEvent::Confirmed(proof), Some(pending)) => this.run(pending, proof.clone(), window, cx),
-                // Nothing was changed: the page is read again, as the shipped app redraws it.
+                (_, Some(pending)) if pending.clears_email => {
+                    this.return_to_organisation(cx);
+                    this.reload(window, cx);
+                }
                 _ => this.reload(window, cx),
             }
             cx.notify();
@@ -418,8 +441,15 @@ impl SharingPage {
         };
         let organisation = self.mode == Mode::Organisation;
         let all_vaults = organisation && matches!(self.target, InviteTarget::AllVaults(_));
-        let vault = if organisation { invited_vault(&data.vaults, &self.target).cloned() } else { self.vault().cloned() };
-        if vault.is_none() && !organisation {
+        let vault = if organisation && let InviteTarget::AllVaults(account) = &self.target {
+            let Some(anchor) = crate::share_data::shared_invitation_anchor(&data.vaults, &data.all_members, account, &address) else {
+                self.invite_error = Some("Aucun nouveau coffre à partager avec cette adresse. Vérifiez les accès dans Personnes de vos coffres.".into());
+                return;
+            };
+            Some(anchor.clone())
+        } else if organisation { invited_vault(&data.vaults, &self.target).cloned() } else { self.vault().cloned() };
+        if vault.is_none() && (!organisation || self.target != InviteTarget::AppOnly) {
+            self.invite_error = Some("Choisissez à nouveau le coffre à partager.".into());
             return;
         }
         let inviter = data.status.email_of(vault.as_ref().map_or(data.status.active_account_id.as_str(), |vault| vault.account_id.as_str()));
@@ -446,12 +476,12 @@ impl SharingPage {
             );
             return;
         };
-        let what = if all_vaults { "tous vos coffres partagés, comme administrateur,".to_string() } else { format!("« {} »", vault.name) };
+        let what = if all_vaults { format!("tous vos coffres partagés ({}),", role_label(&self.role)) } else { format!("« {} »", vault.name) };
         let detail = format!(
             "Un message à {address} s'ouvrira dans votre messagerie, avec l'invitation à {what} en pièce jointe (valable 7 jours). Rien ne part sans vous, et la personne n'entre qu'après votre accord."
         );
-        let text = invitation_email_text(&vault.name, &inviter, all_vaults, french);
-        let (vault_id, role) = (vault.id.clone(), if all_vaults { "manager".to_string() } else { self.role.clone() });
+        let text = scoped_email_text(&vault.name, &inviter, all_vaults, french, &self.role);
+        let (vault_id, role) = (vault.id.clone(), self.role.clone());
         let pending = Pending {
             command: Box::new(move |proof| Command::CreateEmailInvitation {
                 vault_id,
@@ -629,23 +659,22 @@ impl SharingPage {
     }
 
     fn let_in(&mut self, invite: &SentInvitation, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(vault), Some(request)) = (self.vault().cloned(), invite.requested.clone()) else {
+        let target = self.data.as_ref().and_then(|d| d.vaults.iter().find(|v| v.id == invite.vault_id)).cloned();
+        let (Some(vault), Some(request)) = (target, invite.requested.clone()) else {
             return;
         };
         let done = if invite.full_access {
-            format!("{} administre maintenant tous vos coffres partagés.", invite.email)
+            format!("Accès accordé à {}. {}", invite.email, crate::share_data::invitation_gives(invite))
         } else {
             format!("{} a maintenant accès à « {} ».", invite.email, vault.name)
         };
         let (vault_id, token) = (vault.id.clone(), invite.token.clone());
-        self.change_member(
-            &format!("Laisser entrer {}", invite.email),
-            let_in_detail(invite, &request, &vault.name),
+        let pending = Pending::new(
             move |proof| Command::AcceptEmailInvitation { vault_id, token, totp_code: proof.totp_code, current_password: proof.current_password },
             done,
-            window,
-            cx,
         );
+        self.ask(format!("Laisser entrer {}", invite.email), let_in_detail(invite, &request, &vault.name),
+            &vault.account_id, pending, window, cx);
     }
 
     fn accept_transfer(&mut self, transfer: &Transfer, window: &mut Window, cx: &mut Context<Self>) {
@@ -939,7 +968,11 @@ impl SharingPage {
 
         // The invitations sent by e-mail for this vault: who opened one waits for an answer.
         let sent: Vec<&SentInvitation> =
-            if data.members.can_manage { data.invitations.iter().filter(|invite| invite.vault_id == vault.id).collect() } else { Vec::new() };
+            if data.members.can_manage { data.invitations.iter().filter(|invite| !invite.full_access && invite.vault_id == vault.id).collect() } else { Vec::new() };
+        self.pending_rows(card, sent, data, cx)
+    }
+
+    fn pending_rows(&self, mut card: Div, sent: Vec<&SentInvitation>, data: &Loaded, cx: &mut Context<Self>) -> Div {
         if !sent.is_empty() {
             let mut invitations = div()
                 .mt(px(1.))
@@ -950,7 +983,11 @@ impl SharingPage {
                 .flex_col()
                 .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child("Invitations envoyées"));
             for (index, invite) in sent.into_iter().enumerate() {
-                let line = sent_invitation_line(invite, &local_day(invite.expires_unix));
+                let mut line = sent_invitation_line(invite, &local_day(invite.expires_unix));
+                if !invite.full_access && self.mode == Mode::Organisation
+                    && let Some(v) = data.vaults.iter().find(|v| v.id == invite.vault_id) {
+                    line = format!("{} · {line}", v.name);
+                }
                 let mut row = member_row(index == 0).child(member_info(invite.email.clone(), [line.into()]));
                 if invite.requested.is_some() {
                     let let_in = invite.clone();
@@ -1200,8 +1237,11 @@ impl SharingPage {
             card = card.child(list);
         }
         card = match &self.target {
-            // Every vault at once is an administrator's access: there is no role to pick.
-            InviteTarget::AllVaults(_) => card.child(segmented().self_start().child(segment("invite-role-all", "Administrateur", true))),
+            InviteTarget::AllVaults(_) => card.child(self.role_buttons(cx)).child(note(if self.role == "manager" {
+                "Ce rôle inclut aussi vos futurs coffres partagés."
+            } else {
+                "Ce droit couvre vos coffres partagés actuels uniquement. Personnel reste privé."
+            })),
             InviteTarget::Vault(_) => card.child(self.role_buttons(cx)),
             InviteTarget::AppOnly => card,
         };
@@ -1218,7 +1258,7 @@ impl SharingPage {
 
     fn organisation_people(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
         let mut card = section_card().child(card_title("Personnes de vos coffres"));
-        let everyone = people(&data.vaults, &data.all_members, &data.invitations, local_day);
+        let everyone = people(&data.vaults, &data.all_members, &[], local_day);
         if everyone.is_empty() {
             return card.child(description("Personne ne partage encore un coffre avec vous."));
         }
@@ -1320,8 +1360,12 @@ impl SharingPage {
 
     fn organisation_page(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
         div()
+            .opacity(self.return_opacity)
             .child(page_header("Organisation", "", self.close_button(cx)))
             .child(self.organisation_invite(data, cx))
+            .when(!data.invitations.is_empty(), |page| {
+                page.child(self.pending_rows(section_card(), data.invitations.iter().collect(), data, cx))
+            })
             .child(self.organisation_people(data, cx))
             .child(self.organisation_links(cx))
             .child(self.more_button(cx))

@@ -1557,6 +1557,20 @@ impl Store {
         member: &IdentityPublic,
         role: Role,
     ) -> Result<()> {
+        let (record, wrapped) = self.prepare_invitation(vault_id, member, role)?;
+        let tx = self.conn.transaction()?;
+        insert_member(&tx, &record)?;
+        insert_wrap(&tx, &wrapped)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn prepare_invitation(
+        &mut self,
+        vault_id: uuid::Uuid,
+        member: &IdentityPublic,
+        role: Role,
+    ) -> Result<(MemberRecord, WrappedKeyRecord)> {
         self.require_manager(vault_id)?;
         if member.ed25519 == self.actor()? {
             return Err(Error::AlreadyMember);
@@ -1588,9 +1602,48 @@ impl Store {
         self.stamp_member(&mut record)?;
         let record = self.sign_member(record)?;
         let wrapped = self.sign_wrap(vault_id, version, member.x25519, &dek)?;
+        Ok((record, wrapped))
+    }
+
+    /// The exact owned set at issue time. Limited grants never enroll future vaults.
+    pub fn grant_shared_selection(
+        &mut self,
+        ids: &[uuid::Uuid],
+        member: &IdentityPublic,
+        email: &str,
+        role: Role,
+    ) -> Result<()> {
+        let eligible = self.full_access_vaults()?;
+        if ids.is_empty() || !role.is_limited() || self.own_devices()?.contains(&member.ed25519)
+            || ids.iter().any(|id| !eligible.contains(id)) || self.has_full_access(&member.ed25519)? {
+            return Err(Error::Message("Sélection ou rôle non autorisé. Vérifiez les accès existants.".into()));
+        }
+        let label = crate::model::member_email(email)
+            .ok_or_else(|| Error::Message("Adresse e-mail invalide.".into()))?;
+        let mut records = Vec::new();
+        for &vault_id in ids {
+            self.check_invite(vault_id, role)?;
+            if let Some(record) = self.member_record(vault_id, &member.ed25519)? {
+                if record.removed || record.role != role || record.x25519 != member.x25519 {
+                    return Err(Error::Message("Un accès a changé. Vérifiez les droits avant de réinviter.".into()));
+                }
+                continue;
+            }
+            let (record, wrapped) = self.prepare_invitation(vault_id, member, role)?;
+            let mut name = MemberLabel {
+                vault_id, ed25519: member.ed25519, label: label.clone(),
+                signer_ed25519: self.actor()?, signature: [0; 64],
+            };
+            name.signature = self.sign_bytes(&label_message(&name))?;
+            records.push((record, wrapped, name));
+        }
+        ensure_labels(&self.conn)?;
         let tx = self.conn.transaction()?;
-        insert_member(&tx, &record)?;
-        insert_wrap(&tx, &wrapped)?;
+        for (record, wrapped, name) in records {
+            insert_member(&tx, &record)?;
+            insert_wrap(&tx, &wrapped)?;
+            insert_label(&tx, &name)?;
+        }
         tx.commit()?;
         Ok(())
     }
