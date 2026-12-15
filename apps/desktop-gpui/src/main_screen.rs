@@ -1635,8 +1635,7 @@ impl MainScreen {
                         .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
                 ),
         );
-        let mut visible = self.vaults.iter().filter(|vault| self.collections.shows(vault.id)).peekable();
-        while let Some(vault) = visible.next() {
+        for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
             let leading = match &vault.icon {
                 Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
                 None => icon(paths::LOCK, 15., secondary_color()).into_any_element(),
@@ -1676,11 +1675,6 @@ impl MainScreen {
                         )
                     }),
             );
-            if vault.personal && visible.peek().is_some_and(|next| !next.personal) {
-                vaults = vaults.child(
-                    div().flex_none().mx(px(14.)).my(px(6.)).h(px(1.)).bg(neutral_tint(BORDER_ALPHA)),
-                );
-            }
         }
         vaults = vaults.children(self.center.read(cx).new_vault_form());
 

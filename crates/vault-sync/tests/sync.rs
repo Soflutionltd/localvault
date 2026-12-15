@@ -248,6 +248,16 @@ async fn folder_sync_works_when_devices_are_never_online_together() {
         personal
     };
 
+    let files = std::fs::read_dir(cloud_dir.path().join("deltas")).unwrap();
+    let mut found = false;
+    for file in files {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(bytes.starts_with(b"LVD2"));
+        assert!(!bytes.windows(6).any(|s| s == b"vaults" || s == b"Banque"));
+        found = true;
+    }
+    assert!(found);
+
     // 2. Mac is OFF. iPhone wakes up later, pulls from cloud folder, sees "Banque",
     //    adds "Mail", pushes delta, then shuts down completely.
     {

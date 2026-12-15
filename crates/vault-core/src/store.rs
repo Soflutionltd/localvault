@@ -6934,3 +6934,60 @@ fn ensure_score_history(conn: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
+
+// One random content key per delta, wrapped independently for each active member
+// of this vault. No stable device identifier in the header or filename.
+const FOLDER_CONTEXT: &[u8] = b"LocalVault/folder/key/v2";
+const SLOT_LEN: usize = 32 + 24 + 48;
+const MAX_SLOTS: usize = 512;
+
+impl Store {
+    pub fn seal_folder_delta(&self, vault_id: uuid::Uuid, plain: &[u8]) -> Result<Vec<u8>> {
+        let members = self.all_members(vault_id)?;
+        let active: Vec<_> = members.iter().filter(|m| !m.removed).collect();
+        let me = self.x25519()?;
+        if active.len() > MAX_SLOTS || !active.iter().any(|m| m.x25519 == me) {
+            return Err(Error::AccessDenied);
+        }
+        let key = crate::random_secret()?;
+        let mut header = b"LVD2".to_vec();
+        header.extend_from_slice(&(active.len() as u16).to_le_bytes());
+        for member in active {
+            let slot = seal_for(&member.x25519, FOLDER_CONTEXT, &key[..])?;
+            header.extend_from_slice(&slot.ephemeral_pub);
+            header.extend_from_slice(&slot.nonce);
+            header.extend_from_slice(&slot.ciphertext);
+        }
+        let payload = crate::seal_local(&key, &header, plain)?;
+        header.extend_from_slice(&payload);
+        Ok(header)
+    }
+
+    pub fn open_folder_delta(&self, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        if bytes.len() < 6 || !bytes.starts_with(b"LVD2") {
+            return Err(Error::Corrupt);
+        }
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let end = 6 + count * SLOT_LEN;
+        if !(1..=MAX_SLOTS).contains(&count) || bytes.len() < end + 40 {
+            return Err(Error::Corrupt);
+        }
+        let mut seed = [0; 32];
+        seed.copy_from_slice(&self.unlocked()?.exchange_seed[..]);
+        let secret = x25519_dalek::StaticSecret::from(seed);
+        seed.zeroize();
+        for entry in bytes[6..end].as_chunks::<SLOT_LEN>().0 {
+            let slot = Sealed {
+                ephemeral_pub: entry[..32].try_into().map_err(|_| Error::Corrupt)?,
+                nonce: entry[32..56].try_into().map_err(|_| Error::Corrupt)?,
+                ciphertext: entry[56..].to_vec(),
+            };
+            if let Ok(key) = open_sealed(&secret, FOLDER_CONTEXT, &slot) {
+                let key = Zeroizing::new(key);
+                let key = key.as_slice().try_into().map_err(|_| Error::Corrupt)?;
+                return crate::open_local(key, &bytes[..end], &bytes[end..]).map(Zeroizing::new);
+            }
+        }
+        Err(Error::AccessDenied)
+    }
+}

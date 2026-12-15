@@ -12,7 +12,7 @@ use crate::{Inner, lock_peers, lock_store};
 
 const DELTA_EXT: &str = "lvdelta";
 const DELTA_VERSION: u32 = 1;
-const MAX_DELTA_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_DELTA_BYTES: u64 = 160 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct DeltaFile {
@@ -87,7 +87,18 @@ fn pull_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<App
             // Cloud provider may still be downloading the file; retry on next tick.
             continue;
         };
-        let Ok(delta) = serde_json::from_slice::<DeltaFile>(&bytes) else {
+        // Legacy JSON is read only. A damaged envelope never falls back to JSON.
+        let opened;
+        let plain = if bytes.starts_with(b"LVD2") {
+            let Ok(result) = lock_store(inner).open_folder_delta(&bytes) else {
+                continue;
+            };
+            opened = result;
+            opened.as_slice()
+        } else {
+            bytes.as_slice()
+        };
+        let Ok(delta) = serde_json::from_slice::<DeltaFile>(plain) else {
             continue;
         };
         if delta.version != DELTA_VERSION {
@@ -138,57 +149,71 @@ fn push_deltas(inner: &Inner, folder_key: &str, deltas_dir: &Path) -> Result<()>
     let marks = lock_peers(inner).folder_marks(folder_key)?;
     let last_meta_hash = lock_peers(inner).folder_meta_hash(folder_key)?;
 
-    let (identity, vault_ids, bundle, current_marks, account_guards, guard_at) = {
+    let (files, current_marks, meta_hash) = {
         let store = lock_store(inner);
-        let identity = store.identity()?;
-        let vault_ids: Vec<Uuid> = store.member_vaults()?.into_iter().map(|v| v.id).collect();
-        if vault_ids.is_empty() {
-            return Ok(());
-        }
-        let bundle = store.export_ops_since(&vault_ids, &marks)?;
+        let vaults = store.member_vaults()?;
+        let ids = vaults.iter().map(|v| v.id).collect::<Vec<_>>();
         let current_marks = store.watermarks()?;
-        let guards = store.account_guards_for_own_devices()?;
-        let guard_at = store.account_guard_updated_at()?;
-        (identity, vault_ids, bundle, current_marks, guards, guard_at)
+        let meta = store.export_ops_since(&ids, &current_marks)?;
+        let meta_hash = format!("v2:{}:g{}", compute_meta_hash(&meta), store.account_guard_updated_at()?);
+        let changed = last_meta_hash.as_ref() != Some(&meta_hash);
+        let mut files = Vec::new();
+        for vault in vaults {
+            // A new member cannot decrypt old envelopes. Replay signed operations
+            // on a membership change, even if the previous folder cursor was current.
+            let bundle = store.export_ops_since(&[vault.id], if changed { &[] } else { &marks })?;
+            if !changed && bundle.ops.is_empty() {
+                continue;
+            }
+            let mut payload = DeltaFile {
+                version: DELTA_VERSION,
+                sender_ed25519: encode_public_key(&store.identity()?.ed25519),
+                created_unix_ms: unix_now_ms(),
+                bundle,
+                account_guards: if vault.kind == vault_core::VaultKind::Personal {
+                    store.account_guards_for_own_devices()?
+                } else {
+                    Vec::new()
+                },
+            };
+            // Split long histories at operation boundaries. A single attachment can
+            // exceed the old 16 MiB limit, especially with JSON byte arrays.
+            let mut size = 0;
+            let mut ops = std::mem::take(&mut payload.bundle.ops).into_iter().peekable();
+            loop {
+                while let Some(op) = ops.peek() {
+                    if size > 0 && size + op.payload.len() > 32 * 1024 * 1024 { break; }
+                    size += op.payload.len();
+                    payload.bundle.ops.extend(ops.next());
+                }
+                let plain = serde_json::to_vec(&payload).map_err(|_| Error::Protocol)?;
+                let bytes = store.seal_folder_delta(vault.id, &plain)?;
+                if bytes.len() as u64 > MAX_DELTA_BYTES {
+                    return Err(Error::FrameTooLarge);
+                }
+                files.push(bytes);
+                if ops.peek().is_none() { break; }
+                payload.bundle.ops.clear();
+                size = 0;
+            }
+        }
+        (files, current_marks, meta_hash)
     };
-
-    if vault_ids.is_empty() {
-        return Ok(());
+    for bytes in files {
+        let id = Uuid::new_v4();
+        let filename = format!("{}-{id}.{DELTA_EXT}", unix_now_ms());
+        let tmp = deltas_dir.join(format!(".{id}.tmp"));
+        let write = || -> std::io::Result<()> {
+            let mut file = File::create_new(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            fs::rename(&tmp, deltas_dir.join(&filename))
+        };
+        write().map_err(|err| Error::Db(err.to_string()))?;
+        lock_peers(inner).mark_folder_file_applied(folder_key, &filename, unix_now_secs())?;
     }
-
-    // A two-factor change alone is worth a new file.
-    let meta_hash = format!("{}:g{guard_at}", compute_meta_hash(&bundle));
-    let meta_changed = last_meta_hash.as_deref() != Some(meta_hash.as_str());
-    if bundle.ops.is_empty() && !meta_changed {
-        return Ok(());
-    }
-
-    let now_ms = unix_now_ms();
-    let actor_hex = hex_prefix(&identity.ed25519);
-    let delta_id = Uuid::new_v4();
-    let filename = format!("{now_ms:016}-{actor_hex}-{delta_id}.{DELTA_EXT}");
-    let tmp_path = deltas_dir.join(format!(".{delta_id}.tmp"));
-    let final_path = deltas_dir.join(&filename);
-
-    let payload = DeltaFile {
-        version: DELTA_VERSION,
-        sender_ed25519: encode_public_key(&identity.ed25519),
-        created_unix_ms: now_ms,
-        bundle,
-        account_guards,
-    };
-    let bytes = serde_json::to_vec(&payload).map_err(|_| Error::Protocol)?;
-
-    {
-        let mut file = File::create(&tmp_path).map_err(|err| Error::Db(err.to_string()))?;
-        file.write_all(&bytes)
-            .map_err(|err| Error::Db(err.to_string()))?;
-        file.sync_all().map_err(|err| Error::Db(err.to_string()))?;
-    }
-    fs::rename(&tmp_path, &final_path).map_err(|err| Error::Db(err.to_string()))?;
 
     let peers = lock_peers(inner);
-    peers.mark_folder_file_applied(folder_key, &filename, now_ms / 1000)?;
     peers.set_folder_marks(folder_key, &current_marks)?;
     peers.set_folder_meta_hash(folder_key, &meta_hash)?;
     Ok(())
@@ -226,6 +251,12 @@ fn compute_meta_hash(bundle: &SyncBundle) -> String {
             l.label
         ));
     }
+    for details in &bundle.vault_details {
+        parts.push(format!("d:{:?}", details.signature));
+    }
+    for transfer in &bundle.transfers {
+        parts.push(format!("t:{:?}", transfer.signature));
+    }
     parts.sort();
     // FNV-1a 64-bit over sorted canonical strings is sufficient for local dirty detection.
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -238,15 +269,6 @@ fn compute_meta_hash(bundle: &SyncBundle) -> String {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     format!("{hash:016x}")
-}
-
-fn hex_prefix(bytes: &[u8; 32]) -> String {
-    let mut out = String::with_capacity(8);
-    for b in &bytes[..4] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 fn unix_now_ms() -> u64 {
