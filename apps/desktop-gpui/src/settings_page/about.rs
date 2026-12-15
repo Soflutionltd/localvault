@@ -145,6 +145,48 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.busy = Some("check-update");
+        self.problem = None;
+        cx.notify();
+        let task = cx.background_spawn(async { crate::updater::check() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(offer) => {
+                        this.update = offer;
+                        if this.update.is_none() {
+                            this.say("LocalVault est à jour.", cx);
+                        }
+                    }
+                    Err(message) => this.problem = Some(message.into()),
+                }
+                cx.notify();
+            })
+        }).detach();
+    }
+
+    fn download_update(&mut self, cx: &mut Context<Self>) {
+        let Some(offer) = self.update.clone() else { return };
+        self.busy = Some("download-update");
+        self.problem = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { crate::updater::download(offer) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result.and_then(crate::updater::Installer::open) {
+                    Ok(()) => this.say("Mise à jour prête.", cx),
+                    Err(message) => this.problem = Some(message.into()),
+                }
+                cx.notify();
+            })
+        }).detach();
+    }
+
     pub(super) fn about_pane(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let version = self.status["version"].as_str().filter(|version| !version.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"));
         let hero = div()
@@ -173,6 +215,18 @@ impl SettingsPage {
                     .text_color(rgb(secondary_color()))
                     .child("Gestionnaire de mots de passe chiffré de bout en bout écrit en Rust. Zéro compte, zéro serveur central. Licence source-available PolyForm Shield 1.0.0."),
             );
+        let mut updates = card().p(px(16.)).gap(px(10.));
+        if let Some(offer) = &self.update {
+            let label = if self.busy == Some("download-update") { "Téléchargement…" } else { "Mettre à jour" };
+            updates = updates.child(note(format!("Mise à jour LocalVault {} disponible", offer.version)))
+                .child(self.armed(button("download-update", label, ButtonTone::Primary), true, cx, |this, _, cx| {
+                    this.download_update(cx);
+                }));
+        }
+        let label = if self.busy == Some("check-update") { "Vérification…" } else { "Rechercher des mises à jour" };
+        updates = updates.child(self.armed(button("check-update", label, ButtonTone::Secondary), true, cx, |this, _, cx| {
+            this.check_updates(cx);
+        }));
         let brand = card()
             .p(px(16.))
             .gap(px(12.))
@@ -215,6 +269,7 @@ impl SettingsPage {
         }
         vec![
             hero.into_any_element(),
+            updates.into_any_element(),
             brand.into_any_element(),
             heading("Crédits et licences").into_any_element(),
             credits.into_any_element(),

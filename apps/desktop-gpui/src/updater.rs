@@ -1,9 +1,8 @@
 //! Update check of the Rust app, on the same contract as the shipped app's Tauri updater: the
 //! manifest `latest.json` of the latest GitHub release, and an archive signed with minisign.
 //!
-//! This module only answers two questions: "is there a newer version for this computer?"
-//! ([`check_for_update`]) and "are these bytes the archive the publisher signed for that version?"
-//! ([`verify_archive`]). It downloads no archive and installs nothing.
+//! Checks for GPUI packages, verifies their contents and opens the platform installer
+//! only after the user has asked for it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -209,10 +208,7 @@ pub async fn fetch_manifest(url: &str) -> Result<Manifest, UpdateError> {
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or(0);
     let separator = if url.contains('?') { '&' } else { '?' };
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|err| UpdateError::Network(err.to_string()))?;
+    let client = client(REQUEST_TIMEOUT)?;
     let response = client
         .get(format!("{url}{separator}ts={stamp}"))
         .header("Cache-Control", "no-cache")
@@ -221,16 +217,179 @@ pub async fn fetch_manifest(url: &str) -> Result<Manifest, UpdateError> {
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|err| UpdateError::Network(err.to_string()))?;
-    let text = response.text().await.map_err(|err| UpdateError::Network(err.to_string()))?;
-    parse_manifest(&text)
+    let bytes = bounded(response, 1024 * 1024).await?;
+    parse_manifest(std::str::from_utf8(&bytes).map_err(|_| UpdateError::Encoding)?)
 }
 
 /// Asks LocalVault's releases whether a version newer than `current_version` exists for this
 /// computer. Must run on a tokio runtime, never on the window's thread.
 pub async fn check_for_update(current_version: &str) -> Result<Option<AvailableUpdate>, UpdateError> {
     let manifest = fetch_manifest(MANIFEST_URL).await?;
-    available_update(&manifest, current_version, &platform_key())
+    let (target, ext) = package();
+    gpui_offer(&manifest, current_version, &platform_key(), target, ext)
 }
+
+fn client(timeout: Duration) -> Result<reqwest::Client, UpdateError> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent(concat!("LocalVault-GPUI/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() < 5
+                && url.scheme() == "https"
+                && url.port().is_none()
+                && matches!(url.host_str(), Some("github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
+            {
+                attempt.follow()
+            } else {
+                attempt.error("redirection refusée")
+            }
+        }))
+        .build()
+        .map_err(|_| UpdateError::Network("connexion impossible".into()))
+}
+
+async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, UpdateError> {
+    let too_large = || UpdateError::Network("fichier trop volumineux".into());
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| UpdateError::Network("téléchargement interrompu".into()))? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+// The two generations share latest.json, never an installer. A signed filename also
+// prevents replaying a genuine Tauri archive as a GPUI installer of the same version.
+fn package() -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        ("darwin-universal", "dmg")
+    } else if cfg!(windows) {
+        let msi = std::env::current_exe().is_ok_and(|exe| exe.with_file_name("installed-by-msi").is_file());
+        ("windows-x86_64", if msi { "msi" } else { "exe" })
+    } else if std::env::var_os("APPIMAGE").is_some() {
+        ("linux-x86_64", "AppImage")
+    } else {
+        ("linux-x86_64", "deb")
+    }
+}
+
+fn filename(version: &str, target: &str, ext: &str) -> String {
+    format!("LocalVault-GPUI-{version}-{target}.{ext}")
+}
+
+fn gpui_offer(manifest: &Manifest, current: &str, platform: &str, target: &str, ext: &str) -> Result<Option<AvailableUpdate>, UpdateError> {
+    let key = format!("gpui-{platform}-{ext}");
+    if !manifest.platforms.contains_key(&key) {
+        return Ok(None);
+    }
+    let Some(offer) = available_update(manifest, current, &key)? else { return Ok(None) };
+    let version = parse_version(&offer.version)?;
+    let name = filename(&offer.version, target, ext);
+    if !version.pre.is_empty() || !version.build.is_empty()
+        || offer.url != format!("{DOWNLOAD_PREFIX}v{version}/{name}")
+    {
+        return Err(UpdateError::ForeignUrl(offer.url));
+    }
+    check_filename(&offer.signature, &name)?;
+    Ok(Some(offer))
+}
+
+fn check_filename(encoded: &str, name: &str) -> Result<(), UpdateError> {
+    let signature = Signature::decode(&decode_text(encoded)?).map_err(|_| UpdateError::Encoding)?;
+    if signature.trusted_comment().split('\t').find_map(|part| part.strip_prefix("file:")) != Some(name) {
+        return Err(UpdateError::BadSignature);
+    }
+    Ok(())
+}
+
+pub(crate) fn check() -> Result<Option<AvailableUpdate>, String> {
+    crate::vault::runtime()?.block_on(check_for_update(env!("CARGO_PKG_VERSION"))).map_err(|err| err.to_string())
+}
+
+static CHECKED: std::sync::OnceLock<Option<AvailableUpdate>> = std::sync::OnceLock::new();
+
+pub(crate) fn cached() -> Option<AvailableUpdate> {
+    CHECKED.get().cloned().flatten()
+}
+
+pub(crate) fn check_once() -> Option<AvailableUpdate> {
+    CHECKED.get_or_init(|| check().ok().flatten()).clone()
+}
+
+pub(crate) fn download(offer: AvailableUpdate) -> Result<Installer, String> {
+    let (target, ext) = package();
+    let name = filename(&offer.version, target, ext);
+    let bytes = crate::vault::runtime()?.block_on(async {
+        if offer.url != format!("{DOWNLOAD_PREFIX}v{}/{name}", offer.version)
+            || parse_version(&offer.version)? <= parse_version(env!("CARGO_PKG_VERSION"))?
+        {
+            return Err(UpdateError::BadSignature);
+        }
+        let response = client(Duration::from_secs(300))?.get(&offer.url).send().await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| UpdateError::Network("téléchargement impossible".into()))?;
+        let bytes = bounded(response, 512 * 1024 * 1024).await?;
+        verify_archive(&bytes, &offer.signature, &offer.version)?;
+        check_filename(&offer.signature, &name)?;
+        Ok(bytes)
+    }).map_err(|err| err.to_string())?;
+    stage(&bytes, &name, ext).map_err(|_| "Impossible d’enregistrer la mise à jour.".to_string())
+}
+
+pub(crate) struct Installer {
+    directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+fn stage(bytes: &[u8], name: &str, ext: &str) -> std::io::Result<Installer> {
+    use std::io::Write as _;
+    let directory = tempfile::Builder::new().prefix("LocalVault-").tempdir()?;
+    let path = directory.path().join(name);
+    let mut file = std::fs::File::create_new(&path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    if ext == "AppImage" {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = ext;
+    Ok(Installer { directory, path })
+}
+
+impl Installer {
+    // Only the live settings page can hand off a verified download. Closing the page
+    // or locking the vault before completion drops the temporary directory.
+    pub(crate) fn open(self) -> Result<(), String> {
+        use std::process::Command;
+        let result = if cfg!(windows) && self.path.extension().is_some_and(|ext| ext == "msi") {
+            Command::new("msiexec.exe").arg("/i").arg(&self.path).spawn()
+        } else if cfg!(windows) {
+            Command::new(&self.path).spawn()
+        } else if cfg!(target_os = "macos") {
+            Command::new("/usr/bin/open").arg(&self.path).spawn()
+        } else {
+            let item = if self.path.extension().is_some_and(|ext| ext == "AppImage") {
+                self.directory.path()
+            } else {
+                &self.path
+            };
+            Command::new("xdg-open").arg(item).spawn()
+        };
+        let mut child = result.map_err(|_| "Impossible d’ouvrir la mise à jour.".to_string())?;
+        let _ = self.directory.keep();
+        std::thread::spawn(move || { let _ = child.wait(); });
+        Ok(())
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -326,6 +485,29 @@ mod tests {
     fn a_manifest_that_is_not_the_expected_json_is_refused() {
         assert!(matches!(parse_manifest("<html>Not Found</html>"), Err(UpdateError::Manifest(_))));
         assert!(matches!(parse_manifest(r#"{"version":"1.0.0"}"#), Err(UpdateError::Manifest(_))));
+    }
+
+    #[test]
+    fn legacy_packages_mismatched_names_and_foreign_paths_are_not_updates() {
+        let mut feed = manifest("9.9.9", ARCHIVE_URL);
+        let offer = |feed: &Manifest| gpui_offer(feed, "0.1.16", "darwin-aarch64", "darwin-universal", "dmg");
+        assert_eq!(offer(&feed), Ok(None));
+        let key = "gpui-darwin-aarch64-dmg";
+        feed.platforms.insert(key.into(), feed.platforms["darwin-aarch64"].clone());
+        assert!(matches!(offer(&feed), Err(UpdateError::ForeignUrl(_))));
+        feed.platforms.get_mut(key).unwrap().url = format!("{DOWNLOAD_PREFIX}v9.9.9/LocalVault-GPUI-9.9.9-darwin-universal.dmg");
+        assert_eq!(offer(&feed), Err(UpdateError::BadSignature));
+        assert_eq!(check_filename(SIGNED_FOR_9_9_9, "payload.bin"), Ok(()));
+        assert_eq!(check_filename(SIGNED_FOR_9_9_9, "payload.exe"), Err(UpdateError::BadSignature));
+    }
+
+    #[test]
+    fn abandoning_a_download_removes_the_installer() {
+        let installer = stage(PAYLOAD, "payload.bin", "bin").unwrap();
+        let path = installer.path.clone();
+        assert_eq!(std::fs::read(&path).unwrap(), PAYLOAD);
+        drop(installer);
+        assert!(!path.exists());
     }
 
     #[test]

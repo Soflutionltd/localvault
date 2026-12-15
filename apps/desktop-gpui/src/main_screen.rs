@@ -729,6 +729,18 @@ impl MainScreen {
             _appearance: appearance,
             _subscriptions: subscriptions,
         };
+        if settings.auto_update && screen.engine.is_some() && screen.account_id.is_some()
+            && !cfg!(debug_assertions) && !cfg!(test)
+        {
+            let checking = cx.background_spawn(async { crate::updater::check_once() });
+            cx.spawn(async move |this, cx| {
+                if let Some(update) = checking.await {
+                    this.update(cx, |this, cx| {
+                        this.say(format!("Mise à jour LocalVault {} disponible dans Réglages › À propos.", update.version), cx);
+                    }).ok();
+                }
+            }).detach();
+        }
         screen.load_icons(settings.show_website_icons, cx);
         screen
     }

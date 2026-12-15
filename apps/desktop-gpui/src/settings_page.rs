@@ -208,8 +208,8 @@ fn sections(pane: Pane) -> Vec<Section> {
                     ),
                     toggle(
                         "auto_update",
-                        "Mettre à jour LocalVault automatiquement",
-                        "Télécharge les nouvelles versions en silence et les installe automatiquement lors d'une pause, en restaurant exactement votre écran.",
+                        "Rechercher automatiquement les mises à jour",
+                        "LocalVault vous prévient lorsqu’une nouvelle version est disponible. Vous choisissez quand l’installer dans À propos.",
                     ),
                     toggle(
                         "markdown_notes",
@@ -585,6 +585,7 @@ pub struct SettingsPage {
     account: Option<OpenAccount>,
     /// The backend's `status`: the accounts, the programs of this install, the version.
     status: Value,
+    update: Option<crate::updater::AvailableUpdate>,
     /// The backend's `backup_status` for the open account, or why it could not be read.
     backup: Option<Result<Value, String>>,
     /// The backend's `detect_cloud_folders`.
@@ -723,6 +724,7 @@ impl SettingsPage {
             vaults,
             account,
             status: Value::Null,
+            update: crate::updater::cached(),
             backup: None,
             cloud: Value::Null,
             engine_vaults: Value::Null,

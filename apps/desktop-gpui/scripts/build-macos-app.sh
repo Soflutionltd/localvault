@@ -67,10 +67,11 @@ BUNDLE_ROOT="$(cd "$BUNDLE_ROOT" && pwd)"
 BUNDLE_DIR="$BUNDLE_ROOT/macos"
 APP_BUNDLE="$BUNDLE_DIR/LocalVault.app"
 TAR_FILE="$APP_BUNDLE.tar.gz"
-DMG_FILE="$BUNDLE_ROOT/dmg/LocalVault.dmg"
 
 VERSION="$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$GPUI_DIR/Cargo.toml" | head -n 1)"
 [[ -n "$VERSION" ]] || { echo "ERROR: no version in $GPUI_DIR/Cargo.toml." >&2; exit 1; }
+
+DMG_FILE="$BUNDLE_ROOT/dmg/LocalVault-GPUI-$VERSION-darwin-universal.dmg"
 
 # An update is only offered to a version lower than the published one: a Rust app numbered below
 # the Tauri app it replaces would be "updated" back to the Tauri app.
@@ -176,9 +177,9 @@ fi
 # Update artifacts in Tauri's format (no ._ files, no extended attributes). The signature is
 # bound to the version: the Rust updater refuses an archive signed for another one.
 if [[ "$LOCAL_BUILD" -eq 0 ]]; then
-COPYFILE_DISABLE=1 tar --no-xattrs -czf "$TAR_FILE" -C "$BUNDLE_DIR" LocalVault.app
-(cd "$DESKTOP_DIR/src-tauri" && cargo tauri signer sign --app-version "$VERSION" "$TAR_FILE" >/dev/null)
-[[ -f "$TAR_FILE.sig" ]] || { echo "ERROR: no update signature ($TAR_FILE.sig)." >&2; exit 1; }
+  COPYFILE_DISABLE=1 tar --no-xattrs -czf "$TAR_FILE" -C "$BUNDLE_DIR" LocalVault.app
+  (cd "$DESKTOP_DIR/src-tauri" && cargo tauri signer sign --app-version "$VERSION" "$TAR_FILE" >/dev/null)
+  [[ -f "$TAR_FILE.sig" ]] || { echo "ERROR: no update signature ($TAR_FILE.sig)." >&2; exit 1; }
 fi
 
 if [[ "$MAKE_DMG" -eq 1 ]]; then

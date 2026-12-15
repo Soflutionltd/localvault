@@ -35,6 +35,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 macos-embedded-touch = { path = "../../crates/macos-embedded-touch" }
 # Update check: the manifest of the release and the minisign signature of its archive.
 minisign-verify = "0.3"
+tempfile = "3"
 semver = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 

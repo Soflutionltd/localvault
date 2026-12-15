@@ -58,7 +58,7 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           scripts/build-macos-app.sh --unsigned --dmg --out "$PWD/target/packages"
-          hdiutil verify target/packages/dmg/LocalVault.dmg
+          hdiutil verify target/packages/dmg/*.dmg
           target/packages/macos/LocalVault.app/Contents/MacOS/localvault --version
       - name: Stage native binaries
         if: runner.os != 'macOS'
