@@ -8074,27 +8074,23 @@ pub fn install_host(host_path: &Path, extension_id: &str) -> Result<(), String> 
             r"HKCU\Software\Chromium\NativeMessagingHosts\com.localvault.host",
             r"HKCU\Software\Microsoft\Edge\NativeMessagingHosts\com.localvault.host",
         ];
+        let register = |key: &str, path: &str| -> Result<(), String> {
+            let output = std::process::Command::new("reg")
+                .args(["add", key, "/ve", "/t", "REG_SZ", "/d", path, "/f"])
+                .output()
+                .map_err(|_| "Impossible d’ouvrir le registre Windows.")?;
+            if !output.status.success() {
+                return Err("Impossible d’enregistrer l’hôte du navigateur dans le registre Windows.".into());
+            }
+            Ok(())
+        };
         for key in keys {
-            let _ = std::process::Command::new("reg")
-                .args(["add", key, "/ve", "/t", "REG_SZ", "/d", &manifest_str, "/f"])
-                .output();
+            register(key, &manifest_str)?;
         }
         let firefox_path = localvault_dir().join("com.localvault.host.firefox.json");
         std::fs::write(&firefox_path, &firefox_manifest).map_err(|err| err.to_string())?;
         let firefox_str = firefox_path.display().to_string();
-        let _ = std::process::Command::new("reg")
-            .args([
-                "add",
-                r"HKCU\Software\Mozilla\NativeMessagingHosts\com.localvault.host",
-                "/ve",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &firefox_str,
-                "/f",
-            ])
-            .output();
-        Ok(())
+        register(r"HKCU\Software\Mozilla\NativeMessagingHosts\com.localvault.host", &firefox_str)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]

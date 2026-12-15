@@ -42,6 +42,29 @@ fn host_path(exe: &Path, image: Option<&Path>, home: &Path) -> std::io::Result<s
     Ok(destination)
 }
 
+fn preferred_id(manifest: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(manifest).ok()?;
+    json["allowed_origins"].as_array()?.iter().find_map(|origin| {
+        let id = origin.as_str()?.strip_prefix("chrome-extension://")?.strip_suffix('/')?;
+        (id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+            && id != vault_native_host::CHROME_DEV_EXTENSION_ID
+            && id != vault_native_host::CHROME_STORE_EXTENSION_ID).then(|| id.to_owned())
+    })
+}
+
+pub(crate) fn manual_host_path(selected: String) -> Result<String, String> {
+    if cfg!(target_os = "linux")
+        && let Some(image) = std::env::var_os("APPIMAGE")
+        && let Ok(exe) = std::env::current_exe()
+        && Path::new(&selected) == exe.with_file_name("vault-native-host")
+    {
+        let home = std::env::home_dir().ok_or("Dossier personnel introuvable.")?;
+        let path = host_path(&exe, Some(Path::new(&image)), &home).map_err(|err| err.to_string())?;
+        return path.into_os_string().into_string().map_err(|_| "Chemin de l’hôte illisible.".to_owned());
+    }
+    Ok(selected)
+}
+
 pub fn register_browser(engine: &crate::engine::Engine) -> Result<(), String> {
     if cfg!(debug_assertions) || cfg!(test) || std::env::args_os().any(|arg| arg == "--demo") {
         return Ok(());
@@ -53,9 +76,21 @@ pub fn register_browser(engine: &crate::engine::Engine) -> Result<(), String> {
     }
     let home = std::env::home_dir().ok_or("Dossier personnel introuvable.")?;
     let host = host_path(&exe, image.as_deref(), &home).map_err(|err| err.to_string())?;
+    let manifest = if cfg!(windows) {
+        vault_native_host::localvault_dir()
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Google/Chrome/NativeMessagingHosts")
+    } else {
+        home.join(".config/google-chrome/NativeMessagingHosts")
+    }.join("com.localvault.host.json");
+    let extension_id = match std::fs::read_to_string(manifest) {
+        Ok(previous) => preferred_id(&previous),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err("Impossible de lire la configuration du navigateur.".into()),
+    }.unwrap_or_else(|| vault_native_host::CHROME_STORE_EXTENSION_ID.to_owned());
     engine.run(vault_desktop_engine::Command::InstallHost {
         host_path: host.to_str().ok_or("Chemin de l’hôte illisible.")?.to_owned(),
-        extension_id: vault_native_host::CHROME_STORE_EXTENSION_ID.to_owned(),
+        extension_id,
     })?;
     Ok(())
 }
@@ -86,6 +121,15 @@ pub fn apply(enabled: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registration_preserves_the_authorized_custom_extension() {
+        let make = |id| vault_native_host::native_manifest(Path::new("vault-native-host"), id).unwrap();
+        let custom = "a".repeat(32);
+        assert_eq!(preferred_id(&make(&custom)), Some(custom));
+        assert_eq!(preferred_id(&make(vault_native_host::CHROME_STORE_EXTENSION_ID)), None);
+        assert_eq!(preferred_id(r#"{"allowed_origins":["chrome-extension://*/"]}"#), None);
+    }
 
     #[test]
     fn native_host_survives_the_end_of_an_appimage_mount() {

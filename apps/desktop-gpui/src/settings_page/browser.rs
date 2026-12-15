@@ -157,7 +157,9 @@ impl SettingsPage {
                             let extension_id = this.text(&this.fields.extension_id, cx).trim().to_string();
                             this.run(
                                 "install",
-                                move |engine| engine.run(Command::InstallHost { host_path, extension_id }),
+                                move |engine| engine.run(Command::InstallHost {
+                                    host_path: crate::login::manual_host_path(host_path)?, extension_id,
+                                }),
                                 |this, answer, _, cx| match answer {
                                     Ok(_) => this.say("Manifeste installé.", cx),
                                     Err(message) => {
