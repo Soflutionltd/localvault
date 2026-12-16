@@ -657,6 +657,7 @@ pub struct MainScreen {
     all_accounts: bool,
     /// The density of the list and the zoom the settings ask for.
     look: crate::look::Look,
+    sidebar_categories: Vec<String>,
     /// The window that adds a two-factor link handed over by the system.
     otp_link: Option<system::OtpLinkModal>,
     /// The groups of vaults of the settings, and the one the screen is narrowed to.
@@ -802,6 +803,7 @@ impl MainScreen {
             tags_open: false,
             all_accounts: false,
             look: crate::look::Look::of(&settings),
+            sidebar_categories: settings.sidebar_categories.clone(),
             otp_link: None,
             _appearance: appearance,
             _subscriptions: subscriptions,
@@ -831,7 +833,21 @@ impl MainScreen {
     /// A click in the sidebar: it ends the search, and a vault, the archive or the bin also
     /// close the entry that was open, as the web build does.
     fn select_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tutorials.is_some() || self.nav != nav || !self.search.read(cx).value().is_empty() { self.remember_place(cx) }
+        self.select_scope(nav, None, window, cx);
+    }
+
+    fn select_scope(&mut self, nav: Nav, shortcut: Option<Template>, window: &mut Window, cx: &mut Context<Self>) {
+        let reset = shortcut.is_some() || nav == Nav::All || (self.nav == Nav::All &&
+            self.category.is_some_and(|kind| self.is_pinned(kind)));
+        if self.tutorials.is_some() || self.nav != nav || !self.search.read(cx).value().is_empty()
+            || (reset && (self.category != shortcut || !self.filter_query(cx).is_empty())) {
+            self.remember_place(cx);
+        }
+        if reset {
+            if self.category != shortcut || self.nav != nav { self.close_entry(cx); }
+            self.category = shortcut;
+            self.filter.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         self.tutorials = None;
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
@@ -1539,6 +1555,7 @@ impl MainScreen {
         }
         self.account_rows = account_scope::rows(self.account_id.as_deref(), &settings);
         self.look = crate::look::Look::of(&settings);
+        self.sidebar_categories.clone_from(&settings.sidebar_categories);
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
         self.load_icons(settings.show_website_icons, cx);
@@ -1659,6 +1676,15 @@ impl MainScreen {
         nav: Nav,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        Self::nav_row(id, leading, label, active)
+            .on_click(cx.listener(move |this, _, window, cx| this.select_nav(nav.clone(), window, cx)))
+    }
+
+    fn is_pinned(&self, category: Template) -> bool {
+        self.sidebar_categories.iter().any(|key| key == category.key())
+    }
+
+    fn nav_row(id: impl Into<ElementId>, leading: AnyElement, label: SharedString, active: bool) -> Stateful<Div> {
         div()
             .id(id)
             .h(px(34.))
@@ -1679,7 +1705,6 @@ impl MainScreen {
             })
             .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().child(leading))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_nav(nav.clone(), window, cx)))
     }
 
     fn nav_count(count: usize) -> Div {
@@ -1761,12 +1786,22 @@ impl MainScreen {
                     "nav-all",
                     icon(paths::GRID, 15., accent_color()).into_any_element(),
                     crate::language::tr("Tous les éléments").into(),
-                    is(Nav::All),
+                    is(Nav::All) && !self.category.is_some_and(|kind| self.is_pinned(kind)),
                     Nav::All,
                     cx,
                 )
                 .child(Self::nav_count(all)),
             )
+            .children(crate::templates::ALL.into_iter().filter(|kind| self.is_pinned(*kind)).map(|kind| {
+                Self::nav_row(
+                    (ElementId::from("nav-shortcut"), kind.key()),
+                    kind.art(17.).into_any_element(),
+                    kind.shortcut_label().into(),
+                    is(Nav::All) && self.category == Some(kind),
+                )
+                .child(Self::nav_count(self.count(|item| item.template == kind)))
+                .on_click(cx.listener(move |this, _, window, cx| this.select_scope(Nav::All, Some(kind), window, cx)))
+            }))
             .child(
                 self.nav_item(
                     "nav-favorites",
@@ -2474,7 +2509,7 @@ impl MainScreen {
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
             None => (crate::templates::all_art(17.), crate::language::tr("Toutes les catégories")),
-            Some(kind) => (kind.art(17.), kind.plural()),
+            Some(kind) => (kind.art(17.), kind.shortcut_label()),
         };
         let categories = div()
             .relative()
@@ -2514,7 +2549,7 @@ impl MainScreen {
                     menu = menu.child(
                         Self::column_popover_item(("category", index))
                             .child(kind.art(20.))
-                            .child(div().flex_1().min_w_0().truncate().child(kind.plural()))
+                            .child(div().flex_1().min_w_0().truncate().child(kind.shortcut_label()))
                             .when(self.category == Some(kind), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_category(Some(kind), cx))),
                     );
@@ -3990,6 +4025,15 @@ mod tests {
                 titles
             })
         };
+        assert_eq!(titles(cx).len(), 8);
+        screen.update_in(cx, |screen, window, cx| {
+            use super::{ItemKind, Template};
+            screen.select_scope(Nav::All, Some(Template::Native(ItemKind::Card)), window, cx);
+            let cards = screen.visible_items(cx);
+            assert!(!cards.is_empty());
+            assert!(cards.iter().all(|row| row.template == Template::Native(ItemKind::Card)));
+            screen.select_nav(Nav::All, window, cx);
+        });
         assert_eq!(titles(cx).len(), 8);
         screen.update_in(cx, |screen, window, cx| screen.select_nav(Nav::Favorites, window, cx));
         assert_eq!(titles(cx), ["Boulangerie en ligne", "Vidéo à la demande"]);

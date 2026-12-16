@@ -69,6 +69,10 @@ fn default_view() -> String {
     "all".into()
 }
 
+fn default_sidebar_categories() -> Vec<String> {
+    vec!["card".to_string()]
+}
+
 fn default_theme() -> String {
     "system".into()
 }
@@ -211,6 +215,8 @@ pub struct Settings {
     pub default_view: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_sidebar_categories")]
+    pub sidebar_categories: Vec<String>,
     #[serde(default = "default_theme")]
     pub language: String,
     #[serde(default = "default_density")]
@@ -343,6 +349,7 @@ impl Default for Settings {
             default_save_vault: default_save_vault(),
             default_view: default_view(),
             theme: default_theme(),
+            sidebar_categories: default_sidebar_categories(),
             language: default_theme(),
             density: default_density(),
             ui_zoom: default_ui_zoom(),

@@ -140,6 +140,7 @@ enum Choices {
 }
 
 enum Row {
+    Shortcut(crate::templates::Template),
     Toggle { key: &'static str, title: &'static str, detail: &'static str },
     /// `needs`: a switch that must be on for this choice to mean something.
     Choice { key: &'static str, label: &'static str, choices: Choices, needs: Option<&'static str> },
@@ -275,6 +276,7 @@ fn sections(pane: Pane) -> Vec<Section> {
             ),
             section(Some("Densité"), None, vec![Row::Density]),
             section(Some("Réduire / agrandir l'interface"), None, vec![Row::Zoom]),
+            section(Some("Sidebar shortcuts"), None, crate::templates::ALL.into_iter().map(Row::Shortcut).collect()),
         ],
         Pane::Security => vec![
             section(None, None, vec![choice("activity_retention_days", "Delete local activity after", &[
@@ -1223,6 +1225,26 @@ impl SettingsPage {
             }))
     }
 
+    fn shortcut_row(&self, category: crate::templates::Template, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.values["sidebar_categories"].as_array().is_some_and(|keys| {
+            keys.iter().any(|key| key.as_str() == Some(category.key()))
+        });
+        div()
+            .id((ElementId::from("sidebar-category"), category.key()))
+            .px(px(16.))
+            .py(px(11.))
+            .gap(px(14.))
+            .flex()
+            .items_center()
+            .child(category.art(18.))
+            .child(labels(category.shortcut_label(), ""))
+            .child(switch(on))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.save(json!({"sidebar_categories": {category.key(): !on}}), None, window, cx);
+            }))
+            .into_any_element()
+    }
+
     fn toggle_row(&self, key: &'static str, title: &'static str, detail: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let on = self.values[key].as_bool().unwrap_or(false);
         div()
@@ -1538,6 +1560,7 @@ impl SettingsPage {
                     Row::Touch => self.touch_row(cx),
                     Row::Density => Some(self.density_row(cx)),
                     Row::Zoom => Some(self.zoom_row(cx)),
+                    Row::Shortcut(kind) => Some(self.shortcut_row(*kind, cx)),
                 })
                 .collect();
             if let Some(title) = section.title {
@@ -1661,7 +1684,7 @@ impl Render for SettingsPage {
 #[cfg(test)]
 mod tests {
     // Named one by one: the interface kit exports a `test` attribute of its own.
-    use super::{Choices, PANES, Row, Settings, changed, sections};
+    use super::{Choices, PANES, Row, Settings, changed, logic, sections};
     use serde_json::json;
 
     #[cfg(debug_assertions)]
@@ -1750,6 +1773,18 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_shortcuts_migrate_and_can_be_completely_hidden() {
+        let mut old = json!(Settings::default());
+        old.as_object_mut().unwrap().remove("sidebar_categories");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.sidebar_categories, ["card"]);
+        let cleared = logic::merged(json!(restored), &json!({"sidebar_categories":{"card":false}})).unwrap();
+        assert!(cleared.sidebar_categories.is_empty());
+        assert!(logic::merged(json!(cleared), &json!({"sidebar_categories":{"unknown":true}})).is_err());
+        assert!(logic::merged(json!(cleared), &json!({"sidebar_categories":{"card":"true"}})).is_err());
+    }
+
+    #[test]
     fn every_row_names_a_setting_of_the_kind_it_saves() {
         let defaults = json!(Settings::default());
         for entry in &PANES {
@@ -1771,6 +1806,15 @@ mod tests {
                     Row::Density => {
                         assert_eq!(defaults["density"], "comfortable");
                         changed(defaults.clone(), "density", json!("compact")).unwrap();
+                    }
+                    Row::Shortcut(kind) => {
+                        let enable = json!({"sidebar_categories": {kind.key(): true}});
+                        let enabled = logic::merged(defaults.clone(), &enable).unwrap();
+                        assert!(enabled.sidebar_categories.iter().any(|key| key == kind.key()));
+                        let disable = json!({"sidebar_categories": {kind.key(): false}});
+                        let disabled = logic::merged(json!(enabled), &disable).unwrap();
+                        assert!(!disabled.sidebar_categories.iter().any(|key| key == kind.key()));
+                        assert_eq!(disabled.sidebar_categories.contains(&"card".into()), kind.key() != "card");
                     }
                     Row::Zoom => {
                         assert_eq!(defaults["ui_zoom"], 100);
