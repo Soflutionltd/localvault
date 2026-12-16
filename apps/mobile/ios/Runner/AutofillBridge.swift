@@ -315,7 +315,7 @@ enum CredentialExchangeChannel {
                 return false
             }
             guard let token = userActivity.userInfo?[ASCredentialImportToken] as? UUID else {
-                enqueueError("Jeton d'import Credential Exchange manquant.")
+                enqueueError("missing_transfer_token")
                 return true
             }
             Task {
@@ -325,7 +325,7 @@ enum CredentialExchangeChannel {
                     let jsonString = try serializeToCxfJson(exported)
                     enqueuePayload(jsonString)
                 } catch {
-                    enqueueError("Échec du transfert Credential Exchange : \(error.localizedDescription)")
+                    enqueueError("transfer_failed")
                 }
             }
             return true

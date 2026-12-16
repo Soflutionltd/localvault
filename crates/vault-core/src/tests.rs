@@ -1301,6 +1301,135 @@ fn strict_host_match_limits_domain_lookup_to_exact_subdomain() {
     assert_eq!(exact.len(), 2);
 }
 
+fn device_transfer(collection: &str) -> serde_json::Value {
+    serde_json::json!({"exporter":"1Password","accounts":[{
+        "id":"a", "collections":[{"title":collection, "items":[{"item":"sample"}]}],
+        "items":[{"id":"sample","title":"Sample","scope":{"urls":["https://sample.example"]},
+        "credentials":[
+            {"type":"basic-auth","userName":{"value":"Sample@example"},"password":{"value":"incoming"}},
+            {"type":"totp","secret":"JBSWY3DPEHPK3PXP","digits":6,"period":30},
+            {"type":"passkey","rpId":"sample.example","credentialId":"sample-credential",
+            "userName":"Sample@example","userHandle":"YWxpY2U","key":"YWJjZA"}
+        ]}]
+    }]})
+}
+
+#[test]
+fn device_transfer_defers_archived_ambiguous_and_unknown_destinations() {
+    let (_dir, mut store) = fresh("transfer-scope.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let create = || login("Sample", "https://sample.example", "");
+    let other_item = store.put_item(other, create()).unwrap();
+    let payload = device_transfer("Personal").to_string();
+    for _ in 0..2 {
+        assert_eq!(store.import_credential_exchange(&payload).unwrap().items_deferred, 1);
+    }
+    assert!(store.list_items(primary).unwrap().is_empty());
+    assert!(store.get_item(other_item.id).unwrap().password.is_empty());
+    let first = store.put_item(primary, create()).unwrap();
+    store.archive_item(first.id, true).unwrap();
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_deferred, 1);
+    assert_eq!(store.import_cxf_json(&payload, None).unwrap().items_created, 0);
+    assert!(store.list_items(primary).unwrap().is_empty());
+    assert!(store.get_item(first.id).unwrap().archived);
+    store.archive_item(first.id, false).unwrap();
+    store.put_item(primary, create()).unwrap();
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_deferred, 1);
+    assert!(store.list_items(primary).unwrap().iter().all(|i| i.totp_uri.is_none()));
+    let mut multiple = device_transfer("Other");
+    multiple["accounts"][0]["collections"].as_array_mut().unwrap().push(
+        serde_json::json!({"title":"Personal","items":[{"item":"sample"}]}));
+    for input in [multiple, device_transfer("Unknown"), device_transfer("")] {
+        assert_eq!(store.import_credential_exchange(&input.to_string()).unwrap().items_deferred, 1);
+    }
+    assert_eq!(store.list_vaults().unwrap().len(), 2);
+    let mut accounts = device_transfer("Personal");
+    accounts["accounts"].as_array_mut().unwrap().push(serde_json::json!({}));
+    assert!(store.import_credential_exchange(&accounts.to_string()).is_err());
+}
+
+#[test]
+fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
+    let (_dir, mut store) = fresh("transfer-link.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let mut incoming = device_transfer("Personal");
+    let credentials = incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap();
+    credentials[0]["password"]["value"] = serde_json::json!("  keep spaces  ");
+    credentials[2]["credentialId"] = serde_json::json!("+/8=");
+    let mut repeated = credentials[2].clone();
+    repeated["credentialId"] = serde_json::json!("-_8");
+    credentials.push(repeated);
+    let report = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!(report.passkeys_imported, 1);
+    let saved = store.list_items(primary).unwrap().remove(0);
+    assert_eq!(saved.password.as_str(), "  keep spaces  ");
+    incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().remove(2);
+    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_updated, 0);
+    store.link_item_to_vaults(saved.id, &[other]).unwrap();
+    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_deferred, 1);
+}
+
+#[test]
+fn device_transfer_defers_a_related_host_without_proof_of_identity() {
+    let (_dir, mut store) = fresh("transfer-related.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let mut draft = login("Account", "https://login.sample.example", "keep");
+    draft.username = "Sample@example".into();
+    store.put_item(primary, draft).unwrap();
+    let mut incoming = device_transfer("Personal");
+    incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().pop();
+    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_deferred, 1);
+    assert_eq!(store.list_items(primary).unwrap().len(), 1);
+}
+
+#[test]
+fn device_transfer_detects_passkeys_in_read_only_shares() {
+    let (_owner_dir, mut owner) = fresh("owner.db");
+    let (_reader_dir, mut reader) = fresh("reader.db");
+    let shared = owner.create_vault("Other", VaultKind::Shared).unwrap();
+    let personal = reader.ensure_personal_vault().unwrap();
+    let identity = reader.identity().unwrap();
+    owner.invite(shared, &identity, Role::ReadOnly).unwrap();
+    let bundle = owner.share_bundle(shared, &identity.ed25519).unwrap();
+    reader.accept_share_bundle(&bundle).unwrap();
+    let original = device_transfer("Other").to_string();
+    assert_eq!(owner.import_credential_exchange(&original).unwrap().items_created, 1);
+    sync(&mut owner, &mut reader);
+    assert_eq!(reader.list_items(shared).unwrap()[0].passkeys.len(), 1);
+    let incoming = device_transfer("Personal").to_string();
+    let report = reader.import_credential_exchange(&incoming).unwrap();
+    assert_eq!((report.items_created, report.items_updated, report.items_deferred), (0, 0, 1));
+    assert!(reader.list_items(personal).unwrap().is_empty());
+    assert_eq!(reader.import_credential_exchange(&original).unwrap().items_deferred, 1);
+}
+
+#[test]
+fn device_transfer_enriches_only_the_destination_and_repeats_cleanly() {
+    let (_dir, mut store) = fresh("transfer-update.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let payload = device_transfer("Other").to_string();
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_created, 1);
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_created, 0);
+    let original = store.put_item(primary, login("Sample", "https://sample.example", "keep")).unwrap();
+    let identical_key = device_transfer("Personal").to_string();
+    assert_eq!(store.import_credential_exchange(&identical_key).unwrap().items_deferred, 1);
+    assert!(store.get_item(original.id).unwrap().passkeys.is_empty());
+    let mut incoming = device_transfer("Personal");
+    incoming["accounts"][0]["items"][0]["credentials"][2]["credentialId"] = serde_json::json!("another-id");
+    let first = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!((first.items_updated, first.passkeys_imported), (1,1));
+    let second = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!((second.items_updated, second.items_created, second.passkeys_imported), (0,0,0));
+    let item = store.get_item(original.id).unwrap();
+    assert_eq!(item.password.as_str(), "keep");
+    assert!(item.totp_uri.is_some());
+    assert_eq!(item.passkeys.len(), 1);
+    assert_eq!(store.list_items(other).unwrap()[0].passkeys[0].credential_id,"sample-credential");
+}
+
 #[test]
 fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
     let (_d, mut store) = fresh("cxf-passkeys.db");

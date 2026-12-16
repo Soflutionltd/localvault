@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
@@ -81,7 +82,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     CredentialExchangeBridge.setHandlers(
       onReady: _drainCredentialExchange,
       onError: (msg) {
-        if (mounted) _snack(msg);
+        if (mounted) _snack(credentialTransferError(msg));
       },
     );
     _refreshAll();
@@ -172,34 +173,71 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
       if (err != null && err.isNotEmpty && mounted) {
-        _snack(err);
+        _snack(credentialTransferError(err));
       }
       while (true) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
-        final report = await importCxfJson(jsonPayload: payload);
+        final accounts = await listAccounts();
+        final target = accounts.where((a) => a.active && a.unlocked).firstOrNull;
+        if (!mounted || target == null) return;
+        final source = credentialTransferSource(payload);
+        final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+        if (source == null) {
+          await CredentialExchangeBridge.ackPendingPayload();
+          if (mounted) {
+            _snack(fr
+                ? 'Sélectionnez un seul compte source et relancez le transfert.'
+                : 'Select one source account and start the transfer again.');
+          }
+          continue;
+        }
+        final destination = target.name.trim().isEmpty ? target.email : target.name;
+        final accepted = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => AlertDialog(
+            title: Text(fr ? 'Importer dans « $destination » ?' : 'Import into “$destination”?'),
+            content: Text(fr
+                ? 'Source : $source\n\nSeuls les coffres correspondants seront complétés. Les archives, les fiches ambiguës et les champs déjà remplis resteront intacts.'
+                : 'From $source\n\nOnly matching vaults will be updated. Archived items, ambiguous matches and populated fields will stay unchanged.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(fr ? 'Annuler' : 'Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(fr ? 'Importer' : 'Import'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (accepted != true) {
+          await CredentialExchangeBridge.ackPendingPayload();
+          continue;
+        }
+        final report = await importCredentialExchange(
+          jsonPayload: payload,
+          accountId: target.id,
+        );
         await CredentialExchangeBridge.ackPendingPayload();
         if (!mounted) return;
         await _refreshAll(silent: true);
-        unawaited(syncNow().catchError((_) => 0));
-        final parts = <String>[
-          if (report.passkeysImported > BigInt.zero)
-            '${report.passkeysImported} passkey(s) importée(s)',
-          if (report.itemsUpdated > BigInt.zero)
-            '${report.itemsUpdated} fiche(s) enrichie(s)',
-          if (report.itemsCreated > BigInt.zero)
-            '${report.itemsCreated} nouvelle(s) fiche(s)',
-          if (report.passkeysSkipped > BigInt.zero)
-            '${report.passkeysSkipped} déjà présente(s)',
-        ];
-        _snack(
-          parts.isEmpty
-              ? 'Transfert depuis ${report.exporter} terminé (aucune nouveauté).'
-              : '${report.exporter} : ${parts.join(' · ')}.',
-        );
+        if (!mounted) return;
+        if (report.itemsUpdated + report.itemsCreated > BigInt.zero) {
+          unawaited(syncNow().catchError((_) => 0));
+        }
+        _snack(credentialTransferSummary(report, french: fr));
       }
-    } catch (err) {
-      if (mounted) _snack('Import des passkeys impossible : $err');
+    } catch (_) {
+      if (mounted) {
+        final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+        _snack(fr
+            ? 'Transfert interrompu. Vérifiez le compte déverrouillé avant de réessayer.'
+            : 'Transfer interrupted. Check the unlocked account before retrying.');
+      }
     } finally {
       _credentialExchangeBusy = false;
     }
@@ -2983,4 +3021,42 @@ class _CreateVaultDialogState extends State<_CreateVaultDialog> {
       ],
     );
   }
+}
+
+
+String credentialTransferError(String code) {
+  final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+  if (code == 'missing_transfer_token') {
+    return fr
+        ? 'Autorisation manquante. Relancez le transfert depuis l’application source.'
+        : 'Missing authorization. Start the transfer again in the source app.';
+  }
+  return fr
+      ? 'Le transfert a échoué. Vérifiez le compte source avant de réessayer.'
+      : 'Transfer failed. Check the source account before retrying.';
+}
+
+/// Limit the confirmation to the source name. A payload can contain passwords and keys.
+String? credentialTransferSource(String payload) {
+  final document = jsonDecode(payload);
+  if (document is! Map || document['accounts'] is! List) return null;
+  final accounts = document['accounts'] as List;
+  if (accounts.length != 1 || accounts.first is! Map) return null;
+  final account = accounts.first as Map;
+  final labels = [document['exporter'], account['email'], account['userName']]
+      .whereType<String>()
+      .map((label) => label.trim())
+      .where((label) => label.isNotEmpty)
+      .take(2);
+  return labels.isEmpty ? null : labels.join(' · ');
+}
+
+String credentialTransferSummary(MobileCxfReport report, {required bool french}) {
+  final created = report.itemsCreated;
+  final updated = report.itemsUpdated;
+  final keys = report.passkeysImported;
+  final deferred = report.itemsDeferred;
+  return french
+      ? 'Créations : $created · Mises à jour : $updated · Clés ajoutées : $keys · À vérifier : $deferred'
+      : 'Created $created · Updated $updated · Passkeys added $keys · To review $deferred';
 }

@@ -55,6 +55,46 @@ void main() {
     expect(vault.iconSlug, 'rocket');
   });
 
+  testWidgets('A transfer stays in the confirmed account and ignores repeats', (_) async {
+    final directory = await Directory.systemTemp.createTemp('vault-transfer-');
+    addTearDown(() async {
+      await lockVault();
+      await directory.delete(recursive: true);
+    });
+    await setDeviceId(deviceId: 'localvault-simulator-test-device');
+    await unlockOrCreate(
+      path: '${directory.path}/sample.vault',
+      password: await generatePassword(
+        length: BigInt.from(32),
+        digits: true,
+        symbols: true,
+      ),
+      deviceName: 'Test device',
+      create: true,
+    );
+    final target = (await listAccounts()).singleWhere((account) => account.active);
+    const payload = """{"exporter":"Example","accounts":[{"id":"demo",
+      "collections":[{"title":"Personal","items":[{"item":"sample"}]}],
+      "items":[{"id":"sample","title":"Sample","scope":{"urls":["https://sample.example"]},
+        "credentials":[{"type":"basic-auth","userName":{"value":"user@example.com"},
+          "password":{"value":"synthetic"}},{"type":"totp","secret":"JBSWY3DPEHPK3PXP"}]}]
+    }]}""";
+    await expectLater(
+      importCredentialExchange(jsonPayload: payload, accountId: 'other'),
+      throwsA(predicate((e) => e.toString().contains('Destination account changed'))),
+    );
+    Future<MobileCxfReport> transfer() =>
+        importCredentialExchange(jsonPayload: payload, accountId: target.id);
+    expect((await transfer()).itemsCreated, BigInt.one);
+    final second = await transfer();
+    expect(second.itemsCreated, BigInt.zero);
+    expect(second.itemsUpdated, BigInt.zero);
+    expect(second.itemsDeferred, BigInt.zero);
+    final entries = await listItems(vaultId: null, section: 'all');
+    expect(entries.single.title, 'Sample');
+    expect(entries.single.hasTotp, isTrue);
+  });
+
   for (final secondary in [false, true]) {
     final account = secondary ? 'secondary' : 'primary';
     testWidgets('A new phone needs a fresh code for the $account account', (

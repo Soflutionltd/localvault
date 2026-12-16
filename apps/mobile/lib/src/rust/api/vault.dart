@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `admit_device`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `name_device`, `normalize_domain`, `now_secs`, `opened_as_mobile`, `parse_uuid`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -240,6 +240,15 @@ Future<Mobile1PuxReport> import1Pux({
   path: path,
   preserveVaults: preserveVaults,
   targetVaultId: targetVaultId,
+);
+
+/// Keep the destination pinned while importing, even if a background unlock changes the active session.
+Future<MobileCxfReport> importCredentialExchange({
+  required String jsonPayload,
+  required String accountId,
+}) => RustLib.instance.api.crateApiVaultImportCredentialExchange(
+  jsonPayload: jsonPayload,
+  accountId: accountId,
 );
 
 Future<MobileCxfReport> importCxfJson({
@@ -894,6 +903,7 @@ class MobileCxfExport {
 }
 
 class MobileCxfReport {
+  final BigInt itemsDeferred;
   final String exporter;
   final BigInt itemsCreated;
   final BigInt itemsUpdated;
@@ -902,6 +912,7 @@ class MobileCxfReport {
   final BigInt totalItems;
 
   const MobileCxfReport({
+    required this.itemsDeferred,
     required this.exporter,
     required this.itemsCreated,
     required this.itemsUpdated,
@@ -912,6 +923,7 @@ class MobileCxfReport {
 
   @override
   int get hashCode =>
+      itemsDeferred.hashCode ^
       exporter.hashCode ^
       itemsCreated.hashCode ^
       itemsUpdated.hashCode ^
@@ -924,6 +936,7 @@ class MobileCxfReport {
       identical(this, other) ||
       other is MobileCxfReport &&
           runtimeType == other.runtimeType &&
+          itemsDeferred == other.itemsDeferred &&
           exporter == other.exporter &&
           itemsCreated == other.itemsCreated &&
           itemsUpdated == other.itemsUpdated &&

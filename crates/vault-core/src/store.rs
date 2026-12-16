@@ -24,7 +24,7 @@ use crate::import_1pux::{
 use crate::import_csv::{CsvImportReport, parse_1password_csv, parse_csv_universal};
 use crate::import_cxf::{
     CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
-    parse_cxf_json,
+    normalize_b64url_str, parse_cxf_json,
 };
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::model::{
@@ -4265,7 +4265,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_file(path)?;
-        self.apply_parsed_cxf(parsed, target_vault_id)
+        self.apply_parsed_cxf(parsed, target_vault_id, false)
     }
 
     pub fn import_cxf_json(
@@ -4274,7 +4274,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
-        self.apply_parsed_cxf(parsed, target_vault_id)
+        self.apply_parsed_cxf(parsed, target_vault_id, false)
     }
 
     pub fn export_cxf_json(
@@ -4310,116 +4310,95 @@ impl Store {
         )
     }
 
+    /// Incoming device transfers can only enrich a single account's known vaults.
+    pub fn import_credential_exchange(&mut self, payload: &str) -> Result<CxfImportReport> {
+        let parsed = parse_cxf_json(payload)?;
+        if parsed.source_accounts != 1 {
+            return Err(Error::Message("Select one source account".into()));
+        }
+        self.apply_parsed_cxf(parsed, None, true)
+    }
+
     fn apply_parsed_cxf(
         &mut self,
         parsed: ParsedCxf,
         target_vault_id: Option<uuid::Uuid>,
+        transfer: bool,
     ) -> Result<CxfImportReport> {
-        let default_vault_id = match target_vault_id {
-            Some(vid) => vid,
-            None => self.ensure_personal_vault()?,
+        let default_vault = match (target_vault_id, transfer) {
+            (Some(id), _) => Some(id),
+            (None, false) => Some(self.ensure_personal_vault()?),
+            (None, true) => None,
         };
-        let writable_vaults: HashSet<uuid::Uuid> = self
-            .list_vaults()?
-            .into_iter()
+        let vaults = self.list_vaults()?;
+        let writable_vaults: HashSet<uuid::Uuid> = vaults.iter()
             .filter(|v| v.role.can_write())
             .map(|v| v.id)
             .collect();
-        if !writable_vaults.contains(&default_vault_id) { return Err(Error::AccessDenied) }
+        if default_vault.is_some_and(|id| !writable_vaults.contains(&id)) {
+            return Err(Error::AccessDenied);
+        }
         let mut vaults_created = Vec::new();
-        let mut all_existing: Vec<Item> = self
-            .list_all_items()?
-            .into_iter()
-            .filter(|item| writable_vaults.contains(&item.vault_id) && target_vault_id.is_none_or(|id| id == item.vault_id))
-            .collect();
+        let mut all_existing = self.list_all_items()?;
+        all_existing.extend(self.list_archived_items()?);
+        // Direct transfers must detect existing credentials even in read-only shares.
+        if !transfer {
+            all_existing.retain(|item| writable_vaults.contains(&item.vault_id)
+                && target_vault_id.is_none_or(|id| id == item.vault_id));
+        }
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
+        let mut items_deferred = 0u64;
         let mut passkeys_imported = 0u64;
         let mut passkeys_skipped = 0u64;
         let total_items = parsed.items.len() as u64;
 
         for entry in parsed.items {
             let draft = entry.draft;
-            let resolved_vault_id = if let Some(vid) = target_vault_id {
-                vid
-            } else if let Some(coll) = entry.collection_name.as_deref() {
-                self.resolve_1pux_target_vault(coll, "", &mut vaults_created)?
-            } else {
-                default_vault_id
-            };
-
-            // 1. Check if any incoming passkey already exists by credential_id
-            let mut matched_idx: Option<usize> = None;
-            for pk in &draft.passkeys {
-                if !pk.credential_id.is_empty()
-                    && let Some(idx) = all_existing.iter().position(|existing| {
-                        existing
-                            .passkeys
-                            .iter()
-                            .any(|epk| epk.credential_id == pk.credential_id)
-                    })
-                {
-                    matched_idx = Some(idx);
-                    break;
-                }
-            }
-
-            // 2. Otherwise match existing item in writable vault by (host + username) or (title + username)
-            if matched_idx.is_none() {
-                let candidate_hosts: Vec<String> = draft
-                    .urls
-                    .iter()
-                    .cloned()
-                    .chain(
-                        draft
-                            .passkeys
-                            .iter()
-                            .filter(|pk| !pk.rp_id.is_empty())
-                            .map(|pk| format!("https://{}", pk.rp_id)),
-                    )
-                    .collect();
-                let draft_user = draft.username.trim().to_ascii_lowercase();
-                let draft_title = draft.title.trim().to_ascii_lowercase();
-
-                matched_idx = all_existing.iter().position(|existing| {
-                    if existing.kind != draft.kind {
-                        return false;
-                    }
-                    let existing_user = existing.username.trim().to_ascii_lowercase();
-                    let user_matches = if !draft_user.is_empty() && !existing_user.is_empty() {
-                        draft_user == existing_user
-                    } else if !draft.passkeys.is_empty() {
-                        draft.passkeys.iter().any(|pk| {
-                            !pk.user_name.is_empty()
-                                && pk.user_name.trim().eq_ignore_ascii_case(&existing_user)
-                        }) || (draft_user.is_empty() && existing_user.is_empty())
-                    } else {
-                        draft_user == existing_user
-                    };
-                    if !user_matches {
-                        return false;
-                    }
-                    let host_matches = !candidate_hosts.is_empty()
-                        && existing.urls.iter().any(|u| {
-                            candidate_hosts.iter().any(|ch| hosts_match(u, ch))
-                        });
-                    let title_matches =
-                        !draft_title.is_empty() && existing.title.trim().to_ascii_lowercase() == draft_title;
-                    host_matches || title_matches
+            let name = entry.collection_name.as_deref().unwrap_or("").trim();
+            let lower = name.to_lowercase();
+            let destination = if transfer {
+                let personal = matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
+                let mut candidates = vaults.iter().filter(|v| {
+                    if personal { v.kind == VaultKind::Personal }
+                    else { v.kind != VaultKind::Personal && v.name.trim().to_lowercase() == lower }
                 });
-            }
+                candidates.next().filter(|v| {
+                    !name.is_empty() && !parsed.ambiguous_collections.contains(&lower)
+                        && candidates.next().is_none() && v.role.can_write()
+                        && draft.kind == ItemKind::Login
+                }).map(|v| v.id)
+            } else if let Some(vid) = target_vault_id {
+                Some(vid)
+            } else if !name.is_empty() {
+                Some(self.resolve_1pux_target_vault(name, "", &mut vaults_created)?)
+            } else if entry.collection_name.is_none() {
+                default_vault
+            } else {
+                None
+            };
+            let Some(resolved_vault_id) = destination else {
+                items_deferred += 1;
+                continue;
+            };
+            let matched_idx = match cxf_match(&all_existing, &draft, resolved_vault_id, transfer) {
+                CxfMatch::Existing(index) => Some(index),
+                CxfMatch::New => None,
+                CxfMatch::Deferred => {
+                    items_deferred += 1;
+                    continue;
+                }
+            };
 
             if let Some(idx) = matched_idx {
                 let mut existing = all_existing[idx].clone();
                 let mut changed = false;
 
                 for pk in draft.passkeys {
-                    let already_present = existing.passkeys.iter().any(|epk| {
-                        (!pk.credential_id.is_empty() && epk.credential_id == pk.credential_id)
-                            || (!pk.rp_id.is_empty()
-                                && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                                && epk.user_name.eq_ignore_ascii_case(&pk.user_name)
-                                && epk.credential_id.is_empty() == pk.credential_id.is_empty())
+                    let already_present = existing.passkeys.iter().any(|known| {
+                        known.rp_id.eq_ignore_ascii_case(&pk.rp_id)
+                            && normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&pk.credential_id)
+                            && (!pk.credential_id.is_empty() || known.user_name == pk.user_name)
                     });
                     if already_present {
                         passkeys_skipped += 1;
@@ -4484,6 +4463,7 @@ impl Store {
             passkeys_imported,
             passkeys_skipped,
             total_items,
+            items_deferred,
         })
     }
 
@@ -6957,6 +6937,64 @@ fn sql_i64(value: u64) -> i64 {
 
 fn sql_err(err: Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+}
+
+enum CxfMatch {
+    New,
+    Existing(usize),
+    Deferred,
+}
+
+fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfer: bool) -> CxfMatch {
+    let user = draft.username.trim();
+    let mut matched = None;
+    let mut elsewhere = false;
+    let hosts: HashSet<_> = draft.urls.iter().filter_map(|url| crate::model::normalize_host(url))
+        .chain(draft.passkeys.iter().map(|pk| pk.rp_id.to_lowercase())).collect();
+    for (index, item) in existing.iter().enumerate() {
+        let same_key = draft.passkeys.iter().any(|pk| !pk.credential_id.is_empty()
+            && item.passkeys.iter().any(|known| normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&pk.credential_id)
+                && known.rp_id.eq_ignore_ascii_case(&pk.rp_id)));
+        let same_user = item.username.trim().eq_ignore_ascii_case(user);
+        if !same_key && (draft.kind != item.kind
+            || (!same_user && !user.is_empty() && !item.username.trim().is_empty())) {
+            continue;
+        }
+        let same_title = draft.title.trim().eq_ignore_ascii_case(item.title.trim());
+        let same_host = item.urls.iter().filter_map(|url| crate::model::normalize_host(url))
+            .any(|host| hosts.contains(&host)
+                || draft.passkeys.iter().any(|pk| !pk.rp_id.is_empty()
+                    && (same_title || (!pk.rp_name.is_empty() && pk.rp_name.trim().eq_ignore_ascii_case(item.title.trim())))
+                    && host.ends_with(&format!(".{}", pk.rp_id.to_lowercase()))
+                    && hosts_match(&host, &pk.rp_id)))
+            || item.passkeys.iter().any(|pk| hosts.contains(&pk.rp_id.to_lowercase()));
+        if !same_key && !same_host && !same_title {
+            if transfer && same_user && item.urls.iter().any(|url| hosts.iter().any(|host| hosts_match(url, host))) {
+                return CxfMatch::Deferred;
+            }
+            continue;
+        }
+        if item.vault_id != vault_id {
+            if transfer && same_key {
+                return CxfMatch::Deferred;
+            }
+            elsewhere = true;
+            continue;
+        }
+        // Never guess between identities, restore an archive, or attach a secret to a namesake.
+        if item.archived || item.link_id.is_some() || matched.is_some() || !same_user || item.kind != draft.kind
+            || (!same_key && !same_host && !hosts.is_empty() && !item.urls.is_empty())
+            || (transfer && !same_key && (user.is_empty() || !same_host))
+        {
+            return CxfMatch::Deferred;
+        }
+        matched = Some(index);
+    }
+    match matched {
+        Some(index) => CxfMatch::Existing(index),
+        None if transfer && elsewhere => CxfMatch::Deferred,
+        None => CxfMatch::New,
+    }
 }
 
 fn find_matching_1pux_item_index(

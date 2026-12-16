@@ -312,6 +312,7 @@ pub struct MobilePasskey {
 
 #[derive(Debug, Clone)]
 pub struct MobileCxfReport {
+    pub items_deferred: u64,
     pub exporter: String,
     pub items_created: u64,
     pub items_updated: u64,
@@ -1705,6 +1706,33 @@ pub fn import_1pux(
     })
 }
 
+/// Keep the destination pinned while importing, even if a background unlock changes the active session.
+pub fn import_credential_exchange(
+    json_payload: String,
+    account_id: String,
+) -> Result<MobileCxfReport, String> {
+    let payload = Zeroizing::new(json_payload);
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.active_account_id != account_id {
+        return Err("Destination account changed".into());
+    }
+    let session = guard.sessions.get(&account_id).ok_or("Destination account locked")?;
+    let report = session.node.store().lock().unwrap_or_else(|err| err.into_inner())
+        .import_credential_exchange(&payload).map_err(|err| err.to_string())?;
+    if report.items_created + report.items_updated > 0 {
+        session.node.notify_local_change();
+    }
+    Ok(MobileCxfReport {
+        exporter: report.exporter,
+        items_created: report.items_created,
+        items_updated: report.items_updated,
+        items_deferred: report.items_deferred,
+        passkeys_imported: report.passkeys_imported,
+        passkeys_skipped: report.passkeys_skipped,
+        total_items: report.total_items,
+    })
+}
+
 pub fn import_cxf_json(
     json_payload: String,
     target_vault_id: Option<String>,
@@ -1718,6 +1746,7 @@ pub fn import_cxf_json(
             .import_cxf_json(&json_payload, target_vid)
             .map_err(|e| e.to_string())?;
         Ok(MobileCxfReport {
+            items_deferred: report.items_deferred,
             exporter: report.exporter,
             items_created: report.items_created,
             items_updated: report.items_updated,
@@ -1741,6 +1770,7 @@ pub fn import_cxf_file(
             .import_cxf_file(Path::new(&path), target_vid)
             .map_err(|e| e.to_string())?;
         Ok(MobileCxfReport {
+            items_deferred: report.items_deferred,
             exporter: report.exporter,
             items_created: report.items_created,
             items_updated: report.items_updated,
