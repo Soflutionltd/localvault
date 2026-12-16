@@ -2061,15 +2061,11 @@ impl MainScreen {
                             )
                             .when(self.popover == Some(Popover::Help), |wrap| {
                                 let mut menu = Self::column_popover("help-menu").right_0().w(px(350.))
-                                    .child(Self::column_popover_item("help-tutorials")
-                                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(crate::language::tr("Tutoriels")))
-                                        .child(icon(paths::CHEVRON_RIGHT, 14., accent_color()))
+                                    .child(Self::help_action("help-tutorials", "Tutoriels")
                                         .on_click(cx.listener(|this, _, w, cx| this.open_tutorials(w, cx))));
                                 for (index, (label, url)) in HELP_LINKS.into_iter().enumerate() {
                                     menu = menu.child(
-                                        Self::column_popover_item(("help-link", index))
-                                            .child(div().flex_1().min_w_0().truncate().child(crate::language::tr(label)))
-                                            .child(icon(paths::ARROW_RIGHT, 13., secondary_color()))
+                                        Self::help_action(("help-link", index), label)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.close_popover(cx);
                                                 cx.open_url(url);
@@ -2726,6 +2722,12 @@ impl MainScreen {
             .rounded(px(8.))
             .text_size(px(13.5))
             .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+    }
+
+    fn help_action(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
+        Self::column_popover_item(id)
+            .child(div().flex_1().min_w_0().truncate().child(crate::language::tr(label)))
+            .child(icon(paths::ARROW_RIGHT, 13., secondary_color()))
     }
 
     /// `drawAccountMenu()`: the accounts, then what concerns them, the settings and the lock.
