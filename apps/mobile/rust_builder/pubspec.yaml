@@ -24,8 +24,7 @@ flutter:
     platforms:
       android:
         ffiPlugin: true
-      ios:
-        ffiPlugin: true
+      # iOS links the Rust library directly from the Runner Podfile.
       linux:
         ffiPlugin: true
       macos:
