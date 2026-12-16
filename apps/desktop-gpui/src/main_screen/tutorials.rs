@@ -360,16 +360,19 @@ impl MainScreen {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(18.))
-            .px(px(20.))
+            .gap(px(14.))
+            // The transparent Mac title bar shares this row with the native window controls.
+            .pl(px(if cfg!(target_os = "macos") { 92. } else { 24. }))
+            .pr(px(24.))
             .h(px(58.))
-            .bg(rgb(surface_color()))
-            .border_b_1()
-            .border_color(neutral_tint(BORDER_ALPHA))
-            .child(self.arrows(cx))
+            .child(self.arrows(cx).debug_selector(|| "guide-navigation".into()))
             .child(
                 div()
+                    .id("guide-title")
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     .text_color(rgb(secondary_color()))
                     .child(format!("{}   /   {}", tr("Help"), tr("Tutorials"))),
             )
@@ -380,6 +383,7 @@ impl MainScreen {
                     ButtonTone::Ghost,
                     false,
                 )
+                .debug_selector(|| "review-tour".into())
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.navigate(false, w, cx);
                     this.start_welcome(false, w, cx);
@@ -392,6 +396,7 @@ impl MainScreen {
                     ButtonTone::Secondary,
                     false,
                 )
+                .debug_selector(|| "exit-guide".into())
                 .on_click(cx.listener(|this, _, w, cx| this.navigate(false, w, cx))),
             );
         let mut menu = div().flex().flex_col().flex_none().w(px(200.)).gap(px(5.));
@@ -545,6 +550,42 @@ impl MainScreen {
 #[cfg(test)]
 mod tests {
     use super::SECTIONS;
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn tutorial_navigation_clears_the_window_controls(cx: &mut gpui_kit::TestAppContext) {
+        use super::{MainScreen, Snapshot};
+        use gpui_kit::{component, px, size, AppContext as _, Modifiers};
+
+        cx.update(component::init);
+        let folder = tempfile::tempdir().unwrap();
+        let store = crate::demo::open_demo_vault(&folder.path().join("vault.db"), "example-only-demo").unwrap();
+        let snapshot = Snapshot::read(store).unwrap();
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot, window, cx));
+            view = Some(screen.clone());
+            component::Root::new(screen, window, cx)
+        });
+        let screen = view.unwrap();
+        screen.update_in(cx, |screen, window, cx| screen.open_tutorials(window, cx));
+        for (width, height) in [(1140., 760.), (900., 560.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let arrows = cx.debug_bounds("guide-navigation").unwrap();
+            let tour = cx.debug_bounds("review-tour").unwrap();
+            let exit = cx.debug_bounds("exit-guide").unwrap();
+            assert!(arrows.left() >= px(if cfg!(target_os = "macos") { 88. } else { 24. }));
+            assert!(arrows.right() < tour.left() && tour.right() < exit.left());
+            assert!(exit.right() <= px(width - 20.));
+            assert_eq!(arrows.center().y, exit.center().y);
+        }
+        let exit = cx.debug_bounds("exit-guide").unwrap();
+        cx.simulate_click(exit.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(screen.read_with(cx, |screen, _| screen.tutorials.is_none()));
+    }
+
     #[test]
     fn every_guide_has_localized_steps_and_valid_callouts() {
         for section in SECTIONS {
