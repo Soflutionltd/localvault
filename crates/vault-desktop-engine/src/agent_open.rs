@@ -482,14 +482,15 @@ pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value, access
                 .ok_or("élément introuvable dans les coffres ouverts aux agents")?;
             let disclosure = access.reveal(&item, cmd == "totp")?;
             if cmd == "totp" {
-                log_read(state, &open.entry.account_id, "two-factor code read by an agent while locked", &item);
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
                 let code = ui(totp_now(uri))?;
+                log_read(state, &open.entry.account_id, "two-factor code read by an agent while locked", &item);
                 return Ok(json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }));
             }
-            log_read(state, &open.entry.account_id, "item read by an agent while locked", &item);
             let (acc_name, acc_color) = account_meta(state, &open.entry.account_id);
-            item_for_agent(&item, &open.entry.account_id, &acc_name, &acc_color).map(|v| disclosure.filter(v))
+            let response = disclosure.filter(item_for_agent(&item, &open.entry.account_id, &acc_name, &acc_color)?);
+            log_read(state, &open.entry.account_id, "item read by an agent while locked", &item);
+            Ok(response)
         }
         other => Err(format!("commande indisponible tant que LocalVault est verrouillé : {other}")),
     }

@@ -5564,27 +5564,28 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             } else {
                 None
             };
-            if is_mcp {
-                let _ = with_item_store(state, id, |_, store| {
-                    let action = if cmd == "totp" {
-                        "two-factor code read by an agent"
-                    } else {
-                        "item read by an agent"
-                    };
+            // Attribute only successful reads to the account that served the request.
+            let record_read = |action: &str| {
+                let _ = with_account_store(state, &acc_id, |store| {
                     mcp_tools::record_agent_access(store, action, &item);
                     Ok(())
                 });
-            }
+            };
             if cmd == "totp" {
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
                 let code = ui(totp_now(uri))?;
+                if is_mcp {
+                    record_read("two-factor code read by an agent");
+                }
                 Ok(json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }))
             } else {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 if is_af_only {
                     item_redacted_for(&item, &acc_id, &acc_name, &acc_color)
                 } else if let Some(disclosure) = disclosure {
-                    item_for_agent(&item, &acc_id, &acc_name, &acc_color).map(|v| disclosure.filter(v))
+                    let response = disclosure.filter(item_for_agent(&item, &acc_id, &acc_name, &acc_color)?);
+                    record_read("item read by an agent");
+                    Ok(response)
                 } else {
                     item_secret_for(&item, &acc_id, &acc_name, &acc_color)
                 }
@@ -10012,6 +10013,23 @@ mod tests {
             assert_eq!(ids, expected);
         };
         check_permissions(false);
+        let without_code = with_account_store_mut(&state, PRIMARY_ACCOUNT_ID, |store| {
+            let mut plain = draft("Example", "https://example.org", "test-only");
+            plain.username.clear();
+            ui(store.put_item(agents, plain))
+        }).unwrap();
+        let missing_code = || {
+            let answer = agent_call(&state, json!({ "cmd": "totp", "item_id": without_code.id }));
+            assert_eq!(answer["error"], "code 2FA absent");
+        };
+        missing_code();
+        with_account_store(&state, PRIMARY_ACCOUNT_ID, |store| {
+            let events = ui(store.list_activity(500))?;
+            let id = without_code.id.to_string();
+            assert!(!events.iter().any(|event| event.kind == mcp_tools::AGENT_ACTIVITY_KIND
+                && event.item_id.as_ref() == Some(&id)));
+            Ok(())
+        }).unwrap();
         let open_reply = handle_ipc(
             &state,
             json!({ "id": 0, "client": "mcp", "cmd": "reveal", "item_id": shared.id.to_string() }),
@@ -10020,6 +10038,8 @@ mod tests {
         assert!(agent_open::set_open(&state, personal, true).is_err());
         agent_open::set_open(&state, agents, true).unwrap();
         lock_account(&state, None).await;
+        missing_code();
+        assert!(state.locked_agent_reads.lock().unwrap().is_empty());
 
         let found = handle_ipc(
             &state,
