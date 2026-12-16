@@ -5469,20 +5469,35 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             if force_autofill_only {
                 return Ok(json!({ "identities": [], "cards": [] }));
             }
-            let mut all_items = Vec::new();
-            for acc_id in target_unlocked_account_ids(state, scope) {
-                if let Ok(items) = with_account_store(state, &acc_id, |store| {
-                    let af = autofill_only_vault_set(store);
-                    let list = ui(store.list_all_items())?;
-                    Ok(list
-                        .into_iter()
-                        .filter(|item| !af.contains(&item.vault_id))
-                        .collect::<Vec<_>>())
-                }) {
-                    all_items.extend(items);
-                }
+            // Skip excluded vaults before decryption. One inaccessible vault must not
+            // discard the cards already read from the rest of this account.
+            let mut profiles = Vec::new();
+            let mut unavailable = false;
+            let unlocked = target_unlocked_account_ids(state, scope);
+            for acc_id in &unlocked {
+                let read = with_account_store(state, acc_id, |store| {
+                    for vault in ui(store.list_vaults())? {
+                        if !vault.role.can_reveal_secret() || !vault_allowed(vault.id, vault_ids.as_ref()) {
+                            continue;
+                        }
+                        match store.list_items(vault.id) {
+                            Ok(items) => profiles.extend(items.into_iter().filter(|item| {
+                                matches!(item.kind, ItemKind::Card | ItemKind::Identity)
+                            })),
+                            Err(_) => unavailable = true,
+                        }
+                    }
+                    Ok(())
+                });
+                unavailable |= read.is_err();
             }
-            Ok(autofill_profiles_json(&all_items, vault_ids.as_ref()))
+            let mut response = autofill_profiles_json(&profiles, vault_ids.as_ref());
+            response["accounts_opening"] = json!(account_link::is_opening_others());
+            response["profiles_unavailable"] = json!(unavailable);
+            response["has_locked_accounts"] = json!(current_settings.accounts.iter().any(|account| {
+                scope.is_none_or(|id| id == account.id) && !unlocked.contains(&account.id)
+            }));
+            Ok(response)
         }
         "search" => {
             if force_autofill_only {

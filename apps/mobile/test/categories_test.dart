@@ -17,6 +17,21 @@ void main() {
     expect(defaultFieldsForKind('ssh').any((f) => f.kind == 'password'), isTrue);
   });
 
+  test('cards offer one billing address, preserving imported and localised fields', () {
+    const saved = MobileCustomField(name: 'Billing ZIP', value: '01234', kind: 'text', section: 'Billing address');
+    const shipping = MobileCustomField(name: 'City', value: 'Demo', kind: 'text', section: 'Versand');
+    expect(withCardBillingFields([shipping], 'en').where((field) => field.name == 'City').length, 2);
+    final fields = withCardBillingFields([saved], 'fr');
+    expect(fields.length, 6);
+    expect(fields.first.value, '01234');
+    expect(fields.map((f) => f.name), containsAll(['Adresse', 'Ville', 'Pays']));
+    for (final language in ['fr', 'es', 'it', 'de', 'pt', 'en', 'unknown']) {
+      final card = withCardBillingFields(defaultFieldsForKind('card'), language);
+      expect(card.where((f) => isCardBillingSection(f.section)).length, 6);
+      expect(withCardBillingFields(card, 'fr').length, card.length);
+    }
+  });
+
   test('API keys and tokens can be added to any item and stay masked', () {
     expect(addableFieldChoices.singleWhere((c) => c.name == 'Clé API ou jeton').kind, 'password');
   });

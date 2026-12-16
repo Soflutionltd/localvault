@@ -454,6 +454,30 @@ const FIELD_TYPES: [(&str, &str, &str, &str); 11] = [
 ];
 
 /// `defaultFieldsForKind()`: name, value, kind, section, placeholder.
+const CARD_ADDRESS: [(&str, &[&str]); 6] = [
+    ("Street address", &["address", "address line 1", "adresse de facturation", "billing address", "street", "rue"]),
+    ("Address line 2", &["address2", "adresse 2", "complément"]),
+    ("Postal code", &["zip", "postcode", "cp"]),
+    ("City", &["town", "commune"]),
+    ("State or province", &["state", "province", "region", "région"]),
+    ("Country", &[]),
+];
+
+fn billing_label_matches(label: &str, key: &'static str, aliases: &[&str]) -> bool {
+    let lower = label.trim().to_lowercase();
+    let name = lower.strip_prefix("billing ").unwrap_or(&lower);
+    aliases.contains(&name) || ["en", "fr", "es", "it", "de", "pt"].iter().any(|locale| {
+        let translated = crate::language::translated(key, locale).to_lowercase();
+        translated == lower || translated == name
+    })
+}
+
+fn is_delivery_section(section: &str) -> bool {
+    let section = section.to_lowercase();
+    ["shipping", "delivery", "livraison", "versand", "liefer", "envío", "envio", "spedizione", "entrega"]
+        .iter().any(|word| section.contains(word))
+}
+
 fn default_fields(kind: ItemKind) -> &'static [(&'static str, &'static str, &'static str, &'static str, &'static str)] {
     match kind {
         ItemKind::Card => &[
@@ -638,6 +662,22 @@ impl ItemEditor {
                     editor.push_field(FieldSeed { name, value, kind, placeholder }, section, window, cx);
                 }
                 editor.title.update(cx, |state, cx| state.focus(window, cx));
+            }
+        }
+        if template == Template::Native(ItemKind::Card) {
+            let section_name = existing.and_then(|item| item.custom_fields.iter()
+                .find(|field| billing_label_matches(&field.section, "Billing address", &[])))
+                .map_or_else(|| crate::language::tr("Billing address"), |field| field.section.as_str());
+            for (key, aliases) in CARD_ADDRESS {
+                if existing.is_some_and(|item| item.custom_fields.iter().any(|field| {
+                    field.kind == "text" && !is_delivery_section(&field.section)
+                        && billing_label_matches(&field.name, key, aliases)
+                })) {
+                    continue;
+                }
+                let section = editor.section_key(section_name, window, cx);
+                let seed = FieldSeed { name: crate::language::tr(key), value: "", kind: "text", placeholder: "" };
+                editor.push_field(seed, section, window, cx);
             }
         }
         if template == Template::Native(ItemKind::Identity)
@@ -1807,6 +1847,21 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{looks_like_a_site, parse_recovery_codes, recovery_codes_json};
+
+    #[test]
+    fn card_address_fields_survive_language_changes_without_duplicates() {
+        for locale in ["en", "fr", "es", "it", "de", "pt"] {
+            for (key, _) in super::CARD_ADDRESS {
+                let name = crate::language::translated(key, locale);
+                assert_eq!(super::CARD_ADDRESS.iter().filter(|(candidate, aliases)|
+                    super::billing_label_matches(name, candidate, aliases)).count(), 1);
+            }
+        }
+        assert!(super::is_delivery_section("Lieferadresse"));
+        assert!(!super::is_delivery_section("Rechnungsadresse"));
+        assert!(super::billing_label_matches("Billing address", "Billing address", &[]));
+        assert!(super::billing_label_matches("Billing ZIP", "Postal code", &["zip"]));
+    }
 
     #[test]
     fn a_site_needs_a_host_with_a_dot() {

@@ -103,7 +103,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             ? tpl.defaultFields
             : defaultFieldsForKind(_kind));
     final initialRecovery = <RecoveryCodeEntry>[];
-    for (final f in initialFields) {
+    for (final f in _editorFields(initialFields)) {
       if (f.kind == 'recovery_codes') {
         final parsed = parseRecoveryCodes(f.value);
         initialRecovery.addAll(parsed);
@@ -321,6 +321,10 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     }
   }
 
+  List<MobileCustomField> _editorFields(List<MobileCustomField> fields) => _kind == 'card'
+      ? withCardBillingFields(fields, WidgetsBinding.instance.platformDispatcher.locale.languageCode)
+      : fields;
+
   void _changeKind(String nextKind) {
     if (nextKind == _kind) return;
     setState(() {
@@ -330,7 +334,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           f.dispose();
         }
         _fields.clear();
-        for (final f in defaultFieldsForKind(nextKind)) {
+        for (final f in _editorFields(defaultFieldsForKind(nextKind))) {
           _fields.add(_EditableField(name: f.name, value: f.value, kind: f.kind, section: f.section));
         }
       }
@@ -364,6 +368,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           .toList();
       final urls = _urlCtrl.text.trim().isEmpty ? <String>[] : <String>[_urlCtrl.text.trim()];
       final customFields = _fields
+          .where((f) => _kind != 'card' || !isCardBillingSection(f.section) || f.valueCtrl.text.trim().isNotEmpty)
           .map(
             (f) => MobileCustomField(
               name: f.nameCtrl.text.trim(),
@@ -688,48 +693,61 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             const SizedBox(height: 12),
           ],
           for (var i = 0; i < _fields.length; i++) ...[
-            Row(
-              children: [
-                Expanded(
-                  flex: 4,
-                  child: TextField(
-                    controller: _fields[i].nameCtrl,
-                    decoration: const InputDecoration(labelText: 'Libellé'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 6,
-                  child: TextField(
-                    controller: _fields[i].valueCtrl,
-                    obscureText: _fields[i].isSecret && _fields[i].isObscured,
-                    autocorrect: !_fields[i].isSecret,
-                    enableSuggestions: !_fields[i].isSecret,
-                    decoration: InputDecoration(
-                      labelText: _fields[i].isSecret ? 'Valeur secrète' : 'Valeur',
-                      suffixIcon: _fields[i].isSecret
-                          ? IconButton(
-                              icon: Icon(
-                                _fields[i].isObscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                              ),
-                              tooltip: _fields[i].isObscured ? 'Afficher' : 'Masquer',
-                              onPressed: () => setState(() => _fields[i].isObscured = !_fields[i].isObscured),
-                            )
-                          : null,
+            if (_kind == 'card' && isCardBillingSection(_fields[i].section) &&
+                (i == 0 || _fields[i - 1].section != _fields[i].section))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(_fields[i].section, style: Theme.of(context).textTheme.titleMedium),
+              ),
+            if (_kind == 'card' && _fields[i].kind == 'text' &&
+                isCardBillingSection(_fields[i].section) && isCardBillingLabel(_fields[i].nameCtrl.text))
+              TextField(
+                controller: _fields[i].valueCtrl,
+                decoration: InputDecoration(labelText: _fields[i].nameCtrl.text),
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: TextField(
+                      controller: _fields[i].nameCtrl,
+                      decoration: const InputDecoration(labelText: 'Libellé'),
                     ),
                   ),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.remove_circle_outline, size: 20),
-                  onPressed: () {
-                    setState(() {
-                      _fields[i].dispose();
-                      _fields.removeAt(i);
-                    });
-                  },
-                ),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 6,
+                    child: TextField(
+                      controller: _fields[i].valueCtrl,
+                      obscureText: _fields[i].isSecret && _fields[i].isObscured,
+                      autocorrect: !_fields[i].isSecret,
+                      enableSuggestions: !_fields[i].isSecret,
+                      decoration: InputDecoration(
+                        labelText: _fields[i].isSecret ? 'Valeur secrète' : 'Valeur',
+                        suffixIcon: _fields[i].isSecret
+                            ? IconButton(
+                                icon: Icon(
+                                  _fields[i].isObscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                                ),
+                                tooltip: _fields[i].isObscured ? 'Afficher' : 'Masquer',
+                                onPressed: () => setState(() => _fields[i].isObscured = !_fields[i].isObscured),
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.remove_circle_outline, size: 20),
+                    onPressed: () {
+                      setState(() {
+                        _fields[i].dispose();
+                        _fields.removeAt(i);
+                      });
+                    },
+                  ),
+                ],
+              ),
             const SizedBox(height: 10),
           ],
           Align(
