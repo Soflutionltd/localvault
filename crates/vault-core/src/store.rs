@@ -1,3 +1,7 @@
+#[path = "item_history.rs"]
+mod item_history;
+pub use item_history::{ItemAction, ItemEvent, ItemOrigin, ItemPlatform};
+use item_history::{Stamp, StampedItem};
 #[path = "enterprise.rs"]
 mod enterprise;
 
@@ -173,6 +177,7 @@ pub struct Store {
     /// The app this store is opened in: vaults its managers closed to that app stay locked.
     /// `None` (tests, tools) enforces nothing.
     app: Option<AppKind>,
+    origin: Option<ItemOrigin>,
 }
 
 impl std::fmt::Debug for Store {
@@ -230,6 +235,7 @@ impl Store {
             conn,
             device_tag: None,
             app: None,
+            origin: None,
             unlocked: Some(Unlocked {
                 signing_seed,
                 exchange_seed,
@@ -332,6 +338,7 @@ impl Store {
             conn,
             device_tag: None,
             app: None,
+            origin: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -1314,6 +1321,7 @@ impl Store {
             conn,
             device_tag: None,
             app: None,
+            origin: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -1470,7 +1478,7 @@ impl Store {
             item.deleted = true;
             item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
             item.key_version = version;
-            let payload = seal_item(&dek, &item)?;
+            let payload = seal_item(&dek, &item, Stamp::new(ItemOrigin::System, ItemAction::Rekeyed))?;
             delete_ops.push(self.sign_op(&item, payload)?);
         }
         let removal = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
@@ -1880,7 +1888,7 @@ impl Store {
         for mut item in plaintext {
             item.key_version = new_version;
             item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
-            let payload = seal_item(&new_dek, &item)?;
+            let payload = seal_item(&new_dek, &item, Stamp::new(ItemOrigin::System, ItemAction::Rekeyed))?;
             ops.push(self.sign_op(&item, payload)?);
         }
         let mut removals = Vec::new();
@@ -3109,8 +3117,10 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
+        let row = self.find_item_row(id)?;
+        let existing_row = row.is_some();
         let (existing_archived, existing_attachments, existing_passkeys, existing_link, previous) =
-            if let Some(existing) = self.find_item_row(id)? {
+            if let Some(existing) = row {
                 if existing.vault_id != vault_id {
                     return Err(Error::Message("entrée rattachée à un autre coffre".into()));
                 }
@@ -3177,7 +3187,12 @@ impl Store {
             key_version: version,
             link_id: existing_link,
         };
-        self.commit_item(&item, ts, counter)?;
+        let action = match previous.as_ref() {
+            None if !existing_row => ItemAction::Created,
+            Some(old) if old.password != item.password => ItemAction::PasswordChanged,
+            _ => ItemAction::Edited,
+        };
+        self.commit_item(&item, ts, counter, action)?;
         if item.link_id.is_some()
             && let Some(previous) = previous.as_ref()
             && !previous.same_linked_content(&item)
@@ -3334,7 +3349,7 @@ impl Store {
         let mut counter = self.hlc_counter;
         item.passkeys.push(passkey);
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::PasskeyAdded)?;
         Ok(item)
     }
 
@@ -3352,7 +3367,7 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::PasskeyRemoved)?;
         Ok(item)
     }
 
@@ -3547,7 +3562,7 @@ impl Store {
             let mut ts = self.hlc_ts;
             let mut counter = self.hlc_counter;
             item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-            self.commit_item(&item, ts, counter)?;
+            self.commit_item(&item, ts, counter, ItemAction::PasskeyUsed)?;
         }
         Ok(output)
     }
@@ -3569,7 +3584,7 @@ impl Store {
         item.attachments.push(attachment);
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::AttachmentAdded)?;
         Ok(item)
     }
 
@@ -3592,7 +3607,7 @@ impl Store {
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::AttachmentRemoved)?;
         Ok(item)
     }
 
@@ -3607,7 +3622,7 @@ impl Store {
         item.favorite = favorite;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, if favorite { ItemAction::Favorited } else { ItemAction::Unfavorited })?;
         Ok(item)
     }
 
@@ -3622,7 +3637,7 @@ impl Store {
         item.archived = archived;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, if archived { ItemAction::Archived } else { ItemAction::Unarchived })?;
         Ok(item)
     }
 
@@ -3641,7 +3656,7 @@ impl Store {
         item.purged = false;
         item.updated = Hlc::tick(&mut ts, &mut counter, now, self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)
+        self.commit_item(&item, ts, counter, ItemAction::Deleted)
     }
 
     pub fn move_item(&mut self, item_id: uuid::Uuid, target_vault_id: uuid::Uuid) -> Result<Item> {
@@ -3734,7 +3749,7 @@ impl Store {
         item.purged = false;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::Restored)?;
         Ok(item)
     }
 
@@ -3761,7 +3776,7 @@ impl Store {
         item.purged = true;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)
+        self.commit_item(&item, ts, counter, ItemAction::Purged)
     }
 
     pub fn empty_trash(&mut self) -> Result<u64> {
@@ -3936,7 +3951,7 @@ impl Store {
         let drafts = parse_1password_csv(csv_text)?;
         let mut count = 0u64;
         for draft in drafts {
-            self.put_item(vault_id, draft)?;
+            self.with_origin(ItemOrigin::Import, |store| store.put_item(vault_id, draft))?;
             count += 1;
         }
         Ok(count)
@@ -3984,7 +3999,7 @@ impl Store {
                 continue;
             }
 
-            let saved = self.put_item(vault_id, draft)?;
+            let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(vault_id, draft))?;
             existing.push(saved);
             imported += 1;
             if draft_has_totp {
@@ -4135,9 +4150,9 @@ impl Store {
 
                 let att_count = entry.draft.attachments.len() as u64;
                 let pk_count = entry.draft.passkeys.len() as u64;
-                let item = self.put_item(target_vault_id, entry.draft)?;
+                let item = self.with_origin(ItemOrigin::Import, |store| store.put_item(target_vault_id, entry.draft))?;
                 if entry.archived {
-                    self.archive_item(item.id, true)?;
+                    self.with_origin(ItemOrigin::Import, |store| store.archive_item(item.id, true))?;
                     archived += 1;
                 }
                 existing_in_vault.push(item);
@@ -4176,7 +4191,7 @@ impl Store {
                 .iter()
                 .any(|a| a.name == att.name && a.size == att.size);
             if !duplicate {
-                current = self.add_attachment(current.id, att)?;
+                current = self.with_origin(ItemOrigin::Import, |store| store.add_attachment(current.id, att))?;
                 added_atts += 1;
             }
         }
@@ -4253,7 +4268,7 @@ impl Store {
                 attachments: current.attachments.clone(),
                 passkeys: current.passkeys.clone(),
             };
-            current = self.put_item(current.vault_id, updated_draft)?;
+            current = self.with_origin(ItemOrigin::Import, |store| store.put_item(current.vault_id, updated_draft))?;
         }
 
         Ok((current, added_atts > 0 || updated_meta, added_atts, added_pks))
@@ -4443,13 +4458,13 @@ impl Store {
                         attachments: existing.attachments.clone(),
                         passkeys: existing.passkeys.clone(),
                     };
-                    let saved = self.put_item(existing.vault_id, updated_draft)?;
+                    let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(existing.vault_id, updated_draft))?;
                     all_existing[idx] = saved;
                     items_updated += 1;
                 }
             } else {
                 let pk_count = draft.passkeys.len() as u64;
-                let saved = self.put_item(resolved_vault_id, draft)?;
+                let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(resolved_vault_id, draft))?;
                 all_existing.push(saved);
                 items_created += 1;
                 passkeys_imported += pk_count;
@@ -5104,14 +5119,14 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::Edited)?;
         Ok(item)
     }
 
-    fn commit_item(&mut self, item: &Item, ts: u64, counter: u32) -> Result<()> {
+    fn commit_item(&mut self, item: &Item, ts: u64, counter: u32, action: ItemAction) -> Result<()> {
         self.require_open(item.vault_id)?;
         let dek = self.copy_dek(item.vault_id, item.key_version)?;
-        let payload = seal_item(&dek, item)?;
+        let payload = seal_item(&dek, item, Stamp::new(self.write_origin(), action))?;
         let op = self.sign_op(item, payload)?;
         let tx = self.conn.transaction()?;
         insert_op(&tx, &op)?;
@@ -5588,8 +5603,8 @@ impl Store {
     }
 }
 
-fn seal_item(dek: &[u8; 32], item: &Item) -> Result<Vec<u8>> {
-    let mut json = serde_json::to_vec(item).map_err(|err| Error::Message(err.to_string()))?;
+fn seal_item(dek: &[u8; 32], item: &Item, provenance: Stamp) -> Result<Vec<u8>> {
+    let mut json = serde_json::to_vec(&StampedItem { item, provenance }).map_err(|err| Error::Message(err.to_string()))?;
     let nonce = random_bytes::<24>()?;
     let aad = item_aad(
         item.vault_id.as_bytes(),

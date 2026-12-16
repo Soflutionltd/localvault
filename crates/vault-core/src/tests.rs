@@ -3099,3 +3099,64 @@ fn failed_kit_write_preserves_the_previous_recovery_slot() {
     drop(store);
     assert!(Store::recover_with_code(&dir.path().join("kit.db"), &old, "after-recovery").is_ok());
 }
+
+#[test]
+fn item_history_survives_activity_eviction_and_backup_without_exposing_values() {
+    use crate::{AppKind, ItemAction, ItemOrigin};
+    let (dir, mut store) = fresh("timeline.db");
+    store.set_app(AppKind::Desktop);
+    let vault = store.ensure_personal_vault().unwrap();
+    let item = store.with_origin(ItemOrigin::Agent, |store| {
+        store.put_item(vault, login("PrivateTitle", "https://sample.example", "old-value"))
+    }).unwrap();
+    store.record_activity("created", "test", "", Some(item.id), Some(vault)).unwrap();
+    let mut next = login("PrivateTitle", "https://sample.example", "new-value");
+    next.id = Some(item.id);
+    store.put_item(vault, next).unwrap();
+    store.with_origin(ItemOrigin::Browser, |s| s.archive_item(item.id, true)).unwrap();
+    for _ in 0..501 {
+        store.record_activity("unrelated", "test", "", None, None).unwrap();
+    }
+    assert!(store.list_activity(500).unwrap().iter().all(|e| e.item_id.is_none()));
+    let backup = store.export_backup("backup-phrase").unwrap();
+    let path = dir.path().join("restored.db");
+    Store::restore_backup(&path, "backup-phrase", &backup).unwrap();
+    let mut copy = Store::open(&path, "correct-horse").unwrap();
+    let history = copy.item_history(item.id).unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!((history[2].action, history[2].origin), (ItemAction::Created, ItemOrigin::Agent));
+    assert_eq!(history[2].timestamp_ms, item.updated.ts);
+    assert_eq!((history[1].action, history[1].origin), (ItemAction::PasswordChanged, ItemOrigin::Desktop));
+    assert_eq!((history[0].action, history[0].origin), (ItemAction::Archived, ItemOrigin::Browser));
+    assert!(history.iter().all(|e| e.own_account));
+    let json = serde_json::to_string(&history).unwrap();
+    for value in ["old-value", "new-value", "PrivateTitle", "sample.example"] {
+        assert!(!json.contains(value));
+    }
+    copy.delete_item(item.id).unwrap();
+    assert_eq!(copy.item_history(item.id).unwrap()[0].action, ItemAction::Deleted);
+    copy.purge_item(item.id).unwrap();
+    assert!(copy.item_history(item.id).is_err());
+    store.lock();
+    assert!(store.item_history(item.id).is_err());
+}
+
+#[test]
+fn item_history_follows_the_signer_across_sync() {
+    let (_a, mut alice) = fresh("sender.db");
+    let (_b, mut bob) = fresh("recipient.db");
+    let vault = alice.create_vault("Shared", VaultKind::Shared).unwrap();
+    let identity = bob.identity().unwrap();
+    alice.invite(vault, &identity, Role::ReadOnly).unwrap();
+    bob.accept_share_bundle(&alice.share_bundle(vault, &identity.ed25519).unwrap()).unwrap();
+    let item = alice.with_origin(crate::ItemOrigin::Mobile, |s| {
+        s.put_item(vault, login("Example", "https://example.com", "sample"))
+    }).unwrap();
+    sync(&mut alice, &mut bob);
+    let events = bob.item_history(item.id).unwrap();
+    assert_eq!(events[0].origin, crate::ItemOrigin::Mobile);
+    assert!(!events[0].own_account);
+    alice.revoke(vault, &identity.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    assert!(bob.item_history(item.id).is_err());
+}

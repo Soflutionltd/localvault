@@ -603,6 +603,8 @@ pub struct MainScreen {
     nav: Nav,
     selected: Option<Uuid>,
     detail: Option<Item>,
+    timeline: Option<Vec<vault_core::ItemEvent>>,
+    timeline_request: Option<Uuid>,
     revealed: HashSet<SharedString>,
     links: links::Links,
     journal: insights::Journal,
@@ -752,6 +754,8 @@ impl MainScreen {
             nav: Nav::All,
             selected: None,
             detail: None,
+            timeline: None,
+            timeline_request: None,
             revealed: HashSet::new(),
             links: links::Links::default(),
             journal: insights::Journal::Closed,
@@ -1054,6 +1058,7 @@ impl MainScreen {
             Ok(item) => {
                 self.selected = Some(id);
                 self.detail = Some(item);
+                self.load_timeline(cx);
                 self.refresh_links(cx);
                 self.refresh_wifi_qr(cx);
                 cx.notify();
@@ -1153,6 +1158,7 @@ impl MainScreen {
         }
         self.journal = insights::Journal::Closed;
         self.detail = self.selected.and_then(|id| self.with_item(id, |store| store.get_item_any(id)).ok());
+        self.load_timeline(cx);
         self.enforce_collection(cx);
         self.refresh_links(cx);
         self.refresh_wifi_qr(cx);
@@ -1173,6 +1179,8 @@ impl MainScreen {
         self.wifi_qr = entry_views::WifiQr::Hidden;
         self.selected = None;
         self.detail = None;
+        self.timeline_request = None;
+        self.timeline = None;
         self.links.reset();
         self.journal = insights::Journal::Closed;
         self.revealed.clear();

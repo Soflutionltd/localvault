@@ -3805,28 +3805,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileItemDetail dco_decode_mobile_item_detail(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 19)
-      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
+    if (arr.length != 20)
+      throw Exception('unexpected arr length: expect 20 but see ${arr.length}');
     return MobileItemDetail(
-      id: dco_decode_String(arr[0]),
-      vaultId: dco_decode_String(arr[1]),
-      kind: dco_decode_String(arr[2]),
-      title: dco_decode_String(arr[3]),
-      username: dco_decode_String(arr[4]),
-      password: dco_decode_String(arr[5]),
-      urls: dco_decode_list_String(arr[6]),
-      notes: dco_decode_String(arr[7]),
-      customFields: dco_decode_list_mobile_custom_field(arr[8]),
-      passkeys: dco_decode_list_mobile_passkey(arr[9]),
-      tags: dco_decode_list_String(arr[10]),
-      favorite: dco_decode_bool(arr[11]),
-      archived: dco_decode_bool(arr[12]),
-      deleted: dco_decode_bool(arr[13]),
-      totpUri: dco_decode_opt_String(arr[14]),
-      totpCode: dco_decode_opt_String(arr[15]),
-      totpSeconds: dco_decode_u_64(arr[16]),
-      totpPeriod: dco_decode_u_64(arr[17]),
-      updatedMs: dco_decode_u_64(arr[18]),
+      historyJson: dco_decode_opt_String(arr[0]),
+      id: dco_decode_String(arr[1]),
+      vaultId: dco_decode_String(arr[2]),
+      kind: dco_decode_String(arr[3]),
+      title: dco_decode_String(arr[4]),
+      username: dco_decode_String(arr[5]),
+      password: dco_decode_String(arr[6]),
+      urls: dco_decode_list_String(arr[7]),
+      notes: dco_decode_String(arr[8]),
+      customFields: dco_decode_list_mobile_custom_field(arr[9]),
+      passkeys: dco_decode_list_mobile_passkey(arr[10]),
+      tags: dco_decode_list_String(arr[11]),
+      favorite: dco_decode_bool(arr[12]),
+      archived: dco_decode_bool(arr[13]),
+      deleted: dco_decode_bool(arr[14]),
+      totpUri: dco_decode_opt_String(arr[15]),
+      totpCode: dco_decode_opt_String(arr[16]),
+      totpSeconds: dco_decode_u_64(arr[17]),
+      totpPeriod: dco_decode_u_64(arr[18]),
+      updatedMs: dco_decode_u_64(arr[19]),
     );
   }
 
@@ -4854,6 +4855,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   MobileItemDetail sse_decode_mobile_item_detail(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_historyJson = sse_decode_opt_String(deserializer);
     var var_id = sse_decode_String(deserializer);
     var var_vaultId = sse_decode_String(deserializer);
     var var_kind = sse_decode_String(deserializer);
@@ -4874,6 +4876,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_totpPeriod = sse_decode_u_64(deserializer);
     var var_updatedMs = sse_decode_u_64(deserializer);
     return MobileItemDetail(
+      historyJson: var_historyJson,
       id: var_id,
       vaultId: var_vaultId,
       kind: var_kind,
@@ -5837,6 +5840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.historyJson, serializer);
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.vaultId, serializer);
     sse_encode_String(self.kind, serializer);

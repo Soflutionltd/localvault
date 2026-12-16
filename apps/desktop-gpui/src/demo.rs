@@ -27,6 +27,7 @@ pub fn open_demo_vault(path: &Path, password: &str) -> Result<Store, String> {
         Store::create(path, password, &KdfParams::default())
             .map_err(|err| format!("Coffre de démonstration impossible à créer : {err}"))?
     };
+    store.set_app(vault_core::AppKind::Desktop);
     let personal = store
         .ensure_personal_vault()
         .map_err(|err| format!("Coffre Personnel indisponible : {err}"))?;

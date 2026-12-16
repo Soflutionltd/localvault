@@ -1262,6 +1262,7 @@ class MobileHibpCheckResult {
 }
 
 class MobileItemDetail {
+  final String? historyJson;
   final String id;
   final String vaultId;
   final String kind;
@@ -1283,6 +1284,7 @@ class MobileItemDetail {
   final BigInt updatedMs;
 
   const MobileItemDetail({
+    this.historyJson,
     required this.id,
     required this.vaultId,
     required this.kind,
@@ -1306,6 +1308,7 @@ class MobileItemDetail {
 
   @override
   int get hashCode =>
+      historyJson.hashCode ^
       id.hashCode ^
       vaultId.hashCode ^
       kind.hashCode ^
@@ -1331,6 +1334,7 @@ class MobileItemDetail {
       identical(this, other) ||
       other is MobileItemDetail &&
           runtimeType == other.runtimeType &&
+          historyJson == other.historyJson &&
           id == other.id &&
           vaultId == other.vaultId &&
           kind == other.kind &&

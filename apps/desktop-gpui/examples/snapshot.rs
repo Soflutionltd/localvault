@@ -50,6 +50,10 @@ pub(super) fn run() {
             totp_uri: None, notes: String::new().into(), custom_fields: Vec::new(), tags: Vec::new(),
             favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
         }).unwrap();
+        if insights {
+            store.with_origin(vault_core::ItemOrigin::Agent, |writer| writer.set_favorite(item.id, true)).unwrap();
+            store.with_origin(vault_core::ItemOrigin::Browser, |writer| writer.set_favorite(item.id, false)).unwrap();
+        }
         store.record_activity("item_created", "Élément enregistré.", "", Some(item.id), Some(vault)).unwrap();
     }
     if std::env::args().nth(2).as_deref() == Some("--navigation") {
@@ -126,7 +130,8 @@ pub(super) fn run() {
         shoot(&mut cx, "entry-alerts.png");
         click(&mut cx, 1089., 111.);
         scroll(&mut cx, 740., 500., 900.);
-        click(&mut cx, 603., 697.);
+        shoot(&mut cx, "entry-summary.png");
+        click(&mut cx, 603., 705.);
         scroll(&mut cx, 740., 500., 900.);
         shoot(&mut cx, "entry-journal.png");
         return;

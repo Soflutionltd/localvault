@@ -382,7 +382,7 @@ fn create_item(state: &AppState, request: &Value, access: &mut Access) -> Result
             passkeys: Vec::new(),
         };
         let vault_id = vault_id.ok_or("coffre de destination introuvable")?;
-        let saved = ui(store.put_item(vault_id, draft))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.put_item(vault_id, draft)))?;
         record_agent_access(store, "created by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "vault_id": saved.vault_id })))
     })
@@ -469,7 +469,7 @@ fn update_item(state: &AppState, request: &Value, access: &mut Access) -> Result
         if !confirmed {
             return Ok(plan(summary, changes, false));
         }
-        let saved = ui(store.put_item(item.vault_id, draft))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.put_item(item.vault_id, draft)))?;
         record_agent_access(store, "updated by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "changes": changes })))
     })
@@ -540,7 +540,7 @@ fn set_password(state: &AppState, request: &Value, access: &mut Access) -> Resul
             });
         }
         draft.password = new_password;
-        let saved = ui(store.put_item(item.vault_id, draft))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.put_item(item.vault_id, draft)))?;
         record_agent_access(store, "password changed by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id })))
     })
@@ -601,9 +601,9 @@ fn move_or_copy(state: &AppState, request: &Value, copy: bool, access: &mut Acce
             return Ok(plan(summary, changes, waits));
         }
         let result = if copy {
-            ui(store.duplicate_item(item_id, Some(destination)))?
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.duplicate_item(item_id, Some(destination))))?
         } else {
-            ui(store.move_item(item_id, destination))?
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.move_item(item_id, destination)))?
         };
         record_agent_access(
             store,
@@ -632,7 +632,7 @@ fn archive_item(state: &AppState, request: &Value, access: &mut Access) -> Resul
                 false,
             ));
         }
-        let saved = ui(store.archive_item(item_id, true))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.archive_item(item_id, true)))?;
         record_agent_access(store, "archived by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id })))
     })
@@ -659,7 +659,7 @@ fn restore_item(state: &AppState, request: &Value, access: &mut Access) -> Resul
         if !confirmed {
             return Ok(plan(summary, Vec::new(), false));
         }
-        let saved = ui(store.restore_item(item_id))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.restore_item(item_id)))?;
         record_agent_access(store, "restored by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id })))
     })
@@ -695,9 +695,9 @@ fn delete_item(state: &AppState, request: &Value, access: &mut Access) -> Result
             return Ok(plan(summary, changes, access.waits));
         }
         if permanent {
-            ui(store.purge_item(item_id))?;
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.purge_item(item_id)))?;
         } else {
-            ui(store.delete_item(item_id))?;
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.delete_item(item_id)))?;
         }
         record_agent_access(
             store,
@@ -741,7 +741,7 @@ fn add_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
         }
         let attachment = ui(Attachment::from_bytes(name.clone(), mime, &bytes))?;
         let attachment_id = attachment.id;
-        let saved = ui(store.add_attachment(item_id, attachment))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.add_attachment(item_id, attachment)))?;
         record_agent_access(store, "file attached by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "attachment_id": attachment_id })))
     })

@@ -5074,6 +5074,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
     let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
+    let writer = if is_mcp { vault_core::ItemOrigin::Agent } else { vault_core::ItemOrigin::Browser };
 
     if is_mcp {
         let enabled = state
@@ -5823,7 +5824,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                         .map(|item| item.passkeys.clone())
                         .unwrap_or_default(),
                 };
-                let saved = ui(store.put_item(vault_id, draft))?;
+                let saved = ui(store.with_origin(writer, |store| store.put_item(vault_id, draft)))?;
                 let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
                 Ok(json!({
                     "item_id": saved.id,
@@ -5852,7 +5853,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
                     return Err("coffre non autorisé pour ce navigateur".into());
                 }
-                let item = ui(store.set_favorite(item_id, favorite))?;
+                let item = ui(store.with_origin(writer, |store| store.set_favorite(item_id, favorite)))?;
                 Ok(json!({ "item_id": item.id, "favorite": item.favorite }))
             })
         }
@@ -5875,7 +5876,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
                     return Err("coffre non autorisé pour ce navigateur".into());
                 }
-                let item = ui(store.archive_item(item_id, archived))?;
+                let item = ui(store.with_origin(writer, |store| store.archive_item(item_id, archived)))?;
                 Ok(json!({ "item_id": item.id, "archived": item.archived }))
             })
         }
@@ -5894,7 +5895,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
                     return Err("coffre non autorisé pour ce navigateur".into());
                 }
-                ui(store.delete_item(item_id))?;
+                ui(store.with_origin(writer, |store| store.delete_item(item_id)))?;
                 Ok(json!({ "item_id": item_id, "deleted": true }))
             })
         }
@@ -6095,7 +6096,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     return Err("aucun coffre inscriptible autorisé pour ce navigateur".into());
                 }
                 let (saved_item, passkey, output) =
-                    ui(store.create_passkey_and_save(effective_vault_id, requested_item_id, req))?;
+                    ui(store.with_origin(writer, |store| store.create_passkey_and_save(effective_vault_id, requested_item_id, req)))?;
                 Ok(json!({
                     "account_id": target_acc_id,
                     "item_id": saved_item.id,
@@ -6171,7 +6172,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 if !vault_allowed(existing.vault_id, vault_ids.as_ref()) {
                     return Err("coffre non autorisé pour ce navigateur".into());
                 }
-                let output = ui(store.sign_passkey_assertion(item_id, &credential_id, req))?;
+                let output = ui(store.with_origin(writer, |store| store.sign_passkey_assertion(item_id, &credential_id, req)))?;
                 Ok(json!({
                     "credential_id_b64": output.credential_id_b64,
                     "user_handle_b64": output.user_handle_b64,

@@ -3855,6 +3855,7 @@ impl SseDecode for crate::api::vault::MobileHibpCheckResult {
 impl SseDecode for crate::api::vault::MobileItemDetail {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_historyJson = <Option<String>>::sse_decode(deserializer);
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_vaultId = <String>::sse_decode(deserializer);
         let mut var_kind = <String>::sse_decode(deserializer);
@@ -3876,6 +3877,7 @@ impl SseDecode for crate::api::vault::MobileItemDetail {
         let mut var_totpPeriod = <u64>::sse_decode(deserializer);
         let mut var_updatedMs = <u64>::sse_decode(deserializer);
         return crate::api::vault::MobileItemDetail {
+            history_json: var_historyJson,
             id: var_id,
             vault_id: var_vaultId,
             kind: var_kind,
@@ -4982,6 +4984,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileHibpCheckResult>
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileItemDetail {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.history_json.into_into_dart().into_dart(),
             self.id.into_into_dart().into_dart(),
             self.vault_id.into_into_dart().into_dart(),
             self.kind.into_into_dart().into_dart(),
@@ -5811,6 +5814,7 @@ impl SseEncode for crate::api::vault::MobileHibpCheckResult {
 impl SseEncode for crate::api::vault::MobileItemDetail {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.history_json, serializer);
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.vault_id, serializer);
         <String>::sse_encode(self.kind, serializer);

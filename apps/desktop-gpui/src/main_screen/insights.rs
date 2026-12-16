@@ -1,6 +1,8 @@
 //! The local journal belongs to a single entry. Do not retain events for the rest
 //! of the account, or let a late response replace another entry's journal.
 use super::*;
+use crate::language::tr;
+use vault_core::{ItemAction, ItemEvent};
 use crate::share_ui::{button, in_background, note, problem};
 use vault_core::security::{ActivityEvent, AlertSeverity, SecurityAlertKind};
 use vault_desktop_engine::Command;
@@ -14,24 +16,143 @@ pub(super) enum Journal {
 }
 
 fn events_for(answer: &serde_json::Value, account: &str, item: Uuid) -> Result<Vec<ActivityEvent>, String> {
-    let events = answer["events"].as_array().ok_or("Journal illisible.")?;
+    let events = answer["events"].as_array().ok_or(tr("History unavailable"))?;
     let id = item.to_string();
     events.iter().filter(|row| row["account_id"] == account && row["item_id"] == id)
-        .map(|row| serde_json::from_value(row.clone()).map_err(|_| "Journal illisible.".to_owned())).collect()
+        .map(|row| serde_json::from_value(row.clone()).map_err(|_| tr("History unavailable").to_owned())).collect()
 }
 
 fn when(ms: u64) -> String {
     i64::try_from(ms).ok().and_then(|ms| Local.timestamp_millis_opt(ms).single())
-        .map_or_else(String::new, |date| date.format("%d/%m/%Y · %H:%M").to_string())
+        .map_or_else(|| tr("Unknown date").to_owned(), |date| date.format(if crate::language::code() == "en" { "%Y-%m-%d · %H:%M:%S" } else { "%d/%m/%Y · %H:%M:%S" }).to_string())
+}
+
+fn action_name(action: ItemAction) -> &'static str {
+    match action {
+        ItemAction::Created => tr("Created"),
+        ItemAction::Edited => tr("Edited"),
+        ItemAction::PasswordChanged => tr("Password changed"),
+        ItemAction::PasskeyAdded => tr("Passkey added"),
+        ItemAction::PasskeyRemoved => tr("Passkey removed"),
+        ItemAction::PasskeyUsed => tr("Passkey used"),
+        ItemAction::AttachmentAdded => tr("Attachment added"),
+        ItemAction::AttachmentRemoved => tr("Attachment removed"),
+        ItemAction::Favorited => tr("Added to favorites"),
+        ItemAction::Unfavorited => tr("Removed from favorites"),
+        ItemAction::Archived => tr("Item archived"),
+        ItemAction::Unarchived => tr("Unarchived"),
+        ItemAction::Deleted => tr("Moved to trash"),
+        ItemAction::Restored => tr("Restored"),
+        ItemAction::Rekeyed => tr("Encryption key renewed"),
+        ItemAction::Purged | ItemAction::Unknown => tr("Saved version"),
+    }
+}
+
+fn author(event: &ItemEvent, owner: &str) -> String {
+    use vault_core::{ItemOrigin, ItemPlatform};
+    let origin = match event.origin {
+        ItemOrigin::Agent => tr("MCP agent"),
+        ItemOrigin::Desktop => tr("Desktop app"),
+        ItemOrigin::Mobile => tr("Mobile app"),
+        ItemOrigin::Browser => tr("Browser extension"),
+        ItemOrigin::Import => tr("Data import"),
+        ItemOrigin::Cli => tr("Command line"),
+        ItemOrigin::System => tr("System"),
+        ItemOrigin::Unknown => tr("Unknown source"),
+    };
+    let platform = match event.platform {
+        ItemPlatform::Mac => "macOS",
+        ItemPlatform::Windows => "Windows",
+        ItemPlatform::Linux => "Linux",
+        ItemPlatform::Ios => "iOS",
+        ItemPlatform::Android => "Android",
+        ItemPlatform::Unknown => "",
+    };
+    let account = if event.own_account {
+        if owner.is_empty() { tr("Your account") } else { owner }
+    } else {
+        event.member.as_deref().unwrap_or_else(|| tr("Unknown author"))
+    };
+    [account, origin, platform].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+fn event_row(label: &'static str, event: &ItemEvent, owner: &str) -> Div {
+    div().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(3.))
+        .child(div().flex().flex_wrap().justify_between().gap(px(8.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+            .child(note(when(event.timestamp_ms))))
+        .child(div().flex().gap(px(6.)).items_center()
+            .child(icon(match event.origin {
+                vault_core::ItemOrigin::Agent => "M12 3v4M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM9 12v3m6-3v3",
+                vault_core::ItemOrigin::Browser => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18M12 3q-8 9 0 18 8-9 0-18Z",
+                vault_core::ItemOrigin::Import => paths::IMPORT,
+                vault_core::ItemOrigin::Cli => paths::CODE,
+                vault_core::ItemOrigin::Desktop => "M3 4H21V17H3ZM12 17V21M8 21H16",
+                vault_core::ItemOrigin::Mobile => "M6 2H18V22H6ZM11 18H13",
+                vault_core::ItemOrigin::System => paths::SETTINGS,
+                vault_core::ItemOrigin::Unknown => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
+            }, 15., accent_color()))
+            .child(note(author(event, owner)).flex_1().min_w_0()))
+}
+
+fn timeline(events: Option<&[ItemEvent]>, expanded: bool, owner: &str) -> Div {
+    let Some(events) = events.filter(|events| !events.is_empty()) else {
+        return note(tr("History unavailable"));
+    };
+    let mut rows = Card::default();
+    if expanded {
+        for event in events {
+            rows.push(event_row(action_name(event.action), event, owner));
+        }
+    } else if let Some(first) = events.last() {
+        let label = if first.action == ItemAction::Created { tr("Created") } else { tr("First known version") };
+        rows.push(event_row(label, first, owner));
+        if let Some(latest) = events.iter().take(events.len() - 1).find(|e| !matches!(e.action, ItemAction::Rekeyed | ItemAction::PasskeyUsed)) {
+            rows.push(event_row(tr("Last change"), latest, owner));
+        }
+    }
+    rows.build()
 }
 
 impl MainScreen {
+    pub(super) fn load_timeline(&mut self, cx: &mut Context<Self>) {
+        self.timeline = None;
+        self.timeline_request = None;
+        let Some(id) = self.detail.as_ref().map(|item| item.id) else { return };
+        let node = match self.origins.items.get(&id) {
+            Some(account) => self.session(account).and_then(|vault| vault.node()),
+            None => self.vault.node(),
+        };
+        let Some(node) = node else {
+            // The local demo has no shared sync node.
+            self.timeline = self.with_item(id, |store| store.item_history(id)).ok();
+            return;
+        };
+        let token = Uuid::new_v4();
+        self.timeline_request = Some(token);
+        let account = self.item_account(id);
+        let job = cx.background_spawn(async move {
+            node.store().lock().ok()?.item_history(id).ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let history = job.await;
+            this.update(cx, |this, cx| {
+                if this.timeline_request != Some(token) { return }
+                this.timeline_request = None;
+                if this.selected == Some(id) && this.item_account(id) == account {
+                    this.timeline = history;
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
     // All values except the identifiers are fixed strings. Never log the contents of a field.
     pub(super) fn record_change(&mut self, id: Uuid, kind: &'static str, label: &'static str, cx: &mut Context<Self>) {
         let vault_id = self.items.iter().find(|row| row.id == id).map(|row| row.vault_id);
         let saved = self.with_item(id, |store| store.record_activity(kind, label, "", Some(id), vault_id));
-        if let Err(err) = saved {
-            self.show_toast(format!("Modification enregistrée. Journal indisponible : {err}").into(), cx);
+        if saved.is_err() {
+            self.show_toast(tr("Change saved. Local activity could not be recorded.").into(), cx);
         }
     }
 
@@ -64,25 +185,42 @@ impl MainScreen {
     }
 
     pub(super) fn journal_card(&self, cx: &mut Context<Self>) -> Div {
+        let expanded = !matches!(self.journal, Journal::Closed);
+        let owner = self.selected.and_then(|id| self.item_account(id))
+            .and_then(|id| self.account_rows.iter().find(|row| row.0 == id).map(|row| row.1.as_ref()))
+            .unwrap_or(self.account_name.as_ref());
         let mut card = div().flex().flex_col().gap(px(10.))
+            .child(if self.timeline_request.is_some() {
+                note(tr("Loading history…"))
+            } else {
+                timeline(self.timeline.as_deref(), expanded, owner)
+            })
             .child(div().flex().items_center().child(
-                button("item-journal", "Journal", ButtonTone::Secondary, true)
+                button("item-journal", if expanded { tr("Hide history") } else { tr("View history") }, ButtonTone::Secondary, true)
                     .on_click(cx.listener(|this, _, window, cx| this.open_journal(window, cx)))));
         match &self.journal {
             Journal::Closed => card,
-            Journal::Loading(_) => card.child(note("Chargement du journal chiffré…")),
-            Journal::Open(Err(err)) => card.child(problem(err.clone())),
-            Journal::Open(Ok(events)) if events.is_empty() => card.child(note("Journal vide")),
+            Journal::Loading(_) => card.child(note(tr("Loading history…"))),
+            Journal::Open(Err(_)) => card.child(problem(tr("Local activity unavailable."))),
+            Journal::Open(Ok(events)) if events.is_empty() => card,
             Journal::Open(Ok(events)) => {
                 let mut rows = Card::default();
                 for event in events {
                     rows.push(div().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(3.))
                         .child(div().flex().flex_wrap().justify_between().gap(px(8.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(event.title.clone()))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(match event.kind.as_str() {
+                                "item_created" => tr("Created"),
+                                "item_updated" => tr("Edited"),
+                                "item_archived" => tr("Item archived"),
+                                "item_unarchived" => tr("Unarchived"),
+                                "item_deleted" => tr("Moved to trash"),
+                                "item_restored" => tr("Restored"),
+                                _ => event.title.as_str(),
+                            }.to_owned()))
                             .child(note(when(event.created_at))))
                         .when(!event.detail.is_empty(), |row| row.child(note(event.detail.clone()))));
                 }
-                card = card.child(rows.build());
+                card = card.child(note(tr("Recent local activity"))).child(rows.build());
                 card
             }
         }

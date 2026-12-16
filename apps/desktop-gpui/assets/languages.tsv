@@ -185,3 +185,39 @@ Use Other sources for a CSV or ZIP. Select Passkeys for a CXF file.	Pour un CSV 
 Select Google Authenticator for a transfer QR code. Check each code before deleting the original.	Pour un QR de transfert, choisissez Google Authenticator. Testez chaque code avant de supprimer l’original.	Elige Google Authenticator para un QR de transferencia. Prueba cada código antes de eliminar el original.	Per un QR di trasferimento scegli Google Authenticator. Prova ogni codice prima di eliminare l’originale.	Für einen QR-Transfer wählen Sie Google Authenticator. Testen Sie jeden Code vor dem Löschen des Originals.	Para transferir por QR escolha Google Authenticator. Teste cada código antes de apagar o original.
 Check the preview before confirming. Exports can contain readable passwords. Delete them after import.	Vérifiez l’aperçu avant de confirmer. Les fichiers exportés peuvent être lisibles en clair. Supprimez-les après l’import.	Comprueba la vista previa. Los archivos exportados pueden incluir contraseñas sin cifrar. Elimínalos tras importar.	Verifica l’anteprima. Le esportazioni possono contenere password in chiaro. Eliminale dopo l’importazione.	Prüfen Sie die Vorschau. Exporte können Passwörter im Klartext enthalten. Löschen Sie diese nach dem Import.	Confira a pré-visualização. As exportações podem conter palavras-passe em claro. Apague-as após a importação.
 Close	Fermer	Cerrar	Chiudi	Schließen	Fechar
+Created	Création	Creación	Creazione	Erstellt	Criação
+Edited	Modification	Modificación	Modifica	Bearbeitet	Alteração
+Password changed	Mot de passe modifié	Contraseña cambiada	Password modificata	Passwort geändert	Palavra-passe alterada
+Passkey added	Clé d’accès ajoutée	Clave de acceso añadida	Passkey aggiunta	Passkey hinzugefügt	Chave de acesso adicionada
+Passkey removed	Clé d’accès retirée	Clave de acceso retirada	Passkey rimossa	Passkey entfernt	Chave de acesso removida
+Passkey used	Clé d’accès utilisée	Clave de acceso utilizada	Passkey usata	Passkey verwendet	Chave de acesso utilizada
+Attachment added	Pièce jointe ajoutée	Archivo adjunto añadido	Allegato aggiunto	Anhang hinzugefügt	Anexo adicionado
+Attachment removed	Pièce jointe retirée	Archivo adjunto eliminado	Allegato rimosso	Anhang entfernt	Anexo removido
+Added to favorites	Ajout aux favoris	Añadido a favoritos	Aggiunto ai preferiti	Zu Favoriten hinzugefügt	Adicionado aos favoritos
+Removed from favorites	Retrait des favoris	Eliminado de favoritos	Rimosso dai preferiti	Aus Favoriten entfernt	Removido dos favoritos
+Unarchived	Désarchivage	Desarchivado	Rimosso dall’archivio	Aus Archiv entfernt	Desarquivado
+Moved to trash	Mise à la corbeille	Movido a la papelera	Spostato nel cestino	In den Papierkorb verschoben	Movido para o lixo
+Restored	Restauration	Restaurado	Ripristino	Wiederhergestellt	Restaurado
+Encryption key renewed	Clé de chiffrement renouvelée	Clave de cifrado renovada	Chiave di cifratura rinnovata	Schlüssel erneuert	Chave de encriptação renovada
+Saved version	Version enregistrée	Versión guardada	Versione salvata	Gespeicherte Version	Versão guardada
+First known version	Première version connue	Primera versión conocida	Prima versione nota	Erste bekannte Version	Primeira versão conhecida
+Last change	Dernière modification	Última modificación	Ultima modifica	Letzte Änderung	Última alteração
+Desktop app	Application de bureau	Aplicación de escritorio	App desktop	Desktop-App	Aplicação de computador
+Mobile app	Application mobile	Aplicación móvil	App mobile	Mobile App	Aplicação móvel
+Browser extension	Extension navigateur	Extensión del navegador	Estensione del browser	Browser-Erweiterung	Extensão do navegador
+MCP agent	Agent MCP	Agente MCP	Agente MCP	MCP-Agent	Agente MCP
+Command line	Ligne de commande	Línea de comandos	Riga di comando	Befehlszeile	Linha de comandos
+Data import	Import de données	Importación de datos	Importazione dati	Datenimport	Importação de dados
+System	Système	Sistema	Sistema	System	Sistema
+Unknown source	Origine inconnue	Origen desconocido	Origine sconosciuta	Unbekannte Quelle	Origem desconhecida
+Your account	Votre compte	Tu cuenta	Il tuo account	Ihr Konto	A sua conta
+Unknown author	Auteur inconnu	Autor desconocido	Autore sconosciuto	Autor unbekannt	Autor desconhecido
+View history	Voir l’historique	Ver historial	Mostra cronologia	Verlauf anzeigen	Ver histórico
+Hide history	Masquer l’historique	Ocultar historial	Nascondi cronologia	Verlauf ausblenden	Ocultar histórico
+History unavailable	Historique indisponible	Historial no disponible	Cronologia non disponibile	Verlauf nicht verfügbar	Histórico indisponível
+Recent local activity	Activité locale récente	Actividad local reciente	Attività locale recente	Letzte lokale Aktivität	Atividade local recente
+Item archived	Fiche archivée	Ficha archivada	Elemento archiviato	Eintrag archiviert	Item arquivado
+Loading history…	Chargement de l’historique…	Cargando historial…	Caricamento cronologia…	Verlauf wird geladen…	A carregar histórico…
+Unknown date	Date inconnue	Fecha desconocida	Data sconosciuta	Datum unbekannt	Data desconhecida
+Change saved. Local activity could not be recorded.	Modification enregistrée. Impossible de consigner l’activité locale.	Cambio guardado. No se pudo registrar la actividad local.	Modifica salvata. Impossibile registrare l’attività locale.	Änderung gespeichert. Lokale Aktivität konnte nicht protokolliert werden.	Alteração guardada. Não foi possível registar a atividade local.
+Local activity unavailable.	Activité locale indisponible.	Actividad local no disponible.	Attività locale non disponibile.	Lokale Aktivität nicht verfügbar.	Atividade local indisponível.

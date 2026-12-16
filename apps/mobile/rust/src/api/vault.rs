@@ -421,6 +421,7 @@ pub struct MobileAutofillPasskey {
 
 #[derive(Debug, Clone)]
 pub struct MobileItemDetail {
+    pub history_json: Option<String>,
     pub id: String,
     pub vault_id: String,
     pub kind: String,
@@ -1451,7 +1452,10 @@ pub fn get_item(item_id: String) -> Result<MobileItemDetail, String> {
     with_store(|store, _| {
         let item = store.get_item_any(id).map_err(|e| e.to_string())?;
         let totp = item.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
+        let history_json = store.item_history(id).ok()
+            .and_then(|events| serde_json::to_string(&events).ok());
         Ok(MobileItemDetail {
+            history_json,
             id: item.id.to_string(),
             vault_id: item.vault_id.to_string(),
             kind: item.kind.as_str().to_string(),
