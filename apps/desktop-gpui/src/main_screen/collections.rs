@@ -136,7 +136,7 @@ fn write_settings(engine: Option<Engine>, change: impl FnOnce(&mut Settings)) ->
         Some(engine) => {
             let mut settings: Settings = serde_json::from_value(engine.run(Command::GetSettings)?).map_err(unreadable)?;
             change(&mut settings);
-            serde_json::from_value(engine.run(Command::SaveSettings { settings })?).map_err(unreadable)
+            serde_json::from_value(engine.run(Command::SaveSettings { settings: Box::new(settings) })?).map_err(unreadable)
         }
         None => {
             let mut settings = Settings::load();

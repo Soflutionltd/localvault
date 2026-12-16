@@ -407,7 +407,7 @@ pub enum Command {
         policy: mcp_policy::Policy,
     },
     SaveSettings {
-        settings: Settings,
+        settings: Box<Settings>,
     },
     SetBrowserRestriction {
         password: String,

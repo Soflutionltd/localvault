@@ -50,7 +50,7 @@ fn the_settings_of_an_open_account_go_through_the_backend() {
     // leaves the other settings alone.
     for preset in &PRESETS {
         let next = merged(engine.run(Command::GetSettings).unwrap(), &preset.values()).unwrap();
-        engine.run(Command::SaveSettings { settings: next }).unwrap();
+        engine.run(Command::SaveSettings { settings: Box::new(next) }).unwrap();
         let read = engine.run(Command::GetSettings).unwrap();
         assert_eq!(detect_security_preset(&read), preset.label);
         assert_eq!(read["remote_relay_sync"], false);
@@ -58,7 +58,7 @@ fn the_settings_of_an_open_account_go_through_the_backend() {
 
     // A value this window does not apply yet is kept all the same, where the shipped app reads it.
     let next = merged(engine.run(Command::GetSettings).unwrap(), &json!({ "launch_at_login": false, "ui_zoom": 110 })).unwrap();
-    engine.run(Command::SaveSettings { settings: next }).unwrap();
+    engine.run(Command::SaveSettings { settings: Box::new(next) }).unwrap();
     let read = engine.run(Command::GetSettings).unwrap();
     assert_eq!((read["launch_at_login"].clone(), read["ui_zoom"].clone()), (json!(false), json!(110)));
 

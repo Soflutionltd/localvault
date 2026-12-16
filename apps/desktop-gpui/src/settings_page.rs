@@ -1073,7 +1073,7 @@ impl SettingsPage {
             let _turn = turn.lock().unwrap_or_else(|err| err.into_inner());
             let current = engine.run(Command::GetSettings)?;
             let settings = logic::merged(current, &patch)?;
-            engine.run(Command::SaveSettings { settings })
+            engine.run(Command::SaveSettings { settings: Box::new(settings) })
         });
         cx.spawn_in(window, async move |this, cx| {
             let saved = saving.await;
