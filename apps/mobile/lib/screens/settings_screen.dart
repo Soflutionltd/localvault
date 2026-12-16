@@ -17,7 +17,8 @@ import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/password_generator_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-const _kAppVersion = '1.0.6 (16)';
+// Flutter supplies these from the same build options as the native app metadata.
+const appVersionLabel = '$appBuildName ($appBuildNumber)';
 
 class SettingsScreen extends StatefulWidget {
   final VoidCallback onOpenJournal;
@@ -1810,7 +1811,7 @@ class _AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'LocalVault ${Platform.isIOS ? 'iOS' : 'Android'} $_kAppVersion',
+            'LocalVault ${Platform.isIOS ? 'iOS' : 'Android'} $appVersionLabel',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
           ),
@@ -1819,7 +1820,7 @@ class _AboutPage extends StatelessWidget {
             children: [
               const ListTile(
                 title: Text('Version', style: TextStyle(fontWeight: FontWeight.w600)),
-                trailing: Text(_kAppVersion, style: TextStyle(fontSize: 15)),
+                trailing: Text(appVersionLabel, style: TextStyle(fontSize: 15)),
               ),
               ListTile(
                 title: const Text('100 % Rust · Chiffrement local', style: TextStyle(fontWeight: FontWeight.w600)),
