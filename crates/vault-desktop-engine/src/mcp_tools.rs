@@ -50,6 +50,18 @@ pub(crate) fn handle(state: &AppState, cmd: &str, request: &Value, access: &mut 
         "mcp_add_attachment" => add_attachment(state, request, access),
         "mcp_get_attachment" => get_attachment(state, request, access),
         "mcp_get_field" => get_field(state, request, access),
+        "mcp_search_archived_titles" => {
+            let vault_id = required_uuid(request, "vault_id")?;
+            let query = text(request, "query").ok_or("Missing archive search term")?;
+            let account_id = find_account_for_vault(state, vault_id)?;
+            with_account_store(state, &account_id, |store| {
+                if !agents_may_read(store, vault_id) || !access.searchable(vault_id) {
+                    return Err("Archive search denied".into());
+                }
+                let titles = ui(store.search_archived_titles(vault_id, query))?;
+                Ok(json!({ "titles": titles }))
+            })
+        }
         "mcp_password_health" => password_health(state, access),
         "mcp_audit_log" => audit_log(state, request, access),
         other => Err(format!("commande inconnue : {other}")),

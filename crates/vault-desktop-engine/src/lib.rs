@@ -10859,6 +10859,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archived_title_search_is_read_only_scoped_and_mcp_only() {
+        let (state, vault_id, dir) = agent_test_state().await;
+        let other_id = with_account_store_mut(&state, PRIMARY_ACCOUNT_ID, |store| {
+            ui(store.create_vault("Other", VaultKind::Shared))
+        }).unwrap();
+        for (target, title, archive) in [
+            (vault_id, "Sample key", true), (other_id, "Other key", true),
+            (vault_id, "Active key", false), (vault_id, "Unrelated", true),
+        ] {
+            let created = agent_call(&state, json!({
+                "cmd": "mcp_create_item", "vault_id": target, "title": title,
+                "username": "hidden-key", "confirm": true
+            }));
+            assert_eq!(created["status"], "applied");
+            if archive {
+                let archived = agent_call(&state, json!({
+                    "cmd": "mcp_archive_item", "item_id": created["item_id"], "confirm": true
+                }));
+                assert_eq!(archived["status"], "applied");
+            }
+        }
+        let request = json!({"cmd":"mcp_search_archived_titles", "vault_id":vault_id, "query":" KEY "});
+        for _ in 0..2 {
+            assert_eq!(agent_call(&state, request.clone()), json!({"id":1,"ok":true,"titles":["Sample key"]}));
+        }
+        assert_eq!(handle_ipc(&state, request).unwrap()["ok"], false);
+        assert_eq!(agent_call(&state, json!({"cmd":"mcp_search_archived_titles", "query":"key"}))["ok"], false);
+        assert_eq!(agent_call(&state, json!({"cmd":"mcp_search_archived_titles", "vault_id":vault_id, "query":" "}))["ok"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn agent_changes_are_planned_then_applied_only_when_confirmed() {
         let (state, vault_id, dir) = agent_test_state().await;
         let create = json!({

@@ -3832,6 +3832,30 @@ impl Store {
         Ok(items)
     }
 
+    /// Search only the requested vault and never return archived records to the caller.
+    pub fn search_archived_titles(&self, vault_id: uuid::Uuid, query: &str) -> Result<Vec<String>> {
+        self.require_open(vault_id)?;
+        if !self.vault_role(vault_id)?.can_reveal_secret() {
+            return Err(Error::AccessDenied);
+        }
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Err(Error::Message("Missing archive search term".into()));
+        }
+        let mut titles = Vec::new();
+        for row in self.raw_items(vault_id)? {
+            if row.deleted {
+                continue;
+            }
+            let item = self.decrypt_row(&row)?;
+            if item.archived && !item.purged && item.title.to_lowercase().contains(&query) {
+                titles.push(item.title.clone());
+            }
+        }
+        titles.sort();
+        Ok(titles)
+    }
+
     pub fn list_archived_items(&self) -> Result<Vec<Item>> {
         let mut items = Vec::new();
         for vault in self.list_vaults()? {
