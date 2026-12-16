@@ -137,14 +137,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) await _refreshAll(silent: true);
   }
 
+  bool _locking = false;
+
   Future<void> _autoUnlockSavedSecondaryAccounts() async {
     try {
       final accounts = await listAccounts();
+      if (!mounted || _locking) return;
       final activeBefore = accounts.where((a) => a.active).firstOrNull?.id;
       var unlockedAny = false;
       for (final acc in accounts) {
+        if (!mounted || _locking) return;
         if (acc.isPrimary || acc.unlocked) continue;
         final saved = await BiometricStore.readAccountSecret(acc.id);
+        if (!mounted || _locking) return;
         if (saved == null || saved.isEmpty) continue;
         try {
           await unlockSecondaryAccount(
@@ -155,13 +160,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           unlockedAny = true;
         } catch (_) {}
       }
+      if (!mounted || _locking) return;
       if (unlockedAny) {
         if (activeBefore != null) {
           try {
             await setActiveAccount(accountId: activeBefore);
           } catch (_) {}
         }
-        if (mounted) await _refreshAll(silent: true);
+        if (mounted && !_locking) await _refreshAll(silent: true);
       }
     } catch (_) {}
   }
@@ -460,6 +466,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _lockNow({bool clearAutofill = false}) async {
+    if (!mounted || _locking) return;
+    _locking = true;
     if (clearAutofill) {
       await AutofillBridge.clearIndex();
     }

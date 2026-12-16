@@ -58,6 +58,7 @@ struct AccountsManifest {
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Default)]
 struct MultiSessionState {
+    lock_generation: u64,
     root_dir: Option<PathBuf>,
     active_account_id: String,
     manifest: AccountsManifest,
@@ -850,7 +851,7 @@ pub fn unlock_secondary_account(
 ) -> Result<MobileAccount, String> {
     let code = receive_device_code(totp_code.as_deref())?;
     let target_id = account_id.trim().to_string();
-    let (meta, db_path) = {
+    let (meta, db_path, generation) = {
         let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
         if guard.sessions.contains_key(&target_id) {
             let meta = guard
@@ -870,7 +871,7 @@ pub fn unlock_secondary_account(
             .cloned()
             .ok_or_else(|| "compte introuvable".to_string())?;
         let db_path = guard.resolve_db_path(&meta)?;
-        (meta, db_path)
+        (meta, db_path, guard.lock_generation)
     };
 
     let mut store = open_mobile_store(&db_path, &password, code, &target_id)?;
@@ -892,6 +893,12 @@ pub fn unlock_secondary_account(
         .map_err(|err| err.to_string())?;
 
     let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    // A lock during key derivation or network setup invalidates this pending open.
+    if guard.lock_generation != generation {
+        drop(guard);
+        rt.block_on(node.shutdown());
+        return Err("Coffre verrouillé".into());
+    }
     apply_activity_days(&node, &guard)?;
     {
         let store = node.store().lock().unwrap_or_else(|err| err.into_inner());
@@ -920,6 +927,7 @@ pub fn lock_secondary_account(account_id: String) -> Result<(), String> {
     }
     let removed = {
         let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.lock_generation = guard.lock_generation.wrapping_add(1);
         let sess = guard.sessions.remove(&target_id);
         if guard.active_account_id == target_id {
             let fallback = if guard.sessions.contains_key(PRIMARY_ACCOUNT_ID) {
@@ -946,6 +954,7 @@ pub fn remove_secondary_account(account_id: String) -> Result<(), String> {
     }
     let removed = {
         let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.lock_generation = guard.lock_generation.wrapping_add(1);
         let sess = guard.sessions.remove(&target_id);
         guard.manifest.accounts.retain(|a| a.id != target_id);
         if guard.active_account_id == target_id {
@@ -1310,6 +1319,7 @@ fn activate_session(
 pub fn lock_vault() -> Result<(), String> {
     let sessions: Vec<AccountSession> = {
         let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.lock_generation = guard.lock_generation.wrapping_add(1);
         guard.breached_counts.clear();
         guard.hibp_last_checked.clear();
         guard.sessions.drain().map(|(_, sess)| sess).collect()
@@ -3367,7 +3377,9 @@ mod tests {
         assert!(clear_activity_log("other".into()).is_err());
         assert!(list_activity_log(100).unwrap().iter().any(|row| row.kind == "field_copy" && row.account_id == account));
 
+        let before_lock = state_lock().lock().unwrap().lock_generation;
         lock_vault().unwrap();
+        assert_ne!(before_lock, state_lock().lock().unwrap().lock_generation);
         assert!(!is_unlocked());
 
         // Link a blank mobile vault to an existing Mac node via QR payload.

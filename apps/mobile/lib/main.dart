@@ -33,6 +33,7 @@ class _LocalVaultAppState extends State<LocalVaultApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      key: ValueKey(_unlocked),
       title: 'LocalVault',
       debugShowCheckedModeBanner: false,
       theme: LocalVaultTheme.light(),
