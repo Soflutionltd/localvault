@@ -216,8 +216,28 @@ View history	Voir l’historique	Ver historial	Mostra cronologia	Verlauf anzeige
 Hide history	Masquer l’historique	Ocultar historial	Nascondi cronologia	Verlauf ausblenden	Ocultar histórico
 History unavailable	Historique indisponible	Historial no disponible	Cronologia non disponibile	Verlauf nicht verfügbar	Histórico indisponível
 Recent local activity	Activité locale récente	Actividad local reciente	Attività locale recente	Letzte lokale Aktivität	Atividade local recente
+LocalVault access request	Demande d’accès à LocalVault	Solicitud de acceso a LocalVault	Richiesta di accesso a LocalVault	Zugriff auf LocalVault	Pedido de acesso ao LocalVault
+Your browser is requesting access to this account.	Votre navigateur demande l’accès à ce compte.	Tu navegador solicita acceso a esta cuenta.	Il browser richiede l’accesso a questo account.	Ihr Browser bittet um Zugriff auf dieses Konto.	O navegador solicita acesso a esta conta.
+Allow with Touch ID	Autoriser avec Touch ID	Permitir con Touch ID	Consenti con Touch ID	Mit Touch ID erlauben	Permitir com Touch ID
+Use LocalVault password	Utiliser le mot de passe LocalVault	Usar la contraseña de LocalVault	Usa la password di LocalVault	LocalVault-Passwort verwenden	Utilizar a palavra-passe do LocalVault
+LocalVault password	Mot de passe LocalVault	Contraseña de LocalVault	Password di LocalVault	LocalVault-Passwort	Palavra-passe do LocalVault
+Use Touch ID	Utiliser Touch ID	Usar Touch ID	Usa Touch ID	Touch ID verwenden	Utilizar Touch ID
+Allow	Autoriser	Permitir	Consenti	Erlauben	Permitir
+Deny	Refuser	Denegar	Rifiuta	Ablehnen	Recusar
+Verifying…	Vérification en cours…	Verificando…	Verifica in corso…	Überprüfung läuft…	A verificar…
+Enter your LocalVault password.	Saisissez votre mot de passe LocalVault.	Introduce tu contraseña de LocalVault.	Inserisci la password di LocalVault.	Geben Sie Ihr LocalVault-Passwort ein.	Introduza a palavra-passe do LocalVault.
+Browser authorized.	Navigateur autorisé.	Navegador autorizado.	Browser autorizzato.	Browser autorisiert.	Navegador autorizado.
+Verification failed. Try again.	Échec de la vérification. Réessayez.	Error de verificación. Inténtalo de nuevo.	Verifica non riuscita. Riprova.	Überprüfung fehlgeschlagen. Erneut versuchen.	Falha na verificação. Tente novamente.
 Item archived	Fiche archivée	Ficha archivada	Elemento archiviato	Eintrag archiviert	Item arquivado
 Loading history…	Chargement de l’historique…	Cargando historial…	Caricamento cronologia…	Verlauf wird geladen…	A carregar histórico…
 Unknown date	Date inconnue	Fecha desconocida	Data sconosciuta	Datum unbekannt	Data desconhecida
+Incorrect password.	Mot de passe incorrect.	Contraseña incorrecta.	Password errata.	Falsches Passwort.	Palavra-passe incorreta.
+Too many attempts. Try again in a few minutes.	Trop de tentatives. Réessayez dans quelques minutes.	Demasiados intentos. Vuelve a intentarlo en unos minutos.	Troppi tentativi. Riprova tra qualche minuto.	Zu viele Versuche. Versuchen Sie es in einigen Minuten erneut.	Demasiadas tentativas. Tente novamente dentro de alguns minutos.
+This request has expired.	Cette demande a expiré.	Esta solicitud ha caducado.	Questa richiesta è scaduta.	Diese Anfrage ist abgelaufen.	Este pedido expirou.
+Only allow this extension or local app if you started the connection.	Autorisez cette extension ou application locale uniquement si vous avez lancé la connexion.	Autoriza esta extensión o aplicación local solo si has iniciado la conexión.	Autorizza questa estensione o app locale solo se hai avviato la connessione.	Erlauben Sie diese Erweiterung oder lokale App nur, wenn Sie die Verbindung gestartet haben.	Autorize esta extensão ou aplicação local apenas se iniciou a ligação.
+Client public key	Clé publique du client	Clave pública del cliente	Chiave pubblica del client	Öffentlicher Schlüssel des Clients	Chave pública do cliente
+Client authorized.	Client autorisé.	Cliente autorizado.	Client autorizzato.	Client zugelassen.	Cliente autorizado.
+Request denied.	Demande refusée.	Solicitud denegada.	Richiesta rifiutata.	Anfrage abgelehnt.	Pedido recusado.
+Could not save your decision.	Impossible d’enregistrer votre décision.	No se ha podido guardar tu decisión.	Impossibile salvare la decisione.	Ihre Entscheidung konnte nicht gespeichert werden.	Não foi possível guardar a sua decisão.
 Change saved. Local activity could not be recorded.	Modification enregistrée. Impossible de consigner l’activité locale.	Cambio guardado. No se pudo registrar la actividad local.	Modifica salvata. Impossibile registrare l’attività locale.	Änderung gespeichert. Lokale Aktivität konnte nicht protokolliert werden.	Alteração guardada. Não foi possível registar a atividade local.
 Local activity unavailable.	Activité locale indisponible.	Actividad local no disponible.	Attività locale non disponibile.	Lokale Aktivität nicht verfügbar.	Atividade local indisponível.

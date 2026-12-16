@@ -12,6 +12,19 @@ use crate::device::{device_name, this_device_id};
 use crate::unlock_policy::{DeviceUnlockPolicy, evaluate_device_unlock};
 use crate::settings::{PRIMARY_ACCOUNT_ID, Settings, primary_db_path};
 
+/// Read the local avatar choice once when the authorization request arrives.
+pub struct AccountPicture(crate::avatar::Avatar);
+
+impl AccountPicture {
+    pub fn load(id: &str) -> Self {
+        Self(crate::avatar::Avatar::load(id))
+    }
+
+    pub fn draw(&self, side: f32) -> gpui_kit::Div {
+        self.0.draw(side)
+    }
+}
+
 /// One account of this computer: its own vault file, unlocked with its own password.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
