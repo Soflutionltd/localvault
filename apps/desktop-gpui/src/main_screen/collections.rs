@@ -212,7 +212,7 @@ impl MainScreen {
     pub(super) fn scope_name(&self) -> SharedString {
         match self.collections.active() {
             Some(collection) => collection.name.clone().into(),
-            None if self.all_accounts => account_scope::ALL.into(),
+            None if self.all_accounts => crate::language::tr(account_scope::ALL).into(),
             None => self.account_name.clone(),
         }
     }
@@ -230,8 +230,8 @@ impl MainScreen {
     /// `.nav-heading` of the vaults: "Coffres", or "Coffres · " and the collection shown.
     pub(super) fn vaults_heading(&self) -> String {
         match self.collections.active() {
-            Some(collection) => format!("COFFRES · {}", collection.name.to_uppercase()),
-            None => "COFFRES".to_string(),
+            Some(collection) => format!("{} · {}", crate::language::tr("Vaults").to_uppercase(), collection.name.to_uppercase()),
+            None => crate::language::tr("Vaults").to_uppercase(),
         }
     }
 

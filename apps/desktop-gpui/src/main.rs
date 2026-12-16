@@ -1451,6 +1451,7 @@ fn main() {
     if std::env::args_os().any(|arg| arg == localvault_gpui::login::HIDDEN) && accounts::shipped_app_running() {
         return;
     }
+    localvault_gpui::language::apply(&localvault_gpui::settings::Settings::load().language);
     let demo = std::env::args_os().any(|arg| arg == "--demo");
     let account = if demo { None } else { accounts::accounts().into_iter().next() };
     let target = match account {

@@ -635,6 +635,49 @@ impl InvitationSender {
         if self.name.is_empty() { &self.email } else { &self.name }
     }
 
+    pub(crate) fn localized_email(&self, locale: &str, invitation: Option<(&str, bool, &str)>) -> EmailText {
+        if !matches!(locale, "es" | "it" | "de" | "pt") {
+            return match invitation {
+                Some((name, all, role)) => self.vault_email(name, all, locale == "fr", role),
+                None => self.app_email(locale == "fr"),
+            };
+        }
+        let text = |key| crate::language::translated(key, locale);
+        let intro = text(if self.business {
+            "I’d like to invite you to join my business account"
+        } else {
+            "I’d like to invite you to join my personal account"
+        });
+        let name = self.display_name();
+        let mut lines = vec![text("Hello,").to_owned(), String::new(), format!("{intro} «{name}».")];
+        if let Some((vault, all, role)) = invitation {
+            let scope = match (all, role) {
+                (true, "manager" | "coowner") => text("Current and future shared vaults").to_owned(),
+                (true, _) => text("Existing shared vaults only").to_owned(),
+                (false, _) => format!("{} «{}»", text("Vault"), mail_label(vault)),
+            };
+            lines.push(format!("{} · {scope}", text(role_label(role))));
+            if all && role == "coowner" {
+                lines.push(text("Use a dedicated account with your own authenticator.").to_owned());
+            }
+        } else {
+            lines.push(text("This invitation does not grant access to any vault.").to_owned());
+        }
+        lines.extend([String::new(), text("1. Download LocalVault for Windows, Mac or Linux.").to_owned(), DOWNLOAD_PAGE.to_owned()]);
+        if invitation.is_some() {
+            lines.extend([
+                text("2. Open the attachment “{file}”.").to_owned(),
+                text("3. Sign in or register with this email address and send your request.").to_owned(),
+                text("4. Call me to confirm the 12-digit invitation code. Never share your 2FA code.").to_owned(),
+                String::new(),
+                text("The invitation expires seven days after creation.").to_owned(),
+            ]);
+        } else {
+            lines.push(text("2. Register with this email address.").to_owned());
+        }
+        EmailText { subject: format!("{} · {name}", text("LocalVault invitation")), body: lines.join("\n") }
+    }
+
     fn account(&self, french: bool) -> String {
         let name = self.display_name();
         match (french, self.business) {
@@ -770,7 +813,7 @@ impl Person {
 /// The name a vault goes by in a list: with its account when several are open.
 pub fn vault_label(vault: &VaultInfo, several_accounts: bool) -> String {
     if several_accounts {
-        format!("{} ({})", vault.name, if vault.account_name.is_empty() { "Compte" } else { &vault.account_name })
+        format!("{} ({})", vault.name, if vault.account_name.is_empty() { crate::language::tr("Account") } else { &vault.account_name })
     } else {
         vault.name.clone()
     }
@@ -833,7 +876,8 @@ pub enum InviteTarget {
 pub fn invite_targets(vaults: &[VaultInfo]) -> Vec<(InviteTarget, String)> {
     let several = !vaults.is_empty() && several_accounts(vaults);
     let manageable: Vec<&VaultInfo> = vaults.iter().filter(|vault| !vault.personal && vault.can_manage).collect();
-    let mut targets = vec![(InviteTarget::AppOnly, "Aucun coffre pour l'instant (seulement l'application)".to_string())];
+    use crate::language::tr;
+    let mut targets = vec![(InviteTarget::AppOnly, tr("App only, no vault access").to_string())];
     targets.extend(manageable.iter().map(|vault| (InviteTarget::Vault(vault.id.clone()), vault_label(vault, several))));
     let mut owners: Vec<&str> = Vec::new();
     for vault in manageable.iter().filter(|vault| vault.is_owner()) {
@@ -841,13 +885,14 @@ pub fn invite_targets(vaults: &[VaultInfo]) -> Vec<(InviteTarget, String)> {
             continue;
         }
         owners.push(&vault.account_id);
+        let scope = format!("{} · {}", tr("General"), tr("All shared vaults"));
         let label = if several {
             format!(
-                "Tous les coffres partagés ({})",
-                if vault.account_name.is_empty() { "Compte" } else { &vault.account_name }
+                "{scope} ({})",
+                if vault.account_name.is_empty() { crate::language::tr("Account") } else { &vault.account_name }
             )
         } else {
-            "Tous les coffres partagés".to_string()
+            scope
         };
         targets.push((InviteTarget::AllVaults(vault.account_id.clone()), label));
     }
@@ -1098,13 +1143,45 @@ mod tests {
     }
 
     #[test]
+    fn localized_invitations_keep_the_attachment_and_role_scope() {
+        use super::{role_label, DOWNLOAD_PAGE};
+        let sender = InvitationSender { name: "Studio North".into(), email: "studio@example.org".into(), business: true };
+        for code in ["es", "de", "pt", "it"] {
+            let text = |key| crate::language::translated(key, code);
+            let app = sender.localized_email(code, None);
+            assert!(!app.body.contains("{file}"));
+            assert!(app.body.contains(text("This invitation does not grant access to any vault.")));
+            for role in ["coowner", "manager", "editor", "readonly", "autofill"] {
+                let draft = sender.localized_email(code, Some(("Test {file}", true, role)));
+                assert_eq!(draft.body.matches("{file}").count(), 1);
+                assert!(draft.body.contains(text(role_label(role))));
+                assert!(draft.body.contains(DOWNLOAD_PAGE));
+                assert_eq!(draft.body.contains(text("Current and future shared vaults")), matches!(role, "manager" | "coowner"));
+            }
+            let single = sender.localized_email(code, Some(("Studio {file}", false, "editor")));
+            assert_eq!(single.body.matches("{file}").count(), 1);
+            assert!(single.body.contains("Studio file"));
+        }
+    }
+
+    #[test]
     fn an_invitation_names_a_vault_the_app_alone_or_every_owned_vault() {
         let vaults = vaults_of(&vaults());
         let targets = invite_targets(&vaults);
         assert_eq!(
             targets.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
-            ["Aucun coffre pour l'instant (seulement l'application)", "Famille", "Tous les coffres partagés"]
+            ["App only, no vault access", "Famille", "General · All shared vaults"]
         );
+        let mut first = vaults.iter().find(|v| v.id == "f").unwrap().clone();
+        first.account_name = "North".into();
+        let mut second = first.clone();
+        second.id = "s".into();
+        second.account_id = "second".into();
+        second.account_name = "South".into();
+        let both = invite_targets(&[first, second]);
+        let scopes = both.iter().filter(|(target, _)| matches!(target, InviteTarget::AllVaults(_)))
+            .map(|(_, label)| label.as_str()).collect::<Vec<_>>();
+        assert_eq!(scopes, ["General · All shared vaults (North)", "General · All shared vaults (South)"]);
         assert_eq!(invited_vault(&vaults, &targets[0].0), None);
         assert_eq!(invited_vault(&vaults, &targets[2].0).map(|vault| vault.id.as_str()), Some("f"));
         // A vault this device does not manage, or the Personal one, is never invited to.

@@ -108,9 +108,9 @@ impl MainScreen {
 
     pub(super) fn update_scope_hint(&self, window: &mut Window, cx: &mut Context<Self>) {
         let hint = if self.all_accounts && self.collections.active().is_none() {
-            "Rechercher dans tous les comptes".to_owned()
+            crate::language::tr("Search in all accounts").to_owned()
         } else {
-            format!("Rechercher dans {}", self.scope_name())
+            format!("{} {}", crate::language::tr("Search in"), self.scope_name())
         };
         self.search
             .update(cx, |state, cx| state.set_placeholder(hint, window, cx));
@@ -219,8 +219,13 @@ impl MainScreen {
     }
 
     pub(super) fn vault_label(&self, vault: &VaultRow) -> SharedString {
+        let label = if vault.personal && vault.name.as_ref() == "Personnel" {
+            SharedString::from(crate::language::tr("Personal"))
+        } else {
+            vault.name.clone()
+        };
         if !self.all_accounts || self.sessions.is_empty() {
-            return vault.name.clone();
+            return label;
         }
         let name = self
             .origins
@@ -228,7 +233,7 @@ impl MainScreen {
             .get(&vault.id)
             .and_then(|id| self.account_rows.iter().find(|row| row.0 == *id))
             .map_or(&self.account_name, |row| &row.1);
-        format!("{} · {name}", vault.name).into()
+        format!("{label} · {name}").into()
     }
 
     pub(super) fn item_account(&self, id: Uuid) -> Option<String> {

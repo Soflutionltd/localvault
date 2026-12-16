@@ -45,24 +45,6 @@ pub fn in_background<T: 'static, R: Send + 'static>(
     .detach();
 }
 
-/// Whether this computer speaks French first: the invitation messages follow it, as the web
-/// build follows `navigator.language`.
-#[cfg(target_os = "macos")]
-pub fn system_is_french() -> bool {
-    objc2_foundation::NSLocale::preferredLanguages()
-        .iter()
-        .next()
-        .is_some_and(|language| language.to_string().to_lowercase().starts_with("fr"))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn system_is_french() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-        .is_some_and(|language| language.to_lowercase().starts_with("fr"))
-}
-
 /// `copiedToast()`: what was copied, and when the clipboard forgets it.
 pub fn copied_toast(label: &str) -> String {
     let settings = Settings::load();

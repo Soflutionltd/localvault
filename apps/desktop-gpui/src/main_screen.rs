@@ -75,6 +75,7 @@ pub enum MainEvent {
 #[derive(Clone, PartialEq, Eq)]
 enum Nav {
     All,
+    General,
     Favorites,
     /// The security page, then the entries one of its cards points at.
     Watchtower,
@@ -674,7 +675,7 @@ impl MainScreen {
         });
         let collections = collections::Collections::read(&settings);
         let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Rechercher dans {scope_name}")));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{} {scope_name}", crate::language::tr("Search in"))));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
         let subscriptions = [
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -828,7 +829,7 @@ impl MainScreen {
         self.tutorials = None;
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
-        if matches!(nav, Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
+        if matches!(nav, Nav::General | Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
             self.close_entry(cx);
         }
         if nav == Nav::Watchtower {
@@ -938,7 +939,7 @@ impl MainScreen {
         }
         self.popover = None;
         self.close_entry(cx);
-        if matches!(self.nav, Nav::Vault(_) | Nav::Tag(_)) {
+        if matches!(self.nav, Nav::General | Nav::Vault(_) | Nav::Tag(_)) {
             self.nav = Nav::All;
         }
         cx.notify();
@@ -1132,6 +1133,12 @@ impl MainScreen {
                 self.show_toast(message.into(), cx);
             }
         }
+        if self.nav == Nav::General && (!self.offers_general() || self.selected.is_some_and(|id| {
+            !self.items.iter().any(|item| item.id == id && self.in_general(item.vault_id) && !item.deleted && !item.archived)
+        })) {
+            self.close_entry(cx);
+            if !self.offers_general() { self.nav = Nav::All; }
+        }
         // A vault this device no longer has leaves the sidebar: the list goes back to everything.
         if let Nav::Vault(vault) = &self.nav
             && !(self.collections.shows(*vault) && self.vaults.iter().any(|known| known.id == *vault))
@@ -1286,6 +1293,7 @@ impl MainScreen {
         let vaults: Vec<EditorVault> = self
             .vaults
             .iter()
+            .filter(|vault| existing.is_some() || self.nav != Nav::General || self.in_general(vault.id))
             .filter(|vault| existing.is_none() || self.origins.vaults.get(&vault.id) == owner)
             .map(|vault| EditorVault {
                 id: vault.id,
@@ -1297,7 +1305,7 @@ impl MainScreen {
         let Some(home) = vaults.iter().find(|vault| Some(vault.id) == selected_vault)
             .or_else(|| vaults.iter().find(|vault| vault.personal && self.origins.vaults.get(&vault.id) == owner))
             .or(vaults.first()).map(|vault| vault.id) else {
-            self.show_toast("Aucun coffre où enregistrer.".into(), cx);
+            self.show_toast(crate::language::tr("No vault available to save this item.").into(), cx);
             return;
         };
         let editor = cx.new(|cx| {
@@ -1509,6 +1517,8 @@ impl MainScreen {
     fn settings_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut settings = Settings::load();
         self.watch.respect_withdrawals(&mut settings);
+        crate::language::apply(&settings.language);
+        self.update_scope_hint(window, cx);
         crate::ui::apply(&settings.theme, window, cx);
         if let Some(id) = &self.account_id {
             self.organization_account = crate::settings::AccountType::load(id).is_organization();
@@ -1553,14 +1563,24 @@ impl MainScreen {
         .detach();
     }
 
+    // General has no storage or membership of its own. Only use the membership
+    // snapshot of the current account, never the merged list or a vault name.
+    fn offers_general(&self) -> bool {
+        self.organization_account && !self.all_accounts
+    }
+
+    fn in_general(&self, id: Uuid) -> bool {
+        self.offers_general() && self.collections.shows(id)
+            && self.vaults.iter().any(|vault| vault.id == id && !vault.personal)
+    }
+
     /// The entries of the current view before the category and the filter of the list: what
     /// the menu of categories counts.
     fn scope_items(&self, cx: &App) -> Vec<&ItemRow> {
         let query = fold(self.search.read(cx).value().as_ref());
-        // A search looks through every vault, except from the archive and from the bin, where
-        // it stays in that list.
+        // General, archive and trash keep their scope when searching.
         let scope = match &self.nav {
-            Nav::Archived | Nav::Trash => &self.nav,
+            Nav::General | Nav::Archived | Nav::Trash => &self.nav,
             _ if !query.is_empty() => &Nav::All,
             other => other,
         };
@@ -1573,6 +1593,7 @@ impl MainScreen {
                 let live = !item.archived && !item.deleted;
                 match scope {
                     Nav::All => live,
+                    Nav::General => live && self.in_general(item.vault_id),
                     Nav::Favorites => item.favorite && live,
                     Nav::Watchtower => false,
                     Nav::Issue(issue) => live && self.audit.ids(*issue).contains(&item.id.to_string()),
@@ -1682,7 +1703,7 @@ impl MainScreen {
     }
 
     fn sidebar(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let is = |nav: Nav| !searching && self.nav == nav;
+        let is = |nav: Nav| (!searching || nav == Nav::General) && self.nav == nav;
         let all = self.count(|_| true);
         let favorites = self.count(|item| item.favorite);
         let archived = self.items.iter().filter(|item| item.archived && !item.deleted).count();
@@ -1726,7 +1747,7 @@ impl MainScreen {
                 self.nav_item(
                     "nav-all",
                     icon(paths::GRID, 15., accent_color()).into_any_element(),
-                    "Tous les éléments".into(),
+                    crate::language::tr("Tous les éléments").into(),
                     is(Nav::All),
                     Nav::All,
                     cx,
@@ -1737,7 +1758,7 @@ impl MainScreen {
                 self.nav_item(
                     "nav-favorites",
                     icon(paths::STAR, 15., AMBER).into_any_element(),
-                    "Favoris".into(),
+                    crate::language::tr("Favoris").into(),
                     is(Nav::Favorites),
                     Nav::Favorites,
                     cx,
@@ -1767,6 +1788,18 @@ impl MainScreen {
                         .on_click(cx.listener(|this, _, window, cx| this.center.update(cx, |center, cx| center.toggle_new_vault(window, cx)))),
                 ),
         );
+        if self.offers_general() {
+            vaults = vaults.child(
+                self.nav_item(
+                    "nav-general",
+                    icon(paths::USERS, 16., accent_color()).into_any_element(),
+                    crate::language::tr("General").into(),
+                    is(Nav::General),
+                    Nav::General,
+                    cx,
+                ).child(Self::nav_count(self.count(|item| self.in_general(item.vault_id)))),
+            );
+        }
         for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
             let leading = match &vault.icon {
                 Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
@@ -1861,7 +1894,7 @@ impl MainScreen {
             .child(self.nav_item(
                 "nav-archived",
                 icon(paths::ARCHIVE, 15., SLATE).into_any_element(),
-                "Archivé".into(),
+                crate::language::tr("Archivé").into(),
                 is(Nav::Archived),
                 Nav::Archived,
                 cx,
@@ -1869,7 +1902,7 @@ impl MainScreen {
             .child(self.nav_item(
                 "nav-trash",
                 icon(paths::MINUS_CIRCLE, 15., SLATE).into_any_element(),
-                "Récemment supprimé".into(),
+                crate::language::tr("Récemment supprimé").into(),
                 is(Nav::Trash),
                 Nav::Trash,
                 cx,
@@ -2023,19 +2056,19 @@ impl MainScreen {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(accent_color()))
                                     .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
-                                    .child("Aide")
+                                    .child(crate::language::tr("Aide"))
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Help, cx))),
                             )
                             .when(self.popover == Some(Popover::Help), |wrap| {
                                 let mut menu = Self::column_popover("help-menu").right_0().w(px(350.))
                                     .child(Self::column_popover_item("help-tutorials")
-                                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Tutoriels"))
+                                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(crate::language::tr("Tutoriels")))
                                         .child(icon(paths::CHEVRON_RIGHT, 14., accent_color()))
                                         .on_click(cx.listener(|this, _, w, cx| this.open_tutorials(w, cx))));
                                 for (index, (label, url)) in HELP_LINKS.into_iter().enumerate() {
                                     menu = menu.child(
                                         Self::column_popover_item(("help-link", index))
-                                            .child(div().flex_1().min_w_0().truncate().child(label))
+                                            .child(div().flex_1().min_w_0().truncate().child(crate::language::tr(label)))
                                             .child(icon(paths::ARROW_RIGHT, 13., secondary_color()))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.close_popover(cx);
@@ -2046,7 +2079,7 @@ impl MainScreen {
                                 // What the keyboard does in this window, then which build this is.
                                 menu = menu
                                     .child(div().flex_none().h(px(1.)).mx(px(10.)).my(px(5.)).bg(neutral_tint(BORDER_ALPHA)))
-                                    .child(div().flex_none().px(px(10.)).pt(px(4.)).child(section_heading("RACCOURCIS CLAVIER")));
+                                    .child(div().flex_none().px(px(10.)).pt(px(4.)).child(section_heading(&crate::language::tr("Keyboard shortcuts").to_uppercase())));
                                 for (label, keys) in SHORTCUTS {
                                     menu = menu.child(
                                         div()
@@ -2057,7 +2090,7 @@ impl MainScreen {
                                             .py(px(6.))
                                             .px(px(10.))
                                             .text_size(px(13.5))
-                                            .child(label)
+                                            .child(crate::language::tr(label))
                                             .child(div().text_color(rgb(secondary_color())).child(keys)),
                                     );
                                 }
@@ -2091,7 +2124,7 @@ impl MainScreen {
                             .text_color(rgb(0xffffff))
                             .hover(|style| style.bg(rgb(accent_hover_color())))
                             .child(icon(paths::PLUS, 14., 0xffffff))
-                            .child("Nouvel élément")
+                            .child(crate::language::tr("Nouvel élément"))
                             .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
                     ),
             )
@@ -2431,7 +2464,7 @@ impl MainScreen {
         let filter = self.filter_query(cx);
         let filtering = self.filter_open || !filter.is_empty();
         let (trigger_icon, trigger_label) = match self.category {
-            None => (crate::templates::all_art(17.), "Toutes les catégories"),
+            None => (crate::templates::all_art(17.), crate::language::tr("Toutes les catégories")),
             Some(kind) => (kind.art(17.), kind.plural()),
         };
         let categories = div()
@@ -2461,7 +2494,7 @@ impl MainScreen {
                 menu = menu.child(
                     Self::column_popover_item("category-all")
                         .child(crate::templates::all_art(20.))
-                        .child(div().flex_1().min_w_0().truncate().child("Toutes les catégories"))
+                        .child(div().flex_1().min_w_0().truncate().child(crate::language::tr("Toutes les catégories")))
                         .when(self.category.is_none(), |item| item.child(icon(paths::CHECK, 14., accent_color())))
                         .on_click(cx.listener(|this, _, _, cx| this.choose_category(None, cx))),
                 );
@@ -2606,6 +2639,7 @@ impl MainScreen {
                         SharedString::from("Aucun résultat.")
                     } else {
                         match &self.nav {
+                            Nav::General => crate::language::tr("Items from your shared vaults appear here.").into(),
                             Nav::Favorites => "Aucun favori pour le moment.".into(),
                             Nav::Archived => "Aucun élément archivé.".into(),
                             Nav::Trash => "Aucun élément récemment supprimé.".into(),
@@ -2777,7 +2811,7 @@ impl MainScreen {
             .child(
                 row("menu-all".into())
                     .child(round(paths::USERS))
-                    .child(label(account_scope::ALL.into()))
+                    .child(label(crate::language::tr(account_scope::ALL).into()))
                     .when(self.all_accounts && !narrowed, |row| row.child(icon(paths::CHECK, 15., accent_color())))
                     .on_click(choose(true)),
             )
@@ -2806,22 +2840,22 @@ impl MainScreen {
                 row("menu-add-account".into())
                     .text_color(rgb(accent_color()))
                     .child(round(paths::PLUS))
-                    .child(label("Ajouter ou rejoindre un compte…".into()))
+                    .child(label(crate::language::tr("Ajouter ou rejoindre un compte…").into()))
                     .on_click(accounts(Start::Add)),
             )
             .children(self.collections_menu(cx))
             .child(separator())
-            .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
-            .child(entry("menu-collection", "Créer une collection…", "").on_click(cx.listener(|this, _, window, cx| this.open_collections(window, cx))))
-            .when(self.organization_account && !self.all_accounts, |menu| menu.child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
+            .child(entry("menu-profile", crate::language::tr("Profil…"), "").on_click(accounts(Start::Profile)))
+            .child(entry("menu-collection", crate::language::tr("Créer une collection…"), "").on_click(cx.listener(|this, _, window, cx| this.open_collections(window, cx))))
+            .when(self.organization_account && !self.all_accounts, |menu| menu.child(entry("menu-organisation", crate::language::tr("Organisation…"), "").on_click(cx.listener(|this, _, window, cx| {
                 this.close_popover(cx);
                 this.center.update(cx, |center, cx| center.open_organisation(window, cx));
             }))))
-            .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(accounts(Start::List)))
-            .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(cx.listener(|this, _, window, cx| this.open_devices(window, cx))))
+            .child(entry("menu-accounts", crate::language::tr("Gérer les comptes…"), "").on_click(accounts(Start::List)))
+            .child(entry("menu-pair", crate::language::tr("Configurer un autre appareil…"), "").on_click(cx.listener(|this, _, window, cx| this.open_devices(window, cx))))
             .child(separator())
-            .child(entry("menu-settings", "Réglages…", "⌘,").on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
-            .child(entry("menu-lock", "Verrouiller", "⇧⌘L").on_click(cx.listener(|this, _, _, cx| {
+            .child(entry("menu-settings", crate::language::tr("Réglages…"), "⌘,").on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))))
+            .child(entry("menu-lock", crate::language::tr("Lock"), "⇧⌘L").on_click(cx.listener(|this, _, _, cx| {
                 this.close_popover(cx);
                 cx.emit(MainEvent::Lock);
             })))
@@ -3970,6 +4004,23 @@ mod tests {
                 screen.search.update(cx, |state, cx| state.set_value(text, window, cx));
             });
         };
+        screen.update_in(cx, |s, w, cx| {
+            assert!(!s.offers_general());
+            s.organization_account = true;
+            s.select_nav(Nav::General, w, cx);
+            assert!(s.offers_general() && s.in_general(restaurant));
+            assert!(s.vaults.iter().filter(|v| v.personal).all(|v| !s.in_general(v.id)));
+            s.all_accounts = true;
+            assert!(!s.offers_general() && !s.in_general(restaurant));
+            s.all_accounts = false;
+        });
+        assert!(titles(cx).contains(&"Fournisseur légumes".to_string()));
+        search(cx, "Messagerie");
+        assert!(titles(cx).is_empty());
+        screen.update_in(cx, |s, w, cx| {
+            s.organization_account = false;
+            s.select_nav(Nav::Vault(restaurant), w, cx);
+        });
         search(cx, "VIDEO");
         assert_eq!(titles(cx), ["Vidéo à la demande"]);
         // A recent unrelated tag, secondary URL or redirect cannot outrank the service.

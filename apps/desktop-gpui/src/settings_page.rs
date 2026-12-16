@@ -193,6 +193,11 @@ fn sections(pane: Pane) -> Vec<Section> {
     use Pick::{Number, Text};
     match pane {
         Pane::General => vec![
+            section(None, None, vec![choice("language", "Language", &[
+                (Text("system"), "Automatic"), (Text("en"), "English"), (Text("fr"), "Français"),
+                (Text("es"), "Español"), (Text("it"), "Italiano"), (Text("de"), "Deutsch"),
+                (Text("pt"), "Português"),
+            ])]),
             section(
                 None,
                 None,
@@ -1076,6 +1081,10 @@ impl SettingsPage {
                 match saved {
                     Ok(values) => {
                         this.values = values;
+                        if let Some(language) = this.values["language"].as_str() {
+                            crate::language::apply(language);
+                            cx.refresh_windows();
+                        }
                         this.problem = None;
                         cx.emit(SettingsEvent::Saved);
                         if let Some(said) = said {
@@ -1105,8 +1114,8 @@ impl SettingsPage {
 
     fn choices(&self, choices: &Choices) -> Vec<(Value, SharedString)> {
         match choices {
-            Choices::Fixed(fixed) => fixed.iter().map(|(pick, label)| (pick.value(), SharedString::from(*label))).collect(),
-            Choices::Vaults => std::iter::once((json!("suggest"), SharedString::from("Suggérer un coffre")))
+            Choices::Fixed(fixed) => fixed.iter().map(|(pick, label)| (pick.value(), SharedString::from(crate::language::tr(label)))).collect(),
+            Choices::Vaults => std::iter::once((json!("suggest"), SharedString::from(crate::language::tr("Suggest a vault"))))
                 .chain(self.vaults.iter().map(|(id, name)| (json!(id), name.clone())))
                 .collect(),
         }
@@ -1139,7 +1148,7 @@ impl SettingsPage {
                             .debug_selector(|| "settings-sidebar-back".into())
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
                     )
-                    .child(div().debug_selector(|| "settings-sidebar-label".into()).child("Réglages")),
+                    .child(div().debug_selector(|| "settings-sidebar-label".into()).child(crate::language::tr("Settings"))),
             )
             .child(self.sidebar_items(cx))
     }
@@ -1180,7 +1189,7 @@ impl SettingsPage {
                             .justify_center()
                             .child(icon(entry.path, 13., 0xffffff)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(entry.label))
+                    .child(div().flex_1().min_w_0().truncate().child(crate::language::tr(entry.label)))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(pane, cx)))
                     .into_any_element();
                 line.into_iter().chain(std::iter::once(row))
@@ -1196,7 +1205,7 @@ impl SettingsPage {
             .gap(px(14.))
             .flex()
             .items_center()
-            .child(labels(title, detail))
+            .child(labels(crate::language::tr(title), crate::language::tr(detail)))
             .child(switch(on))
             .on_click(cx.listener(move |this, _, window, cx| this.set(key, json!(!on), window, cx)))
             .into_any_element()
@@ -1228,7 +1237,7 @@ impl SettingsPage {
                     .gap(px(14.))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(label))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(crate::language::tr(label)))
                     .child(
                         div()
                             .h(px(29.))
@@ -1355,7 +1364,7 @@ impl SettingsPage {
                 .gap(px(14.))
                 .flex()
                 .items_center()
-                .child(labels(format!("Déverrouiller avec {short}"), ""))
+                .child(labels(format!("{} {short}", crate::language::tr("Unlock with")), ""))
                 .child(switch(on)),
             true,
             cx,
@@ -1505,7 +1514,7 @@ impl SettingsPage {
                 })
                 .collect();
             if let Some(title) = section.title {
-                blocks.push(heading(title).into_any_element());
+                blocks.push(heading(crate::language::tr(title)).into_any_element());
             }
             if let Some(text) = section.note {
                 blocks.push(note(text).into_any_element());
@@ -1570,7 +1579,7 @@ impl Render for SettingsPage {
             }
         };
         let content = div()
-            .child(crate::ui::settings_header(title, None))
+            .child(crate::ui::settings_header(crate::language::tr(title), None))
             .when_some(self.problem.clone(), |column, problem| {
                 column.child(div().text_size(px(13.)).text_color(rgb(danger_color())).child(problem))
             })

@@ -12,6 +12,7 @@ use gpui_kit::*;
 use serde_json::Value;
 use vault_desktop_engine::Command;
 
+use crate::language::tr;
 use crate::share_data::{
     Backend, CHROME_WEB_STORE_URL, DOWNLOAD_PAGE, InviteTarget, Joined, Member, MemberActions, MemberList, SentInvitation, Status, Transfer,
     VaultInfo, invitation_roles, invitation_sent_toast, invitations_of, invite_targets,
@@ -22,7 +23,7 @@ use crate::share_data::{
 use crate::share_ui::{
     actions_row, area_box, button, card_title, description, field_label, in_background, input_box, member_info, member_row, note, page,
     page_header, problem, qr_box, read_only_text, section_card, segment, segmented, select_face, select_list, select_option, svg_picture,
-    switch_row, system_is_french,
+    switch_row,
 };
 use crate::ui::{icon, paths, rgba_hex, BORDER_ALPHA, ButtonTone, secondary_color, neutral_tint};
 use crate::vault_dialogs::{Proof, ProofDialog, ProofEvent, ProofRequest, vault_picture};
@@ -55,7 +56,7 @@ pub enum SharingEvent {
     ShowVault(String),
 }
 
-/// The links of "Partager LocalVault": title, detail, address, and what is said until the
+/// The links of tr("Share LocalVault"): title, detail, address, and what is said until the
 /// store has published the app.
 const SHARE_LINKS: [(&str, &str, &str, &str); 4] = [
     ("Ordinateur", "Mac, Windows et Linux", DOWNLOAD_PAGE, ""),
@@ -260,7 +261,7 @@ impl SharingPage {
             reload_id: 0,
             pictures: HashMap::new(),
             link_codes: Vec::new(),
-            email: line("prenom@exemple.fr", window, cx),
+            email: line("name@example.com", window, cx),
             incoming_card: area("Coller la carte reçue…", window, cx),
             received: area("Coller l'invitation reçue…", window, cx),
             quick_name: line("Ex. Projet, Équipe, Partenaire…", window, cx),
@@ -559,10 +560,9 @@ impl SharingPage {
             self.invite_error = Some("Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.".into());
             return;
         };
-        let french = system_is_french();
         let Some(vault) = vault else {
             // Only the app: a message to send, with no vault and so no proof.
-            let text = inviter.app_email(french);
+            let text = inviter.localized_email(crate::language::code(), None);
             self.prepared = Some(PreparedInvitation {
                 email: address, subject: text.subject, body: text.body,
                 detail: "Application uniquement · Aucun coffre partagé".into(), file: None,
@@ -581,7 +581,7 @@ impl SharingPage {
         let detail = if self.role == "coowner" {
             format!("{detail} Chaque propriétaire utilise son propre 2FA. Une fois l’accès accordé, vous ne pourrez plus retirer cette personne ni réduire ses droits.")
         } else { detail };
-        let text = inviter.vault_email(&vault.name, all_vaults, french, &self.role);
+        let text = inviter.localized_email(crate::language::code(), Some((&vault.name, all_vaults, &self.role)));
         let (vault_id, role) = (vault.id.clone(), self.role.clone());
         let pending = Pending {
             command: Box::new(move |proof| Command::CreateEmailInvitation {
@@ -611,7 +611,7 @@ impl SharingPage {
             self.invite_error = Some("Ajoutez votre adresse e-mail dans Réglages > Mon compte avant d'inviter.".into());
             return;
         };
-        let text = inviter.vault_email(&vault.name, invite.full_access, system_is_french(), &invite.role);
+        let text = inviter.localized_email(crate::language::code(), Some((&vault.name, invite.full_access, &invite.role)));
         let detail = format!("Un brouillon s’ouvrira pour {}. La date d’expiration de l’invitation reste inchangée.", invite.email);
         let invite = invite.clone();
         self.invite_error = None;
@@ -906,7 +906,7 @@ impl SharingPage {
     fn role_buttons(&self, cx: &mut Context<Self>) -> Div {
         let mut roles = segmented().self_start().flex_wrap();
         for (index, role) in self.offered_roles().iter().enumerate() {
-            roles = roles.child(segment(("invite-role", index), role_label(role), self.role == *role).on_click(cx.listener(move |this, _, _, cx| {
+            roles = roles.child(segment(("invite-role", index), tr(role_label(role)), self.role == *role).on_click(cx.listener(move |this, _, _, cx| {
                 this.role = role.to_string();
                 cx.notify();
             })));
@@ -974,21 +974,21 @@ impl SharingPage {
             .bg(rgba_hex(green, 0.13)).child(icon(paths::CHECK, 20., green));
         let header = div().flex().items_center().gap(px(12.)).child(badge)
             .child(div().flex().flex_col().gap(px(3.)).min_w_0()
-                .child(card_title("Invitation préparée"))
+                .child(card_title(tr("Invitation ready")))
                 .child(div().text_size(px(14.)).child(prepared.email.clone())));
         let actions = actions_row()
-            .child(button("invite-copy-email", "Copier l’adresse", ButtonTone::Secondary, true)
+            .child(button("invite-copy-email", tr("Copy address"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(invite) = &this.prepared { this.copy(invite.email.clone(), "Adresse copiée.", window, cx); }
                 })))
-            .child(button("invite-copy-subject", "Copier l’objet", ButtonTone::Secondary, true)
+            .child(button("invite-copy-subject", tr("Copy subject"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(invite) = &this.prepared { this.copy(invite.subject.clone(), "Objet copié.", window, cx); }
                 })))
-            .child(button("invite-copy-body", "Copier le message", ButtonTone::Secondary, true)
+            .child(button("invite-copy-body", tr("Copy message"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| this.copy_message(window, cx))))
             .when(has_file && !self.composing, |row| row.child(
-                button("invite-show-file", "Afficher le fichier", ButtonTone::Secondary, true)
+                button("invite-show-file", tr("Show file"), ButtonTone::Secondary, true)
                     .on_click(cx.listener(|this, _, window, cx| this.present_prepared(false, window, cx))),
             ));
         let card = if self.mode == Mode::Organisation { Self::organisation_card() } else { section_card() };
@@ -998,17 +998,17 @@ impl SharingPage {
             .when_some(self.delivery_note.clone(), |card, message| card.child(note(message)))
             .when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(note(if has_file {
-                "Si le brouillon ne s’ouvre pas, copiez ces éléments dans un nouvel e-mail et joignez le fichier d’invitation."
+                tr("If no draft opens, copy these details into a new email and attach the invitation file.")
             } else {
-                "Si le brouillon ne s’ouvre pas, copiez ces éléments dans un nouvel e-mail."
+                tr("If no draft opens, copy these details into a new email.")
             }))
             .child(actions)
             .when(!self.composing, |card| card.child(actions_row()
                 .when(self.invite_error.is_some(), |row| row.child(
-                    button("invite-retry", "Réessayer d’ouvrir le brouillon", ButtonTone::Secondary, true)
+                    button("invite-retry", tr("Try opening draft again"), ButtonTone::Secondary, true)
                         .on_click(cx.listener(|this, _, window, cx| this.present_prepared(true, window, cx))),
                 ))
-                .child(button("invite-next", "Inviter une autre personne", ButtonTone::Ghost, true)
+                .child(button("invite-next", tr("Invite someone else"), ButtonTone::Ghost, true)
                     .on_click(cx.listener(|this, _, window, cx| this.invite_another(window, cx))))))
     }
 
@@ -1214,7 +1214,7 @@ impl SharingPage {
                 .border_color(neutral_tint(BORDER_ALPHA))
                 .flex()
                 .flex_col()
-                .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child("Invitations en attente"));
+                .child(div().mb(px(4.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(secondary_color())).child(tr("Pending invitations")));
             for (index, invite) in sent.into_iter().enumerate() {
                 let mut line = sent_invitation_line(invite, &local_day(invite.expires_unix));
                 if !invite.full_access && self.mode == Mode::Organisation
@@ -1454,17 +1454,17 @@ impl SharingPage {
         let open = self.select == Some(Select::Target);
         let shown = targets.iter().find(|(target, _)| *target == self.target).map(|(_, label)| label.clone()).unwrap_or_default();
         let mut card = Self::organisation_card()
-            .child(card_title("Inviter une personne"))
+            .child(card_title(tr("Invite someone")))
             .child(description(
                 if targets.iter().any(|(target, _)| matches!(target, InviteTarget::AllVaults(_))) {
-                    "Pour inviter un propriétaire, choisissez « Tous les coffres partagés » puis « Propriétaire »."
+                    tr("To invite an owner, choose General and then Owner.")
                 } else {
-                    "Choisissez un coffre ou invitez la personne à utiliser l’application seule."
+                    tr("Choose a vault or invite someone to use the app only.")
                 },
             ))
-            .child(field_label("Adresse e-mail"))
+            .child(field_label(tr("Email address")))
             .child(input_box("invite-email", &self.email, false))
-            .child(field_label("Coffre"))
+            .child(field_label(tr("Vault")))
             .child(select_face("invite-target", shown, open).on_click(cx.listener(|this, _, _, cx| {
                 this.select = if this.select == Some(Select::Target) { None } else { Some(Select::Target) };
                 cx.notify();
@@ -1486,31 +1486,31 @@ impl SharingPage {
         }
         card = match &self.target {
             InviteTarget::AllVaults(_) => card.child(self.role_buttons(cx)).child(note(if self.role == "coowner" {
-                "Entreprise · Accès à tous les coffres partagés actuels et futurs avec son propre 2FA. Aucun propriétaire ne peut en retirer un autre."
+                tr("Owners use their own 2FA and have access to current and future shared vaults. Owners cannot remove each other.")
             } else if self.role == "manager" {
-                "Ce rôle inclut aussi vos futurs coffres partagés."
+                tr("This role also includes future shared vaults.")
             } else {
-                "Ce droit couvre vos coffres partagés actuels uniquement."
+                tr("Access covers existing shared vaults only.")
             })),
             InviteTarget::Vault(_) => card.child(self.role_buttons(cx)),
             InviteTarget::AppOnly => card,
         };
         card.when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(actions_row().child(
-                button("invite-mail", if self.composing { "Préparation…" } else { "Préparer l’invitation" }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
+                button("invite-mail", if self.composing { tr("Preparing…") } else { tr("Prepare invitation") }, ButtonTone::Primary, false).on_click(cx.listener(|this, _, window, cx| this.invite_by_email(window, cx))),
             ))
             .when(targets.len() == 1, |card| {
                 card.child(description(
-                    "Pour partager un coffre, créez d'abord un coffre autre que Personnel : le coffre Personnel n'est jamais partagé.",
+                    tr("Create a shared vault first to grant access."),
                 ))
             })
     }
 
     fn organisation_people(&self, data: &Loaded, cx: &mut Context<Self>) -> Div {
-        let mut card = Self::organisation_card().child(card_title("Personnes de vos coffres"));
+        let mut card = Self::organisation_card().child(card_title(tr("Vault members")));
         let everyone = people(&data.vaults, &data.all_members, &[], local_day);
         if everyone.is_empty() {
-            return card.child(description("Personne ne partage encore un coffre avec vous."));
+            return card.child(description(tr("Nobody shares a vault with you yet.")));
         }
         let mut list = div().flex().flex_col();
         for (index, person) in everyone.iter().enumerate() {
@@ -1603,7 +1603,7 @@ impl SharingPage {
             grid = grid.child(link);
         }
         Self::organisation_card()
-            .child(card_title("Partager LocalVault"))
+            .child(card_title(tr("Share LocalVault")))
             .child(description("Le lien ou le QR code de chaque version, à envoyer ou à faire scanner."))
             .child(grid)
     }
@@ -1615,7 +1615,7 @@ impl SharingPage {
                 .debug_selector(|| "settings-back".into())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SharingEvent::Close)))
         });
-        let page = div().opacity(self.return_opacity).child(crate::ui::settings_header("Organisation", back));
+        let page = div().opacity(self.return_opacity).child(crate::ui::settings_header(tr("Organization"), back));
         let Some(data) = &self.data else { return page };
         page
             .child(self.organisation_invite(data, cx))

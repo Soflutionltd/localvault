@@ -47,6 +47,7 @@ impl MainScreen {
         self.close_entry(cx);
         self.popover = None;
         self.nav = match place.nav {
+            Nav::General if !self.offers_general() => Nav::All,
             Nav::Vault(id) if !self.collections.shows(id) || !self.vaults.iter().any(|v| v.id == id) => Nav::All,
             other => other,
         };

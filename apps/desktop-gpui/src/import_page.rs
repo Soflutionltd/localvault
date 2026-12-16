@@ -1186,8 +1186,8 @@ impl Render for ImportPage {
                         })
                         .child(source.logo(34.))
                         .child(div().min_w_0().flex_1().flex().flex_col().gap(px(1.))
-                            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(label))
-                            .child(div().text_size(px(11.5)).text_color(rgb(secondary_color())).child(detail)))
+                            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(crate::language::tr(label)))
+                            .child(div().text_size(px(11.5)).text_color(rgb(secondary_color())).child(crate::language::tr(detail))))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !this.importing && !this.loading {
                                 this.begin(source, window, cx);
@@ -1208,9 +1208,9 @@ impl Render for ImportPage {
             .when_some(self.error.clone(), |card, message| card.child(problem(message)));
         let content = div()
             .child(page_header(
-                "Importer mes mots de passe",
-                "Vérifiez l’aperçu avant de confirmer. Les fichiers exportés peuvent être lisibles en clair. Supprimez-les après l’import.",
-                button("page-close", "Fermer", ButtonTone::Secondary, true).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Close))),
+                crate::language::tr("Importer mes mots de passe"),
+                crate::language::tr("Vérifiez l’aperçu avant de confirmer. Les fichiers exportés peuvent être lisibles en clair. Supprimez-les après l’import."),
+                button("page-close", crate::language::tr("Close"), ButtonTone::Secondary, true).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Close))),
             ))
             .child(grid)
             .child(card);

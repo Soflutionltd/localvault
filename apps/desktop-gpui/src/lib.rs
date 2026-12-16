@@ -13,6 +13,7 @@ pub mod engine;
 pub mod import_page;
 pub mod look;
 pub mod login;
+pub mod language;
 pub mod main_screen;
 pub mod otpauth_link;
 mod site_icons;

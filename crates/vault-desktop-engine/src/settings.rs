@@ -211,6 +211,8 @@ pub struct Settings {
     pub default_view: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_theme")]
+    pub language: String,
     #[serde(default = "default_density")]
     pub density: String,
     #[serde(default = "default_ui_zoom")]
@@ -338,6 +340,7 @@ impl Default for Settings {
             default_save_vault: default_save_vault(),
             default_view: default_view(),
             theme: default_theme(),
+            language: default_theme(),
             density: default_density(),
             ui_zoom: default_ui_zoom(),
             unlock_with_touch_id: true,
@@ -528,6 +531,9 @@ impl Settings {
         }
         if !matches!(self.default_view.as_str(), "all" | "favorites" | "personal") {
             self.default_view = default_view();
+        }
+        if !matches!(self.language.as_str(), "system" | "en" | "fr" | "es" | "it" | "de" | "pt") {
+            self.language = "system".into();
         }
         if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
             self.theme = default_theme();
@@ -801,6 +807,7 @@ mod tests {
                 },
             ],
             theme: "neon".into(),
+            language: "unknown".into(),
             density: "huge".into(),
             default_view: "unknown".into(),
             unlock_with_device: "maybe".into(),
@@ -820,6 +827,7 @@ mod tests {
         assert_eq!(normalized.collections[0].name, "Travail");
         assert_eq!(normalized.collections[0].vault_ids, vec!["v1", "v2"]);
         assert_eq!(normalized.theme, "system");
+        assert_eq!(normalized.language, "system");
         assert_eq!(normalized.density, "comfortable");
         assert_eq!(normalized.default_view, "all");
         assert_eq!(normalized.unlock_with_device, "always");

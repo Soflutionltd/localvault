@@ -1,5 +1,7 @@
 //! Draws every pane of the settings off screen, over a made-up account the backend holds, and
 //! writes the pictures to PNG files.
+//! Pass --guide after the folder to regenerate the localized tutorial crops, or
+//! --preview to exercise language persistence and inspect the illustrated pages.
 //!
 //! `cargo run --example settings_snapshot -- <an empty folder>`. The folder becomes the home of
 //! the run: nothing of this computer's accounts, settings or Keychain is read or written.
@@ -50,7 +52,7 @@ pub(super) fn run() {
         "remote_relay_sync": false,
         "labs_lan_auto_sync": false,
         "profile_name": "Camille Martin",
-        "profile_email": "camille@exemple.fr",
+        "profile_email": "camille@example.org",
         "sync_folder_path": backups.display().to_string(),
     });
     std::fs::write(home.join(".localvault").join("settings.json"), settings.to_string()).expect("the settings of the run");
@@ -67,6 +69,11 @@ pub(super) fn run() {
         Account { id: "primary".into(), name: "Camille Martin".into(), db_path: home.join(".localvault").join("vault.db") };
     let store = demo::open_demo_vault(&account.db_path, "Exemple-de-mot-2-passe").expect("the demo vault");
     let vaults = store.list_vaults().expect("the vaults").into_iter().map(|vault| (vault.id.to_string(), SharedString::from(vault.name))).collect::<Vec<_>>();
+    let guide = matches!(option.as_deref(), Some("--guide" | "--preview"));
+    let mut snapshot = if guide {
+        let demo_store = demo::open_demo_vault(&home.join("sample.db"), "Demo-Password-12345").unwrap();
+        Some(localvault_gpui::main_screen::Snapshot::read(demo_store).unwrap().identified("primary").named("Studio North"))
+    } else { None };
     let vault = Vault::synced(&account, store).expect("a vault the backend can hold");
     engine.adopt(&account.id, &vault, &account.db_path, true).expect("the account handed to the backend");
 
@@ -114,6 +121,72 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if guide {
+        use localvault_gpui::main_screen::MainScreen;
+        let main = cx.open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {
+            let screen = cx.new(|cx| MainScreen::new(snapshot.take().unwrap(), window, cx));
+            cx.new(|cx| Root::new(screen, window, cx))
+        }).unwrap();
+        let import = cx.open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {
+            let page = cx.new(|cx| localvault_gpui::import_page::ImportPage::new(None, None, window, cx));
+            cx.new(|cx| Root::new(page, window, cx))
+        }).unwrap();
+        if option.as_deref() == Some("--preview") {
+            localvault_gpui::language::apply("fr");
+            cx.update(|cx| cx.refresh_windows());
+            settle(&mut cx);
+            cx.capture_screenshot(import.into()).unwrap().save(folder.join("import.png")).unwrap();
+            for (name, x, y) in [
+                ("menu", 937., 23.), ("tutorial", 792., 68.), ("vault-help", 83., 108.),
+                ("language-help", 90., 284.), ("security-help", 95., 242.), ("import-help", 75., 153.)
+            ] {
+                cx.simulate_click(main.into(), point(px(x), px(y)), Modifiers::none());
+                settle(&mut cx);
+                cx.capture_screenshot(main.into()).unwrap().save(folder.join(format!("{name}.png"))).unwrap();
+            }
+            show(&mut cx, Pane::General);
+            click(&mut cx, 620., 115.);
+            click(&mut cx, 90., 214.);
+            shoot(&mut cx, "manual.png");
+            assert_eq!(localvault_gpui::settings::Settings::load().language, "fr");
+            assert_eq!(localvault_gpui::language::code(), "fr");
+            click(&mut cx, 620., 115.);
+            click(&mut cx, 90., 274.);
+            shoot(&mut cx, "italian.png");
+            assert_eq!(localvault_gpui::settings::Settings::load().language, "it");
+            assert_eq!(localvault_gpui::language::code(), "it");
+            click(&mut cx, 620., 115.);
+            click(&mut cx, 90., 155.);
+            settle(&mut cx);
+            assert_eq!(localvault_gpui::settings::Settings::load().language, "system");
+            return;
+        }
+        // Capture just the native controls. No desktop, window chrome or customer data.
+        let save = |image: &image::RgbaImage, locale: &str, name: &str, x, y, width, height| {
+            let scale = image.width() / 1140;
+            image::imageops::crop_imm(image, x * scale, y * scale, width * scale, height * scale)
+                .to_image().save(folder.join(format!("{name}-{locale}.png"))).unwrap();
+        };
+        for locale in ["en", "fr", "es", "it", "de", "pt"] {
+            localvault_gpui::language::apply(locale);
+            cx.update(|cx| cx.refresh_windows());
+            show(&mut cx, Pane::General);
+            click(&mut cx, 620., 115.);
+            save(&cx.capture_screenshot(window.into()).unwrap(), locale, "language", 354u32, 99u32, 300u32, 254u32);
+            click(&mut cx, 620., 115.);
+            save(&cx.capture_screenshot(import.into()).unwrap(), locale, "sources", 238u32, 127u32, 664u32, 208u32);
+            save(&cx.capture_screenshot(main.into()).unwrap(), locale, "vaults", 0u32, 43u32, 231u32, 362u32);
+            show(&mut cx, Pane::Organisation);
+            click(&mut cx, 160., 218.);
+            cx.simulate_input(window.into(), "alex@example.org");
+            click(&mut cx, 627., 295.);
+            click(&mut cx, 244., 433.);
+            save(&cx.capture_screenshot(window.into()).unwrap(), locale, "invite", 343u32, 89u32, 686u32, 370u32);
+            show(&mut cx, Pane::Security);
+            save(&cx.capture_screenshot(window.into()).unwrap(), locale, "security", 343u32, 221u32, 686u32, 202u32);
+        }
+        return;
+    }
     if option.as_deref() == Some("--mcp") {
         show(&mut cx, Pane::Developer);
         scroll(&mut cx, 770.);

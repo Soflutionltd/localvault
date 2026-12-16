@@ -8,186 +8,576 @@ pub(super) struct Guide {
     expanded: Option<usize>,
 }
 
-type Topic = (&'static str, &'static [&'static str]);
+use crate::language::{code, tr};
+type Topic = (&'static str, &'static str);
 struct Section {
     name: &'static str,
     path: &'static str,
     topics: &'static [Topic],
+    picture: Picture,
+}
+struct Picture {
+    load: fn() -> Arc<Image>,
+    size: (f32, f32),
+    // Center of each control as a fraction of the screenshot height.
+    points: &'static [(f32, &'static str, &'static str)],
 }
 
+macro_rules! screenshot {
+    ($name:literal) => {{
+        macro_rules! localized {
+            ($lang:literal) => {{
+                static ASSET: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+                    Arc::new(Image::from_bytes(
+                        ImageFormat::Png,
+                        include_bytes!(concat!("../../assets/guides/", $name, "-", $lang, ".png"))
+                            .to_vec(),
+                    ))
+                });
+                ASSET.clone()
+            }};
+        }
+        match code() {
+            "fr" => localized!("fr"),
+            "de" => localized!("de"),
+            "it" => localized!("it"),
+            "es" => localized!("es"),
+            "pt" => localized!("pt"),
+            _ => localized!("en"),
+        }
+    }};
+}
+
+fn marker(index: usize) -> Div {
+    div()
+        .size(px(23.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(accent_color()))
+        .text_color(rgb(0xffffff))
+        .text_size(px(13.))
+        .font_weight(FontWeight::BOLD)
+        .child((index + 1).to_string())
+}
+
+impl Picture {
+    fn render(&self) -> Div {
+        let (width, height) = self.size;
+        let mut photo = div()
+            .relative()
+            .flex_none()
+            .w(px(width + 50.))
+            .h(px(height))
+            .child(img((self.load)()).w(px(width)).h(px(height)));
+        let mut notes = div()
+            .flex_1()
+            .min_w(px(245.))
+            .flex()
+            .flex_col()
+            .gap(px(16.));
+        for (i, &(y, title, detail)) in self.points.iter().enumerate() {
+            photo = photo.child(
+                div()
+                    .absolute()
+                    .left(px(width + 4.))
+                    .top(px(y * height - 12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .text_color(rgb(accent_color()))
+                    .text_size(px(20.))
+                    .child("←")
+                    .child(marker(i)),
+            );
+            notes = notes.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(9.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(accent_color()))
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!("{:02}", i + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr(title)))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(rgb(secondary_color()))
+                                    .line_height(relative(1.42))
+                                    .child(tr(detail)),
+                            ),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(px(18.))
+            .items_center()
+            .rounded(px(16.))
+            .p(px(18.))
+            .bg(rgb(surface_color()))
+            .child(photo)
+            .child(notes)
+    }
+}
 const SECTIONS: &[Section] = &[
-    Section { name: "Premiers pas", path: paths::GRID, topics: &[
-        ("Comment enregistrer mon premier identifiant ?", &[
-            "Cliquez sur « Nouvel élément » et choisissez la catégorie des identifiants.",
-            "Choisissez Personnel pour un accès privé. Saisissez un titre, le site, votre nom d’utilisateur et le mot de passe.",
-            "Enregistrez la fiche. Pour la retrouver, tapez le début du nom du site dans la barre de recherche.",
-        ]),
-        ("Comment conserver un fichier dans mon coffre ?", &[
-            "Cliquez sur « Nouvel élément » puis sur « Document ». Choisissez le coffre de destination et donnez un titre à la fiche.",
-            "Enregistrez la fiche, puis sélectionnez le fichier à joindre. Si vous avez fermé la fenêtre de sélection, cliquez sur « Joindre un fichier » dans la fiche.",
-            "Pour retrouver la fiche, ouvrez « Toutes les catégories » et sélectionnez « Documents ».",
-        ]),
-        ("Comment protéger des photos et des vidéos ?", &[
-            "Dans « Toutes les catégories », sélectionnez « Photos et vidéos ». Glissez les fichiers depuis votre ordinateur dans la zone de dépôt ou cliquez sur « Choisir des fichiers ».",
-            "Vérifiez les noms et le coffre de destination. Dans un coffre partagé, les personnes autorisées pourront consulter ces fichiers. Cliquez sur « Chiffrer et enregistrer ».",
-            "Chaque fichier de 25 Mo maximum est conservé dans sa propre fiche. Les originaux restent sur votre ordinateur. Vérifiez la copie chiffrée avant de supprimer un original.",
-        ]),
-        ("Comment retrouver une fiche ?", &[
-            "Saisissez quelques lettres du titre, du domaine ou du nom d’utilisateur. Par exemple, « insta » retrouve Instagram.",
-            "Si une fiche manque, vérifiez le compte actif, le coffre et le menu « Toutes les catégories ». Effacez le filtre de liste si nécessaire.",
-            "Les flèches à côté de la recherche permettent de revenir à une vue précédente puis de repartir en avant.",
-        ]),
-        ("Comment installer l’extension Chrome ?", &[
-            "Cliquez sur « Revoir la visite » en haut de cette page, puis sur « Installer l’extension Chrome ».",
-            "Confirmez l’ajout dans Chrome. Dans le menu des extensions, épinglez LocalVault pour le garder à portée de clic.",
-            "Gardez LocalVault ouvert et déverrouillé sur cet ordinateur pour accéder à vos fiches.",
-        ]),
-        ("Comment associer mon iPhone ?", &[
-            "Dans « Revoir la visite », scannez le code QR pour télécharger l’application sur l’iPhone.",
-            "Cliquez sur « Associer mon iPhone ». Après la vérification éventuelle, scannez le second code QR depuis LocalVault sur l’iPhone.",
-            "Vérifiez que la demande correspond bien à votre appareil avant de l’approuver.",
-        ]),
-    ]},
-    Section { name: "Importer", path: paths::ARCHIVE, topics: &[
-        ("Comment importer depuis Google Chrome ?", &[
-            "Cliquez sur « Importer mes mots de passe » puis choisissez Chrome. Vérifiez le profil affiché dans Chrome.",
-            "Dans le gestionnaire de mots de passe, ouvrez les paramètres et choisissez de télécharger le fichier d’export. Confirmez sur votre ordinateur.",
-            "Revenez dans LocalVault. Choisissez le fichier CSV, vérifiez l’aperçu et le coffre, puis confirmez. Supprimez le fichier après vérification, car il contient les mots de passe en clair.",
-        ]),
-        ("Où trouver mes mots de passe Safari ?", &[
-            "Choisissez Safari dans l’import. Sur Mac, déverrouillez l’application Mots de passe.",
-            "Dans Fichier, choisissez d’exporter tous les mots de passe vers un fichier. Enregistrez le CSV dans Téléchargements.",
-            "Revenez dans LocalVault, vérifiez la destination et confirmez. Après contrôle, supprimez le CSV et videz la corbeille.",
-        ]),
-        ("Comment transférer Google Authenticator ?", &[
-            "Sur le téléphone, ouvrez le menu de Google Authenticator, puis « Transférer des comptes » et « Exporter des comptes ». Gardez le code de LocalVault dans votre application externe.",
-            "Choisissez Google Authenticator dans LocalVault. Si le téléphone autorise les captures, transférez l’image du code QR directement sur votre ordinateur et ouvrez-la dans l’import. Ne la partagez avec personne.",
-            "Vérifiez les comptes avant de les ajouter à Personnel. Répétez pour chaque code QR, testez les nouveaux codes et supprimez les images sur les deux appareils.",
-        ]),
-        ("Comment reprendre mes données 1Password ?", &[
-            "Sélectionnez 1Password puis exportez votre compte au format .1pux dans le menu Fichier de 1Password.",
-            "Choisissez l’archive dans LocalVault. Pour tout garder privé, sélectionnez un seul coffre et choisissez Personnel.",
-            "Vérifiez les fiches et les pièces jointes avant de supprimer l’archive non chiffrée. Les clés d’accès peuvent nécessiter un transfert séparé.",
-        ]),
-        ("Comment utiliser Firefox ou un autre fichier CSV ?", &[
-            "Dans Firefox, ouvrez about:logins puis le menu « … » pour exporter vos identifiants. Dans un autre gestionnaire, choisissez l’export CSV.",
-            "Ouvrez l’import LocalVault, choisissez la source et sélectionnez le fichier. Contrôlez l’aperçu avant de confirmer puis supprimez le fichier en clair.",
-        ]),
-        ("Pourquoi un coffre manque-t-il dans les destinations ?", &[
-            "Vérifiez le compte actif. Seuls les coffres où vous avez le droit d’ajouter des fiches apparaissent.",
-            "Pour des identifiants privés, conservez Personnel. Dans un coffre partagé, vérifiez qui aura accès aux fiches avant de confirmer.",
-            "Si vous avez reçu une invitation, vous pouvez lancer l’import ici à tout moment. Pour modifier vos droits, contactez la personne qui gère le coffre.",
-        ]),
-    ]},
-    Section { name: "Partager", path: paths::USERS, topics: &[
-        ("Quelle différence entre Personnel et un coffre partagé ?", &[
-            "Personnel est réservé à votre compte. Gardez-y les éléments dont vous êtes le seul utilisateur.",
-            "Pour travailler à plusieurs, créez un coffre avec le bouton + à côté de Coffres. Donnez-lui un nom qui indique son usage.",
-        ]),
-        ("Comment inviter une personne ?", &[
-            "Dans le menu du coffre, choisissez « Partager » ou « Gérer le partage ». Indiquez l’adresse e-mail de la personne.",
-            "Vérifiez le coffre et les droits proposés. Accordez uniquement les accès nécessaires à son travail.",
-            "Confirmez l’invitation. Vérifiez le brouillon et la pièce jointe avant l’envoi. Si rien ne s’ouvre, copiez le message dans un nouvel e-mail. Cliquez sur « Afficher le fichier », puis glissez-le dans votre e-mail.",
-            "Après sa réponse, vérifiez son identité avant d’approuver la demande d’accès.",
-        ]),
-        ("Comment accepter une invitation ?", &[
-            "Installez LocalVault et ouvrez le fichier d’invitation reçu. Vérifiez l’adresse proposée avant de poursuivre.",
-            "À l’inscription, choisissez Personnel ou Organisation. Pour une invitation de propriétaire, Organisation est présélectionné. Définissez un mot de passe et validez votre code 2FA.",
-            "Cliquez sur « Envoyer ma demande » et attendez sa validation. Le coffre partagé apparaît une fois l’accès accordé et synchronisé.",
-        ]),
-        ("Comment copier une fiche dans un autre coffre ?", &[
-            "Ouvrez la fiche, puis cliquez sur « Ajouter aussi à… ».",
-            "Vérifiez le compte, le coffre destinataire et ses membres avant de confirmer. L’original reste dans son coffre.",
-        ]),
-    ]},
-    Section { name: "Sécurité", path: paths::SHIELD, topics: &[
-        #[cfg(target_os = "macos")]
-        ("Pourquoi mon mot de passe est-il demandé avant Touch ID ?", &[
-            "À la première connexion sur ce Mac, saisissez votre adresse e-mail et votre mot de passe, puis le code à six chiffres de votre application d’authentification.",
-            "Ouvrez Réglages puis Sécurité et activez Touch ID sur un Mac compatible. Validez la demande de macOS.",
-            "Gardez votre mot de passe en lieu sûr. Chaque compte doit être déverrouillé séparément.",
-        ]),
-        ("Où conserver le deuxième facteur de LocalVault ?", &[
-            "Lors de l’inscription, scannez le code QR avec une autre application d’authentification.",
-            "Saisissez le code temporaire affiché pour confirmer. Gardez ce deuxième facteur accessible même quand LocalVault est verrouillé.",
-        ]),
-        ("Comment protéger un export ?", &[
-            "Enregistrez les exports dans un dossier privé sur cet appareil. Évitez les espaces partagés et les envois par e-mail.",
-            "Après l’import, ouvrez quelques fiches et vérifiez les codes. Gardez vos données d’origine jusqu’à la fin des contrôles.",
-            "Supprimez les fichiers d’export et les images de codes QR, y compris les copies dans la corbeille ou les photos supprimées.",
-        ]),
-    ]},
+    Section {
+        name: "Getting started",
+        path: paths::GRID,
+        topics: &[
+            (
+                "New login",
+                "Choose New item, then Login. Select the destination vault. Enter the website, username and password, save and reopen the item to check it.",
+            ),
+            (
+                "Documents",
+                "Create a Document, choose a vault and save the title. Attach the file, then find it under Documents in the category list.",
+            ),
+            (
+                "Photos and videos",
+                "Drop files into Photos and videos, up to 25 MB each. Check the vault and its members before encrypting. Verify each copy before deleting originals.",
+            ),
+            (
+                "Find an item",
+                "Search by title, domain or username. If an item is missing, check the account and clear the category and collection filters.",
+            ),
+            (
+                "Chrome",
+                "Open Help and install the browser extension. Confirm in Chrome, pin LocalVault and keep the desktop app unlocked to see suggestions.",
+            ),
+            (
+                "iPhone",
+                "Take the tour and scan the download QR code. Choose the iPhone pairing action, scan the second code in LocalVault on your phone and approve only your device.",
+            ),
+        ],
+        picture: Picture {
+            load: || screenshot!("vaults"),
+            size: (231., 362.),
+            points: &[
+                (
+                    0.07,
+                    "Select an account",
+                    "In the sidebar, select your organization. General is hidden in personal accounts and in All accounts.",
+                ),
+                (
+                    0.65,
+                    "Explore General",
+                    "Find items from the shared vaults you can access. Personal stays separate. Search here to limit results to this view.",
+                ),
+                (
+                    0.94,
+                    "Open a vault",
+                    "An item in Restaurant also appears in General. Editing it in either view updates the same item.",
+                ),
+            ],
+        },
+    },
+    Section {
+        name: "Import",
+        path: paths::ARCHIVE,
+        topics: &[
+            (
+                "Chrome",
+                "In Google Password Manager, export a CSV from Settings. Choose Chrome in Import, check the preview and destination, then confirm. Delete the unencrypted CSV afterwards.",
+            ),
+            (
+                "Safari",
+                "On Mac, unlock Passwords and export from the File menu. Choose Safari in Import. Verify the destination and imported items, then delete the CSV and empty the Trash.",
+            ),
+            (
+                "Google Authenticator",
+                "Export accounts on your phone. Keep LocalVault’s own code separate. Import each QR image privately, test the codes and delete the images on both devices.",
+            ),
+            (
+                "1Password",
+                "Export a .1pux file from 1Password. Select it in Import, verify the destination and attachments and delete the unencrypted archive. Passkeys may need separate transfer.",
+            ),
+            (
+                "Firefox · CSV",
+                "In Firefox open about:logins and export logins from the menu. Choose the CSV in LocalVault, check the columns and confirm. Delete the file after checking the result.",
+            ),
+            (
+                "Missing vault",
+                "Check the active account and your permission to add items. Choose a real destination vault. General is a combined view.",
+            ),
+        ],
+        picture: Picture {
+            load: || screenshot!("sources"),
+            size: (460., 144.),
+            points: &[
+                (
+                    0.17,
+                    "Choose a source",
+                    "Select your browser or password manager. Check the preview and destination vault before confirming.",
+                ),
+                (
+                    0.50,
+                    "Other sources",
+                    "Use Other sources for a CSV or ZIP. Select Passkeys for a CXF file.",
+                ),
+                (
+                    0.83,
+                    "Google Authenticator",
+                    "Select Google Authenticator for a transfer QR code. Check each code before deleting the original.",
+                ),
+            ],
+        },
+    },
+    Section {
+        name: "Sharing",
+        path: paths::USERS,
+        topics: &[
+            (
+                "What can each role see?",
+                "Owners and administrators invited to General also get future shared vaults. Edit, Read only and Autofill only apply to existing shared vaults. For limited access, invite to a specific vault from its sharing menu.",
+            ),
+            (
+                "No email draft?",
+                "Copy the message into a new email, check the address and use Show file to attach the invitation. Sending the text alone is not enough.",
+            ),
+            (
+                "Accept an invitation",
+                "Open the .localvault attachment, check the sender and sign in or register with the invited address. Send your request and call the sender to confirm the 12-digit invitation code. Never share your password or 2FA code.",
+            ),
+            (
+                "Confirm access",
+                "Before approving a request, verify the person by phone using a known number. Compare the invitation code, email, vault and role. If anything differs, stop.",
+            ),
+            (
+                "Copy an item",
+                "Open the item and choose Add also to. Check the destination account, vault and members before confirming. The original stays in its vault.",
+            ),
+        ],
+        picture: Picture {
+            load: || screenshot!("invite"),
+            size: (460., 248.),
+            points: &[
+                (
+                    0.35,
+                    "Email address",
+                    "In Settings → Organization, enter the address the recipient will use for LocalVault.",
+                ),
+                (
+                    0.55,
+                    "Choose access",
+                    "Select a single vault to limit access. General includes all shared vaults. Check the role before continuing.",
+                ),
+                (
+                    0.89,
+                    "Send the invitation",
+                    "Prepare the invitation and confirm your identity. Check the recipient and the .localvault attachment in the draft, then send it.",
+                ),
+            ],
+        },
+    },
+    Section {
+        name: "Security",
+        path: paths::SHIELD,
+        topics: &[
+            (
+                "Two-factor authentication",
+                "At registration, scan the QR code with a separate authenticator and confirm with its temporary code. Keep access to it when LocalVault is locked.",
+            ),
+            (
+                "Protect an export",
+                "Use a private local folder. Never email exports. Verify the imported items and codes before deleting export files and QR images, including copies in the Trash.",
+            ),
+        ],
+        picture: Picture {
+            load: || screenshot!("security"),
+            size: (460., 135.),
+            points: &[
+                (
+                    0.15,
+                    "Unlock this Mac",
+                    "On a compatible Mac, sign in once with your password and 2FA. Enable Touch ID under Settings → Security and confirm on your Mac.",
+                ),
+                (
+                    0.87,
+                    "Password fallback",
+                    "Set how often LocalVault should require your password. Keep it available for each account if biometrics fail.",
+                ),
+            ],
+        },
+    },
+    Section {
+        name: "Language",
+        path: paths::GRID,
+        topics: &[],
+        picture: Picture {
+            load: || screenshot!("language"),
+            size: (300., 254.),
+            points: &[
+                (
+                    0.22,
+                    "Automatic detection",
+                    "Open Settings → General. Automatic follows the computer’s language at startup. English is used if no supported language is found.",
+                ),
+                (
+                    0.57,
+                    "Manual choice",
+                    "Choose a language for this device. To follow the computer again, select Automatic.",
+                ),
+            ],
+        },
+    },
 ];
 
 impl MainScreen {
     pub(super) fn open_tutorials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy_with_form(cx) { return }
+        if self.busy_with_form(cx) {
+            return;
+        }
         self.popover = None;
         self.remember_place(cx);
         self.close_entry(cx);
-        self.tutorials = Some(Guide::default());
+        self.tutorials = Some(Guide {
+            section: if self.offers_general() { 2 } else { 0 },
+            expanded: None,
+        });
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     pub(super) fn tutorial_page(&self, guide: Guide, cx: &mut Context<Self>) -> Div {
         let section = &SECTIONS[guide.section];
-        let toolbar = div().flex().flex_none().items_center().gap(px(18.)).px(px(20.)).h(px(58.))
-            .bg(rgb(surface_color())).border_b_1().border_color(neutral_tint(BORDER_ALPHA))
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(18.))
+            .px(px(20.))
+            .h(px(58.))
+            .bg(rgb(surface_color()))
+            .border_b_1()
+            .border_color(neutral_tint(BORDER_ALPHA))
             .child(self.arrows(cx))
-            .child(div().flex_1().text_color(rgb(secondary_color())).child("Aide   /   Tutoriels"))
-            .child(button("review-tour", "Revoir la visite", ButtonTone::Ghost, false)
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(rgb(secondary_color()))
+                    .child(format!("{}   /   {}", tr("Help"), tr("Tutorials"))),
+            )
+            .child(
+                button(
+                    "review-tour",
+                    tr("Revoir la visite"),
+                    ButtonTone::Ghost,
+                    false,
+                )
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.navigate(false, w, cx);
                     this.start_welcome(false, w, cx);
-                })))
-            .child(button("exit-guide", "Retour au coffre", ButtonTone::Secondary, false)
-                .on_click(cx.listener(|this, _, w, cx| this.navigate(false, w, cx))));
+                })),
+            )
+            .child(
+                button(
+                    "exit-guide",
+                    tr("Retour au coffre"),
+                    ButtonTone::Secondary,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.navigate(false, w, cx))),
+            );
         let mut menu = div().flex().flex_col().flex_none().w(px(200.)).gap(px(5.));
         for (index, group) in SECTIONS.iter().enumerate() {
             let active = guide.section == index;
-            menu = menu.child(div().id(("guide-section", index)).flex().items_center().gap(px(11.)).cursor_pointer()
-                .rounded(px(10.)).py(px(11.)).px(px(14.)).hover(|d| d.bg(neutral_tint(HOVER_ALPHA)))
-                .when(active, |d| d.bg(rgba_hex(accent_color(), 0.1)).text_color(rgb(accent_color())).font_weight(FontWeight::SEMIBOLD))
-                .child(icon(group.path, 17., if active { accent_color() } else { secondary_color() })).child(group.name)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tutorials = Some(Guide { section: index, expanded: None });
-                    cx.notify();
-                })));
+            menu = menu.child(
+                div()
+                    .id(("guide-section", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(11.))
+                    .cursor_pointer()
+                    .rounded(px(10.))
+                    .py(px(11.))
+                    .px(px(14.))
+                    .hover(|d| d.bg(neutral_tint(HOVER_ALPHA)))
+                    .when(active, |d| {
+                        d.bg(rgba_hex(accent_color(), 0.1))
+                            .text_color(rgb(accent_color()))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(icon(
+                        group.path,
+                        17.,
+                        if active {
+                            accent_color()
+                        } else {
+                            secondary_color()
+                        },
+                    ))
+                    .child(tr(group.name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tutorials = Some(Guide {
+                            section: index,
+                            expanded: None,
+                        });
+                        cx.notify();
+                    })),
+            );
         }
-        let mut contents = div().flex_1().min_w_0().flex().flex_col().gap(px(12.))
-            .child(div().flex().items_center().justify_between().min_h(px(40.))
-                .child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).child(section.name))
-                .when(guide.section == 1, |d| d.child(button("from-guide", "Importer mes mots de passe", ButtonTone::Primary, true)
-                    .on_click(cx.listener(|this, _, w, cx| this.show_import(None, w, cx))))));
-        for (index, &(question, steps)) in section.topics.iter().enumerate() {
+        let mut contents = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .min_h(px(40.))
+                    .child(
+                        div()
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(tr(section.name)),
+                    )
+                    .when(guide.section == 1, |d| {
+                        d.child(
+                            button(
+                                "from-guide",
+                                tr("Importer mes mots de passe"),
+                                ButtonTone::Primary,
+                                true,
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.show_import(None, w, cx))),
+                        )
+                    }),
+            );
+        contents = contents.child(section.picture.render());
+        for (index, &(question, answer)) in section.topics.iter().enumerate() {
             let open = guide.expanded == Some(index);
-            let mut item = div().flex_none().rounded(px(13.)).border_1().border_color(neutral_tint(BORDER_ALPHA))
-                .bg(rgb(surface_color())).overflow_hidden().child(
-                    div().id(("guide-topic", index)).flex().items_center().gap(px(12.)).py(px(16.)).px(px(20.)).cursor_pointer()
+            let mut item = div()
+                .flex_none()
+                .rounded(px(13.))
+                .border_1()
+                .border_color(neutral_tint(BORDER_ALPHA))
+                .bg(rgb(surface_color()))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id(("guide-topic", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .py(px(16.))
+                        .px(px(20.))
+                        .cursor_pointer()
                         .hover(|d| d.bg(rgba_hex(accent_color(), 0.045)))
-                        .child(div().flex_1().min_w_0().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(question))
-                        .child(icon(if open { paths::CHEVRON_DOWN } else { paths::CHEVRON_RIGHT }, 15., accent_color()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr(question)),
+                        )
+                        .child(icon(
+                            if open {
+                                paths::CHEVRON_DOWN
+                            } else {
+                                paths::CHEVRON_RIGHT
+                            },
+                            15.,
+                            accent_color(),
+                        ))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(state) = &mut this.tutorials { state.expanded = (!open).then_some(index) }
+                            if let Some(state) = &mut this.tutorials {
+                                state.expanded = (!open).then_some(index)
+                            }
                             cx.notify();
-                        })));
+                        })),
+                );
             if open {
-                for (n, &step) in steps.iter().enumerate() {
-                    item = item.child(div().flex().items_start().gap(px(12.)).px(px(20.)).pb(px(17.))
-                        .child(div().size(px(23.)).flex_none().flex().items_center().justify_center().rounded_full()
-                            .bg(rgba_hex(accent_color(), 0.1)).text_color(rgb(accent_color())).text_size(px(13.)).child((n+1).to_string()))
-                        .child(div().flex_1().min_w_0().line_height(relative(1.55)).child(step)));
-                }
+                item = item.child(
+                    div()
+                        .px(px(20.))
+                        .pb(px(17.))
+                        .line_height(relative(1.55))
+                        .child(tr(answer)),
+                );
             }
             contents = contents.child(item);
         }
-        div().size_full().flex().flex_col().bg(rgb(detail_color())).child(toolbar)
-            .child(div().id("guide-scroll").flex_1().min_h_0().overflow_y_scroll().child(
-                div().mx_auto().w_full().max_w(px(990.)).px(px(36.)).py(px(42.))
-                    .child(div().text_size(px(34.)).font_weight(FontWeight::BOLD).child("Tutoriels"))
-                    .child(div().text_color(rgb(secondary_color())).text_size(px(16.)).mt(px(4.)).mb(px(32.))
-                        .child("Choisissez une rubrique, puis ouvrez une question pour suivre les étapes."))
-                    .child(div().flex().gap(px(36.)).child(menu).child(contents))))
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(detail_color()))
+            .child(toolbar)
+            .child(
+                div()
+                    .id(("guide-scroll", guide.section))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(1240.))
+                            .px(px(24.))
+                            .py(px(26.))
+                            .child(div().flex().gap(px(22.)).child(menu).child(contents)),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SECTIONS;
+    #[test]
+    fn every_guide_has_localized_steps_and_valid_callouts() {
+        for section in SECTIONS {
+            let known = |key| {
+                assert!(
+                    crate::language::has_translation(key),
+                    "missing translation for {key}"
+                )
+            };
+            known(section.name);
+            for &(title, answer) in section.topics {
+                if !matches!(
+                    title,
+                    "Chrome"
+                        | "iPhone"
+                        | "Google Authenticator"
+                        | "Safari"
+                        | "Firefox · CSV"
+                        | "1Password"
+                ) {
+                    known(title);
+                }
+                known(answer);
+            }
+            let mut previous = 0.;
+            for &(position, title, detail) in section.picture.points {
+                assert!(position > previous && position < 1.);
+                previous = position;
+                if title != "Google Authenticator" {
+                    known(title);
+                }
+                known(detail);
+            }
+        }
     }
 }
