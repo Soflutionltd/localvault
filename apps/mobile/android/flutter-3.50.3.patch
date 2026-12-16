@@ -1,0 +1,103 @@
+--- a/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/Deeplink.kt
++++ b/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/Deeplink.kt
+@@ -11,11 +11,11 @@
+
+ class Deeplink(
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val scheme: String?,
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val host: String?,
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val path: String?,
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val intentFilterCheck: IntentFilterCheck
+ ) {
+--- a/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterPluginUtils.kt
++++ b/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterPluginUtils.kt
+@@ -775,7 +775,5 @@
+
+                         val ndkVersion = pluginAndroidExtension?.ndkVersion ?: projectAndroidExtension.ndkVersion
+-                        if (ndkVersion != null) {
+-                            pluginNdksMap[name] = ndkVersion
+-                        }
++                        pluginNdksMap[name] = ndkVersion
+                     }
+                 }
+--- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerDelegate.kt
++++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerDelegate.kt
+@@ -80,5 +80,5 @@
+         CoroutineScope(Dispatchers.IO).launch {
+             try {
+-                val savedUri = FileUtils.writeBytesData(context = activity, uri, bytes) ?: uri
++                val savedUri = FileUtils.writeBytesData(context = activity, uri, bytes)
+                 val renamedUri = maybeRenameGenericMimeDuplicate(
+                     context = activity,
+--- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerPlugin.kt
++++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerPlugin.kt
+@@ -165,7 +165,7 @@
+             "save" -> {
+                 val type = resolveType(arguments?.get("fileType") as String)
+-                val initialDirectory = arguments?.get("initialDirectory") as String?
+-                val bytes = arguments?.get("bytes") as ByteArray?
+-                val fileNameWithoutExtension = "${arguments?.get("fileName")}"
++                val initialDirectory = arguments.get("initialDirectory") as String?
++                val bytes = arguments.get("bytes") as ByteArray?
++                val fileNameWithoutExtension = "${arguments.get("fileName")}"
+                 val fileName =
+                     if (fileNameWithoutExtension.isNotEmpty() && !fileNameWithoutExtension.contains(
+@@ -178,6 +178,6 @@
+             "openSaveStream" -> {
+                 val type = resolveType(arguments?.get("fileType") as String)
+-                val initialDirectory = arguments?.get("initialDirectory") as String?
+-                val fileName = (arguments?.get("fileName") as? String).orEmpty()
++                val initialDirectory = arguments.get("initialDirectory") as String?
++                val fileName = (arguments.get("fileName") as? String).orEmpty()
+                 delegate?.saveFile(fileName, type, initialDirectory, null, result, asStream = true)
+             }
+@@ -244,5 +244,5 @@
+             "custom" -> {
+                 val allowedExtensions =
+-                    getMimeTypes(arguments?.get("allowedExtensions") as ArrayList<String>?)
++                    getMimeTypes((arguments?.get("allowedExtensions") as List<*>?)?.mapTo(ArrayList()) { it as String })
+                 val androidSafOptions = arguments?.get("androidSafOptions") as? java.util.HashMap<*, *>
+                 delegate?.startFileExplorer(
+--- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FileUtils.kt
++++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FileUtils.kt
+@@ -619,9 +619,13 @@
+     }
+
+-    private fun getCompressFormat(context: Context, uri: Uri): Bitmap.CompressFormat {
++    private fun getCompressFormat(context: Context, uri: Uri, quality: Int): Bitmap.CompressFormat {
+         val format = getFileExtension(context, uri)
+         return when (format?.uppercase(Locale.ROOT)) {
+             "PNG" -> Bitmap.CompressFormat.PNG
+-            "WEBP" -> Bitmap.CompressFormat.WEBP
++            "WEBP" -> when {
++                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> Bitmap.CompressFormat.valueOf("WEBP")
++                quality == 100 -> Bitmap.CompressFormat.WEBP_LOSSLESS
++                else -> Bitmap.CompressFormat.WEBP_LOSSY
++            }
+             else -> Bitmap.CompressFormat.JPEG
+         }
+@@ -629,7 +633,7 @@
+
+     private fun getCompressFormatBasedFileExtension(format: Bitmap.CompressFormat): String {
+-        return when (format) {
+-            Bitmap.CompressFormat.PNG -> "png"
+-            Bitmap.CompressFormat.WEBP -> "webp"
++        return when (format.name) {
++            "PNG" -> "png"
++            "WEBP", "WEBP_LOSSLESS", "WEBP_LOSSY" -> "webp"
+             else -> "jpeg"
+         }
+@@ -660,5 +664,5 @@
+                     ?: throw IOException("Failed to decode image: $originalImageUri")
+                 try {
+-                    val format = getCompressFormat(context, originalImageUri)
++                    val format = getCompressFormat(context, originalImageUri, compressionQuality)
+                     val compressedFile = createImageFile(context, format)
+                     CompressedBitmapWriter.write(compressedFile) { output ->
