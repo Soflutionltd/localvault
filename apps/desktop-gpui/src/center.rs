@@ -814,7 +814,7 @@ mod tests {
                 Command::Status => json!({
                     "unlocked": true,
                     "biometric_supported": false,
-                    "accounts": [{ "id": "primary", "name": "Camille Martin", "email": "camille@exemple.fr", "has_totp_guard": has_totp }],
+                    "accounts": [{ "id": "primary", "account_type": "organization", "name": "Camille Martin", "email": "camille@exemple.fr", "has_totp_guard": has_totp }],
                     "settings": { "active_account_id": "primary" },
                 }),
                 Command::ListVaults => vaults(),

@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{KitAction, SettingsEvent, SettingsPage, TotpSetup, button, card, logic, note};
 use crate::avatar::Avatar;
+use crate::settings::AccountType;
 use crate::share_ui::{segment, segmented};
 use crate::ui::{accent_color, subtle_color, BORDER_ALPHA, ButtonTone, FONT_MONO, secondary_color, neutral_tint, rgba_hex, small_button};
 
@@ -47,12 +48,46 @@ impl SettingsPage {
     pub(super) fn account_pane(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(account) = self.account.clone() else { return Vec::new() };
         let state = self.account_state();
-        vec![
-            self.account_banner(&account.name, &state.email, cx),
+        let mut blocks = vec![self.account_banner(&account.name, &state.email, cx)];
+        if self.profile_type.is_none() {
+            blocks.push(self.classify_profile(cx));
+        }
+        blocks.extend([
             self.totp_card(&account, state.has_totp_guard, cx),
             self.password_card(&account, state.has_totp_guard, cx),
             self.kit_card(&account, state.has_totp_guard, state.has_recovery_code, cx),
-        ]
+        ]);
+        blocks
+    }
+
+    fn classify_profile(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut options = segmented();
+        for (id, kind, label) in [
+            ("type-personal", AccountType::Personal, "Personnel"),
+            ("type-organization", AccountType::Organization, "Organisation"),
+        ] {
+            options = options.child(segment(id, label, self.pending_type == Some(kind))
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    this.pending_type = Some(kind);
+                    cx.notify();
+                })));
+        }
+        account_card("Type de compte")
+            .child(note("Ce compte a été créé avant le choix du type. Choisissez Organisation pour gérer une équipe. Le partage par coffre reste disponible dans les deux cas. Ce choix est définitif."))
+            .child(div().flex().gap(px(12.)).items_center().child(options)
+                .when_some(self.pending_type, |row, kind| row.child(
+                    button("type-confirm", "Confirmer", ButtonTone::Primary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(id) = this.account_id() else { return };
+                            if this.profile_type.is_some() || this.pending_type != Some(kind) { return }
+                            if let Err(message) = kind.classify_legacy(&id) { return this.say(message, cx) }
+                            this.pending_type = None;
+                            this.profile_type = Some(kind);
+                            this.avatar = Avatar::load(&id);
+                            cx.emit(SettingsEvent::Saved);
+                            cx.notify();
+                        })))))
+            .into_any_element()
     }
 
     fn set_avatar(&mut self, style: Avatar, cx: &mut Context<Self>) {
@@ -61,26 +96,17 @@ impl SettingsPage {
         if style.save(&account.id).is_err() {
             return self.say("Impossible d’enregistrer l’icône du profil.", cx);
         }
-        if self.avatar.is_group() != style.is_group() {
-            self.previous_avatar_family = Some(self.avatar);
-        }
         self.avatar = style;
         cx.emit(SettingsEvent::Saved);
         cx.notify();
     }
 
     fn account_banner(&self, name: &SharedString, email: &str, cx: &mut Context<Self>) -> AnyElement {
-        // This only switches the illustration family, never permissions or membership.
-        let business = self.avatar.is_group();
-        let kind = segmented()
-            .child(segment("profile-personal", "Personnel", !business).cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.avatar.is_group() { this.set_avatar(this.previous_avatar_family.unwrap_or(Avatar::Glasses), cx); }
-                })))
-            .child(segment("profile-business", "Entreprise", business).cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if !this.avatar.is_group() { this.set_avatar(this.previous_avatar_family.unwrap_or(Avatar::Team), cx); }
-                })));
+        let kind = note(match self.profile_type {
+            Some(AccountType::Organization) => "Organisation",
+            Some(AccountType::Personal) => "Compte personnel",
+            None => "Icône du profil",
+        });
         let options = self.avatar.choices().iter().copied().enumerate().map(|(index, style)| {
             div().id(("profile-style", index)).p(px(2.)).rounded(px(11.)).border_2()
                 .border_color(if self.avatar == style { rgb(accent_color()) } else { rgba(0) })

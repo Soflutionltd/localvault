@@ -55,6 +55,13 @@ pub(super) fn run() {
     });
     std::fs::write(home.join(".localvault").join("settings.json"), settings.to_string()).expect("the settings of the run");
 
+    let option = std::env::args().nth(2);
+    let organization = option.as_deref() != Some("--personal");
+    let kind = if organization { "organization" } else { "personal" };
+    let type_file = home.join(".localvault").join(format!("account-type-{}.json", hex::encode("primary")));
+    if option.as_deref() != Some("--legacy") {
+        std::fs::write(&type_file, serde_json::to_string(kind).unwrap()).unwrap();
+    }
     let engine = Engine::start("0.0.0-pictures").expect("the backend");
     let account =
         Account { id: "primary".into(), name: "Camille Martin".into(), db_path: home.join(".localvault").join("vault.db") };
@@ -117,17 +124,21 @@ pub(super) fn run() {
         shoot(&mut cx, "company.png");
         return;
     }
-    if std::env::args().nth(2).as_deref() == Some("--profiles") {
+    if option.as_deref() == Some("--legacy") {
         show(&mut cx, Pane::Account);
-        shoot(&mut cx, "profile-personal.png");
-        click(&mut cx, 618., 126.);
-        shoot(&mut cx, "profile-business.png");
-        click(&mut cx, 636., 166.);
-        shoot(&mut cx, "profile-crew.png");
-        click(&mut cx, 528., 126.);
-        click(&mut cx, 618., 126.);
-        shoot(&mut cx, "profile-return.png");
-        assert_eq!(std::fs::read_to_string(home.join(".localvault").join(format!("avatar-{}", hex::encode(&account.id)))).unwrap(), "crew");
+        shoot(&mut cx, "legacy-profile.png");
+        return;
+    }
+    if matches!(option.as_deref(), Some("--personal" | "--profiles")) {
+        show(&mut cx, Pane::Account);
+        shoot(&mut cx, &format!("profile-{kind}.png"));
+        click(&mut cx, 636., 158.);
+        shoot(&mut cx, "profile-selected.png");
+        let saved = std::fs::read_to_string(home.join(".localvault").join(format!("avatar-{}", hex::encode(&account.id)))).unwrap();
+        assert_eq!(saved, if organization { "crew" } else { "bob" });
+        assert_eq!(std::fs::read_to_string(type_file).unwrap(), serde_json::to_string(kind).unwrap());
+        show(&mut cx, Pane::Organisation);
+        shoot(&mut cx, "organization-route.png");
         return;
     }
     for (pane, name) in [

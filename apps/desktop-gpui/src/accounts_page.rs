@@ -44,6 +44,10 @@ const COLORS: [(&str, &str, u32, u32); 6] = [
     ("slate", "Ardoise", 0x334155, 0x475569),
 ];
 /// The order of the colours when an account is added, as the shipped app lays them out.
+pub fn signup_avatar(kind: crate::settings::AccountType) -> Div {
+    (if kind.is_organization() { Avatar::Team } else { Avatar::Glasses }).draw(30.)
+}
+
 const NEW_ACCOUNT_COLORS: [&str; 6] = ["indigo", "emerald", "amber", "rose", "blue", "slate"];
 
 // ---- What the backend answers and the rules of the forms, without drawing ------------------

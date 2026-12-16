@@ -623,6 +623,7 @@ pub struct MainScreen {
     passkey_to_remove: Option<String>,
     engine: Option<Engine>,
     /// The settings, shown over the whole screen while they are open.
+    organization_account: bool,
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// The account shown, none for the demo vault, and the other accounts of this computer.
     account_id: Option<String>,
@@ -769,6 +770,7 @@ impl MainScreen {
             passkey_to_remove: None,
             modal: None,
             engine: snapshot.engine,
+            organization_account: snapshot.account_id.as_deref().is_some_and(|id| crate::settings::AccountType::load(id).is_organization()),
             settings: None,
             avatar: snapshot.account_id.as_deref().map_or(crate::avatar::Avatar::Glasses, crate::avatar::Avatar::load),
             account_rows: account_scope::rows(snapshot.account_id.as_deref(), &settings),
@@ -1508,7 +1510,10 @@ impl MainScreen {
         let mut settings = Settings::load();
         self.watch.respect_withdrawals(&mut settings);
         crate::ui::apply(&settings.theme, window, cx);
-        if let Some(id) = &self.account_id { self.avatar = crate::avatar::Avatar::load(id); }
+        if let Some(id) = &self.account_id {
+            self.organization_account = crate::settings::AccountType::load(id).is_organization();
+            self.avatar = crate::avatar::Avatar::load(id);
+        }
         self.account_rows = account_scope::rows(self.account_id.as_deref(), &settings);
         self.look = crate::look::Look::of(&settings);
         self.markdown_notes = settings.markdown_notes;
@@ -2808,10 +2813,10 @@ impl MainScreen {
             .child(separator())
             .child(entry("menu-profile", "Profil…", "").on_click(accounts(Start::Profile)))
             .child(entry("menu-collection", "Créer une collection…", "").on_click(cx.listener(|this, _, window, cx| this.open_collections(window, cx))))
-            .child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
+            .when(self.organization_account && !self.all_accounts, |menu| menu.child(entry("menu-organisation", "Organisation…", "").on_click(cx.listener(|this, _, window, cx| {
                 this.close_popover(cx);
                 this.center.update(cx, |center, cx| center.open_organisation(window, cx));
-            })))
+            }))))
             .child(entry("menu-accounts", "Gérer les comptes…", "").on_click(accounts(Start::List)))
             .child(entry("menu-pair", "Configurer un autre appareil…", "").on_click(cx.listener(|this, _, window, cx| this.open_devices(window, cx))))
             .child(separator())

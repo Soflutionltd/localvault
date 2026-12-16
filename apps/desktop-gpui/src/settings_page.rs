@@ -601,7 +601,8 @@ pub struct SettingsPage {
     /// The vaults a new entry can be saved in by default: their identifier and their name.
     vaults: Vec<(String, SharedString)>,
     avatar: crate::avatar::Avatar,
-    previous_avatar_family: Option<crate::avatar::Avatar>,
+    profile_type: Option<crate::settings::AccountType>,
+    pending_type: Option<crate::settings::AccountType>,
     account: Option<OpenAccount>,
     /// The backend's `status`: the accounts, the programs of this install, the version.
     status: Value,
@@ -739,7 +740,8 @@ impl SettingsPage {
             engine,
             values: json!(Settings::load().normalized()),
             vaults,
-            previous_avatar_family: None,
+            profile_type: account.as_ref().and_then(|a| crate::settings::AccountType::saved(&a.id)),
+            pending_type: None,
             avatar: account.as_ref().map_or(crate::avatar::Avatar::Glasses, |a| crate::avatar::Avatar::load(&a.id)),
             account,
             status: Value::Null,
@@ -790,6 +792,7 @@ impl SettingsPage {
     }
 
     pub fn show(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if pane == Pane::Organisation && !self.profile_type.is_some_and(crate::settings::AccountType::is_organization) { return; }
         if pane != Pane::Organisation {
             self.organisation = None;
         }
@@ -805,7 +808,9 @@ impl SettingsPage {
     /// The panes the sidebar lists: those of an account only while one is open.
     fn panes(&self) -> impl Iterator<Item = &'static PaneEntry> {
         let has_account = self.account.is_some();
-        PANES.iter().filter(move |entry| has_account || !entry.needs_account)
+        let organization = self.profile_type.is_some_and(crate::settings::AccountType::is_organization);
+        PANES.iter().filter(move |entry| (has_account || !entry.needs_account)
+            && (entry.pane != Pane::Organisation || organization))
     }
 
     fn account_id(&self) -> Option<String> {

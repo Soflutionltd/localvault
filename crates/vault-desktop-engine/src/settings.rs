@@ -1,3 +1,6 @@
+mod account_type;
+pub use account_type::AccountType;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};

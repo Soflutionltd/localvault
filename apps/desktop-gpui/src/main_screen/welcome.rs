@@ -181,9 +181,15 @@ impl MainScreen {
             return Some(backdrop("welcome").child(panel));
         }
         let (target, title, body) = STEPS[step - 1];
+        let body = match target {
+            Target::Settings if !self.organization_account => "La roue dentée ouvre les réglages de votre compte, les sauvegardes et les options de sécurité.",
+            Target::Organisation if !self.organization_account => "Ouvrez le menu du coffre, puis choisissez « Partager » ou « Gérer le partage ». Saisissez l’adresse e-mail de la personne.",
+            _ => body,
+        };
         // Non-interactive illustrations keep every control in the tour itself.
         let example: &[(&str, &str)] = match target {
             Target::AddVault => &[("Nom du coffre", "Équipe")],
+            Target::Settings if !self.organization_account => &[("Mon compte", "Kit d’urgence"), ("Sécurité", "Verrouillage")],
             Target::Settings => &[("Mon compte", "Kit d’urgence"), ("Organisation", "Invitations"), ("Sécurité", "Verrouillage")],
             Target::Organisation => &[("Adresse e-mail", "camille@exemple.fr"), ("Coffre", "Équipe")],
             Target::Roles => &[("Lecture seule", "Consulter"), ("Édition", "Ajouter et modifier")],

@@ -62,7 +62,7 @@ pub(super) fn run() {
     engine.adopt(&account.id, &vault, &account.db_path, true).expect("the backend takes the vault");
     let secret = vault_core::generate_totp_secret().unwrap();
     let password = "Tournesol-Vert-42";
-    let added = engine.run(Command::RegisterAccount {
+    let added = engine.run(Command::RegisterAccount { account_type: Default::default(),
         email: "equipe@exemple.fr".into(), password: password.into(),
         code: vault_core::totp_now(&secret).unwrap().code, secret: secret.to_string(),
     }).unwrap();

@@ -90,7 +90,14 @@ fn share_target<'a>(vaults: &'a [VaultInfo], wanted: &str) -> Option<&'a VaultIn
 
 fn load(backend: &Backend, mode: Mode, wanted: &str) -> Result<Loaded, String> {
     let status = status_of(&backend(Command::Status)?);
-    let vaults = vaults_of(&backend(Command::ListVaults)?);
+    let mut vaults = vaults_of(&backend(Command::ListVaults)?);
+    if mode == Mode::Organisation {
+        if !status.organization(&status.active_account_id) {
+            return Err("Choisissez un compte d’organisation.".into());
+        }
+        let id = if status.active_account_id.is_empty() { "primary" } else { &status.active_account_id };
+        vaults.retain(|vault| vault.account_id == id);
+    }
     let target = match mode {
         Mode::Vault(_) => vaults.iter().find(|vault| vault.id == wanted),
         Mode::Share | Mode::Organisation => share_target(&vaults, wanted),
@@ -342,7 +349,8 @@ impl SharingPage {
         match self.mode {
             Mode::Organisation => crate::share_data::organisation_roles(&data.vaults, &self.target),
             // Only the owner of a protected vault names an administrator.
-            _ => invitation_roles(data.members.protected && self.vault().is_some_and(VaultInfo::is_owner)),
+            _ => invitation_roles(data.members.protected && self.vault().is_some_and(|v|
+                v.is_owner() && data.status.organization(&v.account_id))),
         }
     }
 
@@ -357,7 +365,7 @@ impl SharingPage {
     }
 
     fn return_to_organisation(&mut self, cx: &mut Context<Self>) {
-        self.mode = Mode::Organisation;
+        if self.mode != Mode::Organisation { return; }
         self.select = None;
         if self.prepared.is_some() { self.reset_invitation(); }
         self.invite_error = None;
@@ -1158,7 +1166,7 @@ impl SharingPage {
                         button(("member-remove", index), "Retirer l'accès", ButtonTone::Danger, true)
                             .on_click(cx.listener(move |this, _, window, cx| this.revoke(&removed, false, window, cx))),
                     );
-                    if transfer {
+                    if transfer && data.status.organization(&vault.account_id) {
                         let heir = member.clone();
                         row = row.child(
                             button(("member-transfer", index), "Transférer le coffre", ButtonTone::Secondary, true)
@@ -1168,6 +1176,9 @@ impl SharingPage {
                     if open {
                         let mut options = select_list().mb(px(8.));
                         for (choice, role) in roles.into_iter().enumerate() {
+                            if !data.status.organization(&vault.account_id) && !invitation_roles(false).contains(&role.as_str()) {
+                                continue;
+                            }
                             let changed = member.clone();
                             let chosen = role == member.role;
                             options = options.child(select_option(("member-role-option", index * 8 + choice), role_label(&role), chosen).on_click(

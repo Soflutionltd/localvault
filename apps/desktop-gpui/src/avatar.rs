@@ -81,8 +81,10 @@ impl Avatar {
     }
 
     pub(crate) fn load(id: &str) -> Self {
-        let default = if id == crate::settings::PRIMARY_ACCOUNT_ID { Glasses } else { Team };
-        Self::from_file(&Self::path(id), default)
+        let group = crate::settings::AccountType::load(id).is_organization();
+        let fallback = if group { Team } else { Glasses };
+        let saved = Self::from_file(&Self::path(id), fallback);
+        if saved.is_group() == group { saved } else { fallback }
     }
 
     fn write(self, path: &Path) -> std::io::Result<()> {
@@ -94,6 +96,9 @@ impl Avatar {
     }
 
     pub(crate) fn save(self, id: &str) -> std::io::Result<()> {
+        if self.is_group() != crate::settings::AccountType::load(id).is_organization() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
         self.write(&Self::path(id))
     }
 

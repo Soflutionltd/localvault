@@ -1,7 +1,7 @@
 //! Only a synthetic account tree is reachable from this test process.
 use localvault_gpui::{accounts, engine::Engine, settings::Settings, vault::Vault};
 use vault_core::{Store, VaultKind, Role, build_totp_otpauth_uri, generate_totp_secret, totp_now};
-use vault_desktop_engine::Command;
+use vault_desktop_engine::{Command, settings::AccountType};
 
 #[test]
 fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
@@ -11,6 +11,10 @@ fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
     assert!(path.starts_with(dir.path()));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, r#"{"remote_relay_sync":false,"labs_lan_auto_sync":false}"#).unwrap();
+    assert_eq!(AccountType::saved("legacy"), None);
+    AccountType::Organization.classify_legacy("legacy").unwrap();
+    assert!(AccountType::Personal.classify_legacy("legacy").is_err());
+    assert_eq!(AccountType::saved("legacy"), Some(AccountType::Organization));
     let engine = Engine::start("0.0.0-test").unwrap();
     let secret = generate_totp_secret().unwrap();
     let password = uuid::Uuid::new_v4().to_string();
@@ -19,7 +23,10 @@ fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
     let register = |email: &str, valid: bool| {
         let uri = build_totp_otpauth_uri("LocalVault", email, &secret);
         let code = if valid { totp_now(&uri).unwrap().code.to_string() } else { "invalid".to_owned() };
-        engine.run(Command::RegisterAccount { email: email.into(), password: password.clone(), secret: secret.to_string(), code })
+        engine.run(Command::RegisterAccount {
+            account_type: if email == second { AccountType::Organization } else { AccountType::Personal },
+            email: email.into(), password: password.clone(), secret: secret.to_string(), code,
+        })
     };
     let unlock = |create| engine.run(Command::Unlock {
         account_id: None, path: None, password: password.clone(), create,
@@ -59,12 +66,25 @@ fn signup_protects_the_first_and_next_accounts_and_checks_the_signed_address() {
     let account = register(second, true).unwrap();
     assert_ne!(account["created_account_id"], "primary");
     assert_eq!(accounts::accounts().len(), 2);
+    let company = account["created_account_id"].as_str().unwrap();
+    assert_eq!(AccountType::load(company), AccountType::Organization);
+    assert_eq!(AccountType::load("primary"), AccountType::Personal);
+    std::fs::write(dir.path().join(".localvault").join(format!("avatar-{}", hex::encode(company))), "glasses").unwrap();
+    assert_eq!(AccountType::load(company), AccountType::Organization);
     assert_eq!(Settings::load().account_identity("primary").1, first);
     engine.run(Command::DismissInvitationFile).unwrap();
     assert!(engine.run(Command::PendingInvitationFile).unwrap().is_null());
 
     engine.adopt(&primary.id, &vault, &primary.db_path, true).unwrap();
     let pinned = engine.for_account(&primary.id);
+    assert_eq!(pinned.run(Command::Status).unwrap()["screen_account_id"], "primary");
+    for role in ["manager", "coowner", "admin", "owner"] {
+        let denial = pinned.run(Command::SetMemberRole {
+            vault_id: id.to_string(), ed25519: vault_core::encode_public_key(&[7; 32]),
+            role: role.into(), totp_code: None, current_password: None,
+        }).unwrap_err();
+        assert!(denial.contains("organisation"), "{denial}");
+    }
     let sample = generate_totp_secret().unwrap();
     let import = |issuer, apply| pinned.run(Command::AuthenticatorImport {
         payload: build_totp_otpauth_uri(issuer, first, &sample), apply,

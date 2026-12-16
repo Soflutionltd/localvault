@@ -93,7 +93,7 @@ fn the_pages_read_the_devices_and_the_accounts_of_a_computer_from_the_backend() 
     assert_eq!(accounts::accounts().len(), 1);
     let secret = vault_core::generate_totp_secret().unwrap();
     let password = "Tournesol-Vert-42";
-    let added = engine.run(Command::RegisterAccount {
+    let added = engine.run(Command::RegisterAccount { account_type: Default::default(),
         email: "equipe@exemple.fr".into(), password: password.into(),
         code: vault_core::totp_now(&secret).unwrap().code, secret: secret.to_string(),
     }).unwrap();

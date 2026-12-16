@@ -4,6 +4,7 @@ use std::fs;
 
 pub(super) fn register(
     state: &AppState,
+    account_type: settings::AccountType,
     email: String,
     password: Zeroizing<String>,
     secret: Zeroizing<String>,
@@ -70,7 +71,7 @@ pub(super) fn register(
         }
         fs::create_dir_all(&folder).map_err(io)?;
         fs::hard_link(&staged, &path).map_err(io)?;
-        if let Err(message) = next.save() {
+        if let Err(message) = account_type.initialize(&id).and_then(|()| next.save()) {
             fs::remove_file(&path).map_err(io)?;
             return Err(message);
         }

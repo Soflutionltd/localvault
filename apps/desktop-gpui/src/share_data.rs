@@ -355,8 +355,13 @@ pub fn join_request_detail(invite: &SentInvitation, request: &JoinRequest, vault
     } else {
         format!("pour rejoindre « {vault_name} » avec le rôle {}", role_label(&invite.role))
     };
+    let location = if invite.full_access {
+        "Réglages > Organisation > Invitations en attente"
+    } else {
+        "les invitations en attente du coffre"
+    };
     format!(
-        "Elle a été ouverte {device}, {purpose}. Un e-mail peut être transféré : avant d'accepter, demandez à {email} (par téléphone ou par message) le code d’invitation à 12 chiffres affiché dans LocalVault. Il doit être {code}. Ne demandez jamais son code 2FA à 6 chiffres. S'il est différent, fermez cette fenêtre et refusez la demande dans Réglages > Organisation > Invitations envoyées.",
+        "Elle a été ouverte {device}, {purpose}. Un e-mail peut être transféré : avant d'accepter, demandez à {email} (par téléphone ou par message) le code d’invitation à 12 chiffres affiché dans LocalVault. Il doit être {code}. Ne demandez jamais son code 2FA à 6 chiffres. Si le code d’invitation diffère, fermez cette fenêtre et refusez la demande dans {location}.",
         email = invite.email,
         code = request.code,
     )
@@ -507,6 +512,7 @@ pub fn pending_text(pending: &PendingInvitation, until: &str) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountInfo {
+    pub organization: bool,
     pub touch_id: bool,
     pub id: String,
     pub name: String,
@@ -536,6 +542,7 @@ pub fn status_of(answer: &Value) -> Status {
                 accounts
                     .iter()
                     .map(|account| AccountInfo {
+                        organization: account["account_type"] == "organization",
                         touch_id: flag(account, "touch_id"),
                         id: text(account, "id"),
                         name: text(account, "name"),
@@ -547,7 +554,8 @@ pub fn status_of(answer: &Value) -> Status {
             .unwrap_or_default(),
         biometric: flag(answer, "biometric_supported"),
         biometric_label: if label.is_empty() { "Touch ID".into() } else { label },
-        active_account_id: text(settings, "active_account_id"),
+        active_account_id: answer["screen_account_id"].as_str().map(str::to_owned)
+            .unwrap_or_else(|| text(settings, "active_account_id")),
         mcp_enabled: flag(settings, "mcp_enabled"),
         agent_open_vaults: settings["agent_open_vaults"]
             .as_array()
@@ -557,6 +565,10 @@ pub fn status_of(answer: &Value) -> Status {
 }
 
 impl Status {
+    pub fn organization(&self, id: &str) -> bool {
+        self.account(id).is_some_and(|account| account.organization)
+    }
+
     pub fn account(&self, id: &str) -> Option<&AccountInfo> {
         let id = if id.is_empty() { "primary" } else { id };
         self.accounts.iter().find(|account| account.id == id)
@@ -570,7 +582,7 @@ impl Status {
         Some(InvitationSender {
             name: mail_label(&account.name),
             email: mail_label(&account.email),
-            business: crate::avatar::Avatar::load(&account.id).is_group(),
+            business: account.organization,
         })
     }
 
@@ -1177,13 +1189,15 @@ mod tests {
         let status = status_of(&json!({
             "accounts": [
                 {"id":"primary", "name":"Camille", "email":"camille@example.org"},
-                {"id":"team-demo", "name":"Atelier\r\nHorizon {file}", "email":"team@example.org"},
+                {"id":"team-demo", "account_type":"organization", "name":"Atelier\r\nHorizon {file}", "email":"team@example.org"},
                 {"id":"empty", "name":"   ", "email":"guest@example.org"}
             ],
             "settings":{"active_account_id":"primary"}
         }));
         let vaults = vaults_of(&json!([{"account_id":"team-demo"}, {"account_id":"primary"}]));
         let sender = status.invitation_sender(vaults.first(), &vaults).unwrap();
+        assert!(sender.business);
+        assert!(!status.invitation_sender(None, &vaults).unwrap().business);
         let text = sender.vault_email("Test {file}", false, true, "editor");
         assert!(text.subject.contains("Atelier Horizon") && !text.subject.contains(['\r', '\n', '{']));
         assert_eq!(text.body.matches("{file}").count(), 1);

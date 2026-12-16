@@ -1,7 +1,7 @@
 //! Entry to a local account. Only a verified invitation may supply an address.
 use super::*;
 use localvault_gpui::accounts_page::{create_problem, is_valid_email};
-use localvault_gpui::settings::Settings;
+use localvault_gpui::settings::{AccountType, Settings};
 use localvault_gpui::share_ui::{button, description, qr_box, svg_picture};
 use localvault_gpui::ui::ButtonTone;
 use vault_desktop_engine::Command;
@@ -37,6 +37,7 @@ impl Prompt {
 }
 
 struct Enrollment {
+    account_type: AccountType,
     existing: Option<Account>,
     email: String,
     password: Zeroizing<String>,
@@ -47,6 +48,7 @@ struct Enrollment {
 
 pub(super) struct Entry {
     pub form: Form,
+    account_type: Option<AccountType>,
     pub prompt: Prompt,
     // Neither choice survives a lock or follows the user to another account.
     manual_for: Option<String>,
@@ -56,6 +58,7 @@ pub(super) struct Entry {
     pairing: Entity<InputState>,
     enrollment: Option<Enrollment>,
     invited: Option<String>,
+    owner_invitation: bool,
     alternate: bool,
     // A choice from an unlocked window identifies the target, never authenticates it.
     pub(super) switching: Option<(String, String)>,
@@ -88,7 +91,7 @@ impl Entry {
                 cx.notify();
             })
         }).collect();
-        Self { form: Form::Login, prompt: Prompt::Password, manual_for: None, setup_for: None, email, confirm, pairing, enrollment: None, invited: None,
+        Self { account_type: None, form: Form::Login, prompt: Prompt::Password, manual_for: None, setup_for: None, email, confirm, pairing, enrollment: None, invited: None, owner_invitation: false,
             alternate: false, switching: None, welcome: None, _watch: watch }
     }
 
@@ -100,6 +103,7 @@ impl Entry {
         for input in [&self.email, &self.confirm, &self.pairing] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
+        self.account_type = None;
         self.form = Form::Login;
         self.prompt = Prompt::Password;
         self.manual_for = None;
@@ -108,6 +112,7 @@ impl Entry {
         self.alternate = false;
         self.switching = None;
         self.invited = None;
+        self.owner_invitation = false;
         self.welcome = None;
     }
 }
@@ -203,6 +208,7 @@ impl UnlockScreen {
         self.entry.confirm.update(cx, |state, cx| state.set_value("", window, cx));
         self.entry.pairing.update(cx, |state, cx| state.set_value("", window, cx));
         self.entry.enrollment = None;
+        if form != Form::Signup { self.entry.account_type = None; }
         self.entry.form = form;
         self.phase = Phase::Locked { error: None };
         self.focus_entry(window, cx);
@@ -251,6 +257,9 @@ impl UnlockScreen {
         if self.entry.form == Form::Verify {
             return self.finish_signup(window, cx);
         }
+        if self.entry.form == Form::Signup && self.entry.account_type.is_none() {
+            return self.menu_error("Choisissez Personnel ou Organisation.".into(), cx);
+        }
         let email = self.entry.email.read(cx).value().trim().to_owned();
         let password = Zeroizing::new(self.password.read(cx).value().to_string());
         let confirm = Zeroizing::new(self.entry.confirm.read(cx).value().to_string());
@@ -291,6 +300,7 @@ impl UnlockScreen {
         self.reset_inputs(window, cx);
         self.entry.confirm.update(cx, |s, cx| s.set_value("", window, cx));
         let generation = self.unlock_generation;
+        let account_type = self.entry.account_type.unwrap_or_default();
         let task = cx.background_spawn(async move {
             let secret = vault_core::generate_totp_secret().map_err(|e| e.to_string())?;
             let payload = vault_core::build_totp_otpauth_uri("LocalVault", &email, &secret);
@@ -305,7 +315,7 @@ impl UnlockScreen {
                 this.phase = Phase::Locked { error: None };
                 match result {
                     Ok((email, password, secret, svg)) => {
-                        this.entry.enrollment = Some(Enrollment { existing, email, password, secret, qr: svg_picture(&svg), started: Instant::now() });
+                        this.entry.enrollment = Some(Enrollment { account_type, existing, email, password, secret, qr: svg_picture(&svg), started: Instant::now() });
                         this.entry.form = Form::Verify;
                         this.focus_entry(window, cx);
                     }
@@ -352,6 +362,7 @@ impl UnlockScreen {
             return self.open_account(account.clone(), data.password.clone(), Proof::Password, Some(factor), window, cx);
         }
         let command = Command::RegisterAccount {
+            account_type: data.account_type,
             email: data.email.clone(), password: data.password.to_string(), secret: data.secret.to_string(), code,
         };
         self.register(command, data.password.clone(), window, cx);
@@ -430,7 +441,7 @@ impl UnlockScreen {
                 engine.run(Command::DismissInvitationFile)?;
                 return Err("L’adresse de l’invitation est invalide.".to_owned());
             }
-            Ok(email.to_owned())
+            Ok((email.to_owned(), pending["role"] == "coowner"))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -438,15 +449,17 @@ impl UnlockScreen {
                 if this.unlock_generation != generation { return }
                 this.phase = Phase::Locked { error: None };
                 match result {
-                    Ok(email) => {
+                    Ok((email, ownership)) => {
                         let found = matching(&this.choices, &Settings::load(), &email).first().copied().cloned();
                         this.entry.invited = Some(email.clone());
+                        this.entry.owner_invitation = ownership;
                         this.entry.email.update(cx, |s, cx| s.set_value(email, window, cx));
                         if let Some(account) = found {
                             this.target = Target::Account(account);
                             this.password_given = false;
                             this.has_recovery_code = accounts_to_choose(&this.target).1;
                         } else {
+                            this.entry.account_type = ownership.then_some(AccountType::Organization);
                             this.entry.form = Form::Signup;
                         }
                         this.focus_entry(window, cx);
@@ -477,6 +490,33 @@ impl UnlockScreen {
         let invited = self.entry.invited.is_some();
         let link = |id: &'static str, label: &'static str| button(id, label, ButtonTone::Ghost, false).text_color(rgb(accent_color())).self_center();
         let touch_first = login && !email && self.entry.prompt == Prompt::Touch && self.touch_ready();
+        if signup && self.entry.owner_invitation {
+            body = body.child(description("Cette invitation de propriétaire nécessite un compte Organisation."));
+        } else if signup {
+            let mut types = div().flex().gap(px(8.)).w_full();
+            for (id, kind, label, subtitle) in [
+                ("signup-personal", AccountType::Personal, "Personnel", "Pour moi"),
+                ("signup-organization", AccountType::Organization, "Organisation", "Pour mon équipe"),
+            ] {
+                let selected = self.entry.account_type == Some(kind);
+                types = types.child(div().id(id).debug_selector(move || id.into()).flex_1().min_w_0().cursor_pointer()
+                    .flex().items_center().gap(px(9.)).p(px(10.)).rounded(px(11.))
+                    .bg(rgb(surface_color())).border_2()
+                    .border_color(if selected { rgba_hex(accent_color(), 1.) } else { rgba_hex(0x808080, 0.22) })
+                    .child(localvault_gpui::accounts_page::signup_avatar(kind))
+                    .child(div().flex().flex_col().items_start().gap(px(2.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(label))
+                        .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(subtitle)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.entry.form == Form::Signup && matches!(this.phase, Phase::Locked { .. }) {
+                            this.entry.account_type = Some(kind);
+                            this.phase = Phase::Locked { error: None };
+                            cx.notify();
+                        }
+                    })));
+            }
+            body = body.child(types).child(description("Ce choix est définitif. Vous pourrez partager des coffres dans les deux cas."));
+        }
         if touch_first || (login && matches!(self.target, Target::Demo(_))) {
             body = body.child(self.touch_panel(cx));
         } else if login && matches!(self.target, Target::Empty) {
@@ -638,6 +678,32 @@ mod tests {
         assert_eq!(Prompt::for_account(true, false, false, true), Prompt::Password);
         assert_eq!(Prompt::for_account(true, false, true, false), Prompt::Password);
         assert_eq!(Prompt::for_account(true, true, true, false), Prompt::Password);
+    }
+
+    #[gpui_kit::test]
+    fn signup_requires_an_explicit_choice_that_clears_on_cancel(cx: &mut gpui_kit::TestAppContext) {
+        use super::{AccountType, Form, Target, UnlockScreen};
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = saved.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| UnlockScreen::new(Target::Empty, window, cx));
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = saved.borrow().clone().unwrap();
+        screen.update_in(cx, |screen, window, cx| screen.change_form(Form::Signup, window, cx));
+        cx.run_until_parked();
+        assert_eq!(screen.read_with(cx, |s, _| s.entry.account_type), None);
+        for (id, kind) in [("signup-personal", AccountType::Personal), ("signup-organization", AccountType::Organization)] {
+            let bounds = cx.debug_bounds(id).expect("account type option");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(screen.read_with(cx, |s, _| s.entry.account_type), Some(kind));
+        }
+        screen.update_in(cx, |screen, window, cx| screen.cancel_entry(window, cx));
+        assert_eq!(screen.read_with(cx, |s, _| s.entry.account_type), None);
     }
 
     #[gpui_kit::test]
@@ -837,6 +903,7 @@ mod tests {
     #[test]
     fn import_is_only_offered_on_independent_signup() {
         let registration = Command::RegisterAccount {
+            account_type: Default::default(),
             email: "camille@exemple.fr".into(), password: String::new(), code: String::new(), secret: String::new(),
         };
         assert!(offer_first_import(None, &registration));

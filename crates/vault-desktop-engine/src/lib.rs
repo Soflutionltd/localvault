@@ -413,6 +413,8 @@ pub enum Command {
     },
     #[cfg(feature = "gpui-unlock")]
     RegisterAccount {
+        #[serde(default)]
+        account_type: settings::AccountType,
         email: String,
         password: String,
         secret: String,
@@ -1206,8 +1208,8 @@ pub async fn dispatch(
             Ok(json!(normalized))
         }
         #[cfg(feature = "gpui-unlock")]
-        Command::RegisterAccount { email, password, secret, code } => {
-            registration::register(state, email, Zeroizing::new(password), Zeroizing::new(secret), code)
+        Command::RegisterAccount { account_type, email, password, secret, code } => {
+            registration::register(state, account_type, email, Zeroizing::new(password), Zeroizing::new(secret), code)
         }
         Command::AddAccount {
             name,
@@ -1333,7 +1335,8 @@ pub async fn dispatch(
                 current.active_account_id = account_id.clone();
                 current.active_collection_id.clear();
                 let current = current.normalized();
-                current.save().map(|()| *guard = current)
+                settings::AccountType::initialize_pairing(&account_id, &trimmed_payload)
+                    .and_then(|()| current.save()).map(|()| *guard = current)
             };
             if let Err(message) = saved {
                 lock_account(state, Some(&account_id)).await;
@@ -1421,7 +1424,8 @@ pub async fn dispatch(
                 current.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
                 current.active_collection_id.clear();
                 let current = current.normalized();
-                current.save().map(|()| *guard = current)
+                settings::AccountType::initialize_pairing(PRIMARY_ACCOUNT_ID, &trimmed_payload)
+                    .and_then(|()| current.save()).map(|()| *guard = current)
             };
             if let Err(message) = saved {
                 lock_account(state, Some(PRIMARY_ACCOUNT_ID)).await;
@@ -3513,6 +3517,7 @@ pub async fn dispatch(
         } => {
             let vid = parse_uuid(&vault_id)?;
             let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            check_account_grant(state, vid, role, false)?;
             confirm_member_change(
                 state,
                 vid,
@@ -3573,6 +3578,9 @@ pub async fn dispatch(
             let id = resolve_account_id(state, None);
             let text = invitation_file::pending().ok_or("Aucune invitation à ouvrir.")?;
             let file = vault_sync::parse_invitation(&text).map_err(|err| err.to_string())?;
+            if !settings::AccountType::load(&id).is_organization() {
+                return Err("Ouvrez cette invitation avec un compte Organisation dédié.".into());
+            }
             if file.role != "coowner" || file.signature != signature {
                 return Err("L’invitation a changé. Ouvrez-la à nouveau.".into());
             }
@@ -3675,6 +3683,7 @@ pub async fn dispatch(
             require_remote_sync(state)?;
             let vid = parse_uuid(&vault_id)?;
             let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            check_account_grant(state, vid, role, all_vaults)?;
             confirm_member_change(
                 state,
                 vid,
@@ -3761,6 +3770,7 @@ pub async fn dispatch(
                 .find(|invite| invite.token == token && invite.vault_id == vid)
                 .ok_or("Invitation introuvable.")?;
             let all_vaults = invitation.full_access;
+            check_account_grant(state, vid, invitation.role, all_vaults)?;
             confirm_member_change(
                 state,
                 vid,
@@ -3863,6 +3873,7 @@ pub async fn dispatch(
             let vid = parse_uuid(&vault_id)?;
             let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
             let role = Role::parse(&role).ok_or("rôle inconnu")?;
+            check_account_grant(state, vid, role, false)?;
             confirm_member_change(
                 state,
                 vid,
@@ -3935,6 +3946,7 @@ pub async fn dispatch(
             current_password,
         } => {
             let vid = parse_uuid(&vault_id)?;
+            check_account_grant(state, vid, Role::Owner, false)?;
             let key = vault_core::decode_public_key(&ed25519).map_err(|err| err.to_string())?;
             confirm_member_change(
                 state,
@@ -4066,6 +4078,11 @@ pub async fn dispatch(
                     Some(&acc_color),
                 )
                 .map_err(|err| err.to_string())?;
+            let mut profile: Value = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+            if let Some(kind) = settings::AccountType::saved(acc_id) {
+                profile["account_type"] = json!(kind);
+            }
+            let payload = profile.to_string();
             Ok(json!({ "payload": payload, "svg": qr_svg(&payload)? }))
         }
         Command::AcceptPairing {
@@ -6831,6 +6848,11 @@ fn require_remote_sync(state: &AppState) -> Result<(), String> {
 }
 
 /// The email of the account that holds a vault, shown to the person invited.
+fn check_account_grant(state: &AppState, vault_id: Uuid, role: Role, all: bool) -> Result<(), String> {
+    let account = find_account_for_vault(state, vault_id)?;
+    settings::AccountType::load(&account).check_grant(role, all)
+}
+
 fn account_email_for_vault(state: &AppState, vault_id: Uuid) -> Result<String, String> {
     let acc_id = find_account_for_vault(state, vault_id)?;
     let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
@@ -7228,6 +7250,7 @@ fn status(state: &AppState) -> Value {
         );
         accounts_json.push(json!({
             "id": acc.id,
+            "account_type": settings::AccountType::load(&acc.id),
             "name": acc.name,
             "email": acc.email,
             "color": acc.color,
@@ -7270,6 +7293,7 @@ fn status(state: &AppState) -> Value {
         "has_recovery_code": primary["has_recovery_code"],
         "recovery_code_created_at": primary["recovery_code_created_at"],
         "accounts": accounts_json,
+        "screen_account_id": SCREEN_ACCOUNT.try_with(Clone::clone).ok(),
         "pending_host": state.server.pending_key(),
         "trusted_hosts_count": state.server.trusted_count(),
         "host_path": suggested_binary_path("vault-native-host"),

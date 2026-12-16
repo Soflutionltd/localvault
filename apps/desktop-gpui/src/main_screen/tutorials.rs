@@ -85,14 +85,14 @@ const SECTIONS: &[Section] = &[
             "Pour travailler à plusieurs, créez un coffre avec le bouton + à côté de Coffres. Donnez-lui un nom qui indique son usage.",
         ]),
         ("Comment inviter une personne ?", &[
-            "Ouvrez Réglages, puis Organisation sous Mon compte. Choisissez l’invitation et indiquez l’adresse e-mail de la personne.",
+            "Dans le menu du coffre, choisissez « Partager » ou « Gérer le partage ». Indiquez l’adresse e-mail de la personne.",
             "Vérifiez le coffre et les droits proposés. Accordez uniquement les accès nécessaires à son travail.",
             "Confirmez l’invitation. Vérifiez le brouillon et la pièce jointe avant l’envoi. Si rien ne s’ouvre, copiez le message dans un nouvel e-mail. Cliquez sur « Afficher le fichier », puis glissez-le dans votre e-mail.",
             "Après sa réponse, vérifiez son identité avant d’approuver la demande d’accès.",
         ]),
         ("Comment accepter une invitation ?", &[
             "Installez LocalVault et ouvrez le fichier d’invitation reçu. Vérifiez l’adresse proposée avant de poursuivre.",
-            "Si vous créez un compte, choisissez un mot de passe et validez le code de votre application d’authentification externe.",
+            "À l’inscription, choisissez Personnel ou Organisation. Pour une invitation de propriétaire, Organisation est présélectionné. Définissez un mot de passe et validez votre code 2FA.",
             "Cliquez sur « Envoyer ma demande » et attendez sa validation. Le coffre partagé apparaît une fois l’accès accordé et synchronisé.",
         ]),
         ("Comment copier une fiche dans un autre coffre ?", &[
