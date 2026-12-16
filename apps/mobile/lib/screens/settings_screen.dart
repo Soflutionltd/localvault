@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/widgets/vault_icon.dart';
+import 'package:mobile/widgets/privacy_policy_tile.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/google_auth_import_screen.dart';
@@ -1586,6 +1587,7 @@ class _PrivacySettingsPageState extends State<_PrivacySettingsPage> {
                   'Annuaire local intégré (${widget.tfaDomainCount} sites). Aucune information sur vos éléments ne sort de votre appareil.',
                 ),
               ),
+              const PrivacyPolicyTile(),
             ],
           ),
         ],
