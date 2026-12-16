@@ -15,7 +15,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
-  vault_mobile_ffi: a6099cef0da31ba23261258a1f146db48106c68b
+  vault_mobile_ffi: 6e13d521adb35741cf617ed31fc2994b9e94b6f8
 
 PODFILE CHECKSUM: 53a6aebc29ccee84c41f92f409fc20cd4ca011f1
 
