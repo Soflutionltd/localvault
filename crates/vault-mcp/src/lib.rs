@@ -1,6 +1,8 @@
 use std::future::Future;
 
 mod write_tools;
+#[cfg(target_os = "macos")]
+mod stream;
 
 use serde_json::{Value, json};
 
@@ -11,6 +13,8 @@ pub fn tools_schema() -> Value {
     let mut tools = read_tools_schema();
     if let Some(list) = tools.as_array_mut() {
         list.extend(write_tools::schemas());
+        #[cfg(target_os = "macos")]
+        list.push(stream::schema());
     }
     tools
 }
@@ -158,6 +162,25 @@ where
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            #[cfg(target_os = "macos")]
+            if name == "stream_attachment" {
+                let (request, channel) = match stream::prepare(&args) {
+                    Ok(prepared) => prepared,
+                    Err(message) => return Some(rpc_ok(id, tool_error(message))),
+                };
+                let response = match call_ipc(request).await {
+                    Ok(reply) if reply["ok"] == true => {
+                        match tokio::task::spawn_blocking(move || stream::deliver(channel, reply)).await {
+                            Ok(Ok(receipt)) => tool_ok(&receipt),
+                            Ok(Err(message)) => tool_error(message),
+                            Err(_) => tool_error("Local transfer failed"),
+                        }
+                    }
+                    Ok(reply) => tool_error(reply["error"].as_str().unwrap_or("Attachment access denied")),
+                    Err(message) => tool_error(&message),
+                };
+                return Some(rpc_ok(id, response));
+            }
             let ipc_request = match build_ipc_request(name, &args) {
                 Ok(req) => req,
                 Err(msg) => return Some(rpc_ok(id, tool_error(&msg))),
@@ -307,7 +330,10 @@ mod tests {
         .await
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 20 + usize::from(cfg!(target_os = "macos")));
+        #[cfg(target_os = "macos")]
+        assert!(tools.iter().any(|tool| tool["name"] == "stream_attachment"
+            && tool["inputSchema"]["required"] == json!(["item_id", "attachment_id", "socket"])));
         assert!(tools.iter().any(|tool| tool["name"] == "search_archived_titles"
             && tool["inputSchema"]["required"] == json!(["vault_id", "query"])));
         for tool in tools {

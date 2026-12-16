@@ -24,3 +24,10 @@ vault-native-host = { path = "../vault-native-host" }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.31", features = ["socket", "user"] }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

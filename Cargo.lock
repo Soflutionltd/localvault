@@ -4777,6 +4777,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -8709,10 +8710,13 @@ name = "vault-mcp"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "nix 0.31.4",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "vault-native-host",
+ "zeroize",
 ]
 
 [[package]]
