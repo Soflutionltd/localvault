@@ -27,7 +27,7 @@ The app interface is in French, so the default language is French (fr-FR), with 
 ```
 LocalVault garde vos mots de passe sur vos appareils, pas dans le cloud de quelqu'un d'autre.
 
-Pas de compte à créer, pas d'abonnement, pas de serveur LocalVault. Votre coffre est chiffré sur votre téléphone avec votre mot de passe principal, et vous seul pouvez l'ouvrir.
+Aucun compte en ligne ni abonnement requis. Votre coffre est chiffré sur votre téléphone avec votre mot de passe principal, et vous seul pouvez l'ouvrir.
 
 TOUT AU MÊME ENDROIT
 • Identifiants, cartes, identités, notes sécurisées, réseaux Wi-Fi, clés API et plus, rangés en 11 catégories
@@ -39,7 +39,7 @@ SÉCURITÉ
 • Chiffrement local, cœur écrit en Rust
 • Déverrouillage par empreinte digitale ou reconnaissance faciale
 • Code de récupération
-• Bilan de sécurité : mots de passe faibles ou réutilisés, et en option ceux apparus dans une fuite. Cette vérification est anonyme : seuls 5 caractères d'une empreinte quittent l'appareil.
+• Bilan de sécurité : mots de passe faibles ou réutilisés, et en option ceux apparus dans une fuite. Seuls les cinq premiers caractères d’une empreinte du mot de passe sont transmis pour cette vérification.
 • Générateur de mots de passe
 
 SYNCHRONISATION SANS CLOUD
@@ -60,7 +60,7 @@ Gratuit, sans publicité et sans aucune collecte de données.
 ```
 LocalVault keeps your passwords on your devices, not in someone else's cloud.
 
-No account to create, no subscription, no LocalVault server. Your vault is encrypted on your phone with your master password, and only you can open it.
+No online account or subscription required. Your vault is encrypted on your phone with your master password, and only you can open it.
 
 The app interface is currently in French.
 
@@ -74,7 +74,7 @@ SECURITY
 • Local encryption, core written in Rust
 • Fingerprint or face unlock
 • Recovery code
-• Password health: weak or reused passwords and, as an option, breached ones. The breach check is anonymous: only 5 characters of a hash leave the device.
+• Password health: weak or reused passwords and, as an option, breached ones. Only the first five characters of a password hash are sent for this check.
 • Password generator
 
 SYNC WITHOUT THE CLOUD
