@@ -138,14 +138,13 @@ done
 
 make_dmg() {
   echo "▶ Making LocalVault.dmg…"
-  local staging size_mb
+  local staging
   staging="$(mktemp -d)"
-  ditto "$APP_BUNDLE" "$staging/LocalVault.app"
-  ln -s /Applications "$staging/Applications"
-  mkdir -p "$(dirname "$DMG_FILE")"
-  # hdiutil sizes the image from the folder and can fall short ("no space left"): give it room.
-  size_mb=$(( $(du -sm "$staging" | cut -f1) * 12 / 10 + 64 ))
-  hdiutil create -volname "LocalVault" -srcfolder "$staging" -ov -format UDZO -fs HFS+ -size "${size_mb}m" "$DMG_FILE" >/dev/null
+  mkdir -p "$staging/volume" "$(dirname "$DMG_FILE")"
+  ditto "$APP_BUNDLE" "$staging/volume/LocalVault.app"
+  ln -s /Applications "$staging/volume/Applications"
+  diskutil image create from --volumeName LocalVault --format UDZO "$staging/volume" "$staging/LocalVault.dmg" >/dev/null
+  mv "$staging/LocalVault.dmg" "$DMG_FILE"
   rm -rf "$staging"
 }
 
