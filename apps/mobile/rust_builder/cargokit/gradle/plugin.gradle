@@ -47,22 +47,16 @@ abstract class CargoKitBuildTask extends DefaultTask {
     @Input
     List<String> targetPlatforms
 
+    @Input
+    String manifestDir
+
+    @Input
+    String rootProjectDir
+
     @TaskAction
     def build() {
-        if (project.cargokit.manifestDir == null) {
-            throw new GradleException("Property 'manifestDir' must be set on cargokit extension");
-        }
-
-        if (project.cargokit.libname == null) {
-            throw new GradleException("Property 'libname' must be set on cargokit extension");
-        }
-
         def executableName = Os.isFamily(Os.FAMILY_WINDOWS) ? "run_build_tool.cmd" : "run_build_tool.sh"
         def path = Paths.get(new File(pluginFile).parent, "..", executableName);
-
-        def manifestDir = Paths.get(project.buildscript.sourceFile.parent, project.cargokit.manifestDir)
-
-        def rootProjectDir = project.rootProject.projectDir
 
         if (!Os.isFamily(Os.FAMILY_WINDOWS)) {
             execOperations.exec {
@@ -125,17 +119,11 @@ class CargoKitPlugin implements Plugin<Project> {
 
         def cargoBuildDir = "${project.buildDir}/build"
 
-        // Determine if the project is an application or library
-        def isApplication = plugin.project.plugins.hasPlugin('com.android.application')
-        def variants = isApplication ? plugin.project.android.applicationVariants : plugin.project.android.libraryVariants
-
-        variants.all { variant ->
-
-            final buildType = variant.buildType.name
-
-            def cargoOutputDir = "${project.buildDir}/jniLibs/${buildType}";
-            def jniLibs = project.android.sourceSets.maybeCreate(buildType).jniLibs;
-            jniLibs.srcDir(new File(cargoOutputDir))
+        def components = project.extensions.getByName("androidComponents")
+        components.onVariants(components.selector().all()) { variant ->
+            final buildType = variant.buildType
+            final cargoOutputDir = "${project.buildDir}/jniLibs/${buildType}"
+            variant.sources.jniLibs.addStaticSourceDirectory(cargoOutputDir)
 
             def List<String> platforms
             try {
@@ -150,39 +138,34 @@ class CargoKitPlugin implements Plugin<Project> {
                 platforms.add("android-x64")
             }
 
-            // The task name depends on plugin properties, which are not available
-            // at this point
-            project.getGradle().afterProject {
-                def taskName = "cargokitCargoBuild${project.cargokit.libname.capitalize()}${buildType.capitalize()}";
+            if (project.cargokit.manifestDir == null) {
+                throw new GradleException("Property 'manifestDir' must be set on cargokit extension");
+            }
 
-                if (project.tasks.findByName(taskName)) {
-                    return
-                }
+            if (project.cargokit.libname == null) {
+                throw new GradleException("Property 'libname' must be set on cargokit extension");
+            }
 
-                if (plugin.project.android.ndkVersion == null) {
-                    throw new GradleException("Please set 'android.ndkVersion' in 'app/build.gradle'.")
-                }
+            if (plugin.project.android.ndkVersion == null) {
+                throw new GradleException("Please set 'android.ndkVersion' in 'app/build.gradle'.")
+            }
 
-                def task = project.tasks.create(taskName, CargoKitBuildTask.class) {
-                    buildMode = variant.buildType.name
-                    buildDir = cargoBuildDir
-                    outputDir = cargoOutputDir
-                    ndkVersion = plugin.project.android.ndkVersion
-                    sdkDirectory = plugin.project.android.sdkDirectory
-                    minSdkVersion = plugin.project.android.defaultConfig.minSdkVersion.apiLevel as int
-                    compileSdkVersion = plugin.project.android.compileSdkVersion.substring(8) as int
-                    targetPlatforms = platforms
-                    pluginFile = CargoKitPlugin.file
-                }
-                def onTask = { newTask ->
-                    if (newTask.name == "merge${buildType.capitalize()}NativeLibs") {
-                        newTask.dependsOn task
-                        // Fix gradle 7.4.2 not picking up JNI library changes
-                        newTask.outputs.upToDateWhen { false }
-                    }
-                }
-                project.tasks.each onTask
-                project.tasks.whenTaskAdded onTask
+            def taskName = "cargokitCargoBuild${project.cargokit.libname.capitalize()}${buildType.capitalize()}"
+            def task = project.tasks.register(taskName, CargoKitBuildTask) {
+                manifestDir = project.file(project.cargokit.manifestDir).absolutePath
+                rootProjectDir = project.rootProject.projectDir.absolutePath
+                buildMode = buildType
+                buildDir = cargoBuildDir
+                outputDir = cargoOutputDir
+                ndkVersion = plugin.project.android.ndkVersion
+                sdkDirectory = components.sdkComponents.sdkDirectory.get().asFile.absolutePath
+                minSdkVersion = plugin.project.android.defaultConfig.minSdk
+                compileSdkVersion = plugin.project.android.compileSdk
+                targetPlatforms = platforms
+                pluginFile = CargoKitPlugin.file
+            }
+            project.tasks.matching { it.name == "merge${buildType.capitalize()}JniLibFolders" }.configureEach {
+                dependsOn task
             }
         }
     }
