@@ -29,3 +29,12 @@ pub mod vault_dialogs;
 /// The backend's own modules: one identity for this computer, one `settings.json`, one rule for
 /// when Touch ID may open an account, one check of passwords against known leaks.
 pub use vault_desktop_engine::{device, settings, unlock_policy, watchtower};
+
+/// Keep the updater on the public version; show the package number in About and --version.
+pub fn display_version() -> String {
+    let release = env!("CARGO_PKG_VERSION");
+    match option_env!("LOCALVAULT_BUILD_NUMBER") {
+        Some(build) => format!("{release} ({build})"),
+        None => release.into(),
+    }
+}

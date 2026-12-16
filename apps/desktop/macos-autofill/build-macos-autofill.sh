@@ -51,7 +51,7 @@ build_universal "$APPEX_DIR/Contents/MacOS/LocalVaultAutofill" \
 
 cp "$SCRIPT_DIR/Extension/Info.plist" "$APPEX_DIR/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$APPEX_DIR/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "$APP_VERSION" "$APPEX_DIR/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "${LOCALVAULT_BUILD_NUMBER:-$APP_VERSION}" "$APPEX_DIR/Contents/Info.plist"
 
 if [[ -z "$APP_BUNDLE" ]]; then
   echo "Built artifacts in $OUT_DIR (pass a LocalVault.app path to embed and sign)."
