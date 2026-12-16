@@ -9,7 +9,8 @@ linux)
     (cd ../.. && cargo build --locked --release -p vault-native-host -p vault-mcp -p vault-cli --message-format short)
     "$CARGO_TARGET_DIR/release/localvault-gpui" --version
     cargo clippy --release --locked --all-targets --message-format short -- -D warnings
-    dbus-run-session -- xvfb-run -a cargo test --release --locked --no-fail-fast --message-format short --quiet
+    # GPUI records the selectors used for UI tests only with debug assertions.
+    dbus-run-session -- xvfb-run -a cargo test --locked --no-fail-fast --message-format short --quiet
     ;;
 windows)
     export GPUI_SHADERS_DIR="$CARGO_TARGET_DIR/fxc"
