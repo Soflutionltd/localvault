@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -172,6 +172,18 @@ Future<List<MobileItemSummary>> searchItems({required String query}) =>
 
 Future<MobileItemDetail> getItem({required String itemId}) =>
     RustLib.instance.api.crateApiVaultGetItem(itemId: itemId);
+
+Future<String> recordFieldUsage({
+  required String accountId,
+  required String itemId,
+  required String vaultId,
+  required bool copied,
+}) => RustLib.instance.api.crateApiVaultRecordFieldUsage(
+  accountId: accountId,
+  itemId: itemId,
+  vaultId: vaultId,
+  copied: copied,
+);
 
 Future<String> saveItem({
   required String vaultId,
@@ -471,11 +483,17 @@ Future<void> dismissSecurityAlert({required String alertKey}) =>
 Future<BigInt> restoreAllSecurityAlerts() =>
     RustLib.instance.api.crateApiVaultRestoreAllSecurityAlerts();
 
+Future<int> activityRetentionDays() =>
+    RustLib.instance.api.crateApiVaultActivityRetentionDays();
+
+Future<void> setActivityRetentionDays({required int days}) =>
+    RustLib.instance.api.crateApiVaultSetActivityRetentionDays(days: days);
+
 Future<List<MobileActivityEvent>> listActivityLog({required int limit}) =>
     RustLib.instance.api.crateApiVaultListActivityLog(limit: limit);
 
-Future<void> clearActivityLog() =>
-    RustLib.instance.api.crateApiVaultClearActivityLog();
+Future<void> clearActivityLog({required String accountId}) =>
+    RustLib.instance.api.crateApiVaultClearActivityLog(accountId: accountId);
 
 Future<MobileHibpCheckResult> checkBreachedPasswords() =>
     RustLib.instance.api.crateApiVaultCheckBreachedPasswords();
@@ -649,6 +667,10 @@ class MobileAccount {
 }
 
 class MobileActivityEvent {
+  final String accountId;
+  final String accountName;
+  final String? vaultId;
+  final String vaultName;
   final String id;
   final BigInt tsMs;
   final String kind;
@@ -657,6 +679,10 @@ class MobileActivityEvent {
   final String? itemId;
 
   const MobileActivityEvent({
+    required this.accountId,
+    required this.accountName,
+    this.vaultId,
+    required this.vaultName,
     required this.id,
     required this.tsMs,
     required this.kind,
@@ -667,6 +693,10 @@ class MobileActivityEvent {
 
   @override
   int get hashCode =>
+      accountId.hashCode ^
+      accountName.hashCode ^
+      vaultId.hashCode ^
+      vaultName.hashCode ^
       id.hashCode ^
       tsMs.hashCode ^
       kind.hashCode ^
@@ -679,6 +709,10 @@ class MobileActivityEvent {
       identical(this, other) ||
       other is MobileActivityEvent &&
           runtimeType == other.runtimeType &&
+          accountId == other.accountId &&
+          accountName == other.accountName &&
+          vaultId == other.vaultId &&
+          vaultName == other.vaultName &&
           id == other.id &&
           tsMs == other.tsMs &&
           kind == other.kind &&
@@ -1263,6 +1297,8 @@ class MobileHibpCheckResult {
 
 class MobileItemDetail {
   final String? historyJson;
+  final String? usageJson;
+  final String sourceAccountId;
   final String id;
   final String vaultId;
   final String kind;
@@ -1285,6 +1321,8 @@ class MobileItemDetail {
 
   const MobileItemDetail({
     this.historyJson,
+    this.usageJson,
+    required this.sourceAccountId,
     required this.id,
     required this.vaultId,
     required this.kind,
@@ -1309,6 +1347,8 @@ class MobileItemDetail {
   @override
   int get hashCode =>
       historyJson.hashCode ^
+      usageJson.hashCode ^
+      sourceAccountId.hashCode ^
       id.hashCode ^
       vaultId.hashCode ^
       kind.hashCode ^
@@ -1335,6 +1375,8 @@ class MobileItemDetail {
       other is MobileItemDetail &&
           runtimeType == other.runtimeType &&
           historyJson == other.historyJson &&
+          usageJson == other.usageJson &&
+          sourceAccountId == other.sourceAccountId &&
           id == other.id &&
           vaultId == other.vaultId &&
           kind == other.kind &&

@@ -4,6 +4,7 @@
 
 pub mod account_link;
 pub mod agent_open;
+mod agent_guard;
 pub mod default_manager;
 pub mod device;
 pub mod emergency_kit_pdf;
@@ -104,6 +105,7 @@ pub struct AppState {
     agent_keys_memory: Mutex<HashMap<String, Zeroizing<String>>>,
     /// Agent reads served while locked, logged at the next unlock.
     locked_agent_reads: Mutex<Vec<agent_open::LockedAgentRead>>,
+    agent_guard: agent_guard::Guard,
 }
 
 /// Keeps an opened account as the one commands run on; one it replaces stops syncing.
@@ -115,6 +117,8 @@ async fn keep_session(
     via_master_password: bool,
     generation: u64,
 ) -> Result<(), String> {
+    let days = state.settings.lock().unwrap_or_else(|e|e.into_inner()).activity_retention_days;
+    ui(node.store().lock().unwrap_or_else(|e|e.into_inner()).set_activity_retention(days))?;
     // Check under the same mutex used to remove sessions. Either the lock
     // removes this session or this operation observes the newer generation.
     let previous = {
@@ -145,6 +149,8 @@ async fn keep_session(
     Ok(())
 }
 
+pub type SecurityActivity = (String, String, String, vault_core::security::ActivityEvent);
+
 impl AppState {
     fn generation(&self) -> u64 {
         self.lock_generation.load(std::sync::atomic::Ordering::SeqCst)
@@ -160,8 +166,38 @@ impl AppState {
     /// keeps its own record of it.
     pub async fn adopt_session(&self, account_id: &str, node: Node, path: &Path, via_master_password: bool) -> Result<(), String> {
         keep_session(self, account_id, node, path, via_master_password, self.generation()).await?;
+        agent_open::flush_reads(self, account_id);
+        if let Err(message) = self.resume_agents() {
+            lock_account(self, None).await;
+            return Err(message);
+        }
         touch(self);
         Ok(())
+    }
+
+    /// Trusted desktop UI only, never exposed through the extension or MCP protocol.
+    pub fn security_activity(&self) -> Result<Vec<SecurityActivity>, String> {
+        let mut rows = Vec::new();
+        for id in ordered_unlocked_account_ids(self) {
+            let (name, _) = account_meta(self, &id);
+            with_account_store(self, &id, |store| {
+                let vaults: HashMap<_, _> = ui(store.list_vaults())?.into_iter()
+                    .map(|vault| (vault.id.to_string(), vault.name)).collect();
+                for event in ui(store.list_activity(usize::MAX))? {
+                    let vault = match event.vault_id.as_ref() {
+                        Some(key) => match vaults.get(key) {
+                            Some(value) => value.clone(),
+                            None => continue,
+                        },
+                        None => String::new(),
+                    };
+                    rows.push((id.clone(), name.clone(), vault, event));
+                }
+                Ok(())
+            })?;
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.3.created_at));
+        Ok(rows)
     }
 
     /// The sync node of an account that is open, for a shell that shows its vault by itself.
@@ -209,6 +245,7 @@ impl AppState {
             browser_unlocks: Mutex::new(HashMap::new()),
             agent_keys_memory: Mutex::new(HashMap::new()),
             locked_agent_reads: Mutex::new(Vec::new()),
+            agent_guard: agent_guard::Guard::persistent(settings::settings_path().with_file_name("agent-suspended.json")),
         }
     }
 }
@@ -602,6 +639,7 @@ pub enum Command {
         #[serde(default)]
         account_id: Option<String>,
     },
+    ListItemActivity { account_id: String, item_id: Uuid },
     ListActivityLog {
         #[serde(default)]
         account_id: Option<String>,
@@ -1064,6 +1102,7 @@ pub enum Command {
         recovery_code: String,
     },
     PendingHost,
+    PollApprovals,
     ApproveHost {
         accept: bool,
         #[serde(default)]
@@ -1133,6 +1172,7 @@ pub async fn dispatch(
     match command {
         Command::Status
         | Command::PendingHost
+        | Command::PollApprovals
         | Command::Totp { .. }
         | Command::GetSettings
         | Command::GetFavicons { .. } => {}
@@ -1184,6 +1224,8 @@ pub async fn dispatch(
             *state.settings.lock().unwrap_or_else(|err| err.into_inner()) = normalized.clone();
             for node in all_unlocked_nodes(state) {
                 node.set_auto_backup_enabled(normalized.auto_backup_enabled);
+                ui(node.store().lock().unwrap_or_else(|e|e.into_inner())
+                    .set_activity_retention(normalized.activity_retention_days))?;
             }
             Ok(json!(normalized))
         }
@@ -2134,6 +2176,15 @@ pub async fn dispatch(
                 });
             }
             Ok(json!({ "ok": true }))
+        }
+        Command::ListItemActivity { account_id, item_id } => {
+            let events = with_account_store(state, &account_id, |store| ui(store.item_activity(item_id)))?;
+            let rows = events.into_iter().map(|event| {
+                let mut row = json!(event);
+                row["account_id"] = json!(account_id);
+                row
+            }).collect::<Vec<_>>();
+            Ok(json!({ "events": rows }))
         }
         Command::ListActivityLog { account_id, limit } => {
             let target_ids = target_unlocked_account_ids(state, account_id.as_deref());
@@ -4538,6 +4589,10 @@ pub async fn dispatch(
             Ok(json!({ "path": out_path }))
         }
         Command::PendingHost => Ok(json!({ "public_key": state.server.pending_key() })),
+        Command::PollApprovals => Ok(json!({
+            "public_key": state.server.pending_key(),
+            "agent_alert": state.agent_guard.take_alert()
+        })),
         Command::ApproveHost { accept, expected_key } => {
             if !state.server.decide_host(expected_key.as_deref(), accept, &trusted_hosts_path())
                 .map_err(|err| err.to_string())?
@@ -4666,6 +4721,9 @@ pub async fn handle_ipc_async(
         note_use();
     }
 
+    if let Some(reply) = state.agent_lock_reply(cmd, &id) {
+        return Ok(reply);
+    }
     // The native host supplies the authenticated peer independently of the payload.
     if state.persist_settings && is_mcp != agent_open::from_mcp_bridge(&state, &request) {
         return Ok(json!({ "id": id, "ok": false, "error": "Client LocalVault non autorisé." }));
@@ -5074,6 +5132,9 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
     let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
+    if let Some(reply) = state.agent_lock_reply(cmd, &id) {
+        return Ok(reply);
+    }
     let writer = if is_mcp { vault_core::ItemOrigin::Agent } else { vault_core::ItemOrigin::Browser };
 
     if is_mcp {
@@ -5507,7 +5568,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 return Err("URL d'onglet requise pour le remplissage sécurisé".into());
             }
             let item_uuid = parse_uuid(item_id)?;
-            let (_, item, is_af_only) = with_scoped_item_store(state, scope, item_uuid, |acc_id, store| {
+            let (account, item, is_af_only) = with_scoped_item_store(state, scope, item_uuid, |acc_id, store| {
                 let found = ui(store.get_item(item_uuid))?;
                 if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
                     return Err("accès refusé : coffre non autorisé pour ce navigateur".into());
@@ -5530,6 +5591,11 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             })?;
             let totp = item.totp_uri.as_ref().and_then(|uri| totp_now(uri).ok());
             let effective_pw = effective_login_password(&item);
+            if !is_mcp {
+                let _ = with_account_store(state, &account, |store| {
+                    ui(store.record_activity("browser_fill", &item.title, "", Some(item.id), Some(item.vault_id)))
+                });
+            }
             Ok(json!({
                 "item_id": item.id,
                 "title": item.title,
@@ -5566,16 +5632,18 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             };
             // Attribute only successful reads to the account that served the request.
             let record_read = |action: &str| {
-                let _ = with_account_store(state, &acc_id, |store| {
-                    mcp_tools::record_agent_access(store, action, &item);
-                    Ok(())
-                });
+                let limits = state.agent_limits();
+                with_account_store(state, &acc_id, |store| state.record_agent_read(&acc_id, store, action, &item, limits))
             };
             if cmd == "totp" {
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
                 let code = ui(totp_now(uri))?;
                 if is_mcp {
-                    record_read("two-factor code read by an agent");
+                    record_read("two-factor code read by an agent")?;
+                } else {
+                    let _ = with_account_store(state, &acc_id, |store| {
+                        ui(store.record_activity("browser_totp", &item.title, "", Some(id), Some(item.vault_id)))
+                    });
                 }
                 Ok(json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }))
             } else {
@@ -5584,10 +5652,14 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     item_redacted_for(&item, &acc_id, &acc_name, &acc_color)
                 } else if let Some(disclosure) = disclosure {
                     let response = disclosure.filter(item_for_agent(&item, &acc_id, &acc_name, &acc_color)?);
-                    record_read("item read by an agent");
+                    record_read("item read by an agent")?;
                     Ok(response)
                 } else {
-                    item_secret_for(&item, &acc_id, &acc_name, &acc_color)
+                    let response = item_secret_for(&item, &acc_id, &acc_name, &acc_color)?;
+                    let _ = with_account_store(state, &acc_id, |store| {
+                        ui(store.record_activity("browser_read", &item.title, "", Some(id), Some(item.vault_id)))
+                    });
+                    Ok(response)
                 }
             }
         }
@@ -6174,6 +6246,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     return Err("coffre non autorisé pour ce navigateur".into());
                 }
                 let output = ui(store.with_origin(writer, |store| store.sign_passkey_assertion(item_id, &credential_id, req)))?;
+                let _ = store.record_activity("passkey_sign", &existing.title, "", Some(item_id), Some(existing.vault_id));
                 Ok(json!({
                     "credential_id_b64": output.credential_id_b64,
                     "user_handle_b64": output.user_handle_b64,
@@ -6423,7 +6496,7 @@ async fn bind_account_store(
         if let Some(fails) = pending_fails {
             for (ts, detail) in fails {
                 let _ = store.record_activity_at(
-                    ts,
+                    ts.saturating_mul(1000),
                     "unlock_failed",
                     "Échec de déverrouillage",
                     &detail,
@@ -9369,6 +9442,7 @@ mod tests {
             browser_unlocks: Mutex::new(HashMap::new()),
             agent_keys_memory: Mutex::new(HashMap::new()),
             locked_agent_reads: Mutex::new(Vec::new()),
+            agent_guard: Default::default(),
         }
     }
 
@@ -10877,6 +10951,41 @@ mod tests {
         request["id"] = json!(1);
         request["client"] = json!("mcp");
         handle_ipc(state, request).unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_threshold_locks_even_agent_readable_vaults_until_manual_unlock() {
+        let (state, vault_id, dir) = agent_test_state().await;
+        state.settings.lock().unwrap().agent_read_threshold = 3;
+        let mut ids = Vec::new();
+        for index in 0..4 {
+            let item = agent_call(&state, json!({"cmd":"mcp_create_item","title":format!("Example {index}"),
+                "vault_id":vault_id,"username":"sample","confirm":true}));
+            ids.push(item["item_id"].clone());
+        }
+        let read = |index:usize| agent_call(&state,json!({"cmd":"reveal","item_id":ids[index]}));
+        for index in [0,0,1] {
+            assert_eq!(read(index)["ok"],true);
+            assert!(!state.agents_suspended());
+        }
+        assert_eq!(read(2)["ok"],true);
+        assert!(state.agents_suspended());
+        assert_eq!(read(3)["ok"],false);
+        for client in ["mcp", "browser"] {
+            let status = handle_ipc(&state, json!({"cmd":"status","client":client})).unwrap();
+            assert_eq!(status["unlocked"],false);
+            assert_eq!(status["touch_id_available"],false);
+        }
+        assert!(state.agent_guard.take_alert());
+        assert!(!state.agent_guard.take_alert());
+        let rows = state.security_activity().unwrap();
+        assert_eq!(rows.iter().filter(|row|row.3.kind=="agent_alert").count(),1);
+        assert_eq!(rows.iter().filter(|row|row.3.is_usage()).count(),4);
+        state.resume_agents().unwrap();
+        assert_eq!(read(3)["ok"],true);
+        assert!(!state.agents_suspended());
+        lock_account(&state,None).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

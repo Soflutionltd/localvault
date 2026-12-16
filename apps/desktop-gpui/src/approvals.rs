@@ -217,12 +217,17 @@ impl UnlockScreen {
         let Some(engine) = self.engine.clone() else { return };
         self.approvals.polling = true;
         let generation = self.approvals.generation;
-        let job = cx.background_spawn(async move { engine.run(Command::PendingHost) });
+        let job = cx.background_spawn(async move { engine.run(Command::PollApprovals) });
         cx.spawn(async move |this, cx| {
             let reply = job.await;
             this.update(cx, |this, cx| {
                 if this.approvals.generation != generation { return }
                 this.approvals.polling = false;
+                if reply.as_ref().is_ok_and(|v| v["agent_alert"] == true)
+                    && let Phase::Open(screen) = &this.phase
+                {
+                    screen.update(cx, |screen, cx| screen.say(tr("Unusual AI agent activity. Check Settings → Security."), cx));
+                }
                 let key = reply.ok().and_then(|v| v["public_key"].as_str().map(str::to_owned));
                 if this.approvals.client != key {
                     this.approvals.client = key;

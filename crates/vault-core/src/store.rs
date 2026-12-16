@@ -1,3 +1,5 @@
+#[path = "activity.rs"]
+mod activity;
 #[path = "item_history.rs"]
 mod item_history;
 pub use item_history::{ItemAction, ItemEvent, ItemOrigin, ItemPlatform};
@@ -172,6 +174,7 @@ pub struct Store {
     unlocked: Option<Unlocked>,
     kdf: KdfParams,
     time_override: Option<u64>,
+    activity_days: u8,
     hlc_ts: u64,
     hlc_counter: u32,
     /// The app this store is opened in: vaults its managers closed to that app stay locked.
@@ -245,6 +248,7 @@ impl Store {
             }),
             kdf: params,
             time_override: None,
+            activity_days: 0,
             hlc_ts: 0,
             hlc_counter: 0,
         })
@@ -348,6 +352,7 @@ impl Store {
             }),
             kdf,
             time_override: None,
+            activity_days: 0,
             hlc_ts,
             hlc_counter,
         };
@@ -968,124 +973,6 @@ impl Store {
         self.record_activity_at(self.now(), kind, title, detail, item_id, vault_id)
     }
 
-    pub fn record_activity_at(
-        &self,
-        created_at: u64,
-        kind: &str,
-        title: &str,
-        detail: &str,
-        item_id: Option<uuid::Uuid>,
-        vault_id: Option<uuid::Uuid>,
-    ) -> Result<()> {
-        let unlocked = self.unlocked()?;
-        let mut identity = [0u8; 64];
-        identity[..32].copy_from_slice(&*unlocked.signing_seed);
-        identity[32..].copy_from_slice(&*unlocked.exchange_seed);
-        let mut log_key = derive_activity_log_key(&identity)?;
-        identity.zeroize();
-
-        #[derive(serde::Serialize)]
-        struct Payload<'a> {
-            kind: &'a str,
-            title: &'a str,
-            detail: &'a str,
-            item_id: Option<String>,
-            vault_id: Option<String>,
-        }
-
-        let payload = Payload {
-            kind,
-            title,
-            detail,
-            item_id: item_id.map(|id| id.to_string()),
-            vault_id: vault_id.map(|id| id.to_string()),
-        };
-        let mut plain = serde_json::to_vec(&payload)
-            .map_err(|e| Error::Message(format!("activity json: {e}")))?;
-        let nonce = random_bytes::<24>()?;
-        let ct = aead_encrypt(&log_key, &nonce, b"localvault-activity-log-v1", &plain);
-        plain.zeroize();
-        zeroize_key(&mut log_key);
-        let ct = ct?;
-
-        ensure_activity_and_alerts_tables(&self.conn)?;
-        self.conn.execute(
-            "INSERT INTO activity_log (created_at, nonce, payload_ct) VALUES (?1, ?2, ?3)",
-            params![created_at as i64, nonce.as_slice(), ct.as_slice()],
-        )?;
-        // Cap local activity log at 500 most recent entries per account store.
-        self.conn.execute(
-            "DELETE FROM activity_log WHERE id NOT IN (
-                SELECT id FROM activity_log ORDER BY id DESC LIMIT 500
-            )",
-            [],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_activity(&self, limit: usize) -> Result<Vec<ActivityEvent>> {
-        let unlocked = self.unlocked()?;
-        ensure_activity_and_alerts_tables(&self.conn)?;
-        let cap = limit.clamp(1, 500) as i64;
-        let mut stmt = self.conn.prepare(
-            "SELECT id, created_at, nonce, payload_ct
-             FROM activity_log
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?1",
-        )?;
-        let rows: Vec<(i64, i64, Vec<u8>, Vec<u8>)> = stmt
-            .query_map(params![cap], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        let mut identity = [0u8; 64];
-        identity[..32].copy_from_slice(&*unlocked.signing_seed);
-        identity[32..].copy_from_slice(&*unlocked.exchange_seed);
-        let mut log_key = derive_activity_log_key(&identity)?;
-        identity.zeroize();
-
-        #[derive(serde::Deserialize)]
-        struct Payload {
-            kind: String,
-            title: String,
-            detail: String,
-            item_id: Option<String>,
-            vault_id: Option<String>,
-        }
-
-        let mut out = Vec::with_capacity(rows.len());
-        for (id, created_at, nonce_vec, ct) in rows {
-            let Ok(nonce): std::result::Result<[u8; 24], _> = nonce_vec.try_into() else {
-                continue;
-            };
-            let Ok(mut plain) = aead_decrypt(&log_key, &nonce, b"localvault-activity-log-v1", &ct)
-            else {
-                continue;
-            };
-            let parsed: std::result::Result<Payload, _> = serde_json::from_slice(&plain);
-            plain.zeroize();
-            if let Ok(p) = parsed {
-                out.push(ActivityEvent {
-                    id,
-                    created_at: created_at.max(0) as u64,
-                    kind: p.kind,
-                    title: p.title,
-                    detail: p.detail,
-                    item_id: p.item_id,
-                    vault_id: p.vault_id,
-                });
-            }
-        }
-        zeroize_key(&mut log_key);
-        Ok(out)
-    }
-
     // Local to this store, never part of a sync event. Separate associated data
     // prevents substitution of an activity record for a Watchtower result.
     fn watchtower_key(&self) -> Result<Zeroizing<[u8; 32]>> {
@@ -1331,6 +1218,7 @@ impl Store {
             }),
             kdf,
             time_override: None,
+            activity_days: 0,
             hlc_ts,
             hlc_counter,
         };
@@ -6810,6 +6698,7 @@ fn ensure_activity_and_alerts_tables(conn: &Connection) -> Result<()> {
             nonce BLOB NOT NULL,
             payload_ct BLOB NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS activity_time ON activity_log(created_at, id);
         CREATE TABLE IF NOT EXISTS dismissed_alerts (
             alert_key TEXT PRIMARY KEY,
             dismissed_at INTEGER NOT NULL

@@ -4,6 +4,7 @@
 //! drawn by the modules of this folder.
 
 mod about;
+pub(crate) mod activity;
 mod account;
 mod backup;
 mod browser;
@@ -276,6 +277,24 @@ fn sections(pane: Pane) -> Vec<Section> {
             section(Some("Réduire / agrandir l'interface"), None, vec![Row::Zoom]),
         ],
         Pane::Security => vec![
+            section(None, None, vec![choice("activity_retention_days", "Delete local activity after", &[
+                (Number(7), "7 days"), (Number(14), "14 days"), (Number(0), "6 months")
+            ])]),
+            section(
+                Some("AI agent alerts"),
+                None,
+                vec![
+                    choice(
+                        "agent_read_threshold",
+                        "Distinct items read in five minutes per account",
+                        &[(Number(1), "1"), (Number(3), "3"), (Number(5), "5"),
+                          (Number(10), "10"), (Number(15), "15"), (Number(25), "25"),
+                          (Number(50), "50"), (Number(100), "100")],
+                    ),
+                    toggle("agent_auto_lock", "Lock automatically at the threshold",
+                        "Lock all accounts on this device and suspend agents until you unlock. When off, only alert me."),
+                ],
+            ),
             Section {
                 after: Some(After::RecoveryLink),
                 ..section(
@@ -591,6 +610,7 @@ struct Loaded {
 }
 
 pub struct SettingsPage {
+    activity_log: activity::ActivityLog,
     organisation: Option<(Entity<Center>, Subscription)>,
     engine: Option<Engine>,
     /// The settings as last read or saved.
@@ -734,6 +754,7 @@ impl SettingsPage {
         // What is typed moves the strength bar and wakes the buttons of its form.
         let watch = fields.all().into_iter().map(|field| cx.subscribe(field, |_, _, _: &InputEvent, cx| cx.notify())).collect();
         let mut page = Self {
+            activity_log: Default::default(),
             organisation: None,
             engine,
             values: json!(Settings::load().normalized()),
@@ -796,6 +817,10 @@ impl SettingsPage {
             self.organisation = None;
         }
         self.pane = pane;
+        self.activity_log = Default::default();
+        if pane == Pane::Security {
+            self.refresh_activity(cx);
+        }
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.open = None;
         self.preset_menu = false;
@@ -1067,6 +1092,7 @@ impl SettingsPage {
             cx.notify();
             return;
         };
+        let retention_changed = patch.get("activity_retention_days").is_some();
         let backup_changed = patch.get("auto_backup_enabled").is_some();
         let turn = self.saving.clone();
         let saving = cx.background_spawn(async move {
@@ -1081,6 +1107,7 @@ impl SettingsPage {
                 match saved {
                     Ok(values) => {
                         this.values = values;
+                        if retention_changed && this.pane == Pane::Security { this.refresh_activity(cx); }
                         if let Some(language) = this.values["language"].as_str() {
                             crate::language::apply(language);
                             cx.refresh_windows();
@@ -1567,6 +1594,7 @@ impl Render for SettingsPage {
                 let mut blocks = Vec::new();
                 if pane == Pane::Security {
                     blocks.push(self.preset_block(cx));
+                    if self.engine.is_some() { blocks.push(self.activity_block(cx)); }
                 }
                 blocks.extend(self.section_blocks(pane, cx));
                 match pane {

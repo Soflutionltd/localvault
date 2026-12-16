@@ -605,6 +605,7 @@ pub struct MainScreen {
     detail: Option<Item>,
     timeline: Option<Vec<vault_core::ItemEvent>>,
     timeline_request: Option<Uuid>,
+    last_use: Option<vault_core::security::ActivityEvent>,
     revealed: HashSet<SharedString>,
     links: links::Links,
     journal: insights::Journal,
@@ -756,6 +757,7 @@ impl MainScreen {
             detail: None,
             timeline: None,
             timeline_request: None,
+            last_use: None,
             revealed: HashSet::new(),
             links: links::Links::default(),
             journal: insights::Journal::Closed,
@@ -1181,6 +1183,7 @@ impl MainScreen {
         self.detail = None;
         self.timeline_request = None;
         self.timeline = None;
+        self.last_use = None;
         self.links.reset();
         self.journal = insights::Journal::Closed;
         self.revealed.clear();
@@ -1367,6 +1370,7 @@ impl MainScreen {
     fn toggle_reveal(&mut self, row: SharedString, cx: &mut Context<Self>) {
         if !self.revealed.remove(&row) {
             self.revealed.insert(row);
+            self.log_usage("field_view", cx);
         }
         cx.notify();
     }
@@ -1377,6 +1381,7 @@ impl MainScreen {
             self.show_toast(message.into(), cx);
             return;
         }
+        self.log_usage("field_copy", cx);
         self.show_toast(
             format!("{label} copié · effacé dans {CLIPBOARD_CLEAR_SECONDS} s.").into(),
             cx,

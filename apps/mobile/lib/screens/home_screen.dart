@@ -13,6 +13,7 @@ import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/settings_screen.dart';
+import 'package:mobile/widgets/activity_labels.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/new_device_code.dart';
@@ -691,12 +692,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _vaults.where((v) => v.id == _selectedVaultId).map((v) => v.name).firstOrNull ?? 'LocalVault';
   }
 
-  Future<void> _openWatchtowerSheet() async {
+  Future<void> _openWatchtowerSheet({bool openJournal = false}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => WatchtowerSheet(
+        openJournal: openJournal,
         initialAudit: _audit,
         hibpEnabled: _hibpEnabled,
         onSetHibpEnabled: (enabled) async {
@@ -725,6 +727,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => SettingsScreen(
+          onOpenJournal: () => _openWatchtowerSheet(openJournal: true),
           accounts: _accounts,
           activeAccount: _activeAccount,
           vaults: _vaults,
@@ -1690,6 +1693,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
       await BiometricStore.copySecretWithAutoClear(value);
+      try {
+        await recordFieldUsage(accountId: detail.sourceAccountId, itemId: detail.id,
+            vaultId: detail.vaultId, copied: true);
+      } catch (_) {
+        if (mounted) _snack(activityText('Local activity unavailable.'));
+        return;
+      }
+      if (!mounted) return;
       HapticFeedback.lightImpact();
       _snack('${ref.fieldLabel} ($itemTitle) copié.');
     } catch (err) {

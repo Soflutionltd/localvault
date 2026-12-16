@@ -584,6 +584,7 @@ impl UnlockScreen {
     fn auto_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if window.is_window_active()
+            && !self.engine.as_ref().is_some_and(Engine::agents_suspended)
             && matches!(self.phase, Phase::Locked { .. })
             && self.awaiting_code.is_none()
             && self.recovery.is_none()
@@ -764,6 +765,12 @@ impl UnlockScreen {
             return;
         }
         self.expire_signup(window, cx);
+        if self.engine.as_ref().is_some_and(Engine::agents_suspended)
+            && (!self.holds.is_empty() || matches!(self.phase, Phase::Open(_)))
+        {
+            self.lock_saying(Some(localvault_gpui::language::tr("Locked after unusual AI agent activity. Unlock to resume.")), window, cx);
+            return;
+        }
         if self.holds.is_empty() {
             return;
         }

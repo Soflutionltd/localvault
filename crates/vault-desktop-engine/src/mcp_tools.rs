@@ -754,7 +754,8 @@ fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
     if wanted_id.is_none() && wanted_name.is_none() {
         return Err("attachment_id ou name manquant".into());
     }
-    with_item_store(state, item_id, |_, store| {
+    let limits = state.agent_limits();
+    with_item_store(state, item_id, |account, store| {
         let item = ui(store.get_item(item_id))?;
         require_readable_secrets(store, item.vault_id)?;
         access.require(Some(item.vault_id), &[Permission::Attachment], false)?;
@@ -772,7 +773,7 @@ fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
                 AGENT_MAX_ATTACHMENT_BYTES / (1024 * 1024)
             ));
         }
-        record_agent_access(store, &format!("file “{}” read by an agent", attachment.name), &item);
+        state.record_agent_read(account, store, "file read by an agent", &item, limits)?;
         Ok(json!({
             "attachment_id": attachment.id,
             "name": attachment.name,
@@ -786,7 +787,8 @@ fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
 fn get_field(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let field = text(request, "field").ok_or("field manquant")?;
-    with_item_store(state, item_id, |_, store| {
+    let limits = state.agent_limits();
+    with_item_store(state, item_id, |account, store| {
         let item = ui(store.get_item(item_id))?;
         require_readable_secrets(store, item.vault_id)?;
         let permission = match field {
@@ -811,7 +813,13 @@ fn get_field(state: &AppState, request: &Value, access: &mut Access) -> Result<V
                 .map(|candidate| candidate.value.to_string())
                 .ok_or_else(|| format!("champ « {custom} » introuvable dans cette fiche"))?,
         };
-        record_agent_access(store, &format!("field “{field}” read by an agent"), &item);
+        let action = match field {
+            "totp" => "two-factor code read by an agent",
+            "password" => "password read by an agent",
+            "username" => "field “username” read by an agent",
+            _ => "field read by an agent",
+        };
+        state.record_agent_read(account, store, action, &item, limits)?;
         Ok(json!({ "item_id": item.id, "field": field, "value": value }))
     })
 }

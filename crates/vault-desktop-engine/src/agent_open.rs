@@ -96,6 +96,7 @@ pub(crate) struct LockedAgentRead {
     account_id: String,
     at_millis: u64,
     action: &'static str,
+    alert: Option<&'static str>,
     title: String,
     item_id: Uuid,
     vault_id: Uuid,
@@ -332,6 +333,9 @@ pub(crate) fn flush_reads(state: &AppState, account_id: &str) {
                 Some(read.item_id),
                 Some(read.vault_id),
             );
+            if let Some(reason) = read.alert {
+                let _ = store.record_activity_at(read.at_millis, "agent_alert", "Unusual agent activity", reason, None, None);
+            }
         }
         Ok(())
     });
@@ -367,7 +371,8 @@ fn open_readers(state: &AppState) -> Vec<OpenVault> {
         .collect()
 }
 
-fn log_read(state: &AppState, account_id: &str, action: &'static str, item: &Item) {
+fn log_read(state: &AppState, account_id: &str, action: &'static str, item: &Item) -> Result<(),String> {
+    let alert = state.observe_agent_read(account_id,item.id,state.agent_limits())?;
     let at_millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
@@ -380,10 +385,12 @@ fn log_read(state: &AppState, account_id: &str, action: &'static str, item: &Ite
             account_id: account_id.to_string(),
             at_millis,
             action,
+            alert,
             title: item.title.clone(),
             item_id: item.id,
             vault_id: item.vault_id,
         });
+    Ok(())
 }
 
 /// Answers an MCP read while every account is locked, from the vaults open to agents only.
@@ -484,12 +491,12 @@ pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value, access
             if cmd == "totp" {
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
                 let code = ui(totp_now(uri))?;
-                log_read(state, &open.entry.account_id, "two-factor code read by an agent while locked", &item);
+                log_read(state, &open.entry.account_id, "two-factor code read by an agent while locked", &item)?;
                 return Ok(json!({ "code": code.code, "seconds_remaining": code.seconds_remaining }));
             }
             let (acc_name, acc_color) = account_meta(state, &open.entry.account_id);
             let response = disclosure.filter(item_for_agent(&item, &open.entry.account_id, &acc_name, &acc_color)?);
-            log_read(state, &open.entry.account_id, "item read by an agent while locked", &item);
+            log_read(state, &open.entry.account_id, "item read by an agent while locked", &item)?;
             Ok(response)
         }
         other => Err(format!("commande indisponible tant que LocalVault est verrouillé : {other}")),

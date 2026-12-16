@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/widgets/item_history.dart';
+import 'package:mobile/widgets/activity_labels.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
@@ -37,6 +38,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   MobileItemDetail? _item;
   bool _loading = true;
   String? _error;
+  String? _usageJson;
+  int _usageRequest = 0;
   bool _revealPassword = false;
   bool _revealRecoveryCodes = false;
   final Set<int> _revealedFields = <int>{};
@@ -76,6 +79,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       if (!mounted) return;
       setState(() {
         _item = detail;
+        _usageJson = detail.usageJson;
+        _usageRequest++;
         _pinnedFieldKeys = pinnedKeys;
         _totpCode = detail.totpCode;
         _totpSeconds = detail.totpSeconds.toInt();
@@ -113,8 +118,24 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     });
   }
 
+  Future<void> _recordUsage(MobileItemDetail? item, {bool copied = false}) async {
+    if (item == null || !identical(item, _item)) return;
+    final request = ++_usageRequest;
+    try {
+      final usage = await recordFieldUsage(accountId: item.sourceAccountId,
+          itemId: item.id, vaultId: item.vaultId, copied: copied);
+      if (mounted && _usageRequest == request) setState(() => _usageJson = usage);
+    } catch (_) {
+      if (mounted && _usageRequest == request) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(activityText('Local activity unavailable.'))));
+      }
+    }
+  }
+
   Future<void> _copy(String value, String label, {String? fieldKey}) async {
+    final item = _item;
     await BiometricStore.copySecretWithAutoClear(value);
+    unawaited(_recordUsage(item, copied: true));
     HapticFeedback.lightImpact();
     if (!mounted) return;
     if (fieldKey != null) {
@@ -173,6 +194,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   }
 
   void _showLargeType(String label, String text) {
+    unawaited(_recordUsage(_item));
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog.fullscreen(
@@ -720,7 +742,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Column(
         children: [
-          ItemHistory(key: ValueKey(item.id), historyJson: item.historyJson),
+          ItemHistory(key: ValueKey(item.id), historyJson: item.historyJson, usageJson: _usageJson),
           const SizedBox(height: 4),
           Text(
             'Coffre : ${_vaultNameFor(item.vaultId)}',
@@ -1021,7 +1043,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           secret: true,
           revealed: _revealPassword,
           strengthInfo: strength,
-          onToggleReveal: () => setState(() => _revealPassword = !_revealPassword),
+          onToggleReveal: () {
+                        setState(() => _revealPassword = !_revealPassword);
+                        if (_revealPassword) unawaited(_recordUsage(_item));
+                      },
           onLargeType: () => _showLargeType('Mot de passe', item.password),
         ),
       );
@@ -1122,7 +1147,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                       ),
                     ),
                     TextButton(
-                      onPressed: () => setState(() => _revealRecoveryCodes = !_revealRecoveryCodes),
+                      onPressed: () {
+                        setState(() => _revealRecoveryCodes = !_revealRecoveryCodes);
+                        if (_revealRecoveryCodes) unawaited(_recordUsage(_item));
+                      },
                       child: Text(_revealRecoveryCodes ? 'Masquer' : 'Afficher'),
                     ),
                     IconButton(
@@ -1292,6 +1320,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                           _revealedFields.remove(idx);
                         } else {
                           _revealedFields.add(idx);
+                          unawaited(_recordUsage(_item));
                         }
                       }),
                       onLargeType: () => _showLargeType(label, field.value),

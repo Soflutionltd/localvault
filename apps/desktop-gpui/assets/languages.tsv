@@ -241,3 +241,48 @@ Request denied.	Demande refusée.	Solicitud denegada.	Richiesta rifiutata.	Anfra
 Could not save your decision.	Impossible d’enregistrer votre décision.	No se ha podido guardar tu decisión.	Impossibile salvare la decisione.	Ihre Entscheidung konnte nicht gespeichert werden.	Não foi possível guardar a sua decisão.
 Change saved. Local activity could not be recorded.	Modification enregistrée. Impossible de consigner l’activité locale.	Cambio guardado. No se pudo registrar la actividad local.	Modifica salvata. Impossibile registrare l’attività locale.	Änderung gespeichert. Lokale Aktivität konnte nicht protokolliert werden.	Alteração guardada. Não foi possível registar a atividade local.
 Local activity unavailable.	Activité locale indisponible.	Actividad local no disponible.	Attività locale non disponibile.	Lokale Aktivität nicht verfügbar.	Atividade local indisponível.
+All activity	Toute l’activité	Toda la actividad	Tutte le attività	Alle Aktivitäten	Toda a atividade
+App	Application	Aplicación	App	App	Aplicação
+AI agents	Agents IA	Agentes de IA	Agenti IA	KI-Agenten	Agentes de IA
+Alerts	Alertes	Alertas	Avvisi	Warnungen	Alertas
+Unusual AI agent activity	Activité inhabituelle des agents IA	Actividad inusual de agentes de IA	Attività insolita degli agenti IA	Ungewöhnliche KI-Agentenaktivität	Atividade incomum de agentes de IA
+Two-factor code read	Code 2FA lu	Código 2FA leído	Codice 2FA letto	2FA-Code gelesen	Código 2FA lido
+Attachment read	Pièce jointe lue	Adjunto leído	Allegato letto	Anhang gelesen	Anexo lido
+Field read	Champ lu	Campo leído	Campo letto	Feld gelesen	Campo lido
+Permanently deleted	Suppression définitive	Eliminado definitivamente	Eliminato definitivamente	Endgültig gelöscht	Eliminado permanentemente
+Item copied	Fiche copiée	Elemento copiado	Elemento copiato	Eintrag kopiert	Item copiado
+Item moved	Fiche déplacée	Elemento movido	Elemento spostato	Eintrag verschoben	Item movido
+Item read	Fiche lue	Elemento leído	Elemento letto	Eintrag gelesen	Item lido
+Activity	Activité	Actividad	Attività	Aktivität	Atividade
+Field copied	Champ copié	Campo copiado	Campo copiato	Feld kopiert	Campo copiado
+Field revealed	Champ affiché	Campo mostrado	Campo mostrato	Feld angezeigt	Campo mostrado
+Credentials supplied for autofill	Identifiants fournis pour le remplissage	Credenciales enviadas para autocompletar	Credenziali fornite per la compilazione	Anmeldedaten zum Ausfüllen bereitgestellt	Credenciais fornecidas para preenchimento
+Vault unlocked	Coffre déverrouillé	Caja desbloqueada	Cassaforte sbloccata	Tresor entsperrt	Cofre desbloqueado
+Unlock failed	Échec du déverrouillage	Error al desbloquear	Sblocco non riuscito	Entsperren fehlgeschlagen	Falha ao desbloquear
+Export	Exportation	Exportación	Esportazione	Export	Exportação
+Two-factor directory updated	Annuaire 2FA mis à jour	Directorio 2FA actualizado	Elenco 2FA aggiornato	2FA-Verzeichnis aktualisiert	Diretório 2FA atualizado
+Breach check	Recherche de fuites	Búsqueda de filtraciones	Ricerca di violazioni	Prüfung auf Datenlecks	Pesquisa de fugas de dados
+Device confirmed	Appareil confirmé	Dispositivo confirmado	Dispositivo confermato	Gerät bestätigt	Dispositivo confirmado
+Two-factor settings changed	Réglages 2FA modifiés	Ajustes 2FA modificados	Impostazioni 2FA modificate	2FA-Einstellungen geändert	Definições 2FA alteradas
+Recovery settings changed	Réglages de récupération modifiés	Ajustes de recuperación modificados	Impostazioni di recupero modificate	Wiederherstellungseinstellungen geändert	Definições de recuperação alteradas
+AI agent	Agent IA	Agente de IA	Agente IA	KI-Agent	Agente de IA
+Security activity	Journal de sécurité	Registro de seguridad	Registro di sicurezza	Sicherheitsprotokoll	Registo de segurança
+Last unlock on this device	Dernier déverrouillage sur cet appareil	Último desbloqueo en este dispositivo	Ultimo sblocco su questo dispositivo	Letzte Entsperrung auf diesem Gerät	Último desbloqueio neste dispositivo
+Refresh	Actualiser	Actualizar	Aggiorna	Aktualisieren	Atualizar
+All vaults	Tous les coffres	Todas las cajas	Tutte le casseforti	Alle Tresore	Todos os cofres
+No activity	Aucune activité	Sin actividad	Nessuna attività	Keine Aktivitäten	Sem atividade
+Show more	Afficher plus	Mostrar más	Mostra altro	Mehr anzeigen	Mostrar mais
+Last use on this device	Dernière utilisation sur cet appareil	Último uso en este dispositivo	Ultimo utilizzo su questo dispositivo	Letzte Nutzung auf diesem Gerät	Última utilização neste dispositivo
+Unusual AI agent activity. Check Settings → Security.	Activité inhabituelle des agents IA. Consultez Réglages → Sécurité.	Actividad inusual de agentes de IA. Consulta Ajustes → Seguridad.	Attività insolita degli agenti IA. Controlla Impostazioni → Sicurezza.	Ungewöhnliche KI-Agentenaktivität. Siehe Einstellungen → Sicherheit.	Atividade incomum de agentes de IA. Consulte Definições → Segurança.
+AI agent alerts	Alertes des agents IA	Alertas de agentes de IA	Avvisi degli agenti IA	Warnungen zu KI-Agenten	Alertas de agentes de IA
+Distinct items read in five minutes per account	Fiches différentes lues en cinq minutes par compte	Elementos distintos leídos en cinco minutos por cuenta	Elementi diversi letti in cinque minuti per account	Verschiedene Einträge in fünf Minuten pro Konto	Itens diferentes lidos em cinco minutos por conta
+Lock automatically at the threshold	Verrouiller automatiquement au seuil choisi	Bloquear al alcanzar el umbral	Blocca automaticamente alla soglia	Beim Grenzwert automatisch sperren	Bloquear automaticamente ao atingir o limite
+Lock all accounts on this device and suspend agents until you unlock. When off, only alert me.	Verrouille tous les comptes sur cet appareil et suspend les agents jusqu’au déverrouillage. Si désactivé, seule une alerte est émise.	Bloquea todas las cuentas de este dispositivo y suspende los agentes hasta que desbloquees la aplicación. Si se desactiva, solo recibirás una alerta.	Blocca tutti gli account su questo dispositivo e sospende gli agenti fino allo sblocco. Se disattivato, ricevi solo un avviso.	Sperrt alle Konten auf diesem Gerät und pausiert Agenten bis zur Entsperrung. Wenn deaktiviert, erhalten Sie nur eine Warnung.	Bloqueia todas as contas neste dispositivo e suspende os agentes até ao desbloqueio. Se estiver desativado, recebe apenas um alerta.
+Locked after unusual AI agent activity. Unlock to resume.	Activité inhabituelle des agents IA. Déverrouillez LocalVault pour reprendre.	Bloqueo por actividad inusual de agentes de IA. Desbloquea para continuar.	Blocco per attività insolita degli agenti IA. Sblocca per continuare.	Wegen ungewöhnlicher KI-Agentenaktivität gesperrt. Zum Fortfahren entsperren.	Bloqueio por atividade incomum de agentes de IA. Desbloqueie para continuar.
+Automatic lock following AI agent activity	Verrouillage automatique après une activité des agents IA	Bloqueo automático por actividad de agentes de IA	Blocco automatico per attività degli agenti IA	Automatische Sperre nach KI-Agentenaktivität	Bloqueio automático após atividade de agentes de IA
+Password read	Mot de passe lu	Contraseña leída	Password letta	Passwort gelesen	Palavra-passe lida
+Delete local activity after	Effacer l’activité locale après	Borrar la actividad local después de	Elimina attività locale dopo	Lokale Aktivität löschen nach	Apagar atividade local após
+7 days	7 jours	7 días	7 giorni	7 Tagen	7 dias
+14 days	14 jours	14 días	14 giorni	14 Tagen	14 dias
+6 months	6 mois	6 meses	6 mesi	6 Monaten	6 meses
+Encrypted on this device	Chiffré sur cet appareil	Cifrado en este dispositivo	Cifrato su questo dispositivo	Auf diesem Gerät verschlüsselt	Cifrado neste dispositivo

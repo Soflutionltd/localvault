@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'activity_labels.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 const _languages = ['en', 'fr', 'es', 'it', 'de', 'pt'];
@@ -256,7 +258,8 @@ const _messages = <String, List<String>>{
 };
 
 class ItemHistory extends StatefulWidget {
-  const ItemHistory({super.key, required this.historyJson});
+  const ItemHistory({super.key, required this.historyJson, this.usageJson});
+  final String? usageJson;
   final String? historyJson;
 
   @override
@@ -290,7 +293,8 @@ class _ItemHistoryState extends State<ItemHistory> {
     String label(String key) =>
         (_messages[key] ?? _messages['unknown']!)[index < 0 ? 0 : index];
     final theme = Theme.of(context);
-    if (events.isEmpty) {
+    final usage = (jsonDecode(widget.usageJson ?? '[]') as List).cast<List>();
+    if (events.isEmpty && usage.isEmpty) {
       return Text(label('unavailable'), style: theme.textTheme.bodySmall);
     }
     String timestamp(Object? value) {
@@ -365,29 +369,57 @@ class _ItemHistoryState extends State<ItemHistory> {
       );
     }
 
-    final first = events.last;
-    final latest = events
-        .take(events.length - 1)
-        .where((e) => !['rekeyed', 'passkey_used'].contains(e['action']))
-        .firstOrNull;
+    Widget usageRow(List entry) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Text(
+        [
+          timestamp(entry.first),
+          activityName(
+            entry[1] as String,
+            entry.length > 2 ? entry[2] as String : '',
+          ),
+        ].join(' · '),
+        style: theme.textTheme.bodySmall,
+      ),
+    );
+    final latest = events.firstOrNull;
     return Card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (expanded)
-            for (final event in events)
-              row(event, label(event['action'] as String))
-          else ...[
-            row(
-              first,
-              label(first['action'] == 'created' ? 'created' : 'first'),
+          if (!expanded && usage.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Text(
+                activityText('Last use on this device'),
+                style: theme.textTheme.titleSmall,
+              ),
             ),
-            if (latest != null) row(latest, label('last')),
-          ],
-          if (events.length > 1 || first['action'] != 'created')
-            TextButton(
-              onPressed: () => setState(() => expanded = !expanded),
-              child: Text(label(expanded ? 'hide' : 'show')),
+            usageRow(usage.first),
+          ] else if (!expanded && latest != null)
+            row(
+              events.last,
+              label(events.last['action'] == 'created' ? 'created' : 'first'),
+            ),
+          TextButton(
+            onPressed: () => setState(() => expanded = !expanded),
+            child: Text(label(expanded ? 'hide' : 'show')),
+          ),
+          if (expanded)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: ListView.builder(
+                shrinkWrap: true,
+                primary: false,
+                itemCount: events.length + usage.length,
+                itemBuilder: (context, index) {
+                  if (index < events.length) {
+                    final event = events[index];
+                    return row(event, label(event['action'] as String));
+                  }
+                  return usageRow(usage[index - events.length]);
+                },
+              ),
             ),
         ],
       ),

@@ -274,6 +274,9 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub show_developer: bool,
     pub mcp_enabled: bool,
+    pub activity_retention_days: u8,
+    pub agent_read_threshold: usize,
+    pub agent_auto_lock: bool,
     /// Vaults AI agents may still read once the app is locked.
     pub agent_open_vaults: Vec<AgentOpenVault>,
     /// Sensitive agent actions (permanent deletion, moving items between vaults, reading attachments) wait for
@@ -371,6 +374,9 @@ impl Default for Settings {
             browser_show_badge: true,
             show_developer: true,
             mcp_enabled: false,
+            activity_retention_days: 14,
+            agent_read_threshold: 10,
+            agent_auto_lock: true,
             agent_open_vaults: Vec::new(),
             mcp_confirm_sensitive: true,
             labs_qr_2fa_detect: true,
@@ -421,6 +427,10 @@ impl Settings {
     }
 
     pub fn normalized(mut self) -> Self {
+        if !matches!(self.activity_retention_days, 0 | 7 | 14) { self.activity_retention_days = 14; }
+        if !matches!(self.agent_read_threshold, 1 | 3 | 5 | 10 | 15 | 25 | 50 | 100) {
+            self.agent_read_threshold = 10;
+        }
         self.profile_name = self.profile_name.trim().to_string();
         if self.profile_name.is_empty()
             || (!cfg!(test) && self.profile_name.eq_ignore_ascii_case("LocalVault"))

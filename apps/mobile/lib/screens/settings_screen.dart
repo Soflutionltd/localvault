@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:mobile/widgets/activity_labels.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -19,6 +20,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 const _kAppVersion = '1.0.6 (16)';
 
 class SettingsScreen extends StatefulWidget {
+  final VoidCallback onOpenJournal;
   final List<MobileAccount> accounts;
   final MobileAccount? activeAccount;
   final List<MobileVault> vaults;
@@ -55,6 +57,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function() onImportCxf;
 
   const SettingsScreen({
+    required this.onOpenJournal,
     super.key,
     required this.accounts,
     required this.activeAccount,
@@ -334,6 +337,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => _SecuritySettingsPage(
+          onOpenJournal: widget.onOpenJournal,
           biometricLabel: widget.biometricLabel,
           biometricSupported: widget.biometricSupported,
           biometricEnabled: _biometricEnabled,
@@ -1280,6 +1284,7 @@ class _GeneralPageState extends State<_GeneralPage> {
 }
 
 class _SecuritySettingsPage extends StatefulWidget {
+  final VoidCallback onOpenJournal;
   final String biometricLabel;
   final bool biometricSupported;
   final bool biometricEnabled;
@@ -1294,6 +1299,7 @@ class _SecuritySettingsPage extends StatefulWidget {
   final Future<void> Function() onLockAndSuspendBiometrics;
 
   const _SecuritySettingsPage({
+    required this.onOpenJournal,
     required this.biometricLabel,
     required this.biometricSupported,
     required this.biometricEnabled,
@@ -1401,6 +1407,12 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
                 subtitle: Text(policyLabel, style: TextStyle(color: scheme.onSurfaceVariant)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _openLockPolicy,
+              ),
+              ListTile(
+                title: Text(activityText('Security activity')),
+                subtitle: Text(activityText('Encrypted on this device')),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: widget.onOpenJournal,
               ),
             ],
           ),

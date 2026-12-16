@@ -3160,3 +3160,79 @@ fn item_history_follows_the_signer_across_sync() {
     sync(&mut alice, &mut bob);
     assert!(bob.item_history(item.id).is_err());
 }
+
+#[test]
+fn six_calendar_months_retain_more_than_five_hundred_events_and_expire_on_read() {
+    let (_dir, mut store) = fresh("activity.db");
+    // 31 August 2024 minus six months clamps to 29 February, preserving milliseconds.
+    let now = 1_725_062_400_123;
+    let cutoff = 1_709_164_800_123;
+    store.set_time_ms(cutoff - 1);
+    store.record_activity("unlock", "old", "", None, None).unwrap();
+    store.set_time_ms(cutoff);
+    store.record_activity("unlock", "boundary", "", None, None).unwrap();
+    store.set_time_ms(now);
+    let at_boundary = store.list_activity(100).unwrap();
+    assert!(at_boundary.iter().any(|e| e.title == "boundary"));
+    assert!(!at_boundary.iter().any(|e| e.title == "old"));
+    for _ in 0..505 {
+        store.record_activity("unlock", "recent", "", None, None).unwrap();
+    }
+    assert!(store.list_activity(1000).unwrap().iter().any(|e| e.title == "boundary"));
+    store.set_time_ms(now+1);
+    assert!(!store.list_activity(1000).unwrap().iter().any(|e| e.title == "boundary"));
+}
+
+#[test]
+fn usage_ignores_agent_edits_and_is_scoped_to_the_item_and_vault() {
+    let (_dir, mut store) = fresh("activity.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let item = store.put_item(vault, login("Example", "https://example.com", "sample")).unwrap();
+    for detail in ["created by an agent","item read by an agent","two-factor code read by an agent while locked"] {
+        store.record_activity("agent", "Item", detail, Some(item.id), Some(vault)).unwrap();
+    }
+    store.record_activity("agent", "Other", "item read by an agent", Some(item.id), Some(uuid::Uuid::new_v4())).unwrap();
+    let events = store.item_activity(item.id).unwrap();
+    assert_eq!(events.len(),3);
+    assert_eq!(events.iter().filter(|e|e.is_usage()).count(),2);
+    store.clear_activity().unwrap();
+    assert!(store.list_activity(1).unwrap().is_empty());
+}
+
+#[test]
+fn encrypted_activity_footprint_with_synthetic_events() {
+    let (dir, store) = fresh("usage.db");
+    let db = rusqlite::Connection::open(dir.path().join("usage.db")).unwrap();
+    let size = || db.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |row| row.get::<_,i64>(0)).unwrap();
+    let vault = uuid::Uuid::new_v4();
+    let before = size();
+    for index in 0..1000 {
+        let (kind, detail) = match index % 4 {
+            0 => ("agent", "two-factor code read by an agent"),
+            1 => ("browser_fill", ""),
+            2 => ("field_view", ""),
+            _ => ("field_copy", ""),
+        };
+        store.record_activity(kind, "Example application", detail, Some(uuid::Uuid::new_v4()), Some(vault)).unwrap();
+    }
+    let bytes = size() - before;
+    eprintln!("synthetic log growth (1000 events): {bytes} bytes");
+    assert_eq!(store.list_activity(1000).unwrap().len(), 1000);
+}
+
+#[test]
+fn short_activity_retention_purges_on_change_and_on_the_next_read() {
+    let (_dir, mut store) = fresh("expiry.db");
+    let now = 1_800_000_000_000;
+    store.set_time_ms(now);
+    for days in [7, 8, 14, 15] {
+        store.record_activity_at(now - days * 86_400_000, "unlock", "Example", "", None, None).unwrap();
+    }
+    assert!(store.set_activity_retention(1).is_err());
+    store.set_activity_retention(14).unwrap();
+    assert_eq!(store.list_activity(20).unwrap().len(),3);
+    store.set_activity_retention(7).unwrap();
+    assert_eq!(store.list_activity(20).unwrap().len(),1);
+    store.set_time_ms(now+1);
+    assert!(store.list_activity(20).unwrap().is_empty());
+}

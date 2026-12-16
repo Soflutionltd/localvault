@@ -48,6 +48,8 @@ fn default_account_color() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct AccountsManifest {
     #[serde(default)]
+    activity_days: Option<u8>,
+    #[serde(default)]
     active_account_id: String,
     #[serde(default)]
     accounts: Vec<AccountMeta>,
@@ -204,8 +206,16 @@ fn open_mobile_store(
     path: &Path,
     password: &str,
     code: Option<DeviceCode<'_>>,
-    primary: bool,
+    account_id: &str,
 ) -> Result<Store, String> {
+    let refused = || {
+        let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let pending = guard.pending_failed_unlocks.entry(account_id.to_owned()).or_default();
+        pending.push((now_secs(), "Unlock failed".to_owned()));
+        if pending.len() > 25 {
+            pending.drain(0..pending.len() - 25);
+        }
+    };
     let submitted = code.is_some();
     if submitted {
         check_two_factor_rate_limit()?;
@@ -214,20 +224,13 @@ fn open_mobile_store(
         Ok(Some(store)) => Ok(store),
         Ok(None) if !submitted => Err(NEW_DEVICE_NEEDS_TOTP.to_string()),
         Ok(None) => {
+            refused();
             record_two_factor_failure();
             Err("Code 2FA incorrect ou déjà utilisé.".into())
         }
         Err(err) => {
-            if primary && matches!(err, vault_core::Error::BadPassword | vault_core::Error::ShortPassword) {
-                let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-                let entry = guard
-                    .pending_failed_unlocks
-                    .entry(PRIMARY_ACCOUNT_ID.to_string())
-                    .or_default();
-                entry.push((now_secs(), "Mot de passe incorrect sur cet appareil.".into()));
-                if entry.len() > 25 {
-                    entry.drain(0..entry.len() - 25);
-                }
+            if matches!(err, vault_core::Error::BadPassword | vault_core::Error::ShortPassword) {
+                refused();
             }
             Err(err.to_string())
         }
@@ -380,6 +383,10 @@ pub struct MobileSecurityAudit {
 
 #[derive(Debug, Clone)]
 pub struct MobileActivityEvent {
+    pub account_id: String,
+    pub account_name: String,
+    pub vault_id: Option<String>,
+    pub vault_name: String,
     pub id: String,
     pub ts_ms: u64,
     pub kind: String,
@@ -422,6 +429,8 @@ pub struct MobileAutofillPasskey {
 #[derive(Debug, Clone)]
 pub struct MobileItemDetail {
     pub history_json: Option<String>,
+    pub usage_json: Option<String>,
+    pub source_account_id: String,
     pub id: String,
     pub vault_id: String,
     pub kind: String,
@@ -686,6 +695,7 @@ pub fn create_secondary_account(
 
     let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     guard.manifest.accounts.push(meta.clone());
+    apply_activity_days(&node, &guard)?;
     guard.sessions.insert(
         acc_id.clone(),
         AccountSession {
@@ -818,6 +828,7 @@ pub fn join_secondary_account(
 
     let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     guard.manifest.accounts.push(meta.clone());
+    apply_activity_days(&node, &guard)?;
     guard.sessions.insert(
         acc_id.clone(),
         AccountSession {
@@ -862,7 +873,7 @@ pub fn unlock_secondary_account(
         (meta, db_path)
     };
 
-    let mut store = open_mobile_store(&db_path, &password, code, false)?;
+    let mut store = open_mobile_store(&db_path, &password, code, &target_id)?;
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
@@ -881,6 +892,14 @@ pub fn unlock_secondary_account(
         .map_err(|err| err.to_string())?;
 
     let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    apply_activity_days(&node, &guard)?;
+    {
+        let store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+        for (ts, detail) in guard.pending_failed_unlocks.remove(&target_id).unwrap_or_default() {
+            let _ = store.record_activity_at(ts.saturating_mul(1000), "unlock_failed", "Unlock failed", &detail, None, None);
+        }
+        let _ = store.record_activity("unlock_success", "Vault unlocked", "", None, None);
+    }
     guard.sessions.insert(
         target_id.clone(),
         AccountSession {
@@ -986,7 +1005,7 @@ pub fn unlock_or_create(
     let store = if create {
         Store::create(&db_path, &password, &KdfParams::default()).map_err(|err| err.to_string())?
     } else {
-        open_mobile_store(&db_path, &password, code, true)?
+        open_mobile_store(&db_path, &password, code, PRIMARY_ACCOUNT_ID)?
     };
     activate_session(store, db_path, device_name)
 }
@@ -1133,6 +1152,7 @@ pub fn link_device_from_qr(
         guard.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.manifest.active_account_id = PRIMARY_ACCOUNT_ID.to_string();
         guard.save_manifest();
+        apply_activity_days(&node, &guard)?;
         guard.sessions.insert(
             PRIMARY_ACCOUNT_ID.to_string(),
             AccountSession {
@@ -1241,6 +1261,7 @@ fn activate_session(
         if guard.tfa_overlay.is_none() {
             guard.tfa_overlay = load_mobile_tfa_overlay(guard.root_dir.as_deref());
         }
+        apply_activity_days(&node, &guard)?;
         let pending_fails = guard
             .pending_failed_unlocks
             .remove(PRIMARY_ACCOUNT_ID)
@@ -1249,7 +1270,7 @@ fn activate_session(
             let locked_store = node.store().lock().unwrap_or_else(|err| err.into_inner());
             for (ts_secs, detail) in pending_fails {
                 let _ = locked_store.record_activity_at(
-                    ts_secs,
+                    ts_secs.saturating_mul(1000),
                     "unlock_failed",
                     "Tentative de déverrouillage refusée",
                     &detail,
@@ -1449,13 +1470,20 @@ pub fn search_items(query: String) -> Result<Vec<MobileItemSummary>, String> {
 
 pub fn get_item(item_id: String) -> Result<MobileItemDetail, String> {
     let id = parse_uuid(&item_id)?;
-    with_store(|store, _| {
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("coffre verrouillé")?;
+    let account = guard.sessions.iter().find(|(_, session)| std::ptr::eq(*session, active))
+        .map(|(id, _)| id.clone()).ok_or("compte introuvable")?;
+    let store = active.node.store().lock().unwrap_or_else(|err| err.into_inner());
+    {
         let item = store.get_item_any(id).map_err(|e| e.to_string())?;
         let totp = item.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
         let history_json = store.item_history(id).ok()
             .and_then(|events| serde_json::to_string(&events).ok());
         Ok(MobileItemDetail {
             history_json,
+            source_account_id: account,
+            usage_json: mobile_usage(&store, id).ok(),
             id: item.id.to_string(),
             vault_id: item.vault_id.to_string(),
             kind: item.kind.as_str().to_string(),
@@ -1496,7 +1524,39 @@ pub fn get_item(item_id: String) -> Result<MobileItemDetail, String> {
             totp_period: totp.as_ref().map(|c| c.period).unwrap_or(30),
             updated_ms: item.updated.ts,
         })
-    })
+    }
+}
+
+fn mobile_usage(store: &Store, id: uuid::Uuid) -> Result<String, String> {
+    let events = store.item_activity(id).map_err(|e| e.to_string())?;
+    let usage: Vec<_> = events.into_iter().filter(|event| event.is_usage())
+        .map(|event| {
+            let code = match event.detail.as_str() {
+                value if value.starts_with("two-factor") => "two-factor",
+                value if value.starts_with("field ") => "field",
+                value if value.starts_with("file ") => "file",
+                "password read by an agent" => "password read",
+                _ if event.kind == "agent" => "item read",
+                _ => "",
+            };
+            (event.created_at, event.kind, code)
+        }).collect();
+    serde_json::to_string(&usage).map_err(|e| e.to_string())
+}
+
+pub fn record_field_usage(account_id: String, item_id: String, vault_id: String, copied: bool) -> Result<String, String> {
+    let id = parse_uuid(&item_id)?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let session = guard.sessions.get(&account_id).ok_or("coffre verrouillé")?;
+    if !guard.active_session().is_some_and(|active| std::ptr::eq(active, session)) {
+        return Err("compte inactif".into());
+    }
+    let store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
+    let item = store.get_item_any(id).map_err(|e| e.to_string())?;
+    if item.vault_id.to_string() != vault_id { return Err("coffre introuvable".into()) }
+    let kind = if copied { "field_copy" } else { "field_view" };
+    store.record_activity(kind, &item.title, "", Some(id), Some(item.vault_id)).map_err(|e| e.to_string())?;
+    mobile_usage(&store, id)
 }
 
 pub fn save_item(vault_id: String, draft: MobileItemDraft) -> Result<String, String> {
@@ -2679,27 +2739,69 @@ pub fn restore_all_security_alerts() -> Result<u64, String> {
     })
 }
 
-pub fn list_activity_log(limit: u32) -> Result<Vec<MobileActivityEvent>, String> {
-    with_store(|store, _| {
-        let events = store
-            .list_activity(limit.clamp(1, 300) as usize)
-            .map_err(|e| e.to_string())?;
-        Ok(events
-            .into_iter()
-            .map(|e| MobileActivityEvent {
-                id: e.id.to_string(),
-                ts_ms: e.created_at.saturating_mul(1000),
-                kind: e.kind,
-                title: e.title,
-                detail: e.detail,
-                item_id: e.item_id,
-            })
-            .collect())
-    })
+fn apply_activity_days(node: &Node, guard: &MultiSessionState) -> Result<(), String> {
+    let days = guard.manifest.activity_days.unwrap_or(14);
+    node.store().lock().unwrap_or_else(|e|e.into_inner())
+        .set_activity_retention(days).map_err(|e|e.to_string())
 }
 
-pub fn clear_activity_log() -> Result<(), String> {
-    with_store(|store, _| store.clear_activity().map_err(|e| e.to_string()))
+pub fn activity_retention_days() -> u8 {
+    state_lock().lock().unwrap_or_else(|e|e.into_inner()).manifest.activity_days.unwrap_or(14)
+}
+
+pub fn set_activity_retention_days(days: u8) -> Result<(), String> {
+    if !matches!(days, 0 | 7 | 14) { return Err("Invalid activity retention".into()) }
+    let mut guard = state_lock().lock().unwrap_or_else(|e|e.into_inner());
+    if guard.sessions.is_empty() { return Err("coffre verrouillé".into()) }
+    let path = guard.root_dir.as_ref().ok_or("compte introuvable")?.join("accounts.json");
+    let mut manifest = guard.manifest.clone();
+    manifest.activity_days = Some(days);
+    let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;
+    std::fs::write(path.with_extension("json.tmp"),bytes).map_err(|e|e.to_string())?;
+    std::fs::rename(path.with_extension("json.tmp"),&path).map_err(|e|e.to_string())?;
+    guard.manifest = manifest;
+    for session in guard.sessions.values() {
+        apply_activity_days(&session.node, &guard)?;
+    }
+    Ok(())
+}
+
+pub fn list_activity_log(limit: u32) -> Result<Vec<MobileActivityEvent>, String> {
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.sessions.is_empty() { return Err("coffre verrouillé".into()) }
+    let mut rows = Vec::new();
+    for (account_id, session) in &guard.sessions {
+        let name = guard.manifest.accounts.iter().find(|meta| &meta.id == account_id)
+            .map(|meta| meta.name.clone()).ok_or("compte introuvable")?;
+        let store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
+        let vaults: HashMap<_,_> = store.list_vaults().map_err(|e| e.to_string())?.into_iter()
+            .map(|v| (v.id.to_string(),v.name)).collect();
+        for e in store.list_activity(limit as usize).map_err(|e| e.to_string())? {
+            let vault_name = match &e.vault_id {
+                Some(id) => match vaults.get(id) {
+                    Some(value) => value.clone(),
+                    None => continue,
+                },
+                None => String::new(),
+            };
+            rows.push(MobileActivityEvent {
+                account_id: account_id.clone(), account_name: name.clone(),
+                vault_name, vault_id: e.vault_id,
+                id: e.id.to_string(), ts_ms: e.created_at, kind: e.kind,
+                title: e.title, detail: e.detail, item_id: e.item_id,
+            });
+        }
+    }
+    rows.sort_by_key(|event| std::cmp::Reverse(event.ts_ms));
+    rows.truncate(limit as usize);
+    Ok(rows)
+}
+
+pub fn clear_activity_log(account_id: String) -> Result<(), String> {
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let session = guard.sessions.get(&account_id).ok_or("coffre verrouillé")?;
+    let store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
+    store.clear_activity().map_err(|e| e.to_string())
 }
 
 pub fn check_breached_passwords() -> Result<MobileHibpCheckResult, String> {
@@ -3253,6 +3355,17 @@ mod tests {
         assert_eq!(detail.title, "MonApp");
         assert_eq!(detail.password, "secret-mobile-password");
         assert!(detail.favorite);
+        assert_eq!(activity_retention_days(),14);
+        set_activity_retention_days(7).unwrap();
+        assert_eq!(activity_retention_days(),7);
+        assert!(set_activity_retention_days(60).is_err());
+        let account = detail.source_account_id.clone();
+        let usage = record_field_usage(account.clone(), detail.id.clone(), detail.vault_id.clone(), true).unwrap();
+        assert!(usage.contains("field_copy"));
+        assert!(!usage.contains(&detail.password));
+        assert!(record_field_usage(account.clone(), detail.id.clone(), "other".into(), false).is_err());
+        assert!(clear_activity_log("other".into()).is_err());
+        assert!(list_activity_log(100).unwrap().iter().any(|row| row.kind == "field_copy" && row.account_id == account));
 
         lock_vault().unwrap();
         assert!(!is_unlocked());

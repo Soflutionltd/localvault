@@ -117,6 +117,7 @@ fn timeline(events: Option<&[ItemEvent]>, expanded: bool, owner: &str) -> Div {
 impl MainScreen {
     pub(super) fn load_timeline(&mut self, cx: &mut Context<Self>) {
         self.timeline = None;
+        self.last_use = None;
         self.timeline_request = None;
         let Some(id) = self.detail.as_ref().map(|item| item.id) else { return };
         let node = match self.origins.items.get(&id) {
@@ -126,25 +127,41 @@ impl MainScreen {
         let Some(node) = node else {
             // The local demo has no shared sync node.
             self.timeline = self.with_item(id, |store| store.item_history(id)).ok();
+            self.last_use = self.with_item(id, |store| store.item_activity(id)).ok()
+                .and_then(|events| events.into_iter().find(ActivityEvent::is_usage));
             return;
         };
         let token = Uuid::new_v4();
         self.timeline_request = Some(token);
         let account = self.item_account(id);
         let job = cx.background_spawn(async move {
-            node.store().lock().ok()?.item_history(id).ok()
+            let store = node.store().lock().ok()?;
+            Some((store.item_history(id).ok(), store.item_activity(id).ok()
+                .and_then(|events| events.into_iter().find(ActivityEvent::is_usage))))
         });
         cx.spawn(async move |this, cx| {
-            let history = job.await;
+            let (history, last_use) = job.await.unwrap_or_default();
             this.update(cx, |this, cx| {
                 if this.timeline_request != Some(token) { return }
                 this.timeline_request = None;
                 if this.selected == Some(id) && this.item_account(id) == account {
                     this.timeline = history;
+                    this.last_use = last_use;
                 }
                 cx.notify();
             }).ok();
         }).detach();
+    }
+
+    pub(super) fn log_usage(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        let Some(item) = self.detail.as_ref() else { return };
+        let id = item.id;
+        if self.with_item(id, |store| store.record_activity(kind, &item.title, "", Some(id), Some(item.vault_id))).is_err() {
+            self.show_toast(tr("Local activity unavailable.").into(), cx);
+            return;
+        }
+        self.journal = Journal::Closed;
+        self.load_timeline(cx);
     }
 
     // All values except the identifiers are fixed strings. Never log the contents of a field.
@@ -167,8 +184,7 @@ impl MainScreen {
         self.journal = Journal::Loading(request);
         if let Some(account) = self.item_account(id) {
             in_background(self.item_engine(id).map(backend_of), window, cx, move |backend| {
-                // The encrypted journal retains the most recent 500 events per account.
-                let answer = backend(Command::ListActivityLog { account_id: Some(account.clone()), limit: Some(500) })?;
+                let answer = backend(Command::ListItemActivity { account_id: account.clone(), item_id: id })?;
                 events_for(&answer, &account, id)
             }, move |this, answer, _, _| {
                 if this.selected == Some(id) && matches!(this.journal, Journal::Loading(token) if token == request) {
@@ -176,10 +192,7 @@ impl MainScreen {
                 }
             });
         } else {
-            let item = id.to_string();
-            let events = self.vault.store().list_activity(500).map_err(|err| err.to_string());
-            self.journal = Journal::Open(events.map(|rows| rows.into_iter()
-                .filter(|row| row.item_id.as_ref() == Some(&item)).collect()));
+            self.journal = Journal::Open(self.vault.store().item_activity(id).map_err(|err| err.to_string()));
         }
         cx.notify();
     }
@@ -189,16 +202,20 @@ impl MainScreen {
         let owner = self.selected.and_then(|id| self.item_account(id))
             .and_then(|id| self.account_rows.iter().find(|row| row.0 == id).map(|row| row.1.as_ref()))
             .unwrap_or(self.account_name.as_ref());
-        let mut card = div().flex().flex_col().gap(px(10.))
+        let header = div().flex().flex_wrap().items_center().gap(px(10.))
+            .child(button("item-journal", if expanded { tr("Hide history") } else { tr("View history") }, ButtonTone::Secondary, true)
+                .on_click(cx.listener(|this, _, window, cx| this.open_journal(window, cx))))
+            .when_some(self.last_use.as_ref(), |row,event| row.child(
+                note(format!("{} · {} · {}",tr("Last use on this device"),when(event.created_at),crate::settings_page::activity::action(event)))
+                    .flex_1().min_w_0()));
+        if !expanded { return header }
+        let card = div().flex().flex_col().gap(px(10.))
             .child(if self.timeline_request.is_some() {
                 note(tr("Loading history…"))
             } else {
                 timeline(self.timeline.as_deref(), expanded, owner)
-            })
-            .child(div().flex().items_center().child(
-                button("item-journal", if expanded { tr("Hide history") } else { tr("View history") }, ButtonTone::Secondary, true)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_journal(window, cx)))));
-        match &self.journal {
+            });
+        let content = match &self.journal {
             Journal::Closed => card,
             Journal::Loading(_) => card.child(note(tr("Loading history…"))),
             Journal::Open(Err(_)) => card.child(problem(tr("Local activity unavailable."))),
@@ -208,22 +225,15 @@ impl MainScreen {
                 for event in events {
                     rows.push(div().px(px(16.)).py(px(10.)).flex().flex_col().gap(px(3.))
                         .child(div().flex().flex_wrap().justify_between().gap(px(8.))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(match event.kind.as_str() {
-                                "item_created" => tr("Created"),
-                                "item_updated" => tr("Edited"),
-                                "item_archived" => tr("Item archived"),
-                                "item_unarchived" => tr("Unarchived"),
-                                "item_deleted" => tr("Moved to trash"),
-                                "item_restored" => tr("Restored"),
-                                _ => event.title.as_str(),
-                            }.to_owned()))
-                            .child(note(when(event.created_at))))
-                        .when(!event.detail.is_empty(), |row| row.child(note(event.detail.clone()))));
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::settings_page::activity::action(event)))
+                            .child(note(when(event.created_at)))));
+
                 }
-                card = card.child(note(tr("Recent local activity"))).child(rows.build());
-                card
+                card.child(note(tr("Recent local activity"))).child(rows.build())
             }
-        }
+        };
+        div().flex().flex_col().gap(px(8.)).child(header)
+            .child(div().id("entry-activity-scroll").max_h(px(280.)).overflow_y_scroll().child(content))
     }
 
     fn change_alerts(&mut self, keys: Vec<String>, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,7 +453,10 @@ mod tests {
             assert_eq!(events[0].kind, "item_unarchived");
             assert_eq!(events[1].kind, "item_archived");
             assert!(events.iter().all(|e| e.detail.is_empty()));
+            screen.log_usage("field_view", cx);
+            assert_eq!(screen.last_use.as_ref().unwrap().kind, "field_view");
             screen.select_item(other, cx);
+            assert!(screen.last_use.is_none());
             assert!(matches!(screen.journal, Journal::Closed));
             screen.open_journal(window, cx);
             assert!(matches!(&screen.journal, Journal::Open(Ok(events)) if events.is_empty()));
