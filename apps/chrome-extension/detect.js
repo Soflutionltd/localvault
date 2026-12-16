@@ -155,7 +155,7 @@
   function parseAutocompleteTokens(autocomplete) {
     return norm(autocomplete)
       .split(/\s+/)
-      .filter((t) => t && !t.startsWith("section-") && t !== "shipping" && t !== "billing");
+      .filter((t) => t && !t.startsWith("section-") && t !== "shipping" && t !== "billing" && t !== "webauthn");
   }
 
   /**

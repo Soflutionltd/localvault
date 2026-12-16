@@ -1002,3 +1002,9 @@ test("an identity carries the password its owner signs up with", () => {
     assert.equal(detect.parseIdentityRecord({ custom_fields }).password, "");
   }
 });
+
+test("webauthn is a modifier of the preceding autocomplete token", () => {
+  const field = {type:"text", autocomplete:"username webauthn"};
+  assert.equal(detect.classifyDetailedField(field), "username");
+  assert.equal(detect.classifyDetailedField({...field, type:"password", autocomplete:"new-password webauthn"}), "new-password");
+});

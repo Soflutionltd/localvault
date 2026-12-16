@@ -4,8 +4,60 @@
 (function (root) {
   const detect = root.LocalVaultDetect;
 
+  // A web component can own one input while the two login fields share an outer
+  // form. Traverse public roots and assigned slots only, never another document.
+  function composedParent(node) {
+    return node?.assignedSlot || node?.parentElement || node?.parentNode?.host || null;
+  }
+
+  function composedClosest(node, selector) {
+    for (let current = node; current; current = composedParent(current)) {
+      if (current.matches?.(selector)) return current;
+    }
+    return null;
+  }
+
+  function composedContains(container, node) {
+    for (let current = node; current; current = composedParent(current)) {
+      if (current === container) return true;
+    }
+    return false;
+  }
+
+  // Several detectors inspect the same form synchronously. Discover its roots once
+  // per pass, without keeping detached hosts alive or caching form values.
+  const nestedScopes = new WeakMap();
+  function openScopes(scope) {
+    if (nestedScopes.has(scope)) return nestedScopes.get(scope);
+    const nested = [];
+    const inspect = el => {
+      if (el.shadowRoot) nested.push(el.shadowRoot);
+      if (el instanceof HTMLSlotElement) nested.push(...el.assignedElements({flatten:true}));
+    };
+    if (scope instanceof Element) inspect(scope);
+    for (const el of scope.querySelectorAll("*")) inspect(el);
+    nestedScopes.set(scope, nested);
+    queueMicrotask(() => nestedScopes.delete(scope));
+    return nested;
+  }
+
+  function queryOpen(scope, selector, observer) {
+    const matches = new Set();
+    const seen = new Set();
+    function visit(node) {
+      if (seen.has(node)) return;
+      seen.add(node);
+      if (node instanceof ShadowRoot) observer?.observe(node, {childList:true, subtree:true});
+      if (node !== scope && node.matches?.(selector)) matches.add(node);
+      for (const match of node.querySelectorAll(selector)) matches.add(match);
+      for (const nested of openScopes(node)) visit(nested);
+    }
+    visit(scope);
+    return [...matches];
+  }
+
   function isClippedByOverflowAncestor(el, rect) {
-    let parent = el.parentElement;
+    let parent = composedParent(el);
     let depth = 0;
     while (parent && parent !== document.documentElement && depth < 16) {
       const style = window.getComputedStyle(parent);
@@ -32,7 +84,7 @@
           if (visH < 14) return true;
         }
       }
-      parent = parent.parentElement;
+      parent = composedParent(parent);
       depth += 1;
     }
     return false;
@@ -40,7 +92,7 @@
 
   function isElementVisible(el) {
     if (!(el instanceof HTMLElement)) return false;
-    if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+    if (composedClosest(el, '[aria-hidden="true"], [hidden], [inert]')) return false;
     const style = window.getComputedStyle(el);
     if (
       style.display === "none" ||
@@ -56,8 +108,8 @@
 
   function isFieldVisible(el) {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
-    if (el.disabled || (el instanceof HTMLInputElement && el.readOnly)) return false;
-    if (el.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+    if (el.disabled || el.matches(":disabled") || (el instanceof HTMLInputElement && el.readOnly)) return false;
+    if (composedClosest(el, '[aria-hidden="true"], [hidden], [inert]')) return false;
     const style = window.getComputedStyle(el);
     if (
       style.display === "none" ||
@@ -99,7 +151,7 @@
     if ("labels" in el && el.labels && el.labels[0]) {
       labelText = labelCaption(el.labels[0]);
     } else if (el.id) {
-      const explicit = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const explicit = el.getRootNode().querySelector(`label[for="${CSS.escape(el.id)}"]`);
       if (explicit) labelText = labelCaption(explicit);
     }
     if (!labelText && el.parentElement) {
@@ -112,7 +164,7 @@
         labelText = labelledBy
           .split(/\s+/)
           .map((id) => {
-            const node = document.getElementById(id);
+            const node = el.getRootNode().getElementById(id);
             return node ? labelCaption(node) : "";
           })
           .join(" ")
@@ -158,11 +210,7 @@
       el instanceof HTMLInputElement && inputType !== "password" ? hasDeliveredCodeNearby(el) : false;
     const siblingPasswordCount =
       el instanceof HTMLInputElement && inputType === "password"
-        ? [
-            ...(findModalContainer(el) || el.form || document).querySelectorAll(
-              'input[type="password"]',
-            ),
-          ].filter(isFieldVisible).length
+        ? queryOpen(findModalContainer(el) || el.form || document, 'input[type="password"]').filter(isFieldVisible).length
         : undefined;
     return {
       tagName: combobox ? "select" : el.tagName.toLowerCase(),
@@ -243,15 +291,10 @@
     return false;
   }
 
-  function collectFormControls(rootEl) {
-    const scope = rootEl || document;
-    const nativeControls = [...scope.querySelectorAll("input, select")].filter(
-      (el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement,
-    );
-    const ariaComboboxes = [
-      ...scope.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"]'),
-    ].filter(isAriaCombobox);
-    return [...nativeControls, ...ariaComboboxes]
+  function collectFormControls(rootEl, observer) {
+    const controls = queryOpen(rootEl || document, 'input, select, [role="combobox"], [aria-haspopup="listbox"]', observer);
+    return controls
+      .filter(el => el instanceof HTMLInputElement || el instanceof HTMLSelectElement || isAriaCombobox(el))
       .filter(isFieldVisible)
       .map((el) => {
         const r = el.getBoundingClientRect();
@@ -265,10 +308,10 @@
 
   function findModalContainer(targetField) {
     if (!(targetField instanceof Element)) return null;
-    const semantic = targetField.closest('dialog, [role="dialog"], [aria-modal="true"]');
+    const semantic = composedClosest(targetField, 'dialog, [role="dialog"], [aria-modal="true"]');
     if (semantic && isElementVisible(semantic)) return semantic;
     // Detect legacy overlay modals (e.g. classic Facebook Business Manager dialogs without role="dialog")
-    let cur = targetField.parentElement;
+    let cur = composedParent(targetField);
     let depth = 0;
     while (cur && cur !== document.body && cur !== document.documentElement && depth < 14) {
       if (cur instanceof HTMLElement && isElementVisible(cur)) {
@@ -283,13 +326,17 @@
           rect.height < window.innerHeight * 0.96;
         if (isOverlay) return cur;
       }
-      cur = cur.parentElement;
+      cur = composedParent(cur);
       depth += 1;
     }
     return null;
   }
 
   root.LocalVaultFields = Object.freeze({
+    composedParent,
+    composedClosest,
+    composedContains,
+    queryOpen,
     isElementVisible,
     isFieldVisible,
     isAriaCombobox,

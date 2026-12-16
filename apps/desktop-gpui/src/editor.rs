@@ -640,6 +640,12 @@ impl ItemEditor {
                 editor.title.update(cx, |state, cx| state.focus(window, cx));
             }
         }
+        if template == Template::Native(ItemKind::Identity)
+            && !existing.is_some_and(|item| item.custom_fields.iter().any(vault_desktop_engine::is_usual_password_field))
+        {
+            let seed = FieldSeed { name: "Mot de passe habituel", value: "", kind: "password", placeholder: "Facultatif" };
+            editor.push_field(seed, None, window, cx);
+        }
         // A sparse saved record still offers every empty slot when edited again.
         for (name, kind) in template.fields() {
             if existing.is_none_or(|item| !item.custom_fields.iter().any(|field| field.name == *name)) {
@@ -830,6 +836,7 @@ impl ItemEditor {
         let mut custom_fields: Vec<_> = self.template.marker().into_iter().collect();
         for field in &self.fields {
             let value = match &field.value {
+                FieldValue::Line(state) if self.template == Template::Native(ItemKind::Identity) && field.kind == "password" => text(state),
                 FieldValue::Line(state) => text(state).trim().to_string(),
                 FieldValue::Codes { area, used, opened_with, stored } => {
                     let now = area.read(cx).value();

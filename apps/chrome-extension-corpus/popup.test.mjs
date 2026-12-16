@@ -69,6 +69,7 @@ before(async () => {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
+        if (command.cmd === "autofill_profiles") return {ok:true, identities:fixture.profiles || [], cards:[]};
         if (command.cmd === "save") {
           await chrome.storage.session.set({savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
@@ -79,10 +80,11 @@ before(async () => {
         if (command.cmd === "list_items" || command.cmd === "search") return {ok: true, items};
         if (command.cmd === "autofill_fill") {
           const item = items.find(row => row.id === command.item_id);
-          return {ok:true, username:item.username, totp:'123456'};
+          return {ok:true, username:item.username, password:item.password, totp:'123456'};
         }
         if (command.cmd === "reveal" && fixture.preview) {
           const item = items.find(row => row.id === command.item_id);
+          if (item?.kind === "identity") await chrome.storage.session.set({profileRead:item.id});
           if (item) return {...item, ok:true, item_id:item.id};
         }
         if (command.cmd === "reveal") return {ok: false};
@@ -127,6 +129,9 @@ before(async () => {
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
     globalThis.fieldMenu = {
+      badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
+      newPassword() { openSuggestionsForField(document.getElementById('new'), {quickFillIfSingle:true,userAsked:true}); },
+      pickPassword(index) { chooseSuggestion(getFilteredPopupSuggestions()[index]); },
       recent(id) { lastFilledLogin = {itemId:id, host:location.hostname, at:Date.now()}; },
       generate(value) { fillPasswordValue(document.querySelector('[name=password]'), value); },
       hasInlineSave() { return bannerHost.isConnected && !!bannerShadow.querySelector('[aria-haspopup]'); },
@@ -854,5 +859,184 @@ test('save popup never substitutes a recently filled login for a different signu
     await until(trigger);
     assert.match(await popup(root + '.textContent'), /signup@example.org/);
     assert.doesNotMatch(await popup(root + '.textContent'), /old@example.org/);
+  });
+});
+
+async function withPasswordChoices(testBody) {
+  await popup('view.close()');
+  await control.evaluate('return chrome.storage.session.clear()');
+  const profile = {account_id:'one', vault_id:'v', id:'profile', kind:'identity', title:'Camille',
+    custom_fields:[{name:'Code PIN',kind:'password',value:'1234'},
+      {name:'Mot de passe habituel',kind:'password',value:' Test secret 5 '}]};
+  const fixture = {accounts:[{id:'one', name:'Demo', unlocked:true}], preview:true,
+    vaults:[{id:'v',name:'Personal',account_id:'one'}],
+    profiles:[{id:'profile',kind:'identity',vault_id:'v',title:'Camille',has_usual_password:true},
+      {id:'other',kind:'identity',vault_id:'v',title:'No secret',has_usual_password:false}],
+    items:[profile]};
+  const set = () => control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)},
+    mode:'open',lv_browser_enrolled:true,lv_browser_locked:false})`);
+  await set();
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  const values = () => page.evaluate("return [...document.querySelectorAll('input')].map(e=>e.value)");
+  const openNew = async () => {
+    await run("fieldMenu.newPassword()");
+    for (let i=0; i<70; i++) {
+      const text = await run("return fieldMenu.text()");
+      if (text) return text;
+      await wait(25);
+    }
+    assert.fail('New password suggestions did not open');
+  };
+  try {
+    await page.evaluate(`document.querySelector('form').innerHTML =
+      '<input type="email" name="email" value="new@example.org">' +
+      '<input type="password" autocomplete="current-password" value="old">' +
+      '<label>New password<input type="password" id="new"></label>' +
+      '<label>Confirm password<input type="password" autocomplete="new-password"></label>' +
+      '<button type="submit">Enregistrer</button>';`);
+    await testBody({run,values,openNew,fixture,set,page});
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate('return chrome.storage.session.clear()');
+  }
+}
+
+test('new password offers generation first and only configured identity passwords after a click', async () => {
+  await withPasswordChoices(async ({run,values,openNew}) => {
+    const text = await openNew();
+    assert.match(text,/Nouveau mot de passe.*Générer un mot de passe fort.*Utiliser le mot de passe habituel.*Camille/);
+    assert.doesNotMatch(text,/No secret|Test secret|1234|Comptes|verrouillé/);
+    assert.deepEqual(await values(), ['new@example.org','old','','']);
+    assert.equal(await control.evaluate("return chrome.storage.session.get('profileRead').then(x=>!!x.profileRead)"),false);
+    await run('fieldMenu.pickPassword(1)');
+    for (let i=0; i<60 && !(await values())[2]; i++) await wait(30);
+    assert.deepEqual(await values(), ['new@example.org','old',' Test secret 5 ',' Test secret 5 ']);
+    assert.equal(await control.evaluate("return chrome.storage.session.get('profileRead').then(x=>x.profileRead)"),'profile');
+  });
+});
+
+test('new password generation works with no usual password and leaves the current password intact', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    fixture.profiles = [];
+    await set();
+    const text = await openNew();
+    assert.match(text,/Générer un mot de passe fort/);
+    assert.doesNotMatch(text,/Utiliser le mot de passe habituel|Comptes|Aucun élément/);
+    await run('fieldMenu.pickPassword(0)');
+    const result = await values();
+    assert.equal(result[2].length,20);
+    assert.deepEqual(result, ['new@example.org','old',result[2],result[2]]);
+    await until('view.document.querySelector("#save-view")');
+  });
+});
+
+test('new password ignores a profile whose usual password was removed before selection', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set,page}) => {
+    await page.evaluate(`document.querySelector("form").innerHTML =
+      '<h2>Choose a new password</h2><label>New password<input id="new" type="password" autocomplete="new-password"></label>';`);
+    assert.match(await openNew(), /Camille/);
+    fixture.items[0].custom_fields.pop();
+    await set();
+    await run('fieldMenu.pickPassword(1)');
+    for (let i=0; i<60; i++) {
+      if (await control.evaluate("return chrome.storage.session.get('profileRead').then(x=>x.profileRead)")) break;
+      await wait(25);
+    }
+    await wait(50);
+    assert.deepEqual(await values(), ['']);
+  });
+});
+
+test('Reddit-style slotted login: field badges, inline selection and the toolbar fill the visible pair', async () => {
+  await popup('view.close()');
+  await control.evaluate('return chrome.storage.session.clear()');
+  const login = {account_id:'one', vault_id:'v', id:'sample', kind:'login', title:'Example login',
+    username:'test@example.org', password:'Fixture-01'};
+  const fixture = {accounts:[{id:'one',name:'Demo',unlocked:true}],vaults:[{id:'v',name:'Test',account_id:'one'}],items:[login]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)},
+    mode:'open',lv_browser_enrolled:true,lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  const values = () => page.evaluate('return window.inputs.map(input=>input.value)');
+  async function checkFilled() {
+    for (let i=0;i<60 && !(await values())[1];i++) await wait(25);
+    assert.deepEqual(await values(), [login.username,login.password,'']);
+    assert.deepEqual(await page.evaluate('return window.changed'), ['username','password']);
+  }
+  try {
+    await page.evaluate(`document.body.innerHTML='<auth-flow-modal><section><fieldset></fieldset><button disabled>Se connecter</button></section></auth-flow-modal>';
+      const modal=document.querySelector('auth-flow-modal');
+      modal.attachShadow({mode:'open'}).innerHTML='<div role="dialog" style="width:430px;min-height:180px"><h2>Se connecter</h2><slot></slot></div>';
+      window.changed=[];
+      window.inputs=['username','password','hidden'].map((name,i)=>{
+        const host=document.createElement('faceplate-text-input');
+        host.style.display='block';
+        if(i===2) host.setAttribute('aria-hidden','true');
+        document.querySelector('fieldset').append(host);
+        const root=host.attachShadow({mode:'open'});
+        root.innerHTML='<label>*<span><input style="width:304px;height:20px;margin:12px"></span></label>';
+        const input=root.querySelector('input');
+        input.type=i===0?'text':'password';
+        input.autocomplete=i===0?'username webauthn':'current-password';
+        input.name=name;
+        host.addEventListener('input',()=>window.changed.push(name));
+        return input;
+      });`);
+    for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(30);
+    assert.equal(await run('return fieldMenu.badges()'), 2);
+    const manual = await control.evaluate(`const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+      return chrome.runtime.sendMessage({cmd:'fill-tab',kind:'login',itemId:'sample',tabId:tab.id})`);
+    assert.equal(manual?.ok, true, manual?.error);
+    await checkFilled();
+    await page.evaluate('window.changed=[];window.inputs.forEach(el=>el.value="");window.inputs[0].focus()');
+    for (let i=0;i<60 && !/test@example.org/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'),/test@example.org/);
+    await run('fieldMenu.choose()');
+    await checkFilled();
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate('return chrome.storage.session.clear()');
+  }
+});
+
+test('new password stays within a composed form and requires a separate choice from the identity', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set,page}) => {
+    fixture.items[0].username='new@example.org';
+    await set();
+    await page.evaluate(`document.body.innerHTML='<form><input id="email" type="email" autocomplete="email"><div id="host"></div><input id="confirm" type="password" autocomplete="new-password"></form><form><input id="other" type="password" autocomplete="new-password"></form>';
+      document.getElementById('host').attachShadow({mode:'open'}).innerHTML='<input id="new" type="password" autocomplete="new-password">';`);
+    await run("fieldMenu.fillProfile('email')");
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['new@example.org','','']);
+    await page.evaluate("document.getElementById('host').shadowRoot.querySelector('input').focus()");
+    for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /Camille/);
+    await run('fieldMenu.pickPassword(1)');
+    for (let i=0;i<60 && !(await values())[1];i++) await wait(25);
+    assert.deepEqual(await values(), ['new@example.org',' Test secret 5 ','']);
+    assert.equal(await page.evaluate("return document.getElementById('host').shadowRoot.querySelector('input').value"),' Test secret 5 ');
+  });
+});
+
+test('identity fill isolates ungrouped fields and honors explicit form owners', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.items[0].username='new@example.org';
+    fixture.items[0].custom_fields=[{name:'Prénom', value:'Camille', kind:'text'}];
+    await set();
+    for (const html of [
+      '<input id="email" type="email" autocomplete="email"><div><input autocomplete="given-name"><input type="password" autocomplete="new-password"></div>',
+      '<form><input id="email" type="email" autocomplete="email"><input form="other" autocomplete="given-name"><input form="other" type="password" autocomplete="new-password"><input form="other" type="password" autocomplete="new-password"></form><form id="other"></form>',
+    ]) {
+      await page.evaluate('document.body.innerHTML=' + JSON.stringify(html));
+      await run("fieldMenu.fillProfile('email')");
+      for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+      const result = await values();
+      assert.equal(result[0], 'new@example.org');
+      assert.ok(result.slice(1).every(value => value === ''));
+    }
   });
 });

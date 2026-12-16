@@ -168,7 +168,7 @@ function isForeignFrame(rulesText = "") {
   let fieldTypedQuery = "";
   let popupViewMode = "list";
   let popupGeneratedPassword = "";
-  let showGenerateOption = false;
+  let newPasswordMenu = false;
   let popupPreferIdentitiesFirst = false;
   let pageExcluded = false;
 
@@ -313,6 +313,10 @@ function isForeignFrame(rulesText = "") {
     isFieldVisible,
     isAriaCombobox,
     describeElement,
+    composedParent,
+    composedClosest,
+    composedContains,
+    queryOpen,
     collectFormControls,
     findModalContainer,
   } = globalThis.LocalVaultFields;
@@ -339,6 +343,10 @@ function isForeignFrame(rulesText = "") {
   }
 
 
+  function credentialForm(field) {
+    return field?.form || composedClosest(field, 'form, [role="form"], faceplate-form');
+  }
+
   function resolveLoginContext(targetField) {
     const modalRoot = findModalContainer(targetField);
     const stopRoot = modalRoot || document.body || document.documentElement;
@@ -348,15 +356,16 @@ function isForeignFrame(rulesText = "") {
 
     // 1. Prefer the field's native <form> when it already contains both username and password,
     //    OR when it is a standalone password confirmation form (has its own submit button).
-    if (targetField && targetField.form) {
-      const formControls = collectFormControls(targetField.form);
+    const form = credentialForm(targetField);
+    if (form) {
+      const formControls = collectFormControls(form);
       if (
         hasLoginUserAndPassword(formControls) ||
         (targetField instanceof HTMLInputElement &&
           targetField.type === "password" &&
-          Boolean(findLoginAdvanceButton(targetField.form, true, { allowDisabled: true })))
+          Boolean(findLoginAdvanceButton(form, true, { allowDisabled: true })))
       ) {
-        container = targetField.form;
+        container = form;
         controls = formControls;
       }
     }
@@ -364,7 +373,7 @@ function isForeignFrame(rulesText = "") {
     // 2. Otherwise walk up ancestors (never escaping a modal) to find the tightest container
     //    holding both username and password (handles React modals without <form> or split <form>s).
     if (!container && targetField instanceof Element) {
-      let cur = targetField.parentElement;
+      let cur = composedParent(targetField);
       let depth = 0;
       while (cur && depth < 14) {
         const candidateControls = collectFormControls(cur);
@@ -374,14 +383,14 @@ function isForeignFrame(rulesText = "") {
           break;
         }
         if (cur === stopRoot) break;
-        cur = cur.parentElement;
+        cur = composedParent(cur);
         depth += 1;
       }
     }
 
     // 3. Fallback (e.g. multi-step login with only username or only password visible)
     if (!container) {
-      container = (targetField && targetField.form) || modalRoot || document;
+      container = form || modalRoot || document;
       controls = collectFormControls(container);
     }
 
@@ -393,7 +402,7 @@ function isForeignFrame(rulesText = "") {
       submitRoot instanceof Element &&
       !findLoginAdvanceButton(submitRoot, true, { allowDisabled: true })
     ) {
-      let cur = submitRoot.parentElement;
+      let cur = composedParent(submitRoot);
       let depth = 0;
       while (cur && depth < 6) {
         if (findLoginAdvanceButton(cur, true, { allowDisabled: true })) {
@@ -401,7 +410,7 @@ function isForeignFrame(rulesText = "") {
           break;
         }
         if (cur === stopRoot) break;
-        cur = cur.parentElement;
+        cur = composedParent(cur);
         depth += 1;
       }
     }
@@ -410,7 +419,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function getFieldContext(target) {
-    const scope = target.form || document;
+    const scope = credentialForm(target) || document;
     const controls = collectFormControls(scope);
     const detailedKinds = controls.map((c) => detect.classifyDetailedField(c));
     const detailedKind = detect.classifyDetailedField(describeElement(target));
@@ -421,8 +430,14 @@ function isForeignFrame(rulesText = "") {
   function isNewPasswordContext(target, detailedKind) {
     if (detailedKind === "new-password") return true;
     if (!(target instanceof HTMLInputElement) || target.type !== "password") return false;
-    const root = target.form || document.body;
-    return detect.isSignup(root?.innerText || "");
+    if (target.autocomplete.split(/\s+/).includes("current-password")) return false;
+    const root = credentialForm(target) || document.body;
+    // A login often links to registration in the same form.
+    if (root.querySelector('input[autocomplete="new-password"]')) return false;
+    const buttons = root.querySelectorAll('button, input[type="submit"]');
+    const hasLoginSubmit = Array.from(buttons).some(button =>
+      /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
+    return detect.isSignupContext({ text: root.innerText || "", hasLoginSubmit });
   }
 
   function scheduleScan() {
@@ -436,7 +451,7 @@ function isForeignFrame(rulesText = "") {
 
   /** What LocalVault makes of every visible field of the page: its kind and the menu it opens. */
   function analyzePageFields() {
-    const controls = collectFormControls(document);
+    const controls = collectFormControls(document, domObserver);
     const allKinds = controls.map((c) => detect.classifyDetailedField(c));
     return controls.map((desc, i) => ({
       element: desc.element,
@@ -659,7 +674,7 @@ function isForeignFrame(rulesText = "") {
       const stack = document.elementsFromPoint(x, y);
       const topEl = stack.find((node) => !isLocalVaultOverlay(node));
       if (!topEl) continue;
-      if (topEl === inputEl || inputEl.contains(topEl) || topEl.contains(inputEl)) {
+      if (topEl === inputEl || inputEl.contains(topEl) || composedContains(topEl, inputEl)) {
         continue;
       }
       if (topEl instanceof HTMLLabelElement && (topEl.control === inputEl || topEl.parentElement === inputEl.parentElement)) {
@@ -806,8 +821,7 @@ function isForeignFrame(rulesText = "") {
     popupViewMode = "list";
     popupGeneratedPassword = "";
     popupPreferIdentitiesFirst = false;
-    showGenerateOption =
-      !foreign && !hostStatus.browser_autofill_only && isNewPasswordContext(target, detailedKind);
+    newPasswordMenu = !foreign && isNewPasswordContext(target, detailedKind);
 
     if (!foreign && group === "totp" && !forceOpen) {
       const hasPendingConfirm = Boolean(
@@ -884,6 +898,37 @@ function isForeignFrame(rulesText = "") {
         }, 400);
       });
     };
+
+    if (newPasswordMenu) {
+      suggestions = [];
+      closePopup();
+      // Only request profile metadata. Do not fetch a secret, or fall back to existing logins.
+      if (hostStatus.browser_autofill_only) return closePopup();
+      askExtension({ cmd: "autofill_profiles" }, response => {
+        if (currentField !== target || !target.isConnected || !newPasswordMenu) return;
+        if (isLockedResponse(response)) return handleLockedFieldResponse();
+        if (hostStatus.browser_autofill_only) return closePopup();
+        const profiles = Array.isArray(response.identities) ? response.identities : [];
+        const usual = profiles
+          .filter(profile => profile.kind === "identity" && profile.has_usual_password === true)
+          .sort(detect.compareFavoritesFirstAlphabetically)
+          .map(profile => ({
+            _type: "usual-password", id: profile.id, vault_id: profile.vault_id,
+            title: "Utiliser le mot de passe habituel",
+            subtitle: [profile.title, profile.subtitle].filter(Boolean).join(" · ") || "Identité",
+          }));
+        suggestions = [
+          { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
+          ...usual,
+        ];
+        activeIndex = 0;
+        suggestionsError = "";
+        fieldTypedQuery = "";
+        placePopup(target);
+        paintPopup();
+      });
+      return;
+    }
 
     if (group === "card") {
       askExtension({ cmd: "autofill_profiles" }, (response) => {
@@ -988,7 +1033,7 @@ function isForeignFrame(rulesText = "") {
           chooseSuggestion(visible[0]);
           return;
         }
-        if (!visible.length && !showGenerateOption && !forceOpen) {
+        if (!visible.length && !forceOpen) {
           closePopup();
           return;
         }
@@ -1078,7 +1123,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function accountPanel(field) {
-    return field.closest('dialog, [role="dialog"], [aria-modal="true"], #lightbox, main, [role="main"]')
+    return composedClosest(field, 'dialog, [role="dialog"], [aria-modal="true"], #lightbox, main, [role="main"]')
       || field.closest("form")?.parentElement || document.body;
   }
 
@@ -1103,7 +1148,7 @@ function isForeignFrame(rulesText = "") {
   // "" means no account is shown. null means conflicting identities: never guess.
   function detectDisplayedAccountEmail(field) {
     if (!(field instanceof HTMLElement)) return "";
-    const form = field.closest("form");
+    const form = credentialForm(field);
     const scope = accountPanel(field);
     const emails = new Set();
     const extract = (value) => {
@@ -1287,6 +1332,7 @@ function isForeignFrame(rulesText = "") {
       : currentDetailedKind === "username" || currentDetailedKind === "email"
         ? fieldTypedQuery
         : "";
+    if (newPasswordMenu) return suggestions;
     if (currentGroup !== "login" && currentGroup !== "totp") {
       return suggestions.slice().sort(detect.compareFavoritesFirstAlphabetically);
     }
@@ -1549,9 +1595,9 @@ function isForeignFrame(rulesText = "") {
       headLeft.append(headLogo);
     }
     const headTitle = document.createElement("span");
-    headTitle.textContent = popupPreferIdentitiesFirst
-      ? labelMap.identity
-      : labelMap[currentGroup] || "LocalVault";
+    headTitle.textContent = newPasswordMenu
+      ? "LocalVault · Nouveau mot de passe"
+      : popupPreferIdentitiesFirst ? labelMap.identity : labelMap[currentGroup] || "LocalVault";
     headTitle.style.cssText = `color:${fg};font-weight:700;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
     headLeft.append(headTitle);
     const headCount = document.createElement("span");
@@ -1562,7 +1608,7 @@ function isForeignFrame(rulesText = "") {
       accountObserver.observe(accountPanel(currentField), accountChanges);
     }
     const visibleSuggestions = getFilteredPopupSuggestions();
-    headCount.textContent = visibleSuggestions.length ? String(visibleSuggestions.length) : "";
+    headCount.textContent = !newPasswordMenu && visibleSuggestions.length ? String(visibleSuggestions.length) : "";
     const headRight = document.createElement("span");
     headRight.style.cssText = "display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;";
     headRight.append(headCount, buildPopupDismissButton(sub));
@@ -1574,14 +1620,14 @@ function isForeignFrame(rulesText = "") {
     const prevList = popupShadow.querySelector("[data-lv-popup-list]");
     const prevScrollTop = prevList instanceof HTMLElement ? prevList.scrollTop : 0;
 
-    /** @type {Array<{ row: HTMLElement, detail?: HTMLElement, otpTag?: HTMLElement, statusTag?: HTMLElement, statusTone?: string, iconInner?: HTMLElement, star?: HTMLElement, isGen?: boolean }>} */
+    /** @type {Array<{ row: HTMLElement, detail?: HTMLElement, otpTag?: HTMLElement, statusTag?: HTMLElement, statusTone?: string, iconInner?: HTMLElement, star?: HTMLElement }>} */
     const rowRefs = [];
 
     const applyPopupSelectionInPlace = (scrollIntoView) => {
       rowRefs.forEach((ref, idx) => {
         const selected = idx === activeIndex;
         ref.row.style.background = selected ? ACCENT : "transparent";
-        ref.row.style.color = selected ? "#ffffff" : ref.isGen ? ACCENT : fg;
+        ref.row.style.color = selected ? "#ffffff" : fg;
         if (ref.detail) {
           ref.detail.style.color = selected ? "rgba(255,255,255,0.88)" : sub;
         }
@@ -1612,7 +1658,7 @@ function isForeignFrame(rulesText = "") {
       });
     };
 
-    if (currentGroup === "login" && suggestions.length >= 3) {
+    if (!newPasswordMenu && currentGroup === "login" && suggestions.length >= 3) {
       const searchWrap = document.createElement("div");
       searchWrap.style.cssText = "padding:7px 8px 4px;flex:0 0 auto;";
       const searchInput = document.createElement("input");
@@ -1672,7 +1718,7 @@ function isForeignFrame(rulesText = "") {
       "flex:1 1 auto",
     ].join(";");
 
-    if (activeIndex >= visibleSuggestions.length + (showGenerateOption ? 1 : 0)) {
+    if (activeIndex >= visibleSuggestions.length) {
       activeIndex = 0;
     }
 
@@ -1693,7 +1739,15 @@ function isForeignFrame(rulesText = "") {
         "position:relative;width:32px;height:32px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;";
 
       let inner;
-      if (entry._type === "login") {
+      if (entry._type === "generate" || entry._type === "usual-password") {
+        const generate = entry._type === "generate";
+        inner = document.createElement("div");
+        inner.style.cssText = "width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:#fff";
+        inner.style.background = generate ? "#165edb" : "#6752c6";
+        inner.append(svgIcon('<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">' +
+          (generate ? '<path d="m10 3 2.5 7L20 12.5 12.5 15 10 22 7.5 15 1 12.5 7.5 10Z M19 2v6 M16 5h6"/>' :
+            '<circle cx="8" cy="16" r="5"/><path d="m11.5 12.5 10-10m-3 3 3 3m-6 0 3 3"/>') + '</svg>'));
+      } else if (entry._type === "login") {
         inner = buildQuickSiteIcon(dark, 32);
         if (isSelected) {
           inner.style.background = "rgba(255,255,255,0.22)";
@@ -1844,46 +1898,12 @@ function isForeignFrame(rulesText = "") {
         }
       });
       row.addEventListener("mousedown", (event) => {
+        if (event.button !== 0 || (newPasswordMenu && !event.isTrusted)) return;
         event.preventDefault();
         chooseSuggestion(entry);
       });
       listBody.append(row);
     });
-
-    if (showGenerateOption) {
-      const genIndex = visibleSuggestions.length;
-      const isSelected = activeIndex === genIndex;
-      const genBtn = document.createElement("button");
-      genBtn.type = "button";
-      genBtn.textContent = "✨ Générer un mot de passe fort";
-      genBtn.style.cssText = [
-        "display:block",
-        "width:100%",
-        "text-align:left",
-        "border:0",
-        `border-top:${visibleSuggestions.length ? `1px solid ${border}` : "0"}`,
-        "border-radius:8px",
-        "padding:8px 10px",
-        "margin-top:3px",
-        "cursor:pointer",
-        "font-weight:600",
-        "flex:0 0 auto",
-        `background:${isSelected ? ACCENT : "transparent"}`,
-        `color:${isSelected ? "#ffffff" : ACCENT}`,
-      ].join(";");
-      rowRefs.push({ row: genBtn, isGen: true });
-      genBtn.addEventListener("mouseenter", () => {
-        if (activeIndex !== genIndex) {
-          activeIndex = genIndex;
-          applyPopupSelectionInPlace(false);
-        }
-      });
-      genBtn.addEventListener("mousedown", (event) => {
-        event.preventDefault();
-        fillGeneratedPassword();
-      });
-      listBody.append(genBtn);
-    }
 
     // A locked account hides its logins, not the suggestions of the open ones: say so under them.
     if (visibleSuggestions.length && suggestionsError) {
@@ -1951,6 +1971,20 @@ function isForeignFrame(rulesText = "") {
 
   function chooseSuggestion(entry) {
     if (!currentField) return;
+    if (entry._type === "generate") return fillGeneratedPassword();
+    if (entry._type === "usual-password") {
+      const field = currentField;
+      if (foreign || hostStatus.browser_autofill_only || !newPasswordMenu) return;
+      closePopup();
+      sendRuntimeMessage({cmd: "reveal", itemId: entry.id}, item => {
+        if (!item || item.ok === false || item.kind !== "identity" || item.vault_id !== entry.vault_id ||
+            currentField !== field || !field.isConnected || !isFieldVisible(field) || pageExcluded ||
+            hostStatus.browser_autofill_only || !isNewPasswordContext(field, getFieldContext(field).detailedKind)) return;
+        const {password} = detect.parseIdentityRecord(item);
+        if (password) fillPasswordValue(field, password, { offerSave: "once-sent" });
+      });
+      return;
+    }
     if (entry._type === "card") {
       // Coordinate across all payment iframes in this tab on explicit user click
       sendRuntimeMessage({ cmd: "fill-card-all-frames", itemId: entry.id });
@@ -1996,7 +2030,7 @@ function isForeignFrame(rulesText = "") {
   function extractUsernameFromScope(scope) {
     const root = scope || document;
     const candidateInputs = [
-      ...root.querySelectorAll(
+      ...queryOpen(root,
         'input[type="email"], input[type="text"], input[type="tel"], input:not([type])',
       ),
     ];
@@ -2068,16 +2102,21 @@ function isForeignFrame(rulesText = "") {
    * @param {{ offerSave?: "now" | "once-sent" | "never" }} [options]
    */
   function fillPasswordValue(targetField, passwordValue, { offerSave = "now" } = {}) {
-    const scope = targetField.form || document;
-    const passwordInputs = collectPasswordInputsInScope(scope);
-    if (passwordInputs.length) {
-      for (const input of passwordInputs) {
-        setControlValue(input, passwordValue);
-        highlightFilledControl(input);
-      }
-    } else {
-      setControlValue(targetField, passwordValue);
-      highlightFilledControl(targetField);
+    const form = credentialForm(targetField);
+    const scope = form || targetField.getRootNode();
+    const passwords = form
+      ? collectPasswordInputsInScope(form).filter(input => credentialForm(input) === form)
+      : [targetField];
+    const newFields = passwords.filter(input =>
+      detect.classifyDetailedField(describeElement(input)) === "new-password");
+    // Never propagate a secret from a form-less input to another widget on the page.
+    const primary = passwords.includes(targetField) ? targetField : passwords[0];
+    const passwordInputs = newFields.length ? newFields : [primary];
+    if (!passwordInputs[0] || !isFieldVisible(passwordInputs[0])) return;
+    if (!form && !["password", "new-password"].includes(detect.classifyDetailedField(describeElement(targetField)))) return;
+    for (const input of passwordInputs) {
+      setControlValue(input, passwordValue);
+      highlightFilledControl(input);
     }
     const candidate = {
       title: document.title || location.hostname,
@@ -2086,7 +2125,7 @@ function isForeignFrame(rulesText = "") {
       url: location.href,
     };
     if (offerSave === "never" || foreign) return;
-    sourceFields.set(candidate, targetField);
+    sourceFields.set(candidate, passwordInputs[0]);
     candidate.capturedAt = Date.now();
     candidate.vaultId = selectedDestination(candidate);
     lastTypedSaveCandidate = candidate;
@@ -2285,7 +2324,7 @@ function isForeignFrame(rulesText = "") {
 
   function getActiveVisibleModal() {
     const modals = [
-      ...document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"]'),
+      ...queryOpen(document, 'dialog[open], [role="dialog"], [aria-modal="true"]'),
     ].filter((node) => {
       if (!(node instanceof HTMLElement)) return false;
       if (node.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
@@ -2421,8 +2460,17 @@ function isForeignFrame(rulesText = "") {
     sendRuntimeMessage({ cmd: "reveal", itemId }, async (item) => {
       if (!item || item.ok === false) return;
       const record = detect.parseIdentityRecord(item);
-      const scope = field.form || document;
-      const controls = collectFormControls(scope);
+      const form = credentialForm(field);
+      const groupSelector = 'fieldset, [role="group"]';
+      const group = !form && composedClosest(field, groupSelector);
+      const scope = form || group || field.getRootNode();
+      // Unrelated controls can all have a null form owner.
+      const belongs = input => {
+        if (form) return credentialForm(input) === form;
+        if (!group) return input === field;
+        return !credentialForm(input) && composedClosest(input, groupSelector) === group;
+      };
+      const controls = collectFormControls(scope).filter(control => belongs(control.element));
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
       const selectedEmail = controls.find(control => control.element === field && detect.classifyDetailedField(control) === "email");
@@ -2447,10 +2495,9 @@ function isForeignFrame(rulesText = "") {
         await fillAriaCombobox(task.element, task.value, task.kind);
       }
 
-      // The password kept on the identity goes in the empty password fields; without one, a sign-up
-      // form gets a strong generated password in the same click.
+      // Choosing contact details is not consent to use the profile's usual password.
       {
-        const passwordInputs = collectPasswordInputsInScope(scope, controls);
+        const passwordInputs = collectPasswordInputsInScope(scope, controls).filter(belongs);
         const isSignupForm =
           passwordInputs.length >= 2 ||
           structured.login.newPasswords.length > 0 ||
@@ -2459,25 +2506,23 @@ function isForeignFrame(rulesText = "") {
           passwordInputs.length > 0 && passwordInputs.every((el) => !String(el.value || "").trim());
         // A form that asks for the current password next to a new one changes a password: the
         // usual one is not written over the three fields.
-        const changesPassword = Boolean(structured.login.password) && structured.login.newPasswords.length > 0;
+        const changesPassword = passwordInputs.some(el => el.autocomplete === "current-password");
         // A form made of an identifier alone (a link or a code comes by e-mail), filled from its
         // identifier field: a sign-up to offer for saving once sent. An address or a profile is not.
         const identifierOnly = Object.entries(structured.identity).every(
           ([kind, desc]) => !desc || !desc.element || kind === "email" || kind === "username",
         );
-        const filledName = extractUsernameFromScope(scope);
+        const filledName = String(field.value || "").trim();
         passwordlessSignup =
           !hostStatus.browser_autofill_only &&
           !passwordInputs.length &&
           identifierOnly &&
-          filledName &&
+          isPlausibleCapturedUsername(filledName, false) &&
           getFieldContext(field).group === "login"
             ? { username: filledName, url: location.href, at: Date.now(), form: field.form || null, field }
             : null;
-        if (record.password && allPasswordsEmpty && !changesPassword) {
-          // Saving is offered once the form is sent, not now; never where only filling is allowed.
-          fillPasswordValue(passwordInputs[0], record.password, { offerSave: hostStatus.browser_autofill_only ? "never" : "once-sent" });
-        } else if (!hostStatus.browser_autofill_only && isSignupForm && allPasswordsEmpty) {
+        if (!record.password && !changesPassword && !hostStatus.browser_autofill_only &&
+            isSignupForm && allPasswordsEmpty && credentialForm(field)) {
           const generated = detect.generateSmartPassword({
             mode: "random",
             length: 20,
@@ -2519,8 +2564,8 @@ function isForeignFrame(rulesText = "") {
           const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
           if (proto && proto.set) proto.set.call(element, matched);
           else element.value = matched;
-          element.dispatchEvent(new Event("input", { bubbles: true }));
-          element.dispatchEvent(new Event("change", { bubbles: true }));
+          element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
           element.dispatchEvent(new Event("blur", { bubbles: true }));
         }
         return;
@@ -2545,15 +2590,16 @@ function isForeignFrame(rulesText = "") {
         element.dispatchEvent(
           new InputEvent("input", {
             bubbles: true,
+            composed: true,
             cancelable: false,
             inputType: "insertText",
-            data: strValue,
+            data: element.type === "password" ? null : strValue,
           }),
         );
       } catch {
-        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
       }
-      element.dispatchEvent(new Event("change", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
       element.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
       element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
     } finally {
@@ -4172,7 +4218,7 @@ function isForeignFrame(rulesText = "") {
   function findTotpConfirmButton(root, { allowDisabled = false } = {}) {
     if (!root || typeof root.querySelectorAll !== "function") return null;
     const candidates = [
-      ...root.querySelectorAll("button, input[type='submit'], input[type='button'], [role='button']"),
+      ...queryOpen(root, "button, input[type='submit'], input[type='button'], [role='button']"),
     ];
     for (const candidate of candidates) {
       if (!(candidate instanceof HTMLElement)) continue;
@@ -4317,7 +4363,7 @@ function isForeignFrame(rulesText = "") {
 
   function findLoginAdvanceButton(root, allowNext, { allowDisabled = false } = {}) {
     const candidates = [
-      ...root.querySelectorAll("button, input[type='submit'], input[type='button'], [role='button']"),
+      ...queryOpen(root, "button, input[type='submit'], input[type='button'], [role='button']"),
     ];
     const nextPattern = /^(suivant|next|continuer|continue|poursuivre|valider)$/i;
     for (const candidate of candidates) {
@@ -4439,7 +4485,7 @@ function isForeignFrame(rulesText = "") {
     const primaryField = pw || user;
     const root = activeModal || primaryField.form || document.body;
     const rootText = (root?.innerText || "").slice(0, 2000);
-    if (pw && isNewPasswordContext(pw, "password")) return null;
+    if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)))) return null;
     if (!pw && detect.isSignup(rootText)) return null;
 
     // If only username/email is visible (multi-step login), require a login/next submit control
@@ -4985,7 +5031,8 @@ function isForeignFrame(rulesText = "") {
   // Event listeners
   document.addEventListener("focusin", (event) => {
     if (isProgrammaticFill) return;
-    const target = event.target;
+    if (event.composedPath()[0] !== event.target) scheduleScan();
+    const target = event.composedPath()[0] || event.target;
     if (!(target instanceof HTMLInputElement)) return;
     openSuggestionsForField(target);
     if (quickHost.isConnected && !quickExpanded && quickMatches.length && !quickTypedQuery.trim()) {
@@ -5002,7 +5049,7 @@ function isForeignFrame(rulesText = "") {
     (event) => {
       if (foreign || pageExcluded || !prefs.desktopIntegration) return;
       if (Date.now() - filledAt < 1200) return;
-      const target = event.target;
+      const target = event.composedPath()[0] || event.target;
       if (!(target instanceof HTMLInputElement)) return;
       if (target.type === "password") return;
 
@@ -5037,14 +5084,14 @@ function isForeignFrame(rulesText = "") {
   );
 
   document.addEventListener("mousedown", (event) => {
-    const target = event.target;
+    const target = event.composedPath()[0] || event.target;
     if (quickExpanded && quickHost.isConnected && target !== quickHost) {
       quickExpanded = false;
       paintQuickSignIn();
     }
     if (
       target instanceof HTMLInputElement &&
-      target === document.activeElement &&
+      target === target.getRootNode().activeElement &&
       !popupShadow.querySelector("[data-popup]") &&
       Date.now() - filledAt > 350
     ) {
@@ -5067,8 +5114,9 @@ function isForeignFrame(rulesText = "") {
     function captureCurrentCredentials(scope) {
       if (foreign) return null;
       const root = scope || document;
-      const passwords = [...root.querySelectorAll('input[type="password"]')].filter(
-        (el) => el instanceof HTMLInputElement && el.value.length > 0,
+      const passwords = queryOpen(root, 'input[type="password"]').filter(
+        el => el instanceof HTMLInputElement && el.value.length > 0 && isFieldVisible(el) &&
+          (root === document || credentialForm(el) === root),
       );
       if (!passwords.length) return null;
       // Prefer the new password over a confirmation that still contains an earlier value.
@@ -5184,7 +5232,7 @@ function isForeignFrame(rulesText = "") {
       "input",
       (event) => {
         if (foreign) return;
-        const target = event.target;
+        const target = event.composedPath()[0] || event.target;
         if (!(target instanceof HTMLInputElement)) return;
         const { detailedKind } = getFieldContext(target);
         if (detailedKind === "username" || detailedKind === "email") {
@@ -5198,7 +5246,7 @@ function isForeignFrame(rulesText = "") {
           }
         } else if (target.type === "password") {
           if (!isProgrammaticFill) loginAutofilledAt = 0;
-          lastTypedSaveCandidate = captureCurrentCredentials(target.form || document);
+          lastTypedSaveCandidate = captureCurrentCredentials(credentialForm(target) || document);
           if (target === sourceFields.get(activeSaveCandidate) && saveOffer) {
             saveOffer.submitted = false;
             submitSequence++;
@@ -5237,11 +5285,11 @@ function isForeignFrame(rulesText = "") {
       "click",
       (event) => {
         if (foreign) return;
-        const target = event.target;
+        const target = event.composedPath()[0] || event.target;
         if (!(target instanceof HTMLElement)) return;
         const btn = target.closest('button, input[type="submit"], [role="button"]');
         if (!btn) return;
-        const scope = btn.form || btn.closest("form") || document;
+        const scope = credentialForm(btn) || document;
         const usernameOnly = extractUsernameFromScope(scope);
         if (usernameOnly) {
           sendRuntimeMessage({
@@ -5269,10 +5317,10 @@ function isForeignFrame(rulesText = "") {
       (event) => {
         if (foreign) return;
         if (event.key !== "Enter") return;
-        const target = event.target;
+        const target = event.composedPath()[0] || event.target;
         if (!(target instanceof HTMLInputElement)) return;
         if (target.type === "password" && target.value) {
-          const candidate = captureCurrentCredentials(target.form || document);
+          const candidate = captureCurrentCredentials(credentialForm(target) || document);
           if (candidate) {
             lastTypedSaveCandidate = candidate;
             commitSaveCandidate(candidate, true);
@@ -5308,8 +5356,9 @@ function isForeignFrame(rulesText = "") {
     const popupNode = popupShadow.querySelector("[data-popup]");
     if (!popupNode) return;
     if (event.target === popupHost) return;
+    if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
     const visible = getFilteredPopupSuggestions();
-    const total = visible.length + (showGenerateOption ? 1 : 0);
+    const total = visible.length;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       activeIndex = Math.min(Math.max(0, total - 1), activeIndex + 1);
@@ -5330,9 +5379,6 @@ function isForeignFrame(rulesText = "") {
       if (visible[activeIndex]) {
         event.preventDefault();
         chooseSuggestion(visible[activeIndex]);
-      } else if (showGenerateOption && activeIndex === visible.length) {
-        event.preventDefault();
-        fillGeneratedPassword();
       }
     } else if (event.key === "Escape") {
       closePopup();
@@ -5488,7 +5534,7 @@ function isForeignFrame(rulesText = "") {
       currentField &&
       currentField.isConnected &&
       isFieldVisible(currentField) &&
-      (!activeModal || activeModal.contains(currentField))
+      (!activeModal || composedContains(activeModal, currentField))
     ) {
       return currentField;
     }

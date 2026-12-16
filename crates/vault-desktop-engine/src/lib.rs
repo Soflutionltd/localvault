@@ -8220,6 +8220,16 @@ fn find_field_value<'a>(item: &'a Item, patterns: &[&str], exclude: &[&str]) -> 
         .filter(|value| !value.is_empty())
 }
 
+/// Keep in sync with parseIdentityRecord in the browser extension.
+/// Other secrets in the same profile (e.g. PINs) must never be suggested.
+pub fn is_usual_password_field(field: &CustomField) -> bool {
+    field.kind == "password"
+        && matches!(
+            field.name.trim().to_ascii_lowercase().as_str(),
+            "mot de passe habituel" | "usual password"
+        )
+}
+
 fn autofill_profiles_json(items: &[Item], allowed_vaults: Option<&HashSet<Uuid>>) -> Value {
     let mut identities = Vec::new();
     let mut cards = Vec::new();
@@ -8279,6 +8289,9 @@ fn autofill_profiles_json(items: &[Item], allowed_vaults: Option<&HashSet<Uuid>>
                     "kind": "identity",
                     "title": item.title,
                     "subtitle": subtitle,
+                    "has_usual_password": item.custom_fields.iter().any(|field| {
+                        is_usual_password_field(field) && !field.value.is_empty()
+                    }),
                     "favorite": item.favorite,
                 }));
             }
@@ -9561,9 +9574,28 @@ mod tests {
             )
             .unwrap();
 
-        let all = store.list_all_items().unwrap();
+        let mut all = store.list_all_items().unwrap();
+        let identity = all.iter_mut().find(|i| i.kind == ItemKind::Identity).unwrap();
+        identity.custom_fields.push(CustomField {
+            name: "Code PIN".into(),
+            value: Zeroizing::new("hidden-pin".into()),
+            kind: "password".into(),
+            section: String::new(),
+        });
+        identity.custom_fields.push(CustomField {
+            name: "Mot de passe habituel".into(),
+            value: Zeroizing::new(String::new()),
+            kind: "password".into(),
+            section: String::new(),
+        });
+        assert_eq!(autofill_profiles_json(&all, None)["identities"][0]["has_usual_password"], false);
+        let identity = all.iter_mut().find(|i| i.kind == ItemKind::Identity).unwrap();
+        identity.custom_fields.last_mut().unwrap().value = Zeroizing::new("private-test-value".into());
         let profiles = autofill_profiles_json(&all, None);
         let serialized = profiles.to_string();
+        assert_eq!(profiles["identities"][0]["has_usual_password"], true);
+        assert!(!serialized.contains("private-test-value"));
+        assert!(!serialized.contains("hidden-pin"));
         assert!(!serialized.contains("4111 2222"));
         assert!(!serialized.contains("\"987\""));
         assert!(profiles["cards"][0].get("cvv").is_none());
