@@ -2180,8 +2180,7 @@ function isForeignFrame(rulesText = "") {
             !directPasswordField.form ||
             structured.login.username.element.form === directPasswordField.form)
         ) {
-          setControlValue(structured.login.username.element, item.username);
-          highlightFilledControl(structured.login.username.element);
+          fillEmailOrUsername(structured.login.username.element, item.username, loginCtx.controls);
         }
         if (passwordTarget && item.password) {
           setControlValue(passwordTarget, item.password);
@@ -2376,6 +2375,40 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
+  // Pair adjacent fields only when the second one explicitly repeats the address.
+  // A contact, billing or recovery email is a separate recipient.
+  function fillEmailOrUsername(target, value, controls) {
+    const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value).trim());
+    const index = controls.findIndex((control) => control.element === target);
+    const isEmail = (control) => {
+      if (!control || !["email", "text"].includes(control.type)) return false;
+      if (detect.classifyDetailedField(control) === "email") return true;
+      return /e[-_ ]?mail|courriel/i.test(control.name + " " + control.id);
+    };
+    const isConfirmation = (control) => {
+      const hints = [control.label, control.ariaLabel, control.placeholder, control.name, control.id]
+        .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[_-]/g, " ");
+      return /\b(?:confirm(?:er|ez|ation|ar|a)?|retype|reenter|re enter|repeat|again|repetez|répétez|saisissez à nouveau|bestätigen|wiederholen|conferma|repetir)\b/u.test(hints)
+        && !/\b(?:code|otp|token|password)\b/.test(hints);
+    };
+    let fields = [target];
+    if (email && index >= 0 && isEmail(controls[index])) {
+      const first = isConfirmation(controls[index]) ? index - 1 : index;
+      const primary = controls[first];
+      const repeat = controls[first + 1];
+      if (isEmail(primary) && isEmail(repeat) && !isConfirmation(primary) && isConfirmation(repeat)
+          && primary.element.form === repeat.element.form
+          && primary.element.closest("fieldset, [role=form], dialog") === repeat.element.closest("fieldset, [role=form], dialog")) {
+        fields = [primary.element, repeat.element];
+      }
+    }
+    for (const element of fields) {
+      if (!element.isConnected || !isFieldVisible(element) || element.matches(":disabled")) continue;
+      setControlValue(element, value);
+      highlightFilledControl(element);
+    }
+  }
+
   function revealAndFillIdentity(itemId, field) {
     if (foreign) return;
     sendRuntimeMessage({ cmd: "reveal", itemId }, async (item) => {
@@ -2385,6 +2418,8 @@ function isForeignFrame(rulesText = "") {
       const controls = collectFormControls(scope);
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
+      const selectedEmail = controls.find(control => control.element === field && detect.classifyDetailedField(control) === "email");
+      if (selectedEmail) structured.identity.email = selectedEmail;
 
       for (const [kind, desc] of Object.entries(structured.identity)) {
         if (!desc || !desc.element) continue;
@@ -2392,6 +2427,10 @@ function isForeignFrame(rulesText = "") {
         if (!val) continue;
         if (desc.isCombobox) {
           comboboxQueue.push({ element: desc.element, value: val, kind });
+          continue;
+        }
+        if (kind === "email") {
+          fillEmailOrUsername(desc.element, val, controls);
           continue;
         }
         setControlValue(desc.element, val, kind);

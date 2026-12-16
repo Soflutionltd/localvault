@@ -127,6 +127,8 @@ before(async () => {
       text() { return popupShadow.textContent; },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
+      fillProfile(id) { revealAndFillIdentity('profile', document.getElementById(id)); },
+      fillLogin(id) { revealAndFillLogin('login', document.getElementById(id), false); },
       startLogin() {
         openSuggestionsForField(document.querySelector('[name=password]'), {userAsked:true, forceOpen:true});
         scheduleQuickSignInCheck();
@@ -662,6 +664,43 @@ test('quick sign-in keeps the primary login in place and hides technical entries
     await run('fieldMenu.expand()');
     assert.deepEqual(await run('return fieldMenu.header()'), before);
     assert.doesNotMatch(await run('return fieldMenu.banner()'), /Aucun identifiant/);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('identity and login fill the email confirmation, never a separate contact', async () => {
+  const identity = {account_id:'demo', vault_id:'v', id:'profile', title:'Example', kind:'identity',
+    username:'demo@example.org', custom_fields:[{name:'Prénom', value:'Camille'}]};
+  const login = {...identity, id:'login', kind:'login', username:'login@example.org'};
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}], preview:true,
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items:[identity, login]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('24-email-confirmation.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const values = () => page.evaluate("return [...document.querySelectorAll('input[type=email]')].map(el => el.value)");
+  async function check(expected) {
+    for (let i=0; i<60; i++) {
+      if (JSON.stringify(await values()) === JSON.stringify(expected)) return;
+      await wait(35);
+    }
+    assert.deepEqual(await values(), expected);
+  }
+  try {
+    await run("fieldMenu.fillProfile('first')");
+    await check(['demo@example.org','demo@example.org','','']);
+    await run("fieldMenu.fillLogin('address2')");
+    await check(['login@example.org','login@example.org','','']);
+    await run("fieldMenu.fillProfile('contact')");
+    await check(['login@example.org','login@example.org','demo@example.org','']);
+    await run("document.getElementById('address2').readOnly = true; fieldMenu.fillProfile('address')");
+    await check(['demo@example.org','login@example.org','demo@example.org','']);
+    await run(`document.getElementById('address2').readOnly = false;
+      document.querySelector('[for=address2]').textContent = 'Adresse e-mail de secours';
+      document.getElementById('address2').value = 'other@example.org';
+      fieldMenu.fillLogin('address')`);
+    await check(['login@example.org','other@example.org','demo@example.org','']);
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
