@@ -3003,6 +3003,7 @@ impl MainScreen {
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
             .child(self.detail_head(item, cx))
+            .children(self.journal_card())
             .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
@@ -3110,7 +3111,7 @@ impl MainScreen {
             }
             inner = inner.child(tags);
         }
-        column.child(inner.child(self.journal_card(cx)))
+        column.child(inner.children(self.last_use_note()))
     }
 
     /// `.item-status-banner`: what happened to an entry of the bin or of the archive, and the
@@ -3119,6 +3120,7 @@ impl MainScreen {
         let id = item.id;
         let banner = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(12.))
@@ -3127,7 +3129,8 @@ impl MainScreen {
             .rounded(px(12.))
             .border_1()
             .text_size(px(13.));
-        let actions = div().flex_none().flex().items_center().gap(px(8.));
+        let actions = div().flex().flex_wrap().items_center().gap(px(8.))
+            .child(self.journal_button(cx));
         if item.deleted {
             let days = days_left_in_trash(item.deleted_at);
             return banner
@@ -3249,6 +3252,7 @@ impl MainScreen {
                                 this.open_editor(kind, existing, window, cx);
                             },
                         )))
+                        .child(self.journal_button(cx))
                         .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary)
                             .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::Copy, window, cx))))
                         .child(

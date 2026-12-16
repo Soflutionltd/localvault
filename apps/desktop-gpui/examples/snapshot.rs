@@ -73,6 +73,9 @@ pub(super) fn run() {
             }).unwrap();
         }
     }
+    if insights {
+        localvault_gpui::language::apply("fr");
+    }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
 
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -132,11 +135,12 @@ pub(super) fn run() {
         click(&mut cx, 1089., 111.);
         shoot(&mut cx, "entry-alerts.png");
         click(&mut cx, 1089., 111.);
-        scroll(&mut cx, 740., 500., 900.);
         shoot(&mut cx, "entry-summary.png");
-        click(&mut cx, 603., 570.);
-        scroll(&mut cx, 740., 500., 900.);
+        click(&mut cx, 714., 181.);
         shoot(&mut cx, "entry-journal.png");
+        click(&mut cx, 714., 181.);
+        scroll(&mut cx, 740., 500., 900.);
+        shoot(&mut cx, "entry-last-use.png");
         return;
     }
     // A quick check of the collection editor without visiting every other screen.

@@ -95,21 +95,13 @@ fn event_row(label: &'static str, event: &ItemEvent, owner: &str) -> Div {
             .child(note(author(event, owner)).flex_1().min_w_0()))
 }
 
-fn timeline(events: Option<&[ItemEvent]>, expanded: bool, owner: &str) -> Div {
+fn timeline(events: Option<&[ItemEvent]>, owner: &str) -> Div {
     let Some(events) = events.filter(|events| !events.is_empty()) else {
         return note(tr("History unavailable"));
     };
     let mut rows = Card::default();
-    if expanded {
-        for event in events {
-            rows.push(event_row(action_name(event.action), event, owner));
-        }
-    } else if let Some(first) = events.last() {
-        let label = if first.action == ItemAction::Created { tr("Created") } else { tr("First known version") };
-        rows.push(event_row(label, first, owner));
-        if let Some(latest) = events.iter().take(events.len() - 1).find(|e| !matches!(e.action, ItemAction::Rekeyed | ItemAction::PasskeyUsed)) {
-            rows.push(event_row(tr("Last change"), latest, owner));
-        }
+    for event in events {
+        rows.push(event_row(action_name(event.action), event, owner));
     }
     rows.build()
 }
@@ -197,25 +189,37 @@ impl MainScreen {
         cx.notify();
     }
 
-    pub(super) fn journal_card(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn journal_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let expanded = !matches!(self.journal, Journal::Closed);
+        let tone = if expanded { ButtonTone::Primary } else { ButtonTone::Secondary };
+        small_button("item-journal", tr("History"), tone)
+            .when(expanded, |button| button.border_1().border_color(rgb(accent_color())))
+            .debug_selector(|| "item-journal".into())
+            .on_click(cx.listener(|this, _, window, cx| this.open_journal(window, cx)))
+    }
+
+    pub(super) fn last_use_note(&self) -> Option<Div> {
+        self.last_use.as_ref().map(|event| {
+            note(format!("{} · {} · {}", tr("Last use on this device"), when(event.created_at),
+                crate::settings_page::activity::action(event)))
+        })
+    }
+
+    pub(super) fn journal_card(&self) -> Option<Stateful<Div>> {
+        if matches!(self.journal, Journal::Closed) {
+            return None;
+        }
         let owner = self.selected.and_then(|id| self.item_account(id))
             .and_then(|id| self.account_rows.iter().find(|row| row.0 == id).map(|row| row.1.as_ref()))
             .unwrap_or(self.account_name.as_ref());
-        let header = div().flex().flex_wrap().items_center().gap(px(10.))
-            .child(button("item-journal", if expanded { tr("Hide history") } else { tr("View history") }, ButtonTone::Secondary, true)
-                .on_click(cx.listener(|this, _, window, cx| this.open_journal(window, cx))))
-            .when_some(self.last_use.as_ref(), |row,event| row.child(
-                note(format!("{} · {} · {}",tr("Last use on this device"),when(event.created_at),crate::settings_page::activity::action(event)))
-                    .flex_1().min_w_0()));
-        if !expanded { return header }
         let card = div().flex().flex_col().gap(px(10.))
             .child(if self.timeline_request.is_some() {
                 note(tr("Loading history…"))
             } else {
-                timeline(self.timeline.as_deref(), expanded, owner)
+                timeline(self.timeline.as_deref(), owner)
             });
         let content = match &self.journal {
+            Journal::Loading(_) if self.timeline_request.is_some() => card,
             Journal::Closed => card,
             Journal::Loading(_) => card.child(note(tr("Loading history…"))),
             Journal::Open(Err(_)) => card.child(problem(tr("Local activity unavailable."))),
@@ -232,8 +236,9 @@ impl MainScreen {
                 card.child(note(tr("Recent local activity"))).child(rows.build())
             }
         };
-        div().flex().flex_col().gap(px(8.)).child(header)
-            .child(div().id("entry-activity-scroll").max_h(px(280.)).overflow_y_scroll().child(content))
+        Some(div().id("entry-activity-scroll")
+            .debug_selector(|| "entry-activity-scroll".into())
+            .max_h(px(320.)).overflow_y_scroll().child(content))
     }
 
     fn change_alerts(&mut self, keys: Vec<String>, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,6 +466,17 @@ mod tests {
             screen.open_journal(window, cx);
             assert!(matches!(&screen.journal, Journal::Open(Ok(events)) if events.is_empty()));
         });
+        cx.run_until_parked();
+        let history = cx.debug_bounds("item-journal").expect("history action");
+        let panel = cx.debug_bounds("entry-activity-scroll").expect("expanded history");
+        assert!(panel.top() >= history.bottom());
+        cx.simulate_click(history.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-activity-scroll").is_none());
+        assert_eq!(cx.debug_bounds("item-journal"), Some(history));
+        cx.simulate_click(history.center(), gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-activity-scroll").is_some());
         // Windows keeps the database file locked until the window releases its store.
         drop((screen, slot, _root));
         cx.update(|window, _| window.remove_window());
