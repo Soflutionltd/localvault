@@ -28,14 +28,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         setupUI()
     }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        allEntries = MacAutofillStore.loadEntries()
-        filteredEntries = allEntries
-        tableView.reloadData()
-        updateEmptyState()
-    }
-
     private func setupUI() {
         titleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -99,10 +91,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     @objc private func cancelTapped() {
+        registrationInProgress = false
+        saveRegistration = nil
         cancelRequest(.userCanceled)
     }
 
     @objc private func rowActivated() {
+        guard registrationPanel == nil else { return }
         let row = tableView.selectedRow
         guard row >= 0 else { return }
         if isPasskeyPicker {
@@ -148,13 +143,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         isPasskeyPicker = true
         activePasskeyParams = requestParameters
         let rp = requestParameters.relyingPartyIdentifier.lowercased()
-        let allowed = Set(requestParameters.allowedCredentials.map { MacPasskeyCrypto.encodeBase64Url($0) })
+        let allowed = Set(requestParameters.allowedCredentials)
         allPasskeys = MacAutofillStore.loadPasskeys().filter { pk in
             guard pk.rpId.lowercased() == rp else { return false }
-            if !allowed.isEmpty && !allowed.contains(pk.credentialId) {
-                return false
-            }
-            return true
+            guard let id = MacPasskeyCrypto.decodeBase64Flexible(pk.credentialId), !id.isEmpty else { return false }
+            return allowed.isEmpty || allowed.contains(id)
         }
         filteredPasskeys = allPasskeys
         applySearchFilter()
@@ -201,42 +194,133 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
+    // Registration is an explicit action, never a search for an existing password.
+    private var saveRegistration: (() -> Void)?
+    private var registrationInProgress = false
+    private var registrationPanel: NSView?
+    private let saveButton = NSButton(title: "", target: nil, action: nil)
+    private let registrationStatus = NSTextField(wrappingLabelWithString: "")
+
     @available(macOS 14.0, *)
     override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
-        guard let pkRequest = registrationRequest as? ASPasskeyCredentialRequest,
-              let identity = pkRequest.credentialIdentity as? ASPasskeyCredentialIdentity
+        guard let request = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
         else {
             cancelRequest(.failed)
             return
         }
-        let rpId = identity.relyingPartyIdentifier
-        let userName = identity.userName
-        let userHandle = identity.userHandle
-
-        authenticateWithBiometrics(reason: "Enregistrer une clé d'accès pour \(rpId) dans LocalVault") { [weak self] in
+        let site = identity.relyingPartyIdentifier
+        let user = identity.userName
+        let verify = request.userVerificationPreference != .discouraged
+        showRegistration(site: site, user: user, verify: verify)
+        saveRegistration = { [weak self] in
             guard let self else { return }
-            guard let created = MacPasskeyCrypto.createPasskey(
-                rpId: rpId,
-                rpName: rpId,
-                userName: userName,
-                userDisplayName: userName,
-                userHandle: userHandle
-            ) else {
-                self.cancelRequest(.failed)
-                return
-            }
-            MacAutofillStore.appendPendingPasskey(created.passkey) {
-                DispatchQueue.main.async {
-                    let credential = ASPasskeyRegistrationCredential(
-                        relyingParty: rpId,
-                        clientDataHash: pkRequest.clientDataHash,
-                        credentialID: created.credentialID,
-                        attestationObject: created.attestationObject
-                    )
-                    self.extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+            let create = { [weak self] in
+                guard let self, self.registrationInProgress else { return }
+                guard let created = MacPasskeyCrypto.createPasskey(
+                    rpId: site, rpName: site, userName: user, userDisplayName: user,
+                    userHandle: identity.userHandle, userVerified: verify
+                ) else {
+                    self.registrationFailed()
+                    return
+                }
+                self.cancelButton.isEnabled = false
+                MacAutofillStore.appendPendingPasskey(created.passkey) { saved in
+                    DispatchQueue.main.async {
+                        guard saved else {
+                            self.registrationFailed()
+                            return
+                        }
+                        self.saveRegistration = nil
+                        let credential = ASPasskeyRegistrationCredential(
+                            relyingParty: site, clientDataHash: request.clientDataHash,
+                            credentialID: created.credentialID, attestationObject: created.attestationObject
+                        )
+                        self.extensionContext.completeRegistrationRequest(using: credential, completionHandler: nil)
+                    }
                 }
             }
+            if verify {
+                self.isAuthenticated = false
+                self.authenticateWithBiometrics(reason: "\(self.registrationCopy.save) · \(site)", onSuccess: create)
+            } else {
+                create()
+            }
         }
+    }
+
+    private typealias Copy = (title: String, save: String, cancel: String, verify: String, confirm: String, failure: String)
+    private var registrationCopy: Copy {
+        switch Locale.preferredLanguages.first?.prefix(2) {
+        case "fr": return ("Enregistrer une clé d’accès ?", "Enregistrer", "Annuler", "Le Mac vous demandera de confirmer avec Touch ID ou votre mot de passe.", "Confirmez l’enregistrement de cette clé dans LocalVault.", "Enregistrement impossible. Ouvrez LocalVault et réessayez.")
+        case "de": return ("Passkey speichern?", "Speichern", "Abbrechen", "Bestätigen Sie am Mac mit Touch ID oder Ihrem Passwort.", "Bestätigen Sie das Speichern in LocalVault.", "Speichern fehlgeschlagen. Öffnen Sie LocalVault und versuchen Sie es erneut.")
+        case "it": return ("Salvare la passkey?", "Salva", "Annulla", "Il Mac chiederà conferma con Touch ID o la password.", "Conferma il salvataggio in LocalVault.", "Salvataggio non riuscito. Apri LocalVault e riprova.")
+        case "es": return ("¿Guardar llave de acceso?", "Guardar", "Cancelar", "El Mac pedirá confirmar con Touch ID o la contraseña.", "Confirma que quieres guardar la llave en LocalVault.", "No se pudo guardar. Abre LocalVault e inténtalo de nuevo.")
+        case "pt": return ("Guardar chave de acesso?", "Guardar", "Cancelar", "O Mac pedirá confirmação com Touch ID ou a palavra-passe.", "Confirme que quer guardar a chave no LocalVault.", "Não foi possível guardar. Abra o LocalVault e tente novamente.")
+        default: return ("Save a passkey?", "Save", "Cancel", "Your Mac will ask you to confirm with Touch ID or your password.", "Confirm that you want to save this passkey in LocalVault.", "Could not save. Open LocalVault and try again.")
+        }
+    }
+
+    func showRegistration(site: String, user: String, verify: Bool) {
+        _ = view
+        registrationPanel?.removeFromSuperview()
+        [searchField, scrollView, emptyLabel].forEach { $0.isHidden = true }
+        preferredContentSize = NSSize(width: 420, height: 235)
+        cancelButton.title = registrationCopy.cancel
+        let heading = NSTextField(labelWithString: registrationCopy.title)
+        heading.font = .systemFont(ofSize: 17, weight: .semibold)
+        let domain = NSTextField(labelWithString: site)
+        let account = NSTextField(labelWithString: user)
+        for label in [domain, account] {
+            label.lineBreakMode = .byTruncatingMiddle
+            label.toolTip = label.stringValue
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        domain.font = .systemFont(ofSize: 14, weight: .medium)
+        account.textColor = .secondaryLabelColor
+        registrationStatus.font = .systemFont(ofSize: 12)
+        registrationStatus.textColor = .secondaryLabelColor
+        registrationStatus.stringValue = verify ? registrationCopy.verify : registrationCopy.confirm
+        saveButton.title = registrationCopy.save
+        saveButton.target = self
+        saveButton.action = #selector(confirmRegistration)
+        saveButton.bezelStyle = .rounded
+        saveButton.controlSize = .large
+        saveButton.keyEquivalent = "\r"
+        let panel = NSStackView(views: [heading, domain, account, registrationStatus, saveButton])
+        panel.orientation = .vertical
+        panel.alignment = .leading
+        panel.spacing = 6
+        panel.setCustomSpacing(12, after: heading)
+        panel.setCustomSpacing(12, after: account)
+        panel.setCustomSpacing(12, after: registrationStatus)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
+            panel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: cancelButton.trailingAnchor),
+            panel.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -14),
+            domain.widthAnchor.constraint(equalTo: panel.widthAnchor),
+            account.widthAnchor.constraint(equalTo: panel.widthAnchor),
+            registrationStatus.widthAnchor.constraint(equalTo: panel.widthAnchor),
+        ])
+        registrationPanel = panel
+    }
+
+    @objc private func confirmRegistration() {
+        guard !registrationInProgress, let saveRegistration else { return }
+        registrationInProgress = true
+        saveButton.isEnabled = false
+        saveRegistration()
+    }
+
+    private func registrationFailed() {
+        registrationStatus.stringValue = registrationCopy.failure
+        registrationStatus.textColor = .systemRed
+        cancelButton.isEnabled = true
+        saveButton.isEnabled = true
+        registrationInProgress = false
     }
 
     private func authenticateWithBiometrics(reason: String, onSuccess: @escaping () -> Void) {
@@ -315,22 +399,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(macOS 14.0, *)
     private func matchPasskey(identity: any ASCredentialIdentity, in list: [MacAutofillPasskey]) -> MacAutofillPasskey? {
-        if let rec = identity.recordIdentifier,
-           let found = list.first(where: { $0.credentialId == rec })
-        {
-            return found
+        // A password entry or another key with the same email is not interchangeable.
+        guard let requested = identity as? ASPasskeyCredentialIdentity,
+              !requested.credentialID.isEmpty else { return nil }
+        return list.first {
+            $0.rpId.lowercased() == requested.relyingPartyIdentifier.lowercased()
+                && MacPasskeyCrypto.decodeBase64Flexible($0.credentialId) == requested.credentialID
+                && (requested.userHandle.isEmpty || MacPasskeyCrypto.decodeBase64Flexible($0.userHandleB64) == requested.userHandle)
         }
-        if let pkIdent = identity as? ASPasskeyCredentialIdentity {
-            let targetId = MacPasskeyCrypto.encodeBase64Url(pkIdent.credentialID)
-            if let found = list.first(where: { $0.credentialId == targetId }) {
-                return found
-            }
-            return list.first {
-                $0.rpId.lowercased() == pkIdent.relyingPartyIdentifier.lowercased()
-                    && $0.userName.lowercased() == pkIdent.userName.lowercased()
-            }
-        }
-        return nil
     }
 
     private func filterEntries(
@@ -390,6 +466,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func updateEmptyState() {
+        guard registrationPanel == nil else { return }
         if isPasskeyPicker {
             emptyLabel.stringValue = "Aucune clé d'accès LocalVault pour ce site."
             emptyLabel.isHidden = !filteredPasskeys.isEmpty

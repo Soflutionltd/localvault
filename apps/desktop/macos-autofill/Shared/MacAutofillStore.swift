@@ -61,6 +61,31 @@ enum MacAutofillStore {
     static let entriesFileName = "autofill.idx"
     static let passkeysFileName = "autofill_passkeys.idx"
     static let pendingPasskeysFileName = "pending_passkeys.idx"
+    private static let importingFileName = "importing_passkeys.idx"
+
+    // The host and the credential provider are separate processes. Move an encrypted
+    // batch aside before import so acknowledging it cannot erase a newer registration.
+    private static func withQueueLock<T>(in dir: URL, _ body: () -> T?) -> T? {
+        let fd = open(dir.appendingPathComponent("passkey-queue.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return nil }
+        defer { flock(fd, LOCK_UN) }
+        return body()
+    }
+
+    static func takeImportBatch(in dir: URL) -> Bool {
+        withQueueLock(in: dir) {
+            let target = dir.appendingPathComponent(importingFileName)
+            if FileManager.default.fileExists(atPath: target.path) { return true }
+            let source = dir.appendingPathComponent(pendingPasskeysFileName)
+            guard FileManager.default.fileExists(atPath: source.path) else { return false }
+            do {
+                try FileManager.default.moveItem(at: source, to: target)
+                return true
+            } catch { return false }
+        } ?? false
+    }
 
     private static let magic = Data("LVIX".utf8)
     private static let entriesAad = Data("localvault-mac-autofill-v1".utf8)
@@ -79,7 +104,8 @@ enum MacAutofillStore {
     }
 
     static func saveAll(entries: [MacAutofillEntry], passkeys: [MacAutofillPasskey], completion: (() -> Void)? = nil) {
-        let pending = loadPendingPasskeys()
+        let importing: [MacAutofillPasskey] = readEncrypted(fileName: importingFileName, aad: pendingAad) ?? []
+        let pending = importing + loadPendingPasskeys()
         var mergedPasskeys = passkeys
         for pk in pending where !mergedPasskeys.contains(where: { $0.credentialId == pk.credentialId }) {
             mergedPasskeys.append(pk)
@@ -97,19 +123,31 @@ enum MacAutofillStore {
         readEncrypted(fileName: passkeysFileName, aad: passkeysAad) ?? []
     }
 
-    static func appendPendingPasskey(_ passkey: MacAutofillPasskey, completion: (() -> Void)? = nil) {
-        var pending = loadPendingPasskeys()
-        if !pending.contains(where: { $0.credentialId == passkey.credentialId }) {
-            pending.append(passkey)
+    static func appendPendingPasskey(_ passkey: MacAutofillPasskey, completion: @escaping (Bool) -> Void) {
+        // Never replace an unreadable queue or report a credential that was not persisted.
+        guard let dir = containerDirectory() else { completion(false); return }
+        let saved: Bool? = withQueueLock(in: dir) {
+            var pending: [MacAutofillPasskey] = []
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(pendingPasskeysFileName).path) {
+                guard let existing: [MacAutofillPasskey] = readEncrypted(fileName: pendingPasskeysFileName, aad: pendingAad) else {
+                    return false
+                }
+                pending = existing
+            }
+            if !pending.contains(where: { $0.credentialId == passkey.credentialId }) {
+                pending.append(passkey)
+            }
+            return writeEncrypted(pending, fileName: pendingPasskeysFileName, aad: pendingAad)
+                && loadPendingPasskeys().contains(where: { $0.credentialId == passkey.credentialId })
         }
-        _ = writeEncrypted(pending, fileName: pendingPasskeysFileName, aad: pendingAad)
+        guard saved == true else { completion(false); return }
 
         var current = loadPasskeys()
         if !current.contains(where: { $0.credentialId == passkey.credentialId }) {
             current.append(passkey)
         }
         _ = writeEncrypted(current, fileName: passkeysFileName, aad: passkeysAad)
-        registerIdentities(entries: loadEntries(), passkeys: current, completion: completion)
+        registerIdentities(entries: loadEntries(), passkeys: current) { completion(true) }
     }
 
     static func loadPendingPasskeys() -> [MacAutofillPasskey] {
@@ -117,8 +155,9 @@ enum MacAutofillStore {
     }
 
     static func peekPendingPasskeysCxfJson() -> String? {
-        let pending = loadPendingPasskeys()
-        guard !pending.isEmpty else { return nil }
+        guard let dir = containerDirectory(), takeImportBatch(in: dir),
+              let pending: [MacAutofillPasskey] = readEncrypted(fileName: importingFileName, aad: pendingAad),
+              !pending.isEmpty else { return nil }
         let items: [[String: Any]] = pending.map { pk in
             let now = pk.createdAtUnix ?? Int64(Date().timeIntervalSince1970)
             let cred: [String: Any] = [
@@ -161,7 +200,7 @@ enum MacAutofillStore {
 
     static func clearPendingPasskeys() {
         if let dir = containerDirectory() {
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent(pendingPasskeysFileName))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(importingFileName))
         }
     }
 
@@ -170,6 +209,7 @@ enum MacAutofillStore {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(entriesFileName))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(passkeysFileName))
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(pendingPasskeysFileName))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(importingFileName))
         }
         MacKeychainHelper.delete(account: "autofill-index-key")
         ASCredentialIdentityStore.shared.removeAllCredentialIdentities { _, _ in
@@ -291,8 +331,10 @@ enum MacAutofillStore {
 }
 
 enum MacPasskeyCrypto {
-    // UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) | AT (0x40) = 0x5D
-    private static let flagsRegistration: UInt8 = 0x5D
+    // Explicit save supplies UP. Only a successful verification supplies UV.
+    static func registrationFlags(userVerified: Bool) -> UInt8 {
+        0x59 | (userVerified ? 0x04 : 0)
+    }
     // UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) = 0x1D
     private static let flagsAssertion: UInt8 = 0x1D
 
@@ -314,7 +356,8 @@ enum MacPasskeyCrypto {
         rpName: String,
         userName: String,
         userDisplayName: String,
-        userHandle: Data
+        userHandle: Data,
+        userVerified: Bool
     ) -> RegistrationResult? {
         let normalizedRp = rpId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalizedRp.isEmpty else { return nil }
@@ -336,7 +379,7 @@ enum MacPasskeyCrypto {
         let rpHash = Data(SHA256.hash(data: Data(normalizedRp.utf8)))
         var authData = Data()
         authData.append(rpHash)
-        authData.append(flagsRegistration)
+        authData.append(registrationFlags(userVerified: userVerified))
         authData.append(contentsOf: [0, 0, 0, 0])
         authData.append(Data(repeating: 0, count: 16))
         var credLenBE = UInt16(credentialID.count).bigEndian

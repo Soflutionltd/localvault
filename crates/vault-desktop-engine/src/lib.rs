@@ -5921,6 +5921,10 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             if account_ids.is_empty() {
                 return Err("coffre verrouillé".into());
             }
+            // The native provider may have just saved a passkey, without a new unlock.
+            if account_ids.contains(&resolve_account_id(state, None)) {
+                import_pending_macos_passkeys(state);
+            }
             let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
             let mut results = Vec::new();
             for acc_id in account_ids {
@@ -6493,11 +6497,10 @@ async fn bind_account_store(
     Ok(status(state))
 }
 
-fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
-    if !macos::macos_autofill_available() {
-        return 0;
-    }
-    // 1. Drain any passkeys newly registered via the native macOS Credential Provider Extension
+fn import_pending_macos_passkeys(state: &AppState) {
+    // Serialize the browser lookup and the ordinary macOS sync.
+    static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = IMPORT.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(pending_cxf) = macos::peek_pending_macos_passkeys() {
         let primary_id = resolve_account_id(state, None);
         let imported = with_account_store_mut(state, &primary_id, |store| {
@@ -6509,8 +6512,15 @@ fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
             macos::clear_pending_macos_passkeys();
         }
     }
+}
 
-    // 2. Collect all active login entries + passkeys across unlocked sessions
+fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
+    if !macos::macos_autofill_available() {
+        return 0;
+    }
+    import_pending_macos_passkeys(state);
+
+    // Collect all active login entries + passkeys across unlocked sessions
     let account_ids = ordered_unlocked_account_ids(state);
     if account_ids.is_empty() {
         return 0;
