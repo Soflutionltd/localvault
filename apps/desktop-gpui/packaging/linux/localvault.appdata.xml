@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.soflution.localvault</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-PolyForm-Shield-1.0.0</project_license>
+  <name>LocalVault</name>
+  <summary>Manage passwords and passkeys in encrypted local vaults</summary>
+  <description>
+    <p>Store passwords, notes and verification codes in encrypted vaults on your devices. Organize entries by vault and find them with search.</p>
+    <p>Use the browser extension to fill in sign-in forms and save new logins.</p>
+  </description>
+  <launchable type="desktop-id">com.soflution.localvault.desktop</launchable>
+  <provides><binary>localvault</binary></provides>
+  <url type="homepage">https://github.com/Soflutionltd/localvault</url>
+  <url type="bugtracker">https://github.com/Soflutionltd/localvault/issues</url>
+  <developer_name>Soflution Ltd</developer_name>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.24" date="2026-12-16"/>
+  </releases>
+</component>

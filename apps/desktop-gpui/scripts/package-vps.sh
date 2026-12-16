@@ -22,7 +22,9 @@ linux)
         strip --strip-unneeded "$bin/${name%-gpui}"
     done
     install -m644 ../desktop/src-tauri/icons/128x128@2x.png "$share/icons/hicolor/256x256/apps/localvault.png"
-    cat > "$share/applications/localvault.desktop" <<'DESKTOP'
+    install -Dm644 packaging/linux/localvault.appdata.xml "$share/metainfo/com.soflution.localvault.appdata.xml"
+    appstreamcli validate --no-net "$share/metainfo/com.soflution.localvault.appdata.xml"
+    cat > "$share/applications/com.soflution.localvault.desktop" <<'DESKTOP'
 [Desktop Entry]
 Name=LocalVault
 Comment=Gestionnaire de mots de passe
@@ -33,7 +35,7 @@ Terminal=false
 Icon=localvault
 MimeType=x-scheme-handler/otpauth;application/x-localvault-invitation;
 DESKTOP
-    desktop-file-validate "$share/applications/localvault.desktop"
+    desktop-file-validate "$share/applications/com.soflution.localvault.desktop"
     cat > "$share/mime/packages/localvault.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
@@ -63,7 +65,7 @@ CONTROL
     rm "$app/DEBIAN/control"
     rmdir "$app/DEBIAN"
     ln -s usr/bin/localvault "$app/AppRun"
-    cp "$share/applications/localvault.desktop" "$app/localvault.desktop"
+    cp "$share/applications/com.soflution.localvault.desktop" "$app/com.soflution.localvault.desktop"
     cp "$share/icons/hicolor/256x256/apps/localvault.png" "$app/localvault.png"
     cd "$stage"
     curl -fsSL --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o tool
