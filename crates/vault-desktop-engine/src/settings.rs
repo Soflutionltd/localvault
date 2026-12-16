@@ -651,7 +651,7 @@ impl Settings {
 #[cfg(feature = "gpui-unlock")]
 mod gpui_unlock;
 
-fn save_to_path(settings: &impl Serialize, path: &Path) -> Result<(), String> {
+pub(super) fn save_to_path(settings: &impl Serialize, path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }

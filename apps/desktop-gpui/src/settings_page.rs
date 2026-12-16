@@ -7,6 +7,7 @@ mod about;
 mod account;
 mod backup;
 mod browser;
+mod mcp;
 pub mod logic;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -155,7 +156,6 @@ enum After {
     /// The reminder that a password cannot be reset, and the way to the recovery key.
     RecoveryLink,
     /// What the confirmation of the agents' actions protects, in its current state.
-    AgentNote,
     /// Dates, partial failures and manual refresh for consented sources.
     Watchtower,
 }
@@ -357,14 +357,6 @@ fn sections(pane: Pane) -> Vec<Section> {
                     toggle("always_show_wifi_qr", "Toujours afficher les codes QR Wi-Fi", ""),
                 ],
             ),
-            Section {
-                after: Some(After::AgentNote),
-                ..section(
-                    Some("Agents IA (MCP)"),
-                    None,
-                    vec![toggle("mcp_confirm_sensitive", "Confirmer les actions sensibles des agents avec Touch ID", "")],
-                )
-            },
         ],
         Pane::Privacy => vec![
             section(
@@ -613,6 +605,7 @@ pub struct SettingsPage {
     cloud: Value,
     /// The backend's `list_vaults`: who may read each vault.
     engine_vaults: Value,
+    mcp_editor: Result<mcp::Editor, String>,
     watch_summary: Vec<String>,
     watch_busy: bool,
     watch_notice: Option<SharedString>,
@@ -749,6 +742,7 @@ impl SettingsPage {
             backup: None,
             cloud: Value::Null,
             engine_vaults: Value::Null,
+            mcp_editor: mcp::Editor::load(),
             watch_summary: Vec::new(),
             watch_busy: false,
             watch_notice: None,
@@ -1463,12 +1457,6 @@ impl SettingsPage {
                     )
                     .into_any_element()
             }
-            After::AgentNote => note(if self.values["mcp_confirm_sensitive"].as_bool().unwrap_or(true) {
-                "Suppression définitive, déplacement vers un autre coffre et lecture d'une pièce jointe attendent votre empreinte ou le mot de passe de votre session. Seule l'app peut changer ce réglage, jamais un agent."
-            } else {
-                "Moins sûr : un agent, ou un programme qui se fait passer pour lui, peut supprimer, déplacer ou lire une pièce jointe sans vous. Le plan avant chaque modification reste demandé."
-            })
-            .into_any_element(),
             After::Watchtower => {
                 let ready = !self.watch_summary.is_empty() && !self.watch_busy;
                 div().flex().flex_col().gap(px(7.))

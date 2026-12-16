@@ -78,7 +78,7 @@ fn read_tools_schema() -> Value {
         },
         {
             "name": "get_item",
-            "description": "Retrieve full details of a specific item by UUID, including username, password, URLs, notes, and current 2FA code.",
+            "description": "Retrieve item details by UUID, subject to MCP permissions. Passwords, notes and custom fields may be withheld independently of the current 2FA code.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

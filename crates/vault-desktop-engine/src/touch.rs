@@ -392,7 +392,7 @@ mod imp {
     }
 
     pub async fn confirm_presence(_reason: &str) -> Result<(), String> {
-        Err("Aucune confirmation système (Touch ID, Windows Hello) sur cet appareil : désactivez la confirmation des actions de l'agent dans Réglages > Sécurité pour les autoriser.".to_string())
+        Err("La confirmation système est indisponible sur cet appareil. Action refusée.".to_string())
     }
 }
 

@@ -6,9 +6,9 @@
 //! - no tool returns a password, except `mcp_get_field`, which returns the one field asked for;
 //! - every call that reads a secret or changes something is written to the activity log (kind "agent").
 //!
-//! Sensitive actions also wait for Touch ID / Windows Hello in `handle_ipc_async` (see `touch_reason`), unless the
-//! person turned that off in Settings > Security.
+//! Permission checks run against the resolved vault inside each store callback.
 
+use super::mcp_policy::{Access, Permission};
 use super::*;
 
 pub(crate) const AGENT_ACTIVITY_KIND: &str = "agent";
@@ -37,23 +37,27 @@ pub(crate) fn touch_reason(cmd: &str, request: &Value) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn handle(state: &AppState, cmd: &str, request: &Value) -> Result<Value, String> {
-    match cmd {
-        "mcp_create_item" => create_item(state, request),
-        "mcp_update_item" => update_item(state, request),
-        "mcp_set_password" => set_password(state, request),
-        "mcp_move_item" => move_or_copy(state, request, false),
-        "mcp_copy_item" => move_or_copy(state, request, true),
-        "mcp_archive_item" => archive_item(state, request),
-        "mcp_restore_item" => restore_item(state, request),
-        "mcp_delete_item" => delete_item(state, request),
-        "mcp_add_attachment" => add_attachment(state, request),
-        "mcp_get_attachment" => get_attachment(state, request),
-        "mcp_get_field" => get_field(state, request),
-        "mcp_password_health" => password_health(state),
-        "mcp_audit_log" => audit_log(state, request),
+pub(crate) fn handle(state: &AppState, cmd: &str, request: &Value, access: &mut Access) -> Result<Value, String> {
+    let mut result = match cmd {
+        "mcp_create_item" => create_item(state, request, access),
+        "mcp_update_item" => update_item(state, request, access),
+        "mcp_set_password" => set_password(state, request, access),
+        "mcp_move_item" => move_or_copy(state, request, false, access),
+        "mcp_copy_item" => move_or_copy(state, request, true, access),
+        "mcp_archive_item" => archive_item(state, request, access),
+        "mcp_restore_item" => restore_item(state, request, access),
+        "mcp_delete_item" => delete_item(state, request, access),
+        "mcp_add_attachment" => add_attachment(state, request, access),
+        "mcp_get_attachment" => get_attachment(state, request, access),
+        "mcp_get_field" => get_field(state, request, access),
+        "mcp_password_health" => password_health(state, access),
+        "mcp_audit_log" => audit_log(state, request, access),
         other => Err(format!("commande inconnue : {other}")),
+    }?;
+    if result["status"] == "plan" {
+        result["waits_for_touch_id"] = json!(access.waits);
     }
+    Ok(result)
 }
 
 /// Records an agent access in the item's account activity log. Logging must never block the action itself.
@@ -115,14 +119,6 @@ fn applied(summary: String, extra: Value) -> Value {
         }
     }
     reply
-}
-
-fn sensitive_enabled(state: &AppState) -> bool {
-    state
-        .settings
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .mcp_confirm_sensitive
 }
 
 fn vault_name(store: &Store, vault_id: Uuid) -> String {
@@ -291,7 +287,7 @@ fn draft_from(item: &Item) -> ItemDraft {
     }
 }
 
-fn create_item(state: &AppState, request: &Value) -> Result<Value, String> {
+fn create_item(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let title = text(request, "title").ok_or("title manquant")?.to_string();
     let kind = match text(request, "kind") {
         Some(raw) => ItemKind::parse(raw).ok_or_else(|| format!("type de fiche inconnu : {raw}"))?,
@@ -319,6 +315,7 @@ fn create_item(state: &AppState, request: &Value) -> Result<Value, String> {
             .into_iter()
             .find(|vault| vault.kind == VaultKind::Personal)
             .map(|vault| vault.id);
+        access.require(requested_vault.or(existing_personal), &[Permission::Create], !confirmed)?;
         let vault_id = match (requested_vault, existing_personal) {
             (Some(vault_id), _) => Some(vault_id),
             (None, Some(personal)) => Some(personal),
@@ -379,7 +376,7 @@ fn create_item(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn update_item(state: &AppState, request: &Value) -> Result<Value, String> {
+fn update_item(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     if request.get("password").is_some() || request.get("generate").is_some() {
         return Err("changez le mot de passe avec set_password, qui garde l'ancien dans l'historique".into());
@@ -388,6 +385,7 @@ fn update_item(state: &AppState, request: &Value) -> Result<Value, String> {
     with_item_store_mut(state, item_id, |store| {
         let item = ui(store.get_item(item_id))?;
         require_writable(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Edit], !confirmed)?;
         let mut draft = draft_from(&item);
         let mut changes = Vec::new();
         if let Some(title) = text(request, "title")
@@ -484,7 +482,7 @@ fn today_utc() -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn set_password(state: &AppState, request: &Value) -> Result<Value, String> {
+fn set_password(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let password = NewPassword::from_request(request)?;
     if matches!(password, NewPassword::Keep) {
@@ -494,6 +492,7 @@ fn set_password(state: &AppState, request: &Value) -> Result<Value, String> {
     with_item_store_mut(state, item_id, |store| {
         let item = ui(store.get_item(item_id))?;
         require_writable(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Edit], !confirmed)?;
         let summary = format!("Change the password of “{}”", item.title);
         if !confirmed {
             let mut changes = vec![password.describe()];
@@ -535,7 +534,7 @@ fn set_password(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn move_or_copy(state: &AppState, request: &Value, copy: bool) -> Result<Value, String> {
+fn move_or_copy(state: &AppState, request: &Value, copy: bool, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let target_vault = match text(request, "vault_id") {
         Some(raw) => Some(parse_uuid(raw)?),
@@ -561,6 +560,19 @@ fn move_or_copy(state: &AppState, request: &Value, copy: bool) -> Result<Value, 
                 return Err("la fiche est déjà dans ce coffre".into());
             }
         }
+        let mut source = vec![Permission::Password];
+        if !copy { source.push(Permission::Edit); }
+        if item.totp_uri.is_some() { source.push(Permission::Totp); }
+        if !item.attachments.is_empty() { source.push(Permission::Attachment); }
+        // Check both sides before prompting. A copy cannot launder a denied secret.
+        access.require(Some(item.vault_id), &source, true)?;
+        access.require(Some(destination), &[Permission::Create], true)?;
+        if confirmed {
+            let from = access.require(Some(item.vault_id), &source, false);
+            let to = access.require(Some(destination), &[Permission::Create], false);
+            from?;
+            to?;
+        }
         let summary = format!(
             "{} “{}” from the vault “{}” to the vault “{}”",
             if copy { "Copy" } else { "Move" },
@@ -569,7 +581,7 @@ fn move_or_copy(state: &AppState, request: &Value, copy: bool) -> Result<Value, 
             vault_name(store, destination)
         );
         if !confirmed {
-            let waits = !copy && sensitive_enabled(state);
+            let waits = access.waits;
             let mut changes = Vec::new();
             if !copy {
                 changes.push("Everyone with access to the destination vault will see this item; people with access only to the current vault will no longer see it".into());
@@ -590,12 +602,13 @@ fn move_or_copy(state: &AppState, request: &Value, copy: bool) -> Result<Value, 
     })
 }
 
-fn archive_item(state: &AppState, request: &Value) -> Result<Value, String> {
+fn archive_item(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let confirmed = flag(request, "confirm");
     with_item_store_mut(state, item_id, |store| {
         let item = ui(store.get_item(item_id))?;
         require_writable(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Edit], !confirmed)?;
         if item.archived {
             return Err("la fiche est déjà archivée".into());
         }
@@ -613,7 +626,7 @@ fn archive_item(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn restore_item(state: &AppState, request: &Value) -> Result<Value, String> {
+fn restore_item(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let confirmed = flag(request, "confirm");
     with_item_store_mut(state, item_id, |store| {
@@ -625,6 +638,7 @@ fn restore_item(state: &AppState, request: &Value) -> Result<Value, String> {
             return Err("la fiche n'est ni archivée ni dans la corbeille".into());
         }
         require_writable(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Edit], !confirmed)?;
         let summary = format!(
             "Restore “{}” from {}",
             item.title,
@@ -639,7 +653,7 @@ fn restore_item(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn delete_item(state: &AppState, request: &Value) -> Result<Value, String> {
+fn delete_item(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let permanent = flag(request, "permanent");
     let confirmed = flag(request, "confirm");
@@ -649,6 +663,7 @@ fn delete_item(state: &AppState, request: &Value) -> Result<Value, String> {
             return Err("cette fiche a déjà été supprimée définitivement".into());
         }
         require_writable(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Delete], !confirmed)?;
         if !permanent && item.deleted {
             return Err("la fiche est déjà dans la corbeille : permanent: true la supprime définitivement".into());
         }
@@ -665,7 +680,7 @@ fn delete_item(state: &AppState, request: &Value) -> Result<Value, String> {
             } else {
                 vec!["restore_item brings it back while it is in the trash".into()]
             };
-            return Ok(plan(summary, changes, permanent && sensitive_enabled(state)));
+            return Ok(plan(summary, changes, access.waits));
         }
         if permanent {
             ui(store.purge_item(item_id))?;
@@ -681,7 +696,7 @@ fn delete_item(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn add_attachment(state: &AppState, request: &Value) -> Result<Value, String> {
+fn add_attachment(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     use base64::Engine as _;
 
     let item_id = required_uuid(request, "item_id")?;
@@ -703,6 +718,7 @@ fn add_attachment(state: &AppState, request: &Value) -> Result<Value, String> {
     with_item_store_mut(state, item_id, |store| {
         let item = ui(store.get_item(item_id))?;
         require_writable(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Edit], !confirmed)?;
         let summary = format!("Attach “{}” ({} bytes) to “{}”", name, bytes.len(), item.title);
         if !confirmed {
             let mut changes = Vec::new();
@@ -719,7 +735,7 @@ fn add_attachment(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn get_attachment(state: &AppState, request: &Value) -> Result<Value, String> {
+fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let wanted_id = text(request, "attachment_id").map(parse_uuid).transpose()?;
     let wanted_name = text(request, "name");
@@ -729,6 +745,7 @@ fn get_attachment(state: &AppState, request: &Value) -> Result<Value, String> {
     with_item_store(state, item_id, |_, store| {
         let item = ui(store.get_item(item_id))?;
         require_readable_secrets(store, item.vault_id)?;
+        access.require(Some(item.vault_id), &[Permission::Attachment], false)?;
         let attachment = item
             .attachments
             .iter()
@@ -754,12 +771,18 @@ fn get_attachment(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn get_field(state: &AppState, request: &Value) -> Result<Value, String> {
+fn get_field(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let field = text(request, "field").ok_or("field manquant")?;
     with_item_store(state, item_id, |_, store| {
         let item = ui(store.get_item(item_id))?;
         require_readable_secrets(store, item.vault_id)?;
+        let permission = match field {
+            "username" | "url" => Permission::Search,
+            "totp" => Permission::Totp,
+            _ => Permission::Password,
+        };
+        access.require(Some(item.vault_id), &[permission], false)?;
         let value = match field {
             "username" => item.username.clone(),
             "password" => item.password.to_string(),
@@ -781,7 +804,7 @@ fn get_field(state: &AppState, request: &Value) -> Result<Value, String> {
     })
 }
 
-fn password_health(state: &AppState) -> Result<Value, String> {
+fn password_health(state: &AppState, access: &mut Access) -> Result<Value, String> {
     let account_ids = ordered_unlocked_account_ids(state);
     if account_ids.is_empty() {
         return Err("coffre verrouillé".into());
@@ -793,7 +816,7 @@ fn password_health(state: &AppState) -> Result<Value, String> {
             Ok(all
                 .into_iter()
                 .filter(|item| {
-                    agents_may_read(store, item.vault_id)
+                    agents_may_read(store, item.vault_id) && access.searchable(item.vault_id)
                         && store
                             .vault_role(item.vault_id)
                             .is_ok_and(|role| role.can_reveal_secret())
@@ -843,7 +866,7 @@ fn password_health(state: &AppState) -> Result<Value, String> {
     }))
 }
 
-fn audit_log(state: &AppState, request: &Value) -> Result<Value, String> {
+fn audit_log(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let limit = request
         .get("limit")
         .and_then(Value::as_u64)
@@ -857,8 +880,8 @@ fn audit_log(state: &AppState, request: &Value) -> Result<Value, String> {
             Ok(events
                 .into_iter()
                 .filter(|event| {
-                    event.vault_id.as_deref().is_none_or(|raw| {
-                        Uuid::parse_str(raw).is_ok_and(|vault_id| agents_may_read(store, vault_id))
+                    event.vault_id.as_deref().is_some_and(|raw| {
+                        Uuid::parse_str(raw).is_ok_and(|vault_id| agents_may_read(store, vault_id) && access.searchable(vault_id))
                     })
                 })
                 .collect::<Vec<_>>())

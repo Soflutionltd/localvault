@@ -201,7 +201,7 @@ pub fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "delete_item",
-            "description": "Move an item to the trash, or with permanent: true erase it for good on every synced device (waits for Touch ID on the user's computer). Returns a plan unless confirm is true.",
+            "description": "Move an item to the trash, or with permanent: true erase it for good on every synced device (subject to MCP permissions, may require system confirmation). Returns a plan unless confirm is true.",
             "annotations": annotations(false, true),
             "inputSchema": {
                 "type": "object",

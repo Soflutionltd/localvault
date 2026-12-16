@@ -387,8 +387,16 @@ fn log_read(state: &AppState, account_id: &str, action: &'static str, item: &Ite
 }
 
 /// Answers an MCP read while every account is locked, from the vaults open to agents only.
-pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value) -> Result<Value, String> {
-    let readers = open_readers(state);
+pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value, access: &mut super::mcp_policy::Access) -> Result<Value, String> {
+    let mut readers = open_readers(state);
+    if matches!(cmd, "vaults" | "list_items" | "search") {
+        let target = request.get("vault_id").and_then(Value::as_str).and_then(|v| Uuid::parse_str(v).ok());
+        readers.retain(|open| {
+            let id = open.reader.vault_id();
+            target.is_none_or(|v| v == id) && access.searchable(id)
+        });
+        if readers.is_empty() { return Ok(if cmd == "vaults" { json!({"vaults": [], "accounts": [], "locked": true}) } else { json!({"items": []}) }); }
+    }
     if readers.is_empty() {
         return Err("coffre verrouillé".into());
     }
@@ -472,6 +480,7 @@ pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value) -> Res
                 .iter()
                 .find_map(|open| open.reader.get_item(item_id).ok().map(|item| (open, item)))
                 .ok_or("élément introuvable dans les coffres ouverts aux agents")?;
+            let disclosure = access.reveal(&item, cmd == "totp")?;
             if cmd == "totp" {
                 log_read(state, &open.entry.account_id, "two-factor code read by an agent while locked", &item);
                 let uri = item.totp_uri.as_deref().ok_or("code 2FA absent")?;
@@ -480,7 +489,7 @@ pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value) -> Res
             }
             log_read(state, &open.entry.account_id, "item read by an agent while locked", &item);
             let (acc_name, acc_color) = account_meta(state, &open.entry.account_id);
-            item_for_agent(&item, &open.entry.account_id, &acc_name, &acc_color)
+            item_for_agent(&item, &open.entry.account_id, &acc_name, &acc_color).map(|v| disclosure.filter(v))
         }
         other => Err(format!("commande indisponible tant que LocalVault est verrouillé : {other}")),
     }

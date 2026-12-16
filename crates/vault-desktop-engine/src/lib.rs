@@ -12,6 +12,7 @@ pub mod host;
 pub mod invitation_file;
 pub mod macos;
 pub mod mcp_tools;
+pub mod mcp_policy;
 pub mod screen_capture;
 pub mod settings;
 pub mod touch;
@@ -401,6 +402,10 @@ fn refresh_app_menu(state: &AppState) {
 pub enum Command {
     Status,
     GetSettings,
+    SetMcpPermissions {
+        previous: mcp_policy::Policy,
+        policy: mcp_policy::Policy,
+    },
     SaveSettings {
         settings: Settings,
     },
@@ -1145,6 +1150,10 @@ pub async fn dispatch(
                 .unwrap_or_else(|err| err.into_inner())
                 .clone();
             Ok(json!(current))
+        }
+        Command::SetMcpPermissions { previous, policy } => {
+            policy.save(state, previous).await?;
+            Ok(json!(true))
         }
         Command::SaveSettings { settings } => {
             let mut normalized = settings.normalized();
@@ -4657,6 +4666,41 @@ pub async fn handle_ipc_async(
         note_use();
     }
 
+    // The native host supplies the authenticated peer independently of the payload.
+    if state.persist_settings && is_mcp != agent_open::from_mcp_bridge(&state, &request) {
+        return Ok(json!({ "id": id, "ok": false, "error": "Client LocalVault non autorisé." }));
+    }
+    if is_mcp {
+        if !matches!(cmd, "vaults" | "list_items" | "search" | "reveal" | "totp" | "status")
+            && !mcp_tools::is_agent_command(cmd)
+        {
+            return Ok(json!({ "id": id, "ok": false, "error": "Commande MCP inconnue." }));
+        }
+        let policy = mcp_policy::Policy::load()?;
+        let mut access = mcp_policy::Access::new(policy.clone());
+        let reply = handle_ipc_inner(&state, &request, &mut access)?;
+        let Some(reason) = access.prompt() else { return Ok(reply) };
+        drop(reply);
+        let _guard = state.touch_unlock_lock.lock().await;
+        let reason = mcp_tools::touch_reason(cmd, &request).unwrap_or(&reason);
+        if state.generation() != generation || policy != mcp_policy::Policy::load()? {
+            return Err("Demande MCP expirée.".into());
+        }
+        if let Err(err) = touch::confirm_presence(reason).await {
+            return Ok(json!({ "id": id, "ok": false, "error": err }));
+        }
+        if state.generation() != generation || policy != mcp_policy::Policy::load()? {
+            return Err("Demande MCP expirée.".into());
+        }
+        if !agent_open::from_mcp_bridge(&state, &request) {
+            return Err("Client MCP révoqué.".into());
+        }
+        access.approve();
+        let reply = handle_ipc_inner(&state, &request, &mut access)?;
+        if access.prompt().is_some() { return Err("La demande MCP a changé.".into()); }
+        return Ok(reply);
+    }
+
     match cmd {
         "focus_desktop" => {
             if is_mcp {
@@ -4997,31 +5041,7 @@ pub async fn handle_ipc_async(
         _ => {}
     }
 
-    if is_mcp
-        && let Some(reason) = mcp_tools::touch_reason(cmd, &request)
-    {
-        let (enabled, required) = {
-            let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-            (settings.mcp_enabled, settings.mcp_confirm_sensitive)
-        };
-        let unlocked = !state
-            .sessions
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .is_empty();
-        if enabled && required && unlocked {
-            let _guard = state.touch_unlock_lock.lock().await;
-            if let Err(err) = touch::confirm_presence(reason).await {
-                return Ok(json!({
-                    "id": id,
-                    "ok": false,
-                    "error": format!("Action non autorisée sur l'ordinateur : {err}")
-                }));
-            }
-        }
-    }
-
-    handle_ipc(&state, request)
+    handle_ipc_inner(&state, &request, &mut mcp_policy::Access::new(mcp_policy::Policy::default()))
 }
 
 /// A session for a different account is never proof for the requested
@@ -5042,7 +5062,15 @@ fn browser_unlock_target(state: &AppState, request: &Value) -> Option<(String, b
     Some((id, open))
 }
 
+#[cfg(test)]
 fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, String> {
+    // Existing protocol fixtures simulate a user who has allowed all seven actions.
+    let mut policy = mcp_policy::Policy::default();
+    for p in mcp_policy::Permission::ALL { policy.set(None, p, mcp_policy::Decision::Allow); }
+    handle_ipc_inner(state, &request, &mut mcp_policy::Access::new(policy))
+}
+
+fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::Access) -> std::result::Result<Value, String> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
     let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
@@ -5135,8 +5163,8 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 "browser_show_badge": current_settings.browser_show_badge,
             }));
         }
-        if is_mcp && agent_open::serves(state, cmd) && agent_open::from_mcp_bridge(state, &request) {
-            return Ok(match agent_open::handle_locked(state, cmd, &request) {
+        if is_mcp && agent_open::serves(state, cmd) && agent_open::from_mcp_bridge(state, request) {
+            return Ok(match agent_open::handle_locked(state, cmd, request, access) {
                 Ok(mut value) => {
                     if let Some(object) = value.as_object_mut() {
                         object.insert("id".into(), id);
@@ -5152,7 +5180,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         );
     }
 
-    let requested_vault_ids = parse_vault_ids(&request);
+    let requested_vault_ids = parse_vault_ids(request);
     let current_settings = state
         .settings
         .lock()
@@ -5174,16 +5202,23 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
         return Err("Compte indisponible.".into());
     }
     let admitted = vaults_admitted_to_client(state, is_mcp, scope);
-    let vault_ids = Some(match vault_ids {
+    let mut vault_ids = Some(match vault_ids {
         Some(chosen) => chosen.intersection(&admitted).copied().collect(),
         None => admitted,
     });
+
+    if is_mcp && matches!(cmd, "vaults" | "list_items" | "search") {
+        let target = request.get("vault_id").and_then(Value::as_str).and_then(|v| Uuid::parse_str(v).ok());
+        if let Some(ids) = vault_ids.as_mut() {
+            ids.retain(|id| target.is_none_or(|v| v == *id) && access.searchable(*id));
+        }
+    }
 
     if mcp_tools::is_agent_command(cmd) {
         if !is_mcp {
             return Ok(json!({ "id": id, "ok": false, "error": "commande réservée aux agents MCP" }));
         }
-        return Ok(match mcp_tools::handle(state, cmd, &request) {
+        return Ok(match mcp_tools::handle(state, cmd, request, access) {
             Ok(mut value) => {
                 if let Some(object) = value.as_object_mut() {
                     object.insert("id".into(), id);
@@ -5259,6 +5294,7 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
             let accounts_out: Vec<Value> = current_settings
                 .accounts
                 .iter()
+                .filter(|acc| !is_mcp || all.iter().any(|v| v["account_id"] == acc.id))
                 .map(|acc| {
                     json!({
                         "id": acc.id,
@@ -5513,18 +5549,18 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                     .unwrap_or(true);
                 Ok((acc_id.to_string(), found, force_autofill_only || role_af))
             })?;
-            if is_mcp && cmd == "totp" && is_af_only {
-                return Err(
-                    "coffre en remplissage seul : ses codes à deux facteurs restent illisibles pour un agent"
-                        .into(),
-                );
-            }
+            // The browser's autofill-only response may include a code for filling.
+            // Never forward that response to an agent, even for a whole-item read.
+            let disclosure = if is_mcp {
+                if is_af_only { return Err("Coffre en remplissage seul.".into()); }
+                Some(access.reveal(&item, cmd == "totp")?)
+            } else {
+                None
+            };
             if is_mcp {
                 let _ = with_item_store(state, id, |_, store| {
                     let action = if cmd == "totp" {
                         "two-factor code read by an agent"
-                    } else if is_af_only {
-                        "item opened by an agent (secrets withheld)"
                     } else {
                         "item read by an agent"
                     };
@@ -5540,8 +5576,8 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 if is_af_only {
                     item_redacted_for(&item, &acc_id, &acc_name, &acc_color)
-                } else if is_mcp {
-                    item_for_agent(&item, &acc_id, &acc_name, &acc_color)
+                } else if let Some(disclosure) = disclosure {
+                    item_for_agent(&item, &acc_id, &acc_name, &acc_color).map(|v| disclosure.filter(v))
                 } else {
                     item_secret_for(&item, &acc_id, &acc_name, &acc_color)
                 }
@@ -9873,6 +9909,60 @@ mod tests {
             assert!(!reply.to_string().contains(seed.as_str()));
             assert_eq!(reply["totp"].as_str().unwrap().len(), 6);
         };
+        use mcp_policy::{Access, Decision, Permission, Policy};
+        let check_permissions = |locked: bool| {
+            let call = |cmd: &str, field: &str, access: &mut Access| {
+                handle_ipc_inner(&state, &json!({
+                    "id": 8, "client": "mcp", "cmd": cmd, "field": field, "item_id": shared.id,
+                    "confirm": true, "approved": true
+                }), access).unwrap()
+            };
+            let mut policy = Policy::default();
+            let mut attempt = Access::new(policy.clone());
+            assert_eq!(call("reveal", "", &mut attempt)["ok"], false);
+            let prompt = attempt.prompt().unwrap();
+            assert!(prompt.contains("2FA") && prompt.contains("mots de passe"));
+            attempt.approve();
+            let confirmed = call("reveal", "", &mut attempt);
+            check_code_only(&confirmed);
+            assert_eq!(confirmed["password"], "agent-secret");
+            let scope = agents.to_string();
+            policy.set(Some(&scope), Permission::Totp, Decision::Deny);
+            policy.set(None, Permission::Password, Decision::Allow);
+            let mut no_code = Access::new(policy.clone());
+            let details = call("reveal", "", &mut no_code);
+            assert_eq!(details["password"], "agent-secret");
+            assert!(details.as_object().unwrap().keys().all(|key| !key.starts_with("totp")));
+            assert_eq!(call("totp", "", &mut no_code)["ok"], false);
+            if !locked {
+                assert_eq!(call("mcp_get_field", "totp", &mut no_code)["ok"], false);
+                assert_eq!(call("mcp_get_field", "password", &mut no_code)["value"], "agent-secret");
+            }
+            assert!(no_code.prompt().is_none());
+            policy.set(Some(&scope), Permission::Password, Decision::Deny);
+            policy.set(Some(&scope), Permission::Totp, Decision::Allow);
+            let mut no_password = Access::new(policy.clone());
+            let details = call("reveal", "", &mut no_password);
+            check_code_only(&details);
+            assert!(!details.to_string().contains("agent-secret"));
+            for key in ["password", "custom_fields", "notes"] { assert!(details.get(key).is_none()); }
+            if !locked {
+                for name in ["password","notes","custom"] {
+                    assert_eq!(call("mcp_get_field", name, &mut no_password)["ok"], false);
+                }
+            }
+            policy.set(Some(&scope), Permission::Search, Decision::Deny);
+            let mut restricted = Access::new(policy);
+            let list = handle_ipc_inner(&state, &json!({
+                "id": 8, "client":"mcp", "cmd":"search", "query":"admin"
+            }), &mut restricted).unwrap();
+            let ids: Vec<_> = list["items"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
+            // The same username appears in the personal vault. Only that vault
+            // should match while unlocked, and it closes along with the app.
+            let expected = if locked { Vec::new() } else { vec![json!(private.id)] };
+            assert_eq!(ids, expected);
+        };
+        check_permissions(false);
         let open_reply = handle_ipc(
             &state,
             json!({ "id": 0, "client": "mcp", "cmd": "reveal", "item_id": shared.id.to_string() }),
@@ -9906,6 +9996,9 @@ mod tests {
         let browser = handle_ipc(&state, json!({ "id": 4, "cmd": "list_items" })).unwrap();
         assert_eq!(browser["error"], "coffre verrouillé");
         assert_eq!(state.locked_agent_reads.lock().unwrap().len(), 1);
+        check_permissions(true);
+        // Only the three successful reads above should add audit events.
+        assert_eq!(state.locked_agent_reads.lock().unwrap().len(), 4);
 
         agent_open::forget_account(&state, PRIMARY_ACCOUNT_ID).unwrap();
         assert!(state.settings.lock().unwrap().agent_open_vaults.is_empty());
@@ -10646,6 +10739,48 @@ mod tests {
             .unwrap()
             .insert(PRIMARY_ACCOUNT_ID.into(), Session { node, path: db });
         (state, vault_id, dir)
+    }
+
+    #[tokio::test]
+    async fn mcp_grants_are_not_supplied_by_the_client_or_reused() {
+        use mcp_policy::{Access, Decision, Permission, Policy};
+        let (state, vault_id, dir) = agent_test_state().await;
+        let mut create = json!({
+            "cmd":"mcp_create_item", "client":"mcp", "title":"Test", "vault_id":vault_id,
+            "approved": true, "password":"test-value"
+        });
+        let policy = Policy::default();
+        let mut access = Access::new(policy.clone());
+        let plan = handle_ipc_inner(&state, &create, &mut access).unwrap();
+        assert_eq!(plan["status"], "plan");
+        assert_eq!(plan["waits_for_touch_id"], true);
+        assert!(access.prompt().is_none());
+        create["confirm"] = json!(true);
+        assert_eq!(handle_ipc_inner(&state, &create, &mut access).unwrap()["ok"], false);
+        assert!(access.prompt().is_some());
+        assert!(with_account_store(&state, PRIMARY_ACCOUNT_ID, |store| ui(store.list_items(vault_id))).unwrap().is_empty());
+        access.approve();
+        let created = handle_ipc_inner(&state, &create, &mut access).unwrap();
+        assert_eq!(created["status"], "applied");
+        let mut edit = json!({"cmd":"mcp_set_password", "client":"mcp", "item_id":created["item_id"], "confirm":true, "password":"replacement"});
+        let mut fresh = Access::new(policy.clone());
+        assert_eq!(handle_ipc_inner(&state, &edit, &mut fresh).unwrap()["ok"], false);
+        assert!(fresh.prompt().is_some());
+        edit["cmd"] = json!("mcp_delete_item");
+        let mut fresh = Access::new(policy.clone());
+        assert_eq!(handle_ipc_inner(&state, &edit, &mut fresh).unwrap()["ok"], false);
+        assert!(fresh.prompt().is_none());
+        let mut custom = policy;
+        custom.set(Some(&vault_id.to_string()), Permission::Password, Decision::Deny);
+        custom.set(None, Permission::Edit, Decision::Allow);
+        let mut blocked = Access::new(custom);
+        edit["cmd"] = json!("mcp_copy_item");
+        assert_eq!(handle_ipc_inner(&state, &edit, &mut blocked).unwrap()["ok"], false);
+        assert!(blocked.prompt().is_none());
+        let items = with_account_store(&state, PRIMARY_ACCOUNT_ID, |store| ui(store.list_items(vault_id))).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].password.as_str(), "test-value");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn agent_call(state: &AppState, mut request: Value) -> Value {

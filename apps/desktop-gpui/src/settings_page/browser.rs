@@ -17,7 +17,7 @@ const MCP_TOOLS: [(&str, &str); 5] = [
     ("list_vaults", "Lister les coffres : nom, type et rôle."),
     ("list_items", "Lister les éléments, sans montrer les mots de passe."),
     ("search_items", "Rechercher par titre, identifiant ou domaine."),
-    ("get_item", "Lire un élément, y compris le secret, quand LocalVault est déverrouillé."),
+    ("get_item", "Lire les champs autorisés d’une fiche."),
     ("get_totp", "Obtenir le code de double authentification en cours."),
 ];
 
@@ -348,7 +348,7 @@ impl SettingsPage {
         let strong = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(text);
         let mcp_on = self.values["mcp_enabled"].as_bool().unwrap_or(false);
         let to_copy = snippet.clone();
-        blocks.push(heading("MCP Server").into_any_element());
+        blocks.push(heading("Serveur MCP").into_any_element());
         blocks.push(
             card()
                 .child(step(
@@ -389,10 +389,10 @@ impl SettingsPage {
                                     move |this, window, cx| this.copy(to_copy.clone(), "Configuration MCP copiée.".into(), window, cx),
                                 ))
                                 .child(self.armed(
-                                    small_button("mcp-clear", "Effacer les autorisations", ButtonTone::Secondary),
+                                    small_button("mcp-clear", "Révoquer les clients", ButtonTone::Secondary),
                                     true,
                                     cx,
-                                    |this, window, cx| this.act("mcp-clear", Command::ClearMcpAuth, Some("Autorisations MCP effacées."), window, cx),
+                                    |this, window, cx| this.act("mcp-clear", Command::ClearMcpAuth, Some("Clients MCP révoqués."), window, cx),
                                 )),
                         ),
                 ))
@@ -400,15 +400,17 @@ impl SettingsPage {
                 .child(step(
                     "3",
                     div().child(strong("Redémarrez le client et approuvez la première connexion")).child(note(
-                        "LocalVault demande une confirmation la première fois qu'un client se connecte. Rien n'est lisible tant que l'application est verrouillée.",
+                        "LocalVault demande une confirmation la première fois qu'un client se connecte. Quand l’application est verrouillée, seuls les coffres explicitement ouverts aux agents restent accessibles en lecture.",
                     )),
                 ))
                 .into_any_element(),
         );
 
-        blocks.push(heading("Outils disponibles").into_any_element());
+        blocks.push(heading("Autorisations MCP").into_any_element());
+        blocks.push(self.permission_card(cx).into_any_element());
+        blocks.push(heading("Exemples d’outils").into_any_element());
         blocks.push(
-            note("Ces outils sont proposés aux clients autorisés. Le secret d'un élément ne sort que par « Lire un élément », et seulement coffre ouvert.")
+            note("Ces outils sont proposés aux clients autorisés. Les autorisations ci-dessus s’appliquent à chaque demande.")
                 .into_any_element(),
         );
         let mut tools = card();
@@ -462,7 +464,7 @@ impl SettingsPage {
         if !open_vaults.is_empty() {
             blocks.push(heading("Lisible par les agents même quand LocalVault est verrouillé").into_any_element());
             blocks.push(
-                note("Sur cet ordinateur seulement. Les agents peuvent lire ce coffre (identifiants, mots de passe, codes 2FA) sans que vous le déverrouilliez ; vos autres coffres restent fermés. Pour modifier, il faut toujours déverrouiller. Chaque lecture est inscrite dans l'activité. Réservez-le aux comptes que vos agents doivent utiliser.")
+                note("Sur cet ordinateur, les agents peuvent lire les coffres sélectionnés après verrouillage. Les autorisations MCP continuent de s’appliquer. Chaque lecture est consignée. Pour modifier une fiche, déverrouillez LocalVault.")
                     .into_any_element(),
             );
             if !mcp_on {

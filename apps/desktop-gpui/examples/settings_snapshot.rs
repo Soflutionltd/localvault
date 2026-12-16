@@ -114,6 +114,12 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if option.as_deref() == Some("--mcp") {
+        show(&mut cx, Pane::Developer);
+        scroll(&mut cx, 770.);
+        shoot(&mut cx, "mcp.png");
+        return;
+    }
     if std::env::args().nth(2).as_deref() == Some("--company") {
         show(&mut cx, Pane::Organisation);
         click(&mut cx, 627., 315.);
