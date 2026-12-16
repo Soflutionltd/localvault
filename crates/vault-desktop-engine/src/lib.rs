@@ -5540,6 +5540,8 @@ fn handle_ipc(state: &AppState, request: Value) -> std::result::Result<Value, St
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
                 if is_af_only {
                     item_redacted_for(&item, &acc_id, &acc_name, &acc_color)
+                } else if is_mcp {
+                    item_for_agent(&item, &acc_id, &acc_name, &acc_color)
                 } else {
                     item_secret_for(&item, &acc_id, &acc_name, &acc_color)
                 }
@@ -7480,6 +7482,18 @@ fn item_secret_for(
     account_name: &str,
     account_color: &str,
 ) -> Result<Value, String> {
+    let mut details = item_for_agent(item, account_id, account_name, account_color)?;
+    details["totp_uri"] = json!(item.totp_uri.as_ref().map(|value| value.as_str()));
+    Ok(details)
+}
+
+// A current code is part of get_item. Its reusable enrollment key must stay in the app.
+fn item_for_agent(
+    item: &Item,
+    account_id: &str,
+    account_name: &str,
+    account_color: &str,
+) -> Result<Value, String> {
     let (totp, totp_error) = match item.totp_uri.as_ref() {
         Some(uri) => match totp_now(uri) {
             Ok(code) => (Some(code), None),
@@ -7548,7 +7562,6 @@ fn item_secret_for(
         "archived": item.archived,
         "deleted": item.deleted,
         "deleted_at": item.deleted_at,
-        "totp_uri": item.totp_uri.as_ref().map(|value| value.as_str()),
         "totp": totp.as_ref().map(|code| code.code.clone()),
         "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
         "totp_period": totp.as_ref().map(|code| code.period),
@@ -9826,9 +9839,10 @@ mod tests {
             attachments: Vec::new(),
             passkeys: Vec::new(),
         };
-        let shared = store
-            .put_item(agents, draft("Site admin", "https://admin.example.com", "agent-secret"))
-            .unwrap();
+        let mut entry = draft("Site admin", "https://admin.example.com", "agent-secret");
+        let seed = vault_core::generate_totp_secret().unwrap();
+        entry.totp_uri = Some(Zeroizing::new(vault_core::build_totp_otpauth_uri("Example", "test", &seed)));
+        let shared = store.put_item(agents, entry).unwrap();
         let private = store
             .put_item(personal, draft("Banque", "https://bank.example.com", "private"))
             .unwrap();
@@ -9854,6 +9868,16 @@ mod tests {
             .unwrap()
             .insert(PRIMARY_ACCOUNT_ID.into(), Session { node, path: db.clone() });
 
+        let check_code_only = |reply: &Value| {
+            assert!(reply.get("totp_uri").is_none());
+            assert!(!reply.to_string().contains(seed.as_str()));
+            assert_eq!(reply["totp"].as_str().unwrap().len(), 6);
+        };
+        let open_reply = handle_ipc(
+            &state,
+            json!({ "id": 0, "client": "mcp", "cmd": "reveal", "item_id": shared.id.to_string() }),
+        ).unwrap();
+        check_code_only(&open_reply);
         assert!(agent_open::set_open(&state, personal, true).is_err());
         agent_open::set_open(&state, agents, true).unwrap();
         lock_account(&state, None).await;
@@ -9872,6 +9896,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(revealed["password"], "agent-secret");
+        check_code_only(&revealed);
         let refused = handle_ipc(
             &state,
             json!({ "id": 3, "client": "mcp", "cmd": "reveal", "item_id": private.id.to_string() }),

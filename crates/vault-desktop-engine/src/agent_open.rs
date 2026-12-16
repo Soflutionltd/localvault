@@ -480,7 +480,7 @@ pub(crate) fn handle_locked(state: &AppState, cmd: &str, request: &Value) -> Res
             }
             log_read(state, &open.entry.account_id, "item read by an agent while locked", &item);
             let (acc_name, acc_color) = account_meta(state, &open.entry.account_id);
-            item_secret_for(&item, &open.entry.account_id, &acc_name, &acc_color)
+            item_for_agent(&item, &open.entry.account_id, &acc_name, &acc_color)
         }
         other => Err(format!("commande indisponible tant que LocalVault est verrouillé : {other}")),
     }
