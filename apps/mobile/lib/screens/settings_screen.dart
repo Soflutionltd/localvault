@@ -15,7 +15,7 @@ import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/password_generator_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-const _kAppVersion = '1.0.3';
+const _kAppVersion = '1.0.6 (16)';
 
 class SettingsScreen extends StatefulWidget {
   final List<MobileAccount> accounts;
@@ -1796,7 +1796,7 @@ class _AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'LocalVault pour iOS $_kAppVersion',
+            'LocalVault ${Platform.isIOS ? 'iOS' : 'Android'} $_kAppVersion',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
           ),
