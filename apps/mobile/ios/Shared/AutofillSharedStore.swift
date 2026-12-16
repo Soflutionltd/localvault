@@ -623,6 +623,15 @@ enum AutofillDomainMatcher {
 }
 
 enum PasskeyCrypto {
+    static func matching(_ keys: [AutofillPasskey], rp: String, allowed: Set<Data>) -> [AutofillPasskey] {
+        guard !rp.isEmpty else { return [] }
+        return keys.filter { key in
+            guard key.rpId.lowercased() == rp.lowercased(),
+                  let id = decodeBase64Flexible(key.credentialId), !id.isEmpty else { return false }
+            return allowed.isEmpty || allowed.contains(id)
+        }
+    }
+
     // UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) | AT (0x40) = 0x5D
     private static let flagsRegistration: UInt8 = 0x5D
     // UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) = 0x1D

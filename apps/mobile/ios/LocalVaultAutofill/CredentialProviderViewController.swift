@@ -17,6 +17,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var isOneTimeCodeOnly = false
     private var isTextInsertMode = false
     private var isPasskeyPicker = false
+    private var assertionSubmitted = false
     private var hasPreparedMode = false
     private var searchQuery = ""
     private var isAuthenticated = false
@@ -330,6 +331,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func resetSessionAuth() {
+        assertionSubmitted = false
+        activePasskeyParams = nil
+        isPasskeyPicker = false
+        allPasskeys = []
+        filteredPasskeys = []
+        searchBar.text = ""
         pendingAutoAuthWorkItem?.cancel()
         pendingAutoAuthWorkItem = nil
         activeAuthContext?.invalidate()
@@ -376,16 +383,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         isTextInsertMode = false
         isPasskeyPicker = true
         activePasskeyParams = requestParameters
-        let rp = requestParameters.relyingPartyIdentifier.lowercased()
-        let allowed = Set(requestParameters.allowedCredentials.map { PasskeyCrypto.encodeBase64Url($0) })
-        allPasskeys = AutofillSharedStore.loadPasskeys().filter { pk in
-            let pkRp = pk.rpId.lowercased()
-            guard pkRp == rp else { return false }
-            if !allowed.isEmpty && !allowed.contains(pk.credentialId) {
-                return false
-            }
-            return true
-        }
+        allPasskeys = PasskeyCrypto.matching(AutofillSharedStore.loadPasskeys(),
+            rp: requestParameters.relyingPartyIdentifier, allowed: Set(requestParameters.allowedCredentials))
         filteredPasskeys = allPasskeys
         updateNavTitle()
         applySearchFilter()
@@ -529,10 +528,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] success, error in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    guard self.activeAuthContext === context else { return }
                     self.isAuthInProgress = false
-                    if self.activeAuthContext === context {
-                        self.activeAuthContext = nil
-                    }
+                    self.activeAuthContext = nil
                     if success {
                         self.didCompleteAutoAuthAttempt = true
                         self.isAuthenticated = true
@@ -607,10 +605,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { [weak self] success, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                guard self.activeAuthContext === context else { return }
                 self.isAuthInProgress = false
-                if self.activeAuthContext === context {
-                    self.activeAuthContext = nil
-                }
+                self.activeAuthContext = nil
                 if success {
                     self.isAuthenticated = true
                     self.handlePostUnlock()
@@ -622,6 +619,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func biometricReasonForCurrentRequest() -> String {
+        if isPasskeyPicker, allPasskeys.count == 1, let key = allPasskeys.first {
+            return String(format: passkeyText.reason, key.userName, key.rpId)
+        }
         if #available(iOS 17.0, *),
            let reg = pendingPasskeyRegistration as? ASPasskeyCredentialRequest,
            let identity = reg.credentialIdentity as? ASPasskeyCredentialIdentity
@@ -651,6 +651,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             completePendingCredentialRequest()
         } else if #available(iOS 17.0, *), pendingPasskeyRegistration != nil {
             completePendingPasskeyRegistration()
+        } else if #available(iOS 17.0, *), isAuthenticated, isPasskeyPicker,
+                  let params = activePasskeyParams as? ASPasskeyCredentialRequestParameters,
+                  allPasskeys.count == 1, let key = allPasskeys.first {
+            // The system selected LocalVault and the user just authorized this request.
+            deliverPasskeyAssertion(passkey: key, clientDataHash: params.clientDataHash)
         }
     }
 
@@ -660,7 +665,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         if #available(iOS 17.0, *), let pkRequest = credentialRequest as? ASPasskeyCredentialRequest {
             let passkeys = AutofillSharedStore.loadPasskeys()
             guard let matched = matchPasskey(identity: pkRequest.credentialIdentity, in: passkeys) else {
-                cancelRequest(.credentialIdentityNotFound)
+                showMissingPasskey()
                 return
             }
             deliverPasskeyAssertion(passkey: matched, clientDataHash: pkRequest.clientDataHash)
@@ -741,10 +746,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 17.0, *)
     private func deliverPasskeyAssertion(passkey: AutofillPasskey, clientDataHash: Data) {
+        guard isAuthenticated, !assertionSubmitted else { return }
         guard let signed = PasskeyCrypto.signAssertion(passkey: passkey, clientDataHash: clientDataHash) else {
-            cancelRequest(.failed)
+            showMissingPasskey()
             return
         }
+        assertionSubmitted = true
         let credential = ASPasskeyAssertionCredential(
             userHandle: signed.userHandle,
             relyingParty: passkey.rpId,
@@ -758,22 +765,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 17.0, *)
     private func matchPasskey(identity: any ASCredentialIdentity, in list: [AutofillPasskey]) -> AutofillPasskey? {
-        if let rec = identity.recordIdentifier,
-           let found = list.first(where: { $0.credentialId == rec })
-        {
-            return found
+        // A password entry or another key with the same email is not interchangeable.
+        guard let requested = identity as? ASPasskeyCredentialIdentity,
+              !requested.credentialID.isEmpty else { return nil }
+        return list.first {
+            $0.rpId.lowercased() == requested.relyingPartyIdentifier.lowercased()
+                && PasskeyCrypto.decodeBase64Flexible($0.credentialId) == requested.credentialID
+                && (requested.userHandle.isEmpty || PasskeyCrypto.decodeBase64Flexible($0.userHandleB64) == requested.userHandle)
         }
-        if let pkIdent = identity as? ASPasskeyCredentialIdentity {
-            let targetId = PasskeyCrypto.encodeBase64Url(pkIdent.credentialID)
-            if let found = list.first(where: { $0.credentialId == targetId }) {
-                return found
-            }
-            return list.first {
-                $0.rpId.lowercased() == pkIdent.relyingPartyIdentifier.lowercased()
-                    && $0.userName.lowercased() == pkIdent.userName.lowercased()
-            }
-        }
-        return nil
     }
 
     private func authenticateAndDeliver(entry: AutofillEntry, kind: DeliveryKind) {
@@ -924,10 +923,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
+    private var passkeyText: (reason: String, missing: String) {
+        switch Locale.preferredLanguages.first?.prefix(2) {
+        case "fr": return ("Utiliser la clé de %@ sur %@", "Aucune clé compatible sur cet iPhone. Synchronisez le coffre contenant la clé, puis réessayez.")
+        case "es": return ("Usar la llave de %@ en %@", "No hay una llave compatible en este iPhone. Sincroniza la bóveda que contiene la llave y vuelve a intentarlo.")
+        case "it": return ("Usa la passkey di %@ su %@", "Nessuna passkey compatibile su questo iPhone. Sincronizza la cassaforte che contiene la passkey e riprova.")
+        case "de": return ("Passkey von %@ für %@ verwenden", "Kein passender Passkey auf diesem iPhone. Synchronisiere den Tresor mit dem Passkey und versuche es erneut.")
+        case "pt": return ("Usar a chave de %@ em %@", "Não há uma chave compatível neste iPhone. Sincronize o cofre que contém a chave e tente novamente.")
+        default: return ("Use the passkey for %@ on %@", "No matching passkey on this iPhone. Sync the vault containing the passkey and try again.")
+        }
+    }
+
+    private func showMissingPasskey() {
+        isPasskeyPicker = true
+        allPasskeys = []
+        filteredPasskeys = []
+        activePasskeyParams = nil
+        tableView.reloadData()
+        updateLockOverlay()
+    }
+
     private func updateEmptyState() {
         guard isViewLoaded else { return }
         if isPasskeyPicker {
-            emptyLabel.text = "Aucune clé d'accès LocalVault pour ce site."
+            emptyLabel.text = allPasskeys.isEmpty ? passkeyText.missing : "Aucune clé d'accès LocalVault pour ce site."
+            searchBar.isHidden = !isAuthenticated || allPasskeys.isEmpty
             emptyLabel.isHidden = !isAuthenticated || !filteredPasskeys.isEmpty
         } else if isOneTimeCodeOnly {
             emptyLabel.text = allEntries.isEmpty
@@ -1051,6 +1071,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if isPasskeyPicker {
+            guard isAuthenticated, !assertionSubmitted, filteredPasskeys.indices.contains(indexPath.row) else { return }
             let pk = filteredPasskeys[indexPath.row]
             if #available(iOS 17.0, *),
                let params = activePasskeyParams as? ASPasskeyCredentialRequestParameters
