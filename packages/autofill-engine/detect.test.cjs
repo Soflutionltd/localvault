@@ -184,6 +184,19 @@ test("parseCardRecord & formatCardValueForField handle formats and selects", () 
   assert.equal(detect.formatCardValueForField({ placeholder: "MM/AA" }, card, "cc-exp"), "08/29");
   assert.equal(detect.formatCardValueForField({ placeholder: "MM / AA" }, card, "cc-exp"), "08 / 29");
   assert.equal(detect.formatCardValueForField({ placeholder: "MM/AAAA" }, card, "cc-exp"), "08/2029");
+  for (const [field, expected] of [
+    [{ placeholder: "MM / AA", maxLength: 7 }, "08 / 29"],
+    [{ label: "Date (MM/AA)", maxLength: 7 }, "08/29"],
+    [{ placeholder: "MM / YYYY", maxLength: 7 }, "08/2029"],
+    [{ placeholder: "MM/AAAA", maxLength: 5 }, "08/29"],
+    [{ placeholder: "MMYY", maxLength: 4 }, "0829"],
+    [{ placeholder: "MM-YY" }, "08-29"],
+    [{ maxLength: 6 }, "082029"],
+    [{ ariaLabel: "Expiration MM / AAAA" }, "08 / 2029"],
+    [{ type: "month" }, "2029-08"],
+  ]) assert.equal(detect.formatCardValueForField(field, card, "cc-exp"), expected);
+  assert.equal(detect.formatCardValueForField({ placeholder: "AA" }, card, "cc-exp-year"), "29");
+  assert.equal(detect.formatCardValueForField({ placeholder: "AAAA" }, card, "cc-exp-year"), "2029");
   assert.equal(detect.formatCardValueForField({ maxLength: 16 }, card, "cc-number"), "4111222233334242");
   assert.equal(detect.formatCardValueForField({ maxLength: 19 }, card, "cc-number"), "4111 2222 3333 4242");
 
