@@ -39,5 +39,48 @@
 
   // Chromium waits for window.load to present the toolbar popup. Assets
   // appended during DOMContentLoaded still delay that event.
-  window.addEventListener("load", () => setTimeout(loadPopupAssets, 0), { once: true });
+  // A single action popup serves the active tab. The page owns its draft across
+  // focus changes; switching from browsing to saving never creates another window.
+  async function connectSaveView() {
+    const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+    if (!tab?.id || !/^https?:/.test(tab.url || "")) return false;
+    const port = chrome.tabs.connect(tab.id, {name:"lv-save-view", frameId:0});
+    return new Promise(resolve => {
+      let showing = false;
+      const timer = setTimeout(() => resolve(false), 180);
+      port.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        clearTimeout(timer);
+        if (showing) window.close();
+        resolve(false);
+      });
+      port.onMessage.addListener(({type, id, model}) => {
+        clearTimeout(timer);
+        if (type === "ready") return resolve(false);
+        if (type === "close") {
+          if (showing) window.close();
+          return;
+        }
+        if (type !== "offer") return;
+        const card = LocalVaultSavePrompt(model, event => port.postMessage({...event, id}), true);
+        let host = document.getElementById("save-view");
+        if (!host) {
+          host = document.createElement("div");
+          host.id = "save-view";
+          host.addEventListener("keydown", event => event.stopPropagation());
+          host.attachShadow({mode:"open"});
+          document.body.append(host);
+        }
+        showing = true;
+        document.getElementById("app").inert = true;
+        document.documentElement.classList.add("saving");
+        host.shadowRoot.replaceChildren(card);
+        resolve(true);
+      });
+    });
+  }
+
+  window.addEventListener("load", () => setTimeout(async () => {
+    if (!await connectSaveView().catch(() => false)) loadPopupAssets();
+  }, 0), { once:true });
 })();

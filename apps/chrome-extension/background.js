@@ -1135,6 +1135,50 @@ chrome.commands.onCommand.addListener(async (command) => {
   chrome.tabs.sendMessage(tab.id, { cmd: "shortcut-autofill" }).catch(() => {});
 });
 
+let pendingQueue = Promise.resolve();
+async function pendingForTab(message, sender) {
+  const tabId = sender.tab?.id;
+  if (!tabId) return {pending:null};
+  if (message.cmd === "clear-pending-save") {
+    tabPendingSaves.delete(tabId);
+    tabDraftUsernames.delete(tabId);
+    const {pendingSave} = await chrome.storage.session.get("pendingSave");
+    if (pendingSave?.tabId === tabId) await chrome.storage.session.remove("pendingSave");
+    return {ok:true};
+  }
+  if (await evaluateBrowserAutoLock()) return {locked:true, pending:null};
+  const origin = new URL(sender.tab.url).origin;
+  if (message.cmd === "save-candidate") {
+    const url = message.url || sender.tab.url;
+    if (new URL(url).origin !== origin) return {ok:false};
+    const host = baseHost(url);
+    const draft = tabDraftUsernames.get(tabId);
+    const username = String(message.username || "").trim() ||
+      (draft?.expiresAt > Date.now() && draft.host === host ? draft.username : "");
+    const now = Date.now();
+    const candidate = {
+      tabId, host, url, username, title:String(message.title || "").trim(),
+      password:String(message.password || ""), submitted:!!message.submitted,
+      vaultId:message.vaultId || "", createdAt:now, expiresAt:now + PENDING_SAVE_TTL_MS,
+    };
+    if (candidate.password) {
+      tabPendingSaves.set(tabId, candidate);
+      await chrome.storage.session.set({pendingSave:candidate});
+    }
+    return {ok:true, candidate};
+  }
+  const pending = tabPendingSaves.get(tabId) || (await chrome.storage.session.get("pendingSave")).pendingSave;
+  if (!pending || pending.tabId !== tabId || !(pending.expiresAt > Date.now()) ||
+      new URL(pending.url).origin !== origin) return {pending:null};
+  if (message.cmd === "choose-save-vault") {
+    pending.vaultId = message.vaultId;
+    tabPendingSaves.set(tabId, pending);
+    await chrome.storage.session.set({pendingSave:pending});
+    return {ok:true};
+  }
+  return {pending};
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.cmd === "get-prefs") {
     getPrefs().then(sendResponse);
@@ -1220,89 +1264,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  if (message.cmd === "save-candidate") {
+  if (message.cmd === "open-save-popup") {
     (async () => {
-      if (await evaluateBrowserAutoLock()) {
-        setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true });
-        return;
-      }
-      const tabId = sender.tab?.id;
-      const candidateHost = baseHost(message.url || sender.tab?.url || "");
-      let username = String(message.username || "").trim();
-      if (!username && tabId) {
-        const draft = tabDraftUsernames.get(tabId);
-        if (draft && draft.expiresAt > Date.now() && (!draft.host || !candidateHost || draft.host === candidateHost)) {
-          username = draft.username;
-        }
-      }
-      const now = Date.now();
-      const enriched = {
-        title: String(message.title || "").trim(),
-        username,
-        password: String(message.password || ""),
-        url: String(message.url || sender.tab?.url || ""),
-        host: candidateHost,
-        createdAt: now,
-        expiresAt: now + PENDING_SAVE_TTL_MS,
-      };
-      if (enriched.password) {
-        if (tabId) {
-          tabPendingSaves.set(tabId, enriched);
-        }
-        chrome.storage.session.set({ pendingSave: enriched });
-      }
-      sendResponse({ ok: true, candidate: enriched });
-    })();
+      const tab = sender.tab;
+      if (!tab?.active || sender.frameId !== 0 || !chrome.action.openPopup) return false;
+      const window = await chrome.windows.get(tab.windowId);
+      const [current] = await chrome.tabs.query({active:true, windowId:tab.windowId});
+      if (!window.focused || current?.id !== tab.id || await evaluateBrowserAutoLock()) return false;
+      // Do not focus another window or create a detached popup.
+      await chrome.action.openPopup({windowId:tab.windowId});
+      return true;
+    })().then(ok => sendResponse({ok}), () => sendResponse({ok:false}));
     return true;
   }
 
-  if (message.cmd === "get-pending-save") {
-    (async () => {
-      if (await evaluateBrowserAutoLock()) {
-        setActionLockIcon("browser_locked");
-        sendResponse({ pending: null, locked: true, browser_locked: true });
-        return;
-      }
-      const tabId = sender.tab?.id;
-      const currentHost = baseHost(sender.tab?.url || "");
-      const fromMem = tabId ? tabPendingSaves.get(tabId) : null;
-      if (fromMem && fromMem.expiresAt >= Date.now()) {
-        sendResponse({ pending: fromMem });
-        return;
-      }
-      if (tabId && fromMem) {
-        tabPendingSaves.delete(tabId);
-      }
-      try {
-        const res = await chrome.storage.session.get("pendingSave");
-        const stored = res && res.pendingSave;
-        if (
-          stored &&
-          stored.password &&
-          (!stored.expiresAt || stored.expiresAt >= Date.now()) &&
-          (!stored.host || !currentHost || stored.host === currentHost)
-        ) {
-          sendResponse({ pending: stored });
-        } else {
-          sendResponse({ pending: null });
-        }
-      } catch {
-        sendResponse({ pending: null });
-      }
-    })();
+  if (["save-candidate", "get-pending-save", "clear-pending-save", "choose-save-vault"].includes(message.cmd)) {
+    // Preserve click -> submit -> pagehide order even if the lock check is asynchronous.
+    pendingQueue = pendingQueue.then(() => pendingForTab(message, sender)).then(
+      sendResponse, () => sendResponse({ok:false}),
+    ).catch(() => {});
     return true;
-  }
-
-  if (message.cmd === "clear-pending-save") {
-    const tabId = sender.tab?.id;
-    if (tabId) {
-      tabPendingSaves.delete(tabId);
-      tabDraftUsernames.delete(tabId);
-    }
-    chrome.storage.session.remove("pendingSave").catch(() => {});
-    sendResponse({ ok: true });
-    return false;
   }
 
   if (message.cmd === "autosubmit") {

@@ -242,37 +242,7 @@ const SVG_PATHS = {
     ["line", { x1: "12", y1: "5", x2: "12", y2: "19" }],
     ["line", { x1: "5", y1: "12", x2: "19", y2: "12" }],
   ],
-  vault: [
-    ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }],
-    ["circle", { cx: "12", cy: "12", r: "3.5" }],
-    ["line", { x1: "12", y1: "8.5", x2: "12", y2: "12" }],
-  ],
-  user: [
-    ["circle", { cx: "12", cy: "8", r: "3.5" }],
-    ["path", { d: "M5.5 20a6.5 6.5 0 0 1 13 0" }],
-  ],
-  users: [
-    ["circle", { cx: "9", cy: "8.5", r: "3" }],
-    ["path", { d: "M3.5 19.5a5.5 5.5 0 0 1 11 0" }],
-    ["circle", { cx: "16.5", cy: "9.5", r: "2.2" }],
-    ["path", { d: "M16 14.5a4.5 4.5 0 0 1 4.5 4.5" }],
-  ],
-  shield: [
-    ["path", { d: "M12 3 5 6v6c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6l-7-3Z" }],
-  ],
-  globe: [
-    ["circle", { cx: "12", cy: "12", r: "8.5" }],
-    ["line", { x1: "3.5", y1: "12", x2: "20.5", y2: "12" }],
-    ["path", { d: "M12 3.5a12.5 12.5 0 0 1 0 17M12 3.5a12.5 12.5 0 0 0 0 17" }],
-  ],
-  briefcase: [
-    ["rect", { x: "3", y: "7", width: "18", height: "13", rx: "2.5" }],
-    ["path", { d: "M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" }],
-  ],
-  home: [
-    ["path", { d: "M3.5 11.5 12 4.5l8.5 7" }],
-    ["path", { d: "M6 10v9.5h12V10" }],
-  ],
+  ...LocalVaultVaults.paths,
   "all-items": [
     ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "2.5" }],
     ["line", { x1: "3", y1: "9.5", x2: "21", y2: "9.5" }],
@@ -573,47 +543,7 @@ function svgIcon(name, size = 16) {
   return svg;
 }
 
-const ACCOUNT_PALETTE = {
-  blue: "#2563eb",
-  indigo: "#4f46e5",
-  purple: "#7c3aed",
-  pink: "#db2777",
-  red: "#dc2626",
-  orange: "#d97706",
-  amber: "#b45309",
-  green: "#16a34a",
-  teal: "#0d9488",
-  cyan: "#0891b2",
-  slate: "#475569",
-};
-
-const VAULT_SWATCHES = ["#64748b", "#c26d1f", "#3b82f6", "#0d9488", "#b45309", "#db2777", "#6366f1", "#16a34a"];
-const VAULT_ICONS = ["users", "shield", "globe", "briefcase", "home", "vault"];
-
-function colorForAccount(colorName) {
-  return ACCOUNT_PALETTE[String(colorName || "").toLowerCase()] || "#2563eb";
-}
-
-function hashVaultKey(vault) {
-  const key = String(vault?.id || vault?.name || "");
-  let hash = 0;
-  for (let i = 0; i < key.length; i += 1) {
-    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
-  }
-  return hash;
-}
-
-function colorForVault(vault) {
-  if (!vault) return "#64748b";
-  if (vault.kind === "personal") return "#9ca3af";
-  return VAULT_SWATCHES[hashVaultKey(vault) % VAULT_SWATCHES.length];
-}
-
-function iconForVault(vault) {
-  if (!vault) return "vault";
-  if (vault.kind === "personal") return "user";
-  return VAULT_ICONS[hashVaultKey(vault) % VAULT_ICONS.length];
-}
+const { colorForAccount, colorForVault, iconForVault } = LocalVaultVaults;
 
 function isVaultEnabled(vaultId) {
   if (!enabledVaultIds || enabledVaultIds.length === 0) return true;
@@ -976,7 +906,9 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     ]);
     session = fetchedSession || {};
   }
-  pendingSave = session.pendingSave || null;
+  const pending = session.pendingSave;
+  pendingSave = pending?.tabId === activeTabId && pending.expiresAt > Date.now() &&
+    pageInfo.url && new URL(pending.url).origin === new URL(pageInfo.url).origin ? pending : null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
     rightMode = "create";

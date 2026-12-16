@@ -241,6 +241,7 @@ function isForeignFrame(rulesText = "") {
   if (ext?.storage?.onChanged) {
     ext.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
+      if (changes.lv_browser_locked?.newValue && (saveOffer || activeSaveCandidate)) dismissSaveFloatingBanner();
       if (changes.lv_suggestion_scope ||
           JSON.stringify(changes.lv_prefs?.oldValue?.enabledVaultIds) !==
           JSON.stringify(changes.lv_prefs?.newValue?.enabledVaultIds)) {
@@ -269,6 +270,9 @@ function isForeignFrame(rulesText = "") {
         } else if (!foreign && prefs.desktopIntegration) {
           scheduleScan();
         }
+      }
+      if (pageExcluded || !prefs.showSaveBanner || !prefs.desktopIntegration) {
+        if (saveOffer || activeSaveCandidate) dismissSaveFloatingBanner();
       }
       // The quick sign-in bar follows its setting at once.
       if (prefs.showQuickSignInBanner === false) {
@@ -2081,13 +2085,16 @@ function isForeignFrame(rulesText = "") {
       password: passwordValue,
       url: location.href,
     };
-    if (offerSave === "never") return;
+    if (offerSave === "never" || foreign) return;
+    sourceFields.set(candidate, targetField);
+    candidate.capturedAt = Date.now();
+    candidate.vaultId = selectedDestination(candidate);
+    lastTypedSaveCandidate = candidate;
     if (offerSave === "once-sent") {
       // Kept in the page only: leaving it without sending the form offers nothing.
-      lastTypedSaveCandidate = { ...candidate, capturedAt: Date.now(), awaitsSubmit: true };
+      candidate.awaitsSubmit = true;
       return;
     }
-    lastTypedSaveCandidate = { ...candidate, capturedAt: Date.now() };
     sendRuntimeMessage({ cmd: "save-candidate", ...candidate });
     if (!foreign && prefs.showSaveBanner) {
       maybePromptSaveOrUpdate(candidate);
@@ -2554,7 +2561,7 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
-  let activeSaveBannerKey = "";
+  let activeSaveCandidate = null;
   /** @type {{ itemId: string, host: string, at: number } | null} */
   let lastFilledLogin = null;
 
@@ -2614,7 +2621,19 @@ function isForeignFrame(rulesText = "") {
   }
 
   function dismissSaveFloatingBanner(clearPending = true) {
-    activeSaveBannerKey = "";
+    clearTimeout(saveExpiryTimer);
+    if (savePort) {
+      try { savePort.postMessage({type:"close"}); } catch {}
+    }
+    saveOffer = null;
+    activeSaveCandidate = null;
+    bannerHost.style.top = "14px";
+    if (clearPending) {
+      submitSequence++;
+      clearTimeout(samePagePromptTimer);
+      destination = null;
+      lastTypedSaveCandidate = null;
+    }
     if (!otpQrBannerActive) {
       bannerShadow.replaceChildren();
       if (bannerHost.isConnected) bannerHost.remove();
@@ -2648,7 +2667,9 @@ function isForeignFrame(rulesText = "") {
 
   function checkPendingSaveForTab() {
     if (foreign || !prefs.showSaveBanner || hostStatus.browser_autofill_only) return;
+    const sequence = submitSequence;
     sendRuntimeMessage({ cmd: "get-pending-save" }, (res) => {
+      if (sequence !== submitSequence || activeSaveCandidate) return;
       const pending = res && res.pending;
       if (!pending || !pending.password) return;
       maybePromptSaveOrUpdate(pending);
@@ -2660,11 +2681,22 @@ function isForeignFrame(rulesText = "") {
     if (!candidate.password && !(candidate.passwordless && candidate.username)) return;
     if (otpQrBannerActive) return;
     const targetUrl = candidate.url || location.href;
-    const key = `${targetUrl}|${candidate.username || ""}|${candidate.password.length}`;
-    if (activeSaveBannerKey === key && bannerHost.isConnected) return;
-    activeSaveBannerKey = key;
+    if (pageExcluded || !prefs.showSaveBanner || !prefs.desktopIntegration) return;
+    if (saveOffer?.saving) return;
+    if (saveOffer && (savePort || bannerHost.isConnected) &&
+        activeSaveCandidate?.url === targetUrl && activeSaveCandidate.username === candidate.username &&
+        activeSaveCandidate.password === candidate.password && !candidate.submitted) return;
+    if (saveOffer?.inline && !otpQrBannerActive) bannerHost.remove();
+    saveOffer = null;
+    activeSaveCandidate = candidate;
+    clearTimeout(saveExpiryTimer);
+    const expiresAt = candidate.expiresAt || Date.now() + 180_000;
+    saveExpiryTimer = setTimeout(() => {
+      if (candidate === activeSaveCandidate) dismissSaveFloatingBanner();
+    }, Math.max(0, expiresAt - Date.now()));
 
     sendRuntimeMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
+      if (candidate !== activeSaveCandidate) return;
       // Locked (the extension or LocalVault), not connected, or accounts still opening: what is
       // saved cannot be seen, so nothing is offered rather than a login that may already exist.
       // One locked account among others is different: the open ones are read, the offer is made
@@ -2677,7 +2709,7 @@ function isForeignFrame(rulesText = "") {
         matchRes.browser_locked ||
         matchRes.accounts_opening === true
       ) {
-        activeSaveBannerKey = "";
+        dismissSaveFloatingBanner(false);
         return;
       }
       const lockedNote = lockedAccounts.length
@@ -2686,6 +2718,7 @@ function isForeignFrame(rulesText = "") {
       const allMatches = matchRes.matches;
 
       sendRuntimeMessage({ cmd: "vaults" }, (vaultRes) => {
+        if (candidate !== activeSaveCandidate) return;
         const rawVaults = vaultRes && Array.isArray(vaultRes.vaults) ? vaultRes.vaults : [];
         const hasVaultMetadata = rawVaults.length > 0;
         const vaults = rawVaults.filter((v) => !v.autofill_only && v.role !== "readonly");
@@ -2709,7 +2742,7 @@ function isForeignFrame(rulesText = "") {
 
         const currentHost = location.hostname.toLowerCase().replace(/^www\./, "");
         const recentFilled =
-          !exactMatch &&
+          !candidate.username &&
           lastFilledLogin &&
           Date.now() - lastFilledLogin.at < 10 * 60_000 &&
           (!lastFilledLogin.host || lastFilledLogin.host === currentHost)
@@ -2738,6 +2771,7 @@ function isForeignFrame(rulesText = "") {
         }
 
         Promise.all(toCheck.map((m) => revealItemAsync(m.id))).then((revealedList) => {
+          if (candidate !== activeSaveCandidate) return;
           const matchedIdx = revealedList.findIndex(
             (r) => r && r.ok !== false && r.password === candidate.password,
           );
@@ -2765,577 +2799,126 @@ function isForeignFrame(rulesText = "") {
     });
   }
 
-  function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = [], note = "") {
-    if (otpQrBannerActive) return;
-    const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const bg = dark ? "#1c1c1e" : "#ffffff";
-    const fg = dark ? "#f5f5f7" : "#1d1d1f";
-    const sub = dark ? "#a1a1a6" : "#6e6e73";
-    const segBg = dark ? "#2c2c2e" : "#e5e5ea";
-    const segActiveBg = dark ? "#3a3a3c" : "#ffffff";
-    const fieldBg = dark ? "#2c2c2e" : "#f5f5f7";
-    const hoverBg = dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)";
-    const border = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.12)";
+  // A port exists only while Chrome's real toolbar popup is attached to this tab.
+  // Never publish the model via window.postMessage or the page DOM.
+  let savePort = null;
+  let saveOffer = null;
+  let saveExpiryTimer;
+  let destination = null;
+  let saveSequence = 0;
+  let submitSequence = 0;
+  const sourceFields = new WeakMap();
 
-    let defaultHost = location.hostname;
+  function selectedDestination(candidate) {
+    if (!destination || destination.origin !== cleanLoginUrl(candidate.url)) return "";
+    const field = sourceFields.get(candidate);
+    if (destination.field && field && destination.field !== field &&
+        (!field.form || field.form !== destination.field.form)) return "";
+    if (destination.username && candidate.username && destination.username !== candidate.username) return "";
+    return destination.vaultId;
+  }
+
+  function postOffer() {
+    if (!savePort || !saveOffer || saveOffer.saving) return false;
     try {
-      defaultHost = new URL(candidate.url || location.href).hostname.replace(/^www\./, "");
+      const {candidate} = saveOffer.model;
+      const field = sourceFields.get(candidate);
+      if (!saveOffer.submitted && field?.isConnected) candidate.password = field.value;
+      savePort.postMessage({type:"offer", id:saveOffer.id, model:saveOffer.model});
+      saveOffer.presented = true;
+      if (bannerShadow.firstChild === saveOffer.inline) bannerHost.remove();
+      return true;
     } catch {
-      // keep location.hostname
+      savePort = null;
+      return false;
     }
-    // Same naming as the popup: a site hosted on workers.dev, pages.dev… is named after its own
-    // subdomain (« Lightframe »), not after the host (« Workers »).
-    const cleanDefaultTitle =
-      detect.inferBrandTitleFromUrl(candidate.url || location.href) ||
-      candidate.title ||
-      "Connexion";
+  }
 
-    const vaultsById = new Map(vaults.map((v) => [v.id, v]));
-    const updatableMatches = Array.isArray(domainMatches)
-      ? domainMatches.slice().sort(detect.compareFavoritesFirstAlphabetically)
-      : [];
-    const canUpdateExisting = updatableMatches.length > 0;
+  if (window === window.top) ext.runtime.onConnect?.addListener((port) => {
+    if (port.name !== "lv-save-view" || port.sender?.id !== ext.runtime.id ||
+        port.sender.url !== ext.runtime.getURL("popup.html")) return;
+    savePort = port;
+    port.onDisconnect.addListener(() => {
+      if (port === savePort) savePort = null;
+    });
+    port.onMessage.addListener((event) => {
+      if (port === savePort && saveOffer && event.id === saveOffer.id) handleSaveEvent(saveOffer, event);
+    });
+    if (!postOffer()) port.postMessage({type:"ready"});
+  });
 
-    const preferUpdateTab =
-      canUpdateExisting && (Boolean(existingItem) || !String(candidate.username || "").trim());
-    let activeTab = preferUpdateTab ? "update" : "new";
-    let editing = false;
-    let selectedUpdateId = existingItem?.id || "";
-    let selectedVaultId =
-      existingItem?.vault_id ||
-      vaults.find((v) => v.kind === "personal")?.id ||
-      vaults[0]?.id ||
-      "";
-    let draftTitle = existingItem?.title || cleanDefaultTitle;
-    let draftUsername = existingItem?.username || candidate.username || "";
-    let draftPassword = candidate.password || "";
-    let showPassword = false;
-
-    const card = document.createElement("div");
-    card.style.cssText = [
-      `background:${bg}`,
-      `color:${fg}`,
-      `border:1px solid ${border}`,
-      "border-radius:16px",
-      "padding:14px",
-      "width:356px",
-      "max-width:calc(100vw - 24px)",
-      "box-shadow:0 20px 48px rgba(0,0,0,0.24), 0 2px 8px rgba(0,0,0,0.08)",
-      "font:13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-      "display:flex",
-      "flex-direction:column",
-      "gap:12px",
-      "transform:translateY(-12px)",
-      "opacity:0",
-      "transition:transform 0.18s cubic-bezier(0.22,1,0.36,1), opacity 0.18s ease",
-    ].join(";");
-
-    const fieldStyle = [
-      "width:100%",
-      "box-sizing:border-box",
-      `background:${fieldBg}`,
-      `color:${fg}`,
-      `border:1px solid ${border}`,
-      "border-radius:9px",
-      "padding:7px 10px",
-      "font:12.5px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-      "outline:none",
-    ].join(";");
-
-    const makeFieldRow = (labelText, control) => {
-      const wrap = document.createElement("label");
-      wrap.style.cssText = "display:flex;flex-direction:column;gap:4px;";
-      const lbl = document.createElement("span");
-      lbl.textContent = labelText;
-      lbl.style.cssText = `font-size:11px;font-weight:600;color:${sub};`;
-      wrap.append(lbl, control);
-      return wrap;
-    };
-
-    const getVaultLabelParts = (vaultId, fallbackAccName, fallbackAccColor) => {
-      const v = vaultId ? vaultsById.get(vaultId) : null;
-      return {
-        accountName: v?.account_name || fallbackAccName || "LocalVault",
-        accountColor: v?.account_color || fallbackAccColor || ACCENT,
-        vaultName: v?.name || "Personnel",
-        isPersonal: !v || v.kind === "personal",
-      };
-    };
-
-    const buildAccountVaultBadge = (accountName, accountColor, vaultName, isPersonal) => {
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;";
-
-      const accDot = document.createElement("span");
-      accDot.textContent = (accountName || "L").trim().charAt(0).toUpperCase();
-      accDot.style.cssText = `width:18px;height:18px;border-radius:6px;background:${accountColor || ACCENT};color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;`;
-
-      const accTxt = document.createElement("span");
-      accTxt.textContent = accountName;
-      accTxt.style.cssText = `font-weight:500;color:${fg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
-
-      const pipe = document.createElement("span");
-      pipe.style.cssText = `width:1px;height:12px;background:${border};flex:0 0 auto;`;
-
-      const vaultDot = document.createElement("span");
-      vaultDot.style.cssText = `width:16px;height:16px;border-radius:999px;background:${isPersonal ? "#6366f1" : "#10b981"};color:#fff;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;`;
-      vaultDot.append(svgIcon(isPersonal
-        ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
-        : '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>'));
-
-      const vaultTxt = document.createElement("span");
-      vaultTxt.textContent = vaultName;
-      vaultTxt.style.cssText = `font-weight:500;color:${fg};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
-
-      row.append(accDot, accTxt, pipe, vaultDot, vaultTxt);
-      return row;
-    };
-
-    const selectedUpdateTarget = () =>
-      updatableMatches.find((m) => m.id === selectedUpdateId) || null;
-
-    const performSave = (mode) => {
-      const target = mode === "update" ? selectedUpdateTarget() : null;
-      if (mode === "update" && !target) return;
-      // An existing entry never loses its password to an empty one.
-      if (mode === "update" && !draftPassword) return;
-
-      const targetVaultId = target ? target.vault_id : selectedVaultId;
-      const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color);
-      const isDirectUpdate = mode === "update" && !editing;
-      const finalTitle = isDirectUpdate
-        ? target.title || defaultHost
-        : draftTitle.trim() || target?.title || defaultHost;
-      const existingUsername = (target?.username || "").trim();
-      const finalUsername = isDirectUpdate
-        ? existingUsername || draftUsername.trim()
-        : draftUsername.trim();
-
-      const savePayload = {
-        cmd: "save",
-        itemId: target ? target.id : undefined,
-        vaultId: targetVaultId || undefined,
-        kind: "login",
-        password: draftPassword,
-        url: cleanLoginUrl(candidate.url || location.href),
-      };
-      if (isDirectUpdate) {
-        // Never overwrite an existing item's title or username during a quick password update.
-        if (!target.title && finalTitle) savePayload.title = finalTitle;
-        if (!existingUsername && finalUsername) savePayload.username = finalUsername;
-      } else {
-        savePayload.title = finalTitle;
-        savePayload.username = finalUsername;
-      }
-
-      sendRuntimeMessage(
-        savePayload,
-        (res) => {
-          dismissSaveFloatingBanner(true);
-          if (res && res.ok !== false) {
-            showSaveToast(
-              target
-                ? `« ${finalTitle} » mis à jour dans LocalVault.`
-                : `Enregistré dans ${vMeta.vaultName}.`,
-            );
-          } else {
-            showSaveToast(res?.error || "Impossible d'enregistrer dans LocalVault.");
-          }
-        },
-      );
-    };
-
-    const renderBannerContent = () => {
-      card.replaceChildren();
-
-      // Header
-      const head = document.createElement("div");
-      head.style.cssText = "display:flex;align-items:center;gap:9px;";
-      const logo = document.createElement("img");
-      logo.src = ICON_URL;
-      logo.alt = "LocalVault";
-      logo.style.cssText = "width:22px;height:22px;border-radius:6px;flex:0 0 auto;";
-      const heading = document.createElement("div");
-      heading.textContent = "Enregistrer connexion ?";
-      heading.style.cssText = "font-weight:700;font-size:14.5px;flex:1;min-width:0;";
-      const xBtn = document.createElement("button");
-      xBtn.type = "button";
-      xBtn.textContent = "×";
-      xBtn.title = "Fermer";
-      xBtn.style.cssText = `border:0;background:transparent;color:${sub};font-size:19px;line-height:1;width:26px;height:26px;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:0 0 auto;`;
-      xBtn.addEventListener("click", () => dismissSaveFloatingBanner(true));
-      head.append(logo, heading, xBtn);
-      card.append(head);
-      if (note) {
-        const noteLine = document.createElement("div");
-        noteLine.textContent = note;
-        noteLine.style.cssText = `font-size:11.5px;line-height:1.35;color:${sub};`;
-        card.append(noteLine);
-      }
-
-      // Segmented control: "Nouvel élément" | "Mettre à jour l'élément existant"
-      if (canUpdateExisting) {
-        const seg = document.createElement("div");
-        seg.style.cssText = `display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:11px;background:${segBg};`;
-
-        const makeSegBtn = (id, labelText) => {
-          const isActive = activeTab === id;
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.textContent = labelText;
-          btn.style.cssText = [
-            "border:0",
-            "border-radius:8.5px",
-            "padding:7px 8px",
-            "font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-            "cursor:pointer",
-            "text-align:center",
-            `background:${isActive ? segActiveBg : "transparent"}`,
-            `color:${fg}`,
-            isActive ? "box-shadow:0 1px 3px rgba(0,0,0,0.14)" : "box-shadow:none",
-          ].join(";");
-          btn.addEventListener("click", () => {
-            if (activeTab === id) return;
-            activeTab = id;
-            editing = false;
-            if (id === "new") {
-              draftTitle = cleanDefaultTitle;
-              draftUsername = candidate.username || "";
-            } else {
-              const chosen = selectedUpdateTarget();
-              if (chosen) {
-                draftTitle = chosen.title || cleanDefaultTitle;
-                draftUsername = candidate.username || chosen.username || "";
-              }
-            }
-            renderBannerContent();
-          });
-          return btn;
-        };
-
-        seg.append(
-          makeSegBtn("new", "Nouvel élément"),
-          makeSegBtn("update", "Mettre à jour l'élément existant"),
-        );
-        card.append(seg);
-      }
-
-      // Edit form subview (shared by both "Nouvel élément" -> Modifier and "Mettre à jour" -> Modifier)
-      if (editing) {
-        const formBox = document.createElement("div");
-        formBox.style.cssText = "display:flex;flex-direction:column;gap:8px;";
-
-        const titleInput = document.createElement("input");
-        titleInput.type = "text";
-        titleInput.value = draftTitle;
-        titleInput.style.cssText = fieldStyle;
-        titleInput.addEventListener("input", () => {
-          draftTitle = titleInput.value;
-        });
-
-        const userInput = document.createElement("input");
-        userInput.type = "text";
-        userInput.value = draftUsername;
-        userInput.placeholder = "Adresse e-mail ou identifiant";
-        userInput.style.cssText = fieldStyle;
-        userInput.addEventListener("input", () => {
-          draftUsername = userInput.value;
-        });
-
-        const pwWrap = document.createElement("div");
-        pwWrap.style.cssText = "position:relative;display:flex;align-items:center;";
-        const pwInput = document.createElement("input");
-        pwInput.type = showPassword ? "text" : "password";
-        pwInput.value = draftPassword;
-        pwInput.style.cssText = `${fieldStyle};padding-right:34px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;`;
-        pwInput.addEventListener("input", () => {
-          draftPassword = pwInput.value;
-        });
-        const eyeBtn = document.createElement("button");
-        eyeBtn.type = "button";
-        eyeBtn.title = "Afficher / masquer le mot de passe";
-        eyeBtn.style.cssText = `position:absolute;right:6px;border:0;background:transparent;color:${sub};cursor:pointer;display:flex;align-items:center;justify-content:center;padding:4px;`;
-        eyeBtn.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
-        eyeBtn.addEventListener("click", () => {
-          showPassword = !showPassword;
-          pwInput.type = showPassword ? "text" : "password";
-        });
-        pwWrap.append(pwInput, eyeBtn);
-
-        formBox.append(
-          makeFieldRow("Titre", titleInput),
-          makeFieldRow("Identifiant", userInput),
-          makeFieldRow("Mot de passe", pwWrap),
-        );
-
-        if (activeTab === "new" && vaults.length > 0) {
-          const vaultSelect = document.createElement("select");
-          vaultSelect.style.cssText = `${fieldStyle};cursor:pointer;`;
-          for (const v of vaults) {
-            const opt = document.createElement("option");
-            opt.value = v.id;
-            opt.textContent = v.account_name ? `${v.account_name} | ${v.name}` : v.name;
-            if (v.id === selectedVaultId) opt.selected = true;
-            vaultSelect.append(opt);
-          }
-          vaultSelect.addEventListener("change", () => {
-            selectedVaultId = vaultSelect.value;
-          });
-          formBox.append(makeFieldRow("Coffre", vaultSelect));
-        }
-
-        const editFooter = document.createElement("div");
-        editFooter.style.cssText = "display:flex;justify-content:flex-end;gap:8px;margin-top:2px;";
-        const backBtn = document.createElement("button");
-        backBtn.type = "button";
-        backBtn.textContent = "Retour";
-        backBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:7px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
-        backBtn.addEventListener("click", () => {
-          editing = false;
-          renderBannerContent();
-        });
-        const confirmBtn = document.createElement("button");
-        confirmBtn.type = "button";
-        confirmBtn.textContent = activeTab === "update" ? "Mettre à jour" : "Enregistrer";
-        confirmBtn.style.cssText = `border:0;border-radius:9px;padding:7px 14px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
-        confirmBtn.addEventListener("click", () => performSave(activeTab));
-        editFooter.append(backBtn, confirmBtn);
-
-        card.append(formBox, editFooter);
-        return;
-      }
-
-      // Tab 1: "Nouvel élément" compact preview (1Password style)
-      if (activeTab === "new") {
-        const previewCard = document.createElement("div");
-        previewCard.style.cssText = `display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:11px;border:1px solid ${border};`;
-
-        const siteIcon = buildQuickSiteIcon(dark, 30);
-        const info = document.createElement("div");
-        info.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
-        const tEl = document.createElement("div");
-        tEl.textContent = draftTitle || defaultHost;
-        tEl.style.cssText = "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-        const uEl = document.createElement("div");
-        uEl.textContent = draftUsername || "Sans identifiant";
-        uEl.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
-        info.append(tEl, uEl);
-
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.style.cssText = `display:inline-flex;align-items:center;gap:5px;border:0;background:transparent;color:${fg};font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:5px 7px;border-radius:7px;cursor:pointer;flex:0 0 auto;`;
-        editBtn.innerHTML =
-          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z"/></svg><span>Modifier</span>';
-        editBtn.addEventListener("mouseenter", () => {
-          editBtn.style.background = hoverBg;
-        });
-        editBtn.addEventListener("mouseleave", () => {
-          editBtn.style.background = "transparent";
-        });
-        editBtn.addEventListener("click", () => {
-          editing = true;
-          renderBannerContent();
-        });
-
-        previewCard.append(siteIcon, info, editBtn);
-        card.append(previewCard);
-
-        // No vault list: the app is locked or not reached, so the destination cannot be chosen.
-        if (vaults.length === 0) {
-          const vaultHint = document.createElement("div");
-          vaultHint.textContent = "Déverrouillez LocalVault sur cet ordinateur pour choisir le coffre.";
-          vaultHint.style.cssText = `font-size:11.5px;color:${sub};padding:0 2px;`;
-          card.append(vaultHint);
-        }
-
-        // Account | Vault picker row
-        if (vaults.length > 0) {
-          const vaultPickerWrap = document.createElement("div");
-          vaultPickerWrap.style.cssText = `position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:10px;border:1px solid ${border};background:${fieldBg};`;
-          const vMeta = getVaultLabelParts(selectedVaultId);
-          const badgeRow = buildAccountVaultBadge(
-            vMeta.accountName,
-            vMeta.accountColor,
-            vMeta.vaultName,
-            vMeta.isPersonal,
-          );
-          const chev = document.createElement("span");
-          chev.style.cssText = `display:inline-flex;color:${sub};flex:0 0 auto;pointer-events:none;`;
-          chev.innerHTML =
-            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>';
-
-          const hiddenSelect = document.createElement("select");
-          hiddenSelect.setAttribute("aria-label", "Coffre de destination");
-          hiddenSelect.style.cssText =
-            "position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;";
-          for (const v of vaults) {
-            const opt = document.createElement("option");
-            opt.value = v.id;
-            opt.textContent = v.account_name ? `${v.account_name} | ${v.name}` : v.name;
-            if (v.id === selectedVaultId) opt.selected = true;
-            hiddenSelect.append(opt);
-          }
-          hiddenSelect.addEventListener("change", () => {
-            selectedVaultId = hiddenSelect.value;
-            renderBannerContent();
-          });
-          vaultPickerWrap.append(badgeRow, chev, hiddenSelect);
-          card.append(vaultPickerWrap);
-        }
-
-        const footer = document.createElement("div");
-        footer.style.cssText = "display:flex;align-items:center;justify-content:flex-start;gap:8px;";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.textContent = "Enregistrer";
-        saveBtn.style.cssText = `border:0;border-radius:9px;padding:8px 16px;background:${ACCENT};color:#fff;font-weight:600;font-size:13px;cursor:pointer;`;
-        saveBtn.addEventListener("click", () => performSave("new"));
-        footer.append(saveBtn);
-        card.append(footer);
-        return;
-      }
-
-      // Tab 2: "Mettre à jour l'élément existant" grouped by Account | Vault with radios
-      const groups = new Map();
-      for (const m of updatableMatches) {
-        const gKey = `${m.account_id || ""}|${m.vault_id || ""}`;
-        if (!groups.has(gKey)) {
-          const meta = getVaultLabelParts(m.vault_id, m.account_name, m.account_color);
-          groups.set(gKey, { key: gKey, meta, items: [] });
-        }
-        groups.get(gKey).items.push(m);
-      }
-      const orderedGroups = [...groups.values()].sort((a, b) => {
-        if (existingItem) {
-          const aHas = a.items.some((i) => i.id === existingItem.id);
-          const bHas = b.items.some((i) => i.id === existingItem.id);
-          if (aHas !== bHas) return aHas ? -1 : 1;
-        }
-        if (a.meta.isPersonal !== b.meta.isPersonal) return a.meta.isPersonal ? -1 : 1;
-        return a.meta.vaultName.localeCompare(b.meta.vaultName, "fr", { sensitivity: "base" });
-      });
-
-      const listWrap = document.createElement("div");
-      listWrap.style.cssText =
-        "display:flex;flex-direction:column;gap:8px;max-height:270px;overflow-y:auto;padding-right:2px;";
-
-      orderedGroups.forEach((group, groupIdx) => {
-        if (groupIdx > 0) {
-          const div = document.createElement("div");
-          div.style.cssText = `height:1px;background:${border};margin:2px 0;flex:0 0 auto;`;
-          listWrap.append(div);
-        }
-
-        const gHeader = buildAccountVaultBadge(
-          group.meta.accountName,
-          group.meta.accountColor,
-          group.meta.vaultName,
-          group.meta.isPersonal,
-        );
-        gHeader.style.padding = "2px 4px";
-        listWrap.append(gHeader);
-
-        for (const item of group.items) {
-          const isChecked = selectedUpdateId === item.id;
-          const row = document.createElement("button");
-          row.type = "button";
-          row.style.cssText = [
-            "display:flex",
-            "align-items:center",
-            "gap:10px",
-            "width:100%",
-            "text-align:left",
-            "border:0",
-            "border-radius:10px",
-            "padding:7px 8px",
-            "cursor:pointer",
-            `background:${isChecked ? (dark ? "rgba(26,109,255,0.16)" : "rgba(26,109,255,0.08)") : "transparent"}`,
-            `color:${fg}`,
-          ].join(";");
-          row.addEventListener("mouseenter", () => {
-            if (!isChecked) row.style.background = hoverBg;
-          });
-          row.addEventListener("mouseleave", () => {
-            if (!isChecked) row.style.background = "transparent";
-          });
-
-          const siteIcon = buildQuickSiteIcon(dark, 28);
-          const meta = document.createElement("div");
-          meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
-          const titleEl = document.createElement("span");
-          titleEl.textContent = item.title || defaultHost;
-          titleEl.style.cssText =
-            "font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-          const userEl = document.createElement("span");
-          userEl.textContent = item.username || "Sans identifiant";
-          userEl.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
-          meta.append(titleEl, userEl);
-
-          const radio = document.createElement("span");
-          radio.style.cssText = [
-            "width:18px",
-            "height:18px",
-            "border-radius:999px",
-            "flex:0 0 auto",
-            "display:inline-flex",
-            "align-items:center",
-            "justify-content:center",
-            `border:${isChecked ? `5px solid ${ACCENT}` : `1.5px solid ${dark ? "rgba(255,255,255,0.32)" : "rgba(0,0,0,0.28)"}`}`,
-            `background:${isChecked ? "#ffffff" : "transparent"}`,
-            "box-sizing:border-box",
-          ].join(";");
-
-          row.append(siteIcon, meta, radio);
-          row.addEventListener("click", () => {
-            selectedUpdateId = item.id;
-            draftTitle = item.title || cleanDefaultTitle;
-            draftUsername = item.username || candidate.username || "";
-            renderBannerContent();
-          });
-          listWrap.append(row);
-        }
-      });
-
-      card.append(listWrap);
-
-      const hasSelection = Boolean(selectedUpdateTarget());
-      const updateFooter = document.createElement("div");
-      updateFooter.style.cssText = "display:flex;justify-content:flex-end;gap:8px;padding-top:2px;";
-
-      const editUpdateBtn = document.createElement("button");
-      editUpdateBtn.type = "button";
-      editUpdateBtn.textContent = "Modifier";
-      editUpdateBtn.disabled = !hasSelection;
-      editUpdateBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:7px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:${hasSelection ? "pointer" : "default"};opacity:${hasSelection ? "1" : "0.45"};`;
-      editUpdateBtn.addEventListener("click", () => {
-        const chosen = selectedUpdateTarget();
-        if (!chosen) return;
-        draftTitle = chosen.title || cleanDefaultTitle;
-        draftUsername = chosen.username || candidate.username || "";
-        editing = true;
-        renderBannerContent();
-      });
-
-      const updateBtn = document.createElement("button");
-      updateBtn.type = "button";
-      updateBtn.textContent = "Mettre à jour";
-      updateBtn.disabled = !hasSelection;
-      updateBtn.style.cssText = `border:0;border-radius:9px;padding:7px 14px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:${hasSelection ? "pointer" : "default"};opacity:${hasSelection ? "1" : "0.45"};`;
-      updateBtn.addEventListener("click", () => performSave("update"));
-
-      updateFooter.append(editUpdateBtn, updateBtn);
-      card.append(updateFooter);
-    };
-
-    renderBannerContent();
-    bannerShadow.replaceChildren(card);
-    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
-    requestAnimationFrame(() => {
-      card.style.transform = "translateY(0)";
-      card.style.opacity = "1";
+  function handleSaveEvent(offer, event) {
+    if (offer !== saveOffer || offer.saving) return;
+    const { candidate, vaults } = offer.model;
+    if (event.type === "dismiss") return dismissSaveFloatingBanner();
+    if (event.type === "choose") {
+      const vault = vaults.find(v => v.id === event.vaultId);
+      if (!vault) return;
+      destination = { vaultId:vault.id, username:candidate.username, origin:cleanLoginUrl(candidate.url),
+        field:sourceFields.get(candidate) };
+      candidate.vaultId = vault.id;
+      sendRuntimeMessage({cmd:"choose-save-vault", vaultId:vault.id});
+      return;
+    }
+    if (event.type !== "save") return;
+    const payload = event.payload;
+    if (payload.vaultId && vaults.length && !vaults.some(v => v.id === payload.vaultId)) return;
+    const field = sourceFields.get(candidate);
+    // Once submitted, a site can clear or replace the field. Only a live, unsubmitted
+    // draft should read the original control again. An explicit editor change wins.
+    const live = !offer.submitted && field?.isConnected ? field.value : candidate.password;
+    const password = payload.password ?? live;
+    if (!password && !candidate.passwordless) return;
+    offer.saving = true;
+    sendRuntimeMessage({...payload, cmd:"save", url:cleanLoginUrl(candidate.url), password}, (res) => {
+      if (saveOffer !== offer) return;
+      dismissSaveFloatingBanner();
+      showSaveToast(res && res.ok !== false ? event.success :
+        res?.error || "Impossible d'enregistrer dans LocalVault.");
     });
   }
+
+  function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = [], note = "") {
+    if (otpQrBannerActive) return;
+    const vaultId = selectedDestination(candidate) || candidate.vaultId;
+    if (vaultId && !vaults.some(v => v.id === vaultId)) {
+      // A locked or removed destination must never turn into a save to a different vault.
+      dismissSaveFloatingBanner(false);
+      return;
+    }
+    candidate.vaultId = vaultId;
+    const hostname = new URL(candidate.url).hostname;
+    const offer = saveOffer = {
+      id: ++saveSequence,
+      submitted: Boolean(candidate.submitted),
+      model: {
+        candidate, existingItem, vaults, note,
+        domainMatches: domainMatches.slice().sort(detect.compareFavoritesFirstAlphabetically),
+        title: detect.inferBrandTitleFromUrl(candidate.url) || candidate.title || "Connexion",
+        brand: globalThis.LocalVaultBrandIcon.forHost(hostname),
+        siteIcon: document.querySelector('link[rel~="icon"]')?.href,
+      },
+    };
+    closePopup();
+    closeQuickSignIn(false);
+    if (postOffer()) return;
+    const fallback = () => {
+      if (offer !== saveOffer || offer.presented || otpQrBannerActive || savePort || pageExcluded) return;
+      const card = LocalVaultSavePrompt(offer.model, event => handleSaveEvent(offer, event));
+      offer.inline = card;
+      bannerShadow.replaceChildren(card);
+      bannerHost.style.top = "0";
+      if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        card.animate([{transform:"translateY(-100%)"}, {transform:"translateY(0)"}], {duration:185,easing:"ease-out"});
+      }
+    };
+    sendRuntimeMessage({cmd:"open-save-popup"}, res => {
+      if (res?.ok) setTimeout(fallback, 800);
+      else fallback();
+    });
+  }
+
 
   // --- 2FA QR Code automatic detection & linking (top frame only) ---
   const scannedQrNodes = new WeakMap();
@@ -5488,20 +5071,39 @@ function isForeignFrame(rulesText = "") {
         (el) => el instanceof HTMLInputElement && el.value.length > 0,
       );
       if (!passwords.length) return null;
-      // On password-change forms (current + new + confirm), prefer new-password or the last filled field.
+      // Prefer the new password over a confirmation that still contains an earlier value.
       const newPwEl = passwords.find(
         (el) => (el.getAttribute("autocomplete") || "").toLowerCase().includes("new-password"),
       );
-      const pwEl = newPwEl || (passwords.length >= 2 ? passwords[passwords.length - 1] : passwords[0]);
+      const original = sourceFields.get(activeSaveCandidate) || sourceFields.get(lastTypedSaveCandidate);
+      const confirmation = passwords.find(el => el !== passwords[0] &&
+        /confirm|repeat|again|retype/i.test(el.name + " " + el.id));
+      const pwEl = newPwEl || (confirmation && passwords[passwords.indexOf(confirmation) - 1]) ||
+        (passwords.includes(original) && original) || passwords[passwords.length - 1];
       if (!(pwEl instanceof HTMLInputElement) || !pwEl.value) return null;
       const username = extractUsernameFromScope(pwEl.form || root);
-      return {
+      const candidate = {
         title: document.title || location.hostname,
         username,
         password: pwEl.value,
         url: location.href,
         capturedAt: Date.now(),
       };
+      sourceFields.set(candidate, pwEl);
+      return candidate;
+    }
+
+    function submittedCredentials(scope) {
+      const current = captureCurrentCredentials(scope);
+      if (current) return current;
+      // Preserve a value if the page already removed the field, never borrow one from another form.
+      const last = lastTypedSaveCandidate;
+      const field = sourceFields.get(last);
+      if (!field || !last || Date.now() - last.capturedAt > 60_000 || last.submitted) return null;
+      if (scope !== document && field.form !== scope) return null;
+      if (field.isConnected && !field.value) return null;
+      if (field.isConnected) last.password = field.value;
+      return last;
     }
 
     /** A button that sends a form, by its type or by what it says. */
@@ -5547,8 +5149,22 @@ function isForeignFrame(rulesText = "") {
     function commitSaveCandidate(candidate, promptIfNoRedirect) {
       if (foreign || !candidate || !candidate.password || hostStatus.browser_autofill_only) return;
       if (Date.now() - loginAutofilledAt < 1800) return;
+      const sequence = ++submitSequence;
+      clearTimeout(samePagePromptTimer);
+      candidate.vaultId = selectedDestination(candidate) || candidate.vaultId;
+      candidate.submitted = true;
+      lastTypedSaveCandidate = candidate;
+      const field = sourceFields.get(candidate);
+      if (saveOffer && activeSaveCandidate && (field === sourceFields.get(activeSaveCandidate) ||
+          (field?.form && field.form === sourceFields.get(activeSaveCandidate)?.form))) {
+        // A click can be followed immediately by submit, before the delayed duplicate check.
+        saveOffer.submitted = true;
+        activeSaveCandidate.password = candidate.password;
+      }
       sendRuntimeMessage({ cmd: "save-candidate", ...candidate }, (res) => {
+        if (sequence !== submitSequence || res?.locked) return;
         const finalCandidate = (res && res.candidate) || candidate;
+        if (field) sourceFields.set(finalCandidate, field);
         if (promptIfNoRedirect && prefs.showSaveBanner) {
           if (samePagePromptTimer) clearTimeout(samePagePromptTimer);
           const submittedUrl = location.href;
@@ -5580,8 +5196,14 @@ function isForeignFrame(rulesText = "") {
               url: location.href,
             });
           }
-        } else if (target.type === "password" && target.value) {
+        } else if (target.type === "password") {
+          if (!isProgrammaticFill) loginAutofilledAt = 0;
           lastTypedSaveCandidate = captureCurrentCredentials(target.form || document);
+          if (target === sourceFields.get(activeSaveCandidate) && saveOffer) {
+            saveOffer.submitted = false;
+            submitSequence++;
+            clearTimeout(samePagePromptTimer);
+          }
         }
       },
       true,
@@ -5601,7 +5223,7 @@ function isForeignFrame(rulesText = "") {
             url: location.href,
           });
         }
-        const candidate = captureCurrentCredentials(form) || lastTypedSaveCandidate;
+        const candidate = submittedCredentials(form);
         if (candidate) {
           commitSaveCandidate(candidate, true);
         } else {
@@ -5619,7 +5241,7 @@ function isForeignFrame(rulesText = "") {
         if (!(target instanceof HTMLElement)) return;
         const btn = target.closest('button, input[type="submit"], [role="button"]');
         if (!btn) return;
-        const scope = btn.closest("form") || document;
+        const scope = btn.form || btn.closest("form") || document;
         const usernameOnly = extractUsernameFromScope(scope);
         if (usernameOnly) {
           sendRuntimeMessage({
@@ -5628,7 +5250,7 @@ function isForeignFrame(rulesText = "") {
             url: location.href,
           });
         }
-        const candidate = captureCurrentCredentials(scope) || lastTypedSaveCandidate;
+        const candidate = submittedCredentials(scope);
         if (candidate && candidate.password) {
           lastTypedSaveCandidate = candidate;
           if (isSubmitLike(btn)) {
@@ -5667,8 +5289,11 @@ function isForeignFrame(rulesText = "") {
       if (
         lastTypedSaveCandidate &&
         !lastTypedSaveCandidate.awaitsSubmit &&
+        !lastTypedSaveCandidate.submitted &&
         Date.now() - lastTypedSaveCandidate.capturedAt < 60_000
       ) {
+        const field = sourceFields.get(lastTypedSaveCandidate);
+        if (field?.isConnected) lastTypedSaveCandidate.password = field.value;
         commitSaveCandidate(lastTypedSaveCandidate, false);
       }
     });

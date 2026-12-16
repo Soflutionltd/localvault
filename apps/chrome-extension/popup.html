@@ -30,6 +30,8 @@
         font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
         overflow: hidden;
       }
+      html.saving, html.saving body { width:386px !important; height:auto !important; }
+      html.saving #app { display:none !important; }
       .app { display: flex; flex-direction: column; width: 100%; height: 100%; }
       .topbar {
         display: flex;
@@ -61,6 +63,8 @@
         <div class="boot-search"></div>
       </header>
     </div>
+    <script src="vault-icons.js"></script>
+    <script src="save-prompt.js"></script>
     <script src="popup-boot.js"></script>
   </body>
 </html>

@@ -69,6 +69,10 @@ before(async () => {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
+        if (command.cmd === "save") {
+          await chrome.storage.session.set({savedTest:{vault:command.vault_id,password:command.password}});
+          return {ok:true};
+        }
         // An older host may ignore request filters. Never return an unrelated suggestion.
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
         if (command.cmd === "matches") return {ok: true, matches: items, requested: command.vault_ids, scope: command.scope_account_id};
@@ -123,6 +127,9 @@ before(async () => {
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
     globalThis.fieldMenu = {
+      recent(id) { lastFilledLogin = {itemId:id, host:location.hostname, at:Date.now()}; },
+      generate(value) { fillPasswordValue(document.querySelector('[name=password]'), value); },
+      hasInlineSave() { return bannerHost.isConnected && !!bannerShadow.querySelector('[aria-haspopup]'); },
       open() { openSuggestionsForField(document.querySelector('#otp'), {userAsked:true, forceOpen:true}); },
       text() { return popupShadow.textContent; },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
@@ -705,4 +712,147 @@ test('identity and login fill the email confirmation, never a separate contact',
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
+});
+
+async function withSavePopup(testBody) {
+  const fixture = {
+    accounts: [{id:'one',name:'Demo',unlocked:true},{id:'two',name:'Studio',unlocked:true}],
+    vaults: [
+      {id:'p', name:'Personal', kind:'personal', account_id:'one', account_name:'Demo'},
+      {id:'b', name:'Team', kind:'shared', account_id:'two', account_name:'Studio'},
+      {id:'r', name:'Read only', role:'readonly', account_id:'one', account_name:'Demo'},
+      {id:'a', name:'Team', kind:'shared', account_id:'one', account_name:'Demo'},
+      {id:'f', name:'Fill only', autofill_only:true, account_id:'two', account_name:'Studio'},
+    ], items: [],
+  };
+  await popup('view.close()');
+  await control.evaluate('return chrome.storage.session.clear()');
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const root = 'view.document.querySelector("#save-view")?.shadowRoot';
+  const trigger = root + '.querySelector("button[aria-haspopup]")';
+  const click = label => popup(`Array.from(${root}.querySelectorAll('button')).find(b => b.textContent===${JSON.stringify(label)}).click()`);
+  const saved = async () => {
+    let saved;
+    for (let i=0; i<80 && !saved; i++) {
+      saved = await control.evaluate("return chrome.storage.session.get('savedTest').then(x=>x.savedTest || null)");
+      if (!saved) await wait(25);
+    }
+    return saved;
+  };
+  try {
+    await testBody({run, root, trigger, click, saved, fixture});
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate('return chrome.storage.session.clear()');
+  }
+}
+
+test('save popup groups writable vaults below the trigger and saves the last submitted value', async () => {
+  await withSavePopup(async ({run, root, trigger, click, saved}) => {
+    await run(`document.querySelector('[name=email]').value='test@example.org';
+      fieldMenu.generate('First-01');`);
+    await until(trigger);
+    await popup(trigger + '.click()');
+    const layout = await popup(`(() => {
+      const root = ${root};
+      const button = ${trigger}.getBoundingClientRect();
+      const list = root.querySelector('[role=listbox]').getBoundingClientRect();
+      return {aligned:list.top >= button.bottom && list.left === button.left && list.width === button.width,
+        groups:Array.from(root.querySelectorAll('[role=group]'), g=>g.getAttribute('aria-label')),
+        ids:Array.from(root.querySelectorAll('[role=option]'), o=>o.value),
+        icons:root.querySelectorAll('[role=option] svg').length};
+    })()`);
+    assert.deepEqual(layout,{aligned:true,groups:['Demo','Studio'],ids:['p','a','b'],icons:3});
+    await popup(root + '.querySelector("button[value=b]").click()');
+    assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await popup('view.close()');
+    await run(`const pw=document.querySelector('[name=password]');
+      pw.value='Final-02';
+      pw.dispatchEvent(new Event('input',{bubbles:true}));
+      pw.form.onsubmit=e=>{e.preventDefault();};
+      const btn=pw.form.querySelector('button');
+      btn.textContent="S’inscrire";
+      btn.click();`);
+    await until(trigger);
+    assert.match(await popup(trigger+'.textContent'), /Studio/);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'b',password:'Final-02'});
+  });
+});
+
+test('save popup reuses the open window, replaces a generated password and reads the live field', async () => {
+  await withSavePopup(async ({run, root, trigger, click, saved}) => {
+    await open('open');
+    await popup('view.originalWindow = true');
+    await run("fieldMenu.generate('First-01')");
+    await until(trigger);
+    await popup('view.originalTrigger = ' + trigger);
+    await run("fieldMenu.generate('Other-02')");
+    await until('view.originalTrigger && !view.originalTrigger.isConnected');
+    assert.equal(await popup('view.originalWindow && view.document.querySelectorAll("#save-view").length'), 1);
+    assert.equal(await popup('view.document.querySelector("#app").inert'), true);
+    await click('Modifier');
+    assert.equal(await popup(root + '.querySelector("input[type=password]").value'), 'Other-02');
+    await popup(trigger + '.click()');
+    await popup(root + '.querySelector("button[value=b]").click()');
+    await run("document.querySelector('[name=password]').value = 'Final-03'");
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'b', password:'Final-03'});
+  });
+});
+
+test('save popup keeps the chosen vault through Suivant and a same-origin navigation', async () => {
+  await withSavePopup(async ({run, root, trigger, click, saved}) => {
+    await run("fieldMenu.generate('First-01')");
+    await until(trigger);
+    await popup(trigger + '.click()');
+    await popup(root + '.querySelector("button[value=b]").click()');
+    await popup('view.close()');
+    await run(`const pw=document.querySelector('[name=password]');
+      pw.value='Final-02';
+      const btn=pw.form.querySelector('button');
+      btn.type='button';
+      btn.textContent='Suivant';
+      btn.onclick=()=>{pw.value=''; setTimeout(()=>location.replace('?next'), 10);};
+      btn.click();`);
+    await until(trigger);
+    assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'b', password:'Final-02'});
+  });
+});
+
+test('save popup closes if the submitted login can no longer be saved', async () => {
+  await withSavePopup(async ({run, trigger}) => {
+    await run("fieldMenu.generate('First-01')");
+    await until(trigger);
+    await control.evaluate(`const {fixture}=await chrome.storage.local.get("fixture");
+      fixture.vaults.forEach(v=>v.role='readonly');
+      return chrome.storage.local.set({fixture});`);
+    await run(`const pw=document.querySelector('[name=password]');
+      pw.form.onsubmit=e=>e.preventDefault();
+      pw.form.requestSubmit();`);
+    for (let i=0; i<100 && await popup('true'); i++) await wait(30);
+    assert.equal(await popup('true'), null);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+  });
+});
+
+test('save popup never substitutes a recently filled login for a different signup', async () => {
+  await withSavePopup(async ({run, trigger, root, fixture}) => {
+    fixture.items = [{id:'old', account_id:'one', vault_id:'p', title:'Example',
+      kind:'login', username:'old@example.org'}];
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await run(`fieldMenu.recent('old');
+      document.querySelector('[name=email]').value='signup@example.org';
+      fieldMenu.generate('First-01');`);
+    await until(trigger);
+    assert.match(await popup(root + '.textContent'), /signup@example.org/);
+    assert.doesNotMatch(await popup(root + '.textContent'), /old@example.org/);
+  });
 });
