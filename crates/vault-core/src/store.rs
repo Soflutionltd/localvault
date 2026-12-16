@@ -139,6 +139,27 @@ struct Unlocked {
     deks: HashMap<(uuid::Uuid, u32), Zeroizing<[u8; 32]>>,
 }
 
+/// A code timestamped by the engine before any lock, password derivation or disk I/O.
+pub struct DeviceCode<'a> {
+    digits: &'a str,
+    received: u64,
+}
+
+impl<'a> DeviceCode<'a> {
+    pub fn receive(digits: &'a str) -> Result<Self> {
+        let received = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Clock)?
+            .as_secs();
+        Ok(Self { digits, received })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(digits: &'a str, received: u64) -> Self {
+        Self { digits, received }
+    }
+}
+
 pub struct Store {
     conn: Connection,
     /// This computer or phone, as the app identifies it: the account's two-factor code is asked
@@ -224,6 +245,43 @@ impl Store {
     }
 
     pub fn open(path: &Path, master_password: &str) -> Result<Self> {
+        Self::open_identity(path, master_password)?.finish_open()
+    }
+
+    /// Returns None when a new device still needs a valid code. No vault keys are
+    /// loaded for a missing or rejected code, and no pending session is retained.
+    pub fn open_for_device(
+        path: &Path,
+        master_password: &str,
+        device_id: &str,
+        code: Option<DeviceCode<'_>>,
+    ) -> Result<Option<Self>> {
+        let mut store = Self::open_identity(path, master_password)?;
+        store.set_device_id(device_id)?;
+        let needs_code = store.needs_totp_on_this_device()?;
+        if needs_code {
+            let Some(code) = code else {
+                return Ok(None);
+            };
+            if !store.verify_account_totp_at(code.digits, code.received)? {
+                return Ok(None);
+            }
+        }
+        let mut store = store.finish_open()?;
+        if needs_code {
+            store.trust_this_device()?;
+            let _ = store.record_activity(
+                "device_confirmed",
+                "Nouvel appareil confirmé",
+                "Cet appareil a été confirmé avec le code 2FA du compte",
+                None,
+                None,
+            );
+        }
+        Ok(Some(store))
+    }
+
+    fn open_identity(path: &Path, master_password: &str) -> Result<Self> {
         let conn = open_conn(path, false)?;
         ensure_labels(&conn)?;
         ensure_transfers(&conn)?;
@@ -270,7 +328,7 @@ impl Store {
         let exchange = x25519_dalek::StaticSecret::from(exchange_seed);
         let actor = ed25519_public(&signing);
         let x25519 = x25519_public(&exchange);
-        let mut store = Self {
+        let store = Self {
             conn,
             device_tag: None,
             app: None,
@@ -287,11 +345,15 @@ impl Store {
             hlc_counter,
         };
         exchange_seed.zeroize();
-        store.observe_own_history()?;
-        store.refresh_deks()?;
-        store.protect_created_vaults()?;
-        store.reconcile_full_access();
         Ok(store)
+    }
+
+    fn finish_open(mut self) -> Result<Self> {
+        self.observe_own_history()?;
+        self.refresh_deks()?;
+        self.protect_created_vaults()?;
+        self.reconcile_full_access();
+        Ok(self)
     }
 
     pub fn lock(&mut self) {
@@ -607,19 +669,23 @@ impl Store {
     }
 
     pub fn verify_account_totp(&mut self, code: &str) -> Result<bool> {
+        self.verify_account_totp_at(code, self.now() / 1000)
+    }
+
+    fn verify_account_totp_at(&mut self, code: &str, now_secs: u64) -> Result<bool> {
         let Some((secret_str, last_step)) = self.totp_guard_secret()? else {
             return Ok(true);
         };
         let last_used = (last_step > 0).then_some(last_step);
-        let now_secs = self.now() / 1000;
         if let Some(matched_step) =
             crate::totp::verify_totp_code(&secret_str, code, now_secs, last_used)?
         {
-            self.conn.execute(
-                "UPDATE totp_guard SET last_used_step = ?1 WHERE id = 1",
-                params![matched_step as i64],
+            // Concurrent opens must not both consume the same code.
+            let changed = self.conn.execute(
+                "UPDATE totp_guard SET last_used_step = ?1 WHERE id = 1 AND last_used_step = ?2",
+                params![matched_step as i64, last_step as i64],
             )?;
-            Ok(true)
+            Ok(changed == 1)
         } else {
             Ok(false)
         }

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vault_core::{
-    AlertSeverity, CustomField, GoogleAuthDecision, Item, ItemDraft, ItemKind, KdfParams,
+    AlertSeverity, CustomField, DeviceCode, GoogleAuthDecision, Item, ItemDraft, ItemKind, KdfParams,
     OnePuxImportMode, PasswordOptions, SecurityAlert, SecurityAlertKind, Store, VaultKind,
     audit_items, bundled_domain_count, compute_alert_counts, compute_security_score,
     generate_password as core_generate_password, hibp_prefix_and_suffix, normalize_single_totp_qr,
@@ -180,39 +180,60 @@ pub fn set_device_id(device_id: String) -> Result<(), String> {
     Ok(())
 }
 
-fn name_device(store: &mut Store) -> Result<(), String> {
-    let device_id = DEVICE_ID
+fn device_identifier() -> Result<String, String> {
+    DEVICE_ID
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone()
-        .ok_or_else(|| "appareil non identifié : relancez l'app".to_string())?;
-    store.set_device_id(&device_id).map_err(|e| e.to_string())
+        .ok_or_else(|| "appareil non identifié : relancez l'app".to_string())
 }
 
-/// Lets a vault open on this phone: the account's two-factor code is asked the first time.
-fn admit_device(store: &mut Store, totp_code: Option<&str>) -> Result<(), String> {
-    name_device(store)?;
-    if !store.needs_totp_on_this_device().map_err(|e| e.to_string())? {
-        return Ok(());
-    }
-    let code = totp_code
-        .map(str::trim)
-        .filter(|code| !code.is_empty())
-        .ok_or_else(|| NEW_DEVICE_NEEDS_TOTP.to_string())?;
-    check_two_factor_rate_limit()?;
-    if !store.confirm_device_with_totp(code).map_err(|e| e.to_string())? {
-        record_two_factor_failure();
-        return Err("Code 2FA incorrect ou déjà utilisé.".into());
-    }
-    let _ = store.record_activity(
-        "device_confirmed",
-        "Nouvel appareil confirmé",
-        "Cet appareil a été confirmé avec le code 2FA du compte",
-        None,
-        None,
-    );
-    Ok(())
+fn name_device(store: &mut Store) -> Result<(), String> {
+    store.set_device_id(&device_identifier()?).map_err(|e| e.to_string())
 }
+
+fn receive_device_code(code: Option<&str>) -> Result<Option<DeviceCode<'_>>, String> {
+    code.map(str::trim)
+        .filter(|digits| !digits.is_empty())
+        .map(DeviceCode::receive)
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
+fn open_mobile_store(
+    path: &Path,
+    password: &str,
+    code: Option<DeviceCode<'_>>,
+    primary: bool,
+) -> Result<Store, String> {
+    let submitted = code.is_some();
+    if submitted {
+        check_two_factor_rate_limit()?;
+    }
+    match Store::open_for_device(path, password, &device_identifier()?, code) {
+        Ok(Some(store)) => Ok(store),
+        Ok(None) if !submitted => Err(NEW_DEVICE_NEEDS_TOTP.to_string()),
+        Ok(None) => {
+            record_two_factor_failure();
+            Err("Code 2FA incorrect ou déjà utilisé.".into())
+        }
+        Err(err) => {
+            if primary && matches!(err, vault_core::Error::BadPassword | vault_core::Error::ShortPassword) {
+                let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let entry = guard
+                    .pending_failed_unlocks
+                    .entry(PRIMARY_ACCOUNT_ID.to_string())
+                    .or_default();
+                entry.push((now_secs(), "Mot de passe incorrect sur cet appareil.".into()));
+                if entry.len() > 25 {
+                    entry.drain(0..entry.len() - 25);
+                }
+            }
+            Err(err.to_string())
+        }
+    }
+}
+
 static STATE: OnceLock<Mutex<MultiSessionState>> = OnceLock::new();
 
 fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
@@ -814,6 +835,7 @@ pub fn unlock_secondary_account(
     device_name: String,
     totp_code: Option<String>,
 ) -> Result<MobileAccount, String> {
+    let code = receive_device_code(totp_code.as_deref())?;
     let target_id = account_id.trim().to_string();
     let (meta, db_path) = {
         let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -838,8 +860,7 @@ pub fn unlock_secondary_account(
         (meta, db_path)
     };
 
-    let mut store = Store::open(&db_path, &password).map_err(|err| err.to_string())?;
-    admit_device(&mut store, totp_code.as_deref())?;
+    let mut store = open_mobile_store(&db_path, &password, code, false)?;
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
@@ -955,35 +976,17 @@ pub fn unlock_or_create(
     create: bool,
     totp_code: Option<String>,
 ) -> Result<MobileStatus, String> {
+    let code = receive_device_code(totp_code.as_deref())?;
     let db_path = PathBuf::from(&path);
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
     let store = if create {
-        Store::create(&db_path, &password, &KdfParams::default())
+        Store::create(&db_path, &password, &KdfParams::default()).map_err(|err| err.to_string())?
     } else {
-        match Store::open(&db_path, &password) {
-            Ok(s) => Ok(s),
-            Err(err) => {
-                let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-                let entry = guard
-                    .pending_failed_unlocks
-                    .entry(PRIMARY_ACCOUNT_ID.to_string())
-                    .or_default();
-                entry.push((
-                    now_secs(),
-                    "Mot de passe incorrect sur cet appareil.".into(),
-                ));
-                if entry.len() > 25 {
-                    let drop_n = entry.len() - 25;
-                    entry.drain(0..drop_n);
-                }
-                Err(err)
-            }
-        }
-    }
-    .map_err(|err| err.to_string())?;
-    activate_session(store, db_path, device_name, totp_code.as_deref())
+        open_mobile_store(&db_path, &password, code, true)?
+    };
+    activate_session(store, db_path, device_name)
 }
 
 pub fn recover_with_code(
@@ -1002,7 +1005,7 @@ pub fn recover_with_code(
         None,
         None,
     );
-    activate_session(store, db_path, device_name, None)
+    activate_session(store, db_path, device_name)
 }
 
 pub fn link_device_from_qr(
@@ -1153,9 +1156,12 @@ fn activate_session(
     mut store: Store,
     db_path: PathBuf,
     device_name: String,
-    totp_code: Option<&str>,
 ) -> Result<MobileStatus, String> {
-    admit_device(&mut store, totp_code)?;
+    // Recovery and restore also use this path without going through open_mobile_store.
+    name_device(&mut store)?;
+    if store.needs_totp_on_this_device().map_err(|e| e.to_string())? {
+        return Err(NEW_DEVICE_NEEDS_TOTP.to_string());
+    }
     store
         .ensure_personal_vault()
         .map_err(|err| err.to_string())?;
@@ -2373,7 +2379,7 @@ fn restore_mobile_backup_bytes(
         e.to_string()
     })?;
     let store = Store::open(&db_path, &unlock_pw).map_err(|e| e.to_string())?;
-    activate_session(store, db_path, device_name, None)
+    activate_session(store, db_path, device_name)
 }
 
 pub fn enroll_guardian(card_json: String, label: String) -> Result<MobileGuardianSummary, String> {

@@ -2096,6 +2096,74 @@ fn signup_checks_the_code_before_creating_the_database_and_consumes_it() {
 }
 
 #[test]
+fn device_unlock_uses_code_arrival_before_slow_open_and_blocks_replay() {
+    use crate::DeviceCode;
+
+    let (dir, mut store) = fresh("device-time.db");
+    let path = dir.path().join("device-time.db");
+    let password = "correct-horse";
+    let setup = 1_700_000_100;
+    let arrival = setup + 59;
+    let delayed = arrival + 31;
+    let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let code_at = |time| crate::totp::totp_for_base32_at(secret, time).unwrap();
+    store.set_time_ms(setup * 1000);
+    store.set_device_id("original").unwrap();
+    store.enable_account_totp(password, secret, &code_at(setup)).unwrap();
+    let personal = store.ensure_personal_vault().unwrap();
+    let digits = code_at(arrival);
+    store.set_time_ms(delayed * 1000);
+    // Two period boundaries have passed since receipt. The former late check fails.
+    assert!(!store.verify_account_totp(&digits).unwrap());
+    drop(store);
+
+    let attempt = |device, time| {
+        Store::open_for_device(&path, password, device, Some(DeviceCode::at(&digits, time)))
+    };
+    assert!(Store::open_for_device(&path, password, "phone", None).unwrap().is_none());
+    assert!(matches!(
+        Store::open_for_device(&path, "wrong-password", "phone", Some(DeviceCode::at(&digits, arrival))),
+        Err(Error::BadPassword)
+    ));
+    assert!(attempt("phone", delayed).unwrap().is_none());
+    assert!(Store::open_for_device(&path, password, "phone", None).unwrap().is_none());
+    let opened = attempt("phone", arrival).unwrap().unwrap();
+    assert!(opened.vault_ids().unwrap().contains(&personal));
+    assert!(!opened.needs_totp_on_this_device().unwrap());
+    drop(opened);
+    assert!(attempt("another-phone", arrival).unwrap().is_none());
+    assert!(Store::open_for_device(&path, password, "phone", None).unwrap().is_some());
+}
+
+#[test]
+fn failed_vault_loading_never_approves_the_phone() {
+    let (dir, mut store) = fresh("device-trust.db");
+    let path = dir.path().join("device-trust.db");
+    let setup = 1_700_000_100;
+    let secret = crate::generate_totp_secret().unwrap();
+    let code_at = |time| crate::totp::totp_for_base32_at(&secret, time).unwrap();
+    store.set_time_ms(setup * 1000);
+    store.set_device_id("original").unwrap();
+    store.enable_account_totp("correct-horse", &secret, &code_at(setup)).unwrap();
+    store.ensure_personal_vault().unwrap();
+    drop(store);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.execute("UPDATE wrapped_keys SET signature = zeroblob(64)", []).unwrap(), 1);
+    let code = code_at(setup + 30);
+    assert!(matches!(
+        Store::open_for_device(
+            &path,
+            "correct-horse",
+            "new-phone",
+            Some(crate::DeviceCode::at(&code, setup + 30)),
+        ),
+        Err(Error::BadSignature)
+    ));
+    assert!(Store::open_for_device(&path, "correct-horse", "new-phone", None).unwrap().is_none());
+}
+
+#[test]
 fn account_totp_guard_lifecycle_anti_replay_and_recovery_reset() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("totp-guard.db");
