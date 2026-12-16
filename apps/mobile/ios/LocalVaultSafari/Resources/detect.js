@@ -201,7 +201,8 @@
       case "otp":
         return field.maxLength === 1 ? "totp-digit" : "totp";
       case "username":
-        return "username";
+        // An email can be the login identifier, but a profile nickname is not an email.
+        return type === "email" ? "email" : "username";
       case "email":
         return "email";
       case "cc-name":

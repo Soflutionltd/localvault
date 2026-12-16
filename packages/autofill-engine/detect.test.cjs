@@ -20,6 +20,19 @@ test("tells a sign-in-with-another-service button from a login submit", () => {
   }
 });
 
+test("email login identifiers use the profile email while text usernames keep their alias", () => {
+  for (const autocomplete of ["username", "username webauthn", "section-login username"]) {
+    const field = { type: "email", id: "email", autocomplete };
+    assert.equal(detect.classifyDetailedField(field), "email");
+    assert.equal(detect.classifyField(field), "username");
+    const { login, identity } = detect.pickStructuredFields([field]);
+    assert.equal(login.username, field);
+    assert.equal(identity.email, field);
+    assert.equal(identity.username, undefined);
+  }
+  assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "username" }), "username");
+});
+
 test("classifies login, password and totp fields", () => {
   const fields = [
     { type: "email", name: "user", autocomplete: "username" },

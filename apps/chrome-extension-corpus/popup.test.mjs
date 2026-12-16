@@ -1022,6 +1022,18 @@ test('new password stays within a composed form and requires a separate choice f
   });
 });
 
+test('work email with username autocomplete fills the address, never the company alias', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    Object.assign(fixture.items[0], {title:'Example',username:'example',
+      custom_fields:[{name:'E-mail',kind:'text',value:'office@example.org'}]});
+    await set();
+    await page.evaluate(`document.body.innerHTML='<form><input type="email" id="email" autocomplete="username" placeholder="Enter your work email…"></form>'`);
+    await run("fieldMenu.fillProfile('email')");
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['office@example.org']);
+  });
+});
+
 test('identity fill isolates ungrouped fields and honors explicit form owners', async () => {
   await withPasswordChoices(async ({run,values,fixture,set,page}) => {
     fixture.items[0].username='new@example.org';
