@@ -411,6 +411,15 @@ async function recordItemUsage(itemId, url, tabId) {
   }
 }
 
+// Older desktop hosts match by domain across all item types. Keep technical
+// records in the vault and the explicit search, never in login suggestions.
+function isLoginSuggestion(item) {
+  if (item?.kind !== "login") return false;
+  if (String(item.username || "").trim()) return true;
+  // Some imports stored API credentials as logins without an account name.
+  return !/\b(?:api|oauth2?|ssh|client[ _-]?secret|access[ _-]?token|private[ _-]?key)\b/i.test(item.title || "");
+}
+
 async function annotateAndSortMatches(matches, url, tabId) {
   if (!Array.isArray(matches) || matches.length <= 1) return matches;
   const host = baseHost(url || "");
@@ -1071,7 +1080,11 @@ async function updateBadgeForTab(tabId, url) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
-  const count = response.matches.length;
+  const count = response.matches.filter(isLoginSuggestion).length;
+  if (!count) {
+    chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    return;
+  }
   chrome.action.setBadgeBackgroundColor({ tabId, color: ACCENT_BLUE }).catch(() => {});
   chrome.action.setBadgeTextColor?.({ tabId, color: "#ffffff" }).catch?.(() => {});
   chrome.action.setBadgeText({ tabId, text: count > 9 ? "9+" : String(count) }).catch(() => {});
@@ -1891,7 +1904,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         tabId = activeTab?.id || null;
       }
       response.matches = await annotateAndSortMatches(
-        merged,
+        merged.filter(isLoginSuggestion),
         tabUrl || frameUrl,
         tabId,
       );

@@ -127,6 +127,21 @@ before(async () => {
       text() { return popupShadow.textContent; },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
+      startLogin() {
+        openSuggestionsForField(document.querySelector('[name=password]'), {userAsked:true, forceOpen:true});
+        scheduleQuickSignInCheck();
+      },
+      header() {
+        const pill = quickShadow.querySelector('[data-quick-wrap]').firstElementChild;
+        const {x,y,width,height} = pill.getBoundingClientRect();
+        return {text:pill.textContent, x,y,width,height};
+      },
+      expand() { quickShadow.querySelector('[aria-expanded]').click(); },
+      search(text) {
+        const input = quickShadow.querySelector('input');
+        input.value = text;
+        input.dispatchEvent(new Event('input'));
+      },
       choose() { chooseSuggestion(getFilteredPopupSuggestions()[0]); }
     };
   `));
@@ -614,5 +629,41 @@ test('Google logins use one bundled icon across domains, generic titles and cach
     await popup('view.close()');
     await page.close();
     await control.evaluate("return chrome.storage.local.remove(['fixture', 'iconTab'])");
+  }
+});
+
+test('quick sign-in keeps the primary login in place and hides technical entries', async () => {
+  const items = ['login','login','login','api','ssh','server','database','securenote','login'].map((kind,i) => ({
+    account_id:'demo', vault_id:'v', id:'item'+i, title:i === 8 ? 'OAuth web client' : 'Account '+i,
+    kind, username:i === 8 ? '' : 'demo'+i+'@example.org', has_password:true, favorite:i === 0,
+  }));
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.startLogin()');
+    for (let i=0; i<80 && !(await run('return fieldMenu.banner()')).includes('Autres identifiants'); i++) await wait(35);
+    const before = await run('return fieldMenu.header()');
+    assert.match(before.text, /Connexion/);
+    assert.match(await run('return fieldMenu.banner()'), /Autres identifiants \(2\)/);
+    const fields = await run('return fieldMenu.text()');
+    assert.doesNotMatch(fields, /OAuth|Account [3-8]/);
+    assert.match(fields, /demo0@example.org/);
+    await run('fieldMenu.expand()');
+    assert.deepEqual(await run('return fieldMenu.header()'), before);
+    assert.equal(await run('return fieldMenu.text()'), '');
+    const expanded = await run('return fieldMenu.banner()');
+    assert.doesNotMatch(expanded, /OAuth|Account [3-8]/);
+    assert.deepEqual(expanded.match(/demo\d@example.org/g).sort(), ['demo0@example.org','demo1@example.org','demo2@example.org']);
+    await run('fieldMenu.search("absent")');
+    assert.match(await run('return fieldMenu.banner()'), /Aucun identifiant/);
+    await run('fieldMenu.expand()');
+    assert.deepEqual(await run('return fieldMenu.header()'), before);
+    assert.doesNotMatch(await run('return fieldMenu.banner()'), /Aucun identifiant/);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });

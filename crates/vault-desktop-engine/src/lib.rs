@@ -5508,6 +5508,9 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
                     return Err("accès refusé : coffre non autorisé pour ce navigateur".into());
                 }
+                if found.kind != ItemKind::Login {
+                    return Err("Le remplissage de connexion nécessite un identifiant.".into());
+                }
                 let domain_hits = ui(store.search_by_domain(tab_url))?;
                 if !domain_hits.iter().any(|hit| hit.id == found.id) {
                     return Err(
@@ -8078,7 +8081,7 @@ fn match_items_by_url_with_policy(
         .search_by_domain(url)
         .map_err(|err| err.to_string())?
         .into_iter()
-        .filter(|item| vault_allowed(item.vault_id, policy.allowed_vaults))
+        .filter(|item| item.kind == ItemKind::Login && vault_allowed(item.vault_id, policy.allowed_vaults))
         .collect();
     Ok(items_public_with_policy(
         &domain_matches,
@@ -10533,6 +10536,27 @@ mod tests {
                     id: None,
                     kind: ItemKind::Login,
                     title: "GitHub".into(),
+                    urls: vec!["https://github.com/login".into()],
+                    username: "dev".into(),
+                    password: Zeroizing::new("secret".into()),
+                    totp_uri: None,
+                    notes: Zeroizing::new(String::new()),
+                    custom_fields: Vec::new(),
+                    attachments: Vec::new(),
+                    passkeys: Vec::new(),
+                    tags: Vec::new(),
+                    favorite: false,
+                },
+            )
+            .unwrap();
+
+        store
+            .put_item(
+                personal,
+                ItemDraft {
+                    id: None,
+                    kind: ItemKind::Api,
+                    title: "API".into(),
                     urls: vec!["https://github.com/login".into()],
                     username: "dev".into(),
                     password: Zeroizing::new("secret".into()),
