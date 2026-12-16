@@ -1125,22 +1125,21 @@ impl SettingsPage {
             .gap(px(2.))
             .child(
                 div()
-                    .id("settings-back")
-                    .debug_selector(|| "settings-sidebar-back".into())
                     .h(px(34.))
                     .flex_none()
-                    .px(px(9.))
+                    .pl(px(5.))
                     .mb(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(8.))
+                    .gap(px(5.))
                     .flex()
                     .items_center()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
-                    .child(icon(paths::ARROW_LEFT, 16., secondary_color()))
-                    .child("Réglages")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                    .child(
+                        icon_button("settings-back", paths::ARROW_LEFT, 22., secondary_color())
+                            .debug_selector(|| "settings-sidebar-back".into())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                    )
+                    .child(div().debug_selector(|| "settings-sidebar-label".into()).child("Réglages")),
             )
             .child(self.sidebar_items(cx))
     }
@@ -1700,6 +1699,12 @@ mod tests {
                     assert_eq!(cx.debug_bounds("settings-sidebar-back"), Some(back));
                 }
                 let before = closes.get();
+                let label = cx.debug_bounds("settings-sidebar-label").unwrap();
+                assert!(back.right() < label.left());
+                cx.simulate_click(label.center(), gpui_kit::Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(closes.get(), before, "the settings label must not close {}", entry.label);
+
                 cx.simulate_click(back.center(), gpui_kit::Modifiers::none());
                 cx.run_until_parked();
                 assert_eq!(closes.get(), before + 1, "back from {}", entry.label);
