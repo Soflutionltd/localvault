@@ -24,7 +24,7 @@ flutter:
     platforms:
       android:
         ffiPlugin: true
-      # iOS links the Rust library directly from the Runner Podfile.
+      # Xcode builds and embeds the iOS Rust framework directly.
       linux:
         ffiPlugin: true
       macos:
