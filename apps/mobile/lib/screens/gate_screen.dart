@@ -708,13 +708,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     }
   }
 
-  String _cleanError(Object err) {
-    final raw = err.toString().trim();
-    if (raw.startsWith('AnyhowException(') && raw.endsWith(')')) {
-      return raw.substring('AnyhowException('.length, raw.length - 1).trim();
-    }
-    return raw;
-  }
+  String _cleanError(Object err) => deviceUnlockError(err);
 
   @override
   Widget build(BuildContext context) {

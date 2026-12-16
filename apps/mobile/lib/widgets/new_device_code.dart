@@ -1,9 +1,31 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 
 /// Refusal sent when a vault opens on a phone that has never been shown the account's 2FA code.
 const newDeviceNeedsTotp = 'NEW_DEVICE_NEEDS_TOTP';
+
+bool get _french =>
+    WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+
+String deviceUnlockError(Object error) {
+  final raw = error is StateError ? error.message : error.toString().trim();
+  final message = raw.startsWith('AnyhowException(') && raw.endsWith(')')
+      ? raw.substring('AnyhowException('.length, raw.length - 1).trim()
+      : raw;
+  return switch (message) {
+    'mot de passe incorrect' || 'mot de passe trop court' =>
+      _french ? 'Mot de passe incorrect.' : 'Incorrect password.',
+    'Trop d\'essais. Réessayez dans 15 minutes.' =>
+      _french ? message : 'Too many attempts. Try again in 15 minutes.',
+    'Code 2FA incorrect ou déjà utilisé.' =>
+      _french
+          ? 'Code incorrect, expiré ou déjà utilisé. Essayez le prochain code.'
+          : 'Invalid, expired or already used code. Try the next code.',
+    _ => message,
+  };
+}
 
 /// Hands this phone's identifier to the vault engine. Done at launch; done again before opening a
 /// vault, since the keychain cannot be read while the phone is locked (a launch in the background).
@@ -26,36 +48,36 @@ Future<T> withNewDeviceCode<T>(
   String? problem;
   while (true) {
     if (!context.mounted) {
-      throw StateError('Ouverture annulée.');
+      throw StateError(_french ? 'Ouverture annulée.' : 'Unlock canceled.');
     }
     final code = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _NewDeviceCodeDialog(problem: problem),
+      builder: (_) => NewDeviceCodeDialog(problem: problem),
     );
     if (code == null) {
-      throw StateError('Ouverture annulée : le code 2FA est demandé une fois sur chaque nouvel appareil.');
+      throw StateError(_french ? 'Ouverture annulée.' : 'Unlock canceled.');
     }
     try {
       return await attempt(code);
     } catch (err) {
       final message = err.toString();
       if (!message.contains('Code 2FA incorrect')) rethrow;
-      problem = 'Code 2FA incorrect ou déjà utilisé.';
+      problem = deviceUnlockError(err);
     }
   }
 }
 
-class _NewDeviceCodeDialog extends StatefulWidget {
+class NewDeviceCodeDialog extends StatefulWidget {
   final String? problem;
 
-  const _NewDeviceCodeDialog({this.problem});
+  const NewDeviceCodeDialog({super.key, this.problem});
 
   @override
-  State<_NewDeviceCodeDialog> createState() => _NewDeviceCodeDialogState();
+  State<NewDeviceCodeDialog> createState() => _NewDeviceCodeDialogState();
 }
 
-class _NewDeviceCodeDialogState extends State<_NewDeviceCodeDialog> {
+class _NewDeviceCodeDialogState extends State<NewDeviceCodeDialog> {
   final _controller = TextEditingController();
   bool _incomplete = false;
 
@@ -78,13 +100,16 @@ class _NewDeviceCodeDialogState extends State<_NewDeviceCodeDialog> {
   Widget build(BuildContext context) {
     final problem = widget.problem;
     return AlertDialog(
-      title: const Text('Nouvel appareil'),
+      scrollable: true,
+      title: Text(_french ? 'Nouvel appareil' : 'New device'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'C\'est la première fois que ce compte s\'ouvre sur ce téléphone. Saisissez le code à 6 chiffres de votre application d\'authentification (Google Authenticator ou autre). Il ne sera plus demandé ici ensuite.',
+          Text(
+            _french
+                ? 'Pour ouvrir ce compte sur ce téléphone, saisissez le code à 6 chiffres de votre application d’authentification.'
+                : 'To open this account on this phone, enter the 6-digit code from your authenticator app.',
           ),
           const SizedBox(height: 12),
           TextField(
@@ -92,19 +117,31 @@ class _NewDeviceCodeDialogState extends State<_NewDeviceCodeDialog> {
             autofocus: true,
             keyboardType: TextInputType.number,
             autofillHints: const [AutofillHints.oneTimeCode],
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             maxLength: 6,
             decoration: InputDecoration(
-              hintText: 'Code à 6 chiffres',
+              hintText: _french ? 'Code à 6 chiffres' : '6-digit code',
+              errorMaxLines: 4,
               counterText: '',
-              errorText: _incomplete ? 'Saisissez le code 2FA à 6 chiffres.' : problem,
+              errorText: _incomplete
+                  ? (_french
+                        ? 'Saisissez le code à 6 chiffres.'
+                        : 'Enter the 6-digit code.')
+                  : problem,
             ),
             onSubmitted: (_) => _submit(),
           ),
         ],
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
-        FilledButton(onPressed: _submit, child: const Text('Ouvrir')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(_french ? 'Annuler' : 'Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: Text(_french ? 'Ouvrir' : 'Open'),
+        ),
       ],
     );
   }

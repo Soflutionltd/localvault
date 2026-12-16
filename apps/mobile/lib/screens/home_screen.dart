@@ -1035,9 +1035,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         }
                         if (ctx.mounted) Navigator.of(ctx).pop(true);
                       } catch (err) {
+                        if (!ctx.mounted) return;
                         setLocal(() {
                           busy = false;
-                          errMsg = 'Mot de passe incorrect ($err).';
+                          errMsg = deviceUnlockError(err);
                         });
                       }
                     },
