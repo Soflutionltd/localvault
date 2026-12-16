@@ -1,0 +1,141 @@
+// Run with node payment.test.mjs after npm ci in the corpus. No real vault or checkout.
+import assert from "node:assert/strict";
+import { cp, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+const fixture = await mkdtemp(join(tmpdir(), "lv-payment-"));
+const extension = join(fixture, "extension");
+let browser;
+try {
+  await cp(new URL("../chrome-extension/", import.meta.url), extension, { recursive: true, dereference: true });
+  const worker = join(extension, "background.js");
+  const source = await readFile(worker, "utf8");
+  const manifestPath = join(extension, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.permissions = manifest.permissions.filter(p => p !== "nativeMessaging");
+  delete manifest.key;
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const card = { kind: "card", title: "Test", id: "card", vault_id: "demo", brand: "Visa", subtitle: "Visa •••• 4242", last4: "4242" };
+  const person = { kind: "identity", title: "Demo Example", id: "profile", vault_id: "demo" };
+  const fields = obj => Object.entries(obj).map(([name,value]) => ({ name, value, kind: "text" }));
+  const items = {
+    card: { ...card, custom_fields: [{ name: "Address", kind: "password", value: "NEVER_FILL" }, ...fields({ Cardholder: person.title, Number: "4242".repeat(4), Expiry: "07/32", CVC: "123" })] },
+    profile: { ...person, custom_fields: fields({ "Full name": person.title, Address: "1 Test Street", City: "Testville",
+      "Postal code": "12345", Country: "France", Password: "NEVER_FILL" }) },
+  };
+  const answers = { cards: [card, { ...card, id: "second", subtitle: "Visa •••• 7777", last4: "7777" }], identities: [person] };
+  await writeFile(worker, source.replace("function queueNative(command) {", `
+    async function queueNative(command) {
+      if (command.cmd === "reveal") return (${JSON.stringify(items)})[command.item_id];
+      if (command.cmd === "autofill_profiles") return ${JSON.stringify(answers)};
+      return {ok:true, exists:true, unlocked:true, matches:[]};
+    }
+    function unusedQueue(command) {`));
+  // Make the isolated menu inspectable only in this throwaway copy.
+  const content = join(extension, "content.js");
+  await writeFile(content, (await readFile(content, "utf8")).replace(
+    'popupHost.attachShadow({ mode: "closed" })', 'popupHost.attachShadow({ mode: "open" })') + "\ndocument.documentElement.dataset.lvFixtureReady = '1';");
+  browser = await chromium.launchPersistentContext(join(fixture, "profile"), {
+    channel: "chromium", headless: true, viewport: { width: 900, height: 740 },
+    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension],
+  });
+  const sw = browser.serviceWorkers()[0] || await browser.waitForEvent("serviceworker", {timeout: 5000});
+  await sw.evaluate(() => chrome.storage.local.set({lv_browser_enrolled: true,lv_browser_locked:false}));
+  const page = browser.pages()[0];
+  page.setDefaultTimeout(4500);
+  page.on("pageerror", error => console.error(error.message));
+  const frame = name => '<iframe title="'+name+'" src="https://js.stripe.com/'+name+'"></iframe>';
+  await browser.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.protocol === "chrome-extension:") return route.continue();
+    if (url.pathname === "/distinct") return route.fulfill({ contentType: "text/html",
+      body: '<form>'+frame("cc-number")+'</form><form>'+frame("cc-csc")+'</form>' });
+    if (url.pathname === "/ambiguous") return route.fulfill({ contentType: "text/html",
+      body: '<form>'+frame("cc-number")+frame("cc-number")+'</form>' });
+    if (url.pathname === "/two") return route.fulfill({ contentType: "text/html",
+      body: '<style>input{width:300px;height:40px}</style>'+ '<form><input autocomplete="cc-number"><input autocomplete="billing address-line1"></form>'.repeat(2) });
+    const html = url.host === "checkout.example" ? `
+      <style>body{width:480px;margin:55px auto;font:15px system-ui}iframe,input,select{width:100%;height:42px;border:1px solid #ccc;padding:0;box-sizing:border-box}iframe{display:block}input{padding-left:12px}</style>
+      <h2>Payment</h2><form>${frame("cc-number")}${frame("cc-exp")}${frame("cc-csc")}
+      <section><h3>Informations de facturation</h3>
+      <input autocomplete="billing name"><select autocomplete="billing country"><option value="DE">Germany</option><option value="FR">France</option></select>
+      <input autocomplete="billing address-line1" oninput="if(!document.querySelector('#zip')) setTimeout(()=>this.insertAdjacentHTML('afterend','<input id=zip autocomplete=postal-code><input autocomplete=address-level2>'),40)">
+      </section><input autocomplete="shipping address-line1" placeholder="Shipping">
+      <iframe src="https://unrelated.example/cc-number"></iframe></form>` :
+      `<style>body{margin:0}input{border:0;width:100%;height:40px;padding-left:12px;box-sizing:border-box;font:15px system-ui}</style>
+      <input autocomplete="${url.pathname.slice(1)}" placeholder="${url.pathname.slice(1)}">`;
+    return route.fulfill({ contentType: "text/html", body: html });
+  });
+  const go = async (path = "") => {
+    await page.goto("https://checkout.example/" + path);
+    await Promise.all(page.frames().map(frame => frame.waitForFunction(() => document.documentElement.dataset.lvFixtureReady)));
+  };
+  await go();
+  const control = kind => page.frameLocator('[title="'+kind+'"]').locator("input");
+  await control("cc-number").click();
+  const menu = page.locator("[data-popup]");
+  await menu.waitFor();
+  const box = await menu.boundingBox();
+  assert.ok(box.height > 100 && box.y + box.height <= 740);
+  assert.ok(box.y >= (await page.locator('[title="cc-number"]').boundingBox()).y + 42);
+  if (process.env.LV_SCREENSHOT) await page.screenshot({path: process.env.LV_SCREENSHOT});
+  await menu.locator("button").filter({hasText: "4242"}).first().click();
+  await page.waitForFunction(() => document.querySelector("#zip")?.value === "12345");
+  assert.equal((await control("cc-number").inputValue()).replaceAll(" ", ""), "4242".repeat(4));
+  assert.equal(await control("cc-exp").inputValue(), "07/32");
+  assert.equal(await control("cc-csc").inputValue(), "123");
+  assert.equal(await page.locator('[autocomplete="billing name"]').inputValue(), person.title);
+  assert.equal(await page.locator("select").inputValue(), "FR");
+  assert.equal(await page.locator('[autocomplete="billing address-line1"]').inputValue(), "1 Test Street");
+  assert.equal(await page.locator('[autocomplete="address-level2"]').inputValue(), "Testville");
+  assert.equal(await page.locator('[autocomplete="shipping address-line1"]').inputValue(), "");
+  assert.equal(await page.frameLocator('iframe[src*="unrelated"]').locator("input").inputValue(), "");
+  await go("two");
+  const number = page.locator('[autocomplete="cc-number"]');
+  await page.evaluate(() => {
+    document.forms[0].id = "elsewhere";
+    document.forms[1].insertAdjacentHTML("beforeend",
+      '<input id="separate" autocomplete="cc-csc" form="elsewhere"><input id="moved" autocomplete="billing address-line1">');
+    document.forms[1].elements[0].oninput = () => document.querySelector("#moved").setAttribute("form", "elsewhere");
+  });
+  await number.last().click();
+  await menu.locator("button").filter({hasText: "4242"}).first().click();
+  await page.waitForFunction(() => document.forms[1].elements[0].value.length);
+  assert.equal(await number.first().inputValue(), "");
+  assert.equal(await page.locator("#separate").inputValue(), "");
+  assert.equal(await page.locator("#moved").inputValue(), "");
+  assert.equal(await page.locator('[autocomplete="billing address-line1"]').first().inputValue(), "");
+  assert.equal(await page.locator('[autocomplete="billing address-line1"]').nth(1).inputValue(), "1 Test Street");
+  await go("ambiguous");
+  const duplicate = page.frameLocator("iframe").first().locator("input");
+  await duplicate.click();
+  await menu.locator("button").filter({hasText: "4242"}).first().click();
+  await page.waitForTimeout(600);
+  assert.equal(await duplicate.inputValue(), "");
+  assert.equal(await page.frameLocator("iframe").last().locator("input").inputValue(), "");
+  await go("distinct");
+  await control("cc-number").click();
+  await menu.locator("button").filter({hasText: "4242"}).first().click();
+  await page.waitForTimeout(600);
+  assert.equal(await control("cc-number").inputValue(), "");
+  assert.equal(await control("cc-csc").inputValue(), "");
+  await go();
+  await control("cc-exp").click();
+  await menu.waitFor();
+  // Let the extension acknowledge that the menu is visible in the parent.
+  await page.waitForTimeout(120);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await menu.waitFor({state: "detached"});
+  await sw.evaluate(() => chrome.storage.local.set({lv_prefs: {allowPaymentIframes: false}}));
+  await page.reload();
+  await control("cc-number").click();
+  await page.waitForTimeout(300);
+  assert.equal(await menu.count(), 0);
+  console.log("Split payment, keyboard, billing, form isolation, ambiguous and disabled frames OK");
+} finally {
+  await browser?.close();
+  await rm(fixture, {recursive:true,force:true});
+}

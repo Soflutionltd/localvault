@@ -746,7 +746,8 @@ function isForeignFrame(rulesText = "") {
     // here, so the badge keeps leaving room for the eye instead of covering it.
     if (inputEl.type === "password") inputEl.dataset.lvWasPassword = "1";
     const isPasswordField = inputEl.type === "password" || inputEl.dataset.lvWasPassword === "1";
-    const baseRightOffset = isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
+    const numberField = trackedFields.get(inputEl)?.kind === "cc-number";
+    const baseRightOffset = numberField && rect.width > 200 ? 68 : isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
     const candidateOffsets = [baseRightOffset];
     if (rect.width >= 160) {
       for (const extra of [32, 44, 68]) {
@@ -780,7 +781,7 @@ function isForeignFrame(rulesText = "") {
 
   let repositionScheduled = false;
   function scheduleRepositionBadges() {
-    if (repositionScheduled || trackedFields.size === 0) return;
+    if (repositionScheduled || (!paymentAnchor && trackedFields.size === 0)) return;
     repositionScheduled = true;
     requestAnimationFrame(() => {
       repositionScheduled = false;
@@ -802,9 +803,49 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
+  // A hosted payment input can be just 40 px high. The extension service worker
+  // forwards menu events to the outer document without exposing them to the site.
+  let childMenu = null;
+  let paymentAnchor = null;
+  let paymentSource = null;
+  function notifyPaymentMenu(open) {
+    if (paymentAnchor && paymentSource) {
+      sendRuntimeMessage({ cmd: "payment-menu-state", source: paymentSource, token: paymentAnchor, open });
+    }
+  }
+  function showPaymentMenu(message) {
+    let frame = document.activeElement;
+    while (frame?.shadowRoot?.activeElement) frame = frame.shadowRoot.activeElement;
+    if (!(frame instanceof HTMLIFrameElement) || !frame.isConnected || pageExcluded ||
+        !prefs.desktopIntegration || !prefs.allowPaymentIframes) return;
+    if (message.key) {
+      if (paymentAnchor !== message.token || currentField !== frame) return;
+      if (message.key === "Escape") closePopup();
+      else if (popupHost.isConnected) handlePopupKey(message.key, () => {});
+      return;
+    }
+    paymentSource = message.source;
+    openSuggestionsForField(frame, {
+      paymentAnchor: message.token, forceOpen: !!message.forceOpen, userAsked: !!message.userAsked,
+      quickFillIfSingle: !!message.quickFillIfSingle,
+    });
+  }
+
+  function dismissChildMenu() {
+    if (!childMenu) return;
+    sendRuntimeMessage({ cmd: "payment-menu", token: childMenu.token, key: "Escape" });
+    childMenu = null;
+  }
+
+  document.addEventListener("focusout", event => {
+    if (event.isTrusted && event.composedPath()[0] === childMenu?.field) dismissChildMenu();
+  }, true);
+
   function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
-    const { detailedKind, group, controls } = getFieldContext(target);
+    const { detailedKind, group, controls } = options.paymentAnchor
+      ? { detailedKind: "cc-number", group: "card", controls: [] }
+      : getFieldContext(target);
     if (detailedKind === "ignore" || group === "ignore") return;
 
     // Cross-origin frame policy: strictly payment fields only!
@@ -814,6 +855,14 @@ function isForeignFrame(rulesText = "") {
     const forceOpen = Boolean(options.forceOpen);
     const userAsked = Boolean(options.userAsked);
 
+    if (group === "card" && window !== window.top) {
+      if (!prefs.allowPaymentIframes) return;
+      const token = crypto.randomUUID();
+      childMenu = { token, field: target };
+      sendRuntimeMessage({ cmd: "payment-menu", token, quickFillIfSingle, forceOpen, userAsked });
+      return;
+    }
+    paymentAnchor = options.paymentAnchor || null;
     currentField = target;
     currentDetailedKind = detailedKind;
     currentGroup = group;
@@ -931,7 +980,9 @@ function isForeignFrame(rulesText = "") {
     }
 
     if (group === "card") {
+      const anchor = paymentAnchor;
       askExtension({ cmd: "autofill_profiles" }, (response) => {
+        if (anchor !== paymentAnchor || currentField !== target || !target.isConnected) return;
         if (isLockedResponse(response)) {
           handleLockedFieldResponse(response);
           return;
@@ -950,6 +1001,7 @@ function isForeignFrame(rulesText = "") {
         }
         placePopup(target);
         paintPopup();
+        notifyPaymentMenu(true);
       });
       return;
     }
@@ -1111,6 +1163,9 @@ function isForeignFrame(rulesText = "") {
   }
 
   function closePopup() {
+    notifyPaymentMenu(false);
+    paymentAnchor = null;
+    paymentSource = null;
     accountObserver.disconnect();
     popupSearchQuery = "";
     fieldTypedQuery = "";
@@ -1380,7 +1435,7 @@ function isForeignFrame(rulesText = "") {
       closePopup();
       return;
     }
-    const maxViewportW = Math.max(280, window.innerWidth - 16);
+    const maxViewportW = Math.max(1, window.innerWidth - 16);
     const width = Math.min(maxViewportW, Math.max(360, Math.min(440, Math.max(rect.width, 380))));
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
     const belowSpace = window.innerHeight - rect.bottom - 12;
@@ -1388,7 +1443,14 @@ function isForeignFrame(rulesText = "") {
     const openAbove = belowSpace < 240 && aboveSpace > belowSpace;
     popupHost.style.left = `${left}px`;
     popupHost.style.width = `${width}px`;
-    if (openAbove) {
+    popupHost.style.bottom = "";
+    popupHost.style.removeProperty("--lv-payment-height");
+    if (currentGroup === "card") {
+      const space = openAbove ? aboveSpace : belowSpace;
+      popupHost.style.setProperty("--lv-payment-height", Math.min(window.innerHeight - 16, Math.max(154, space)) + "px");
+      popupHost.style.top = openAbove ? "auto" : Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 162)) + "px";
+      if (openAbove) popupHost.style.bottom = Math.max(8, Math.min(window.innerHeight - rect.top + 6, window.innerHeight - 162)) + "px";
+    } else if (openAbove) {
       const estHeight = Math.min(420, Math.max(200, aboveSpace));
       popupHost.style.top = `${Math.max(8, rect.top - estHeight - 6)}px`;
     } else {
@@ -1411,6 +1473,7 @@ function isForeignFrame(rulesText = "") {
     const popup = document.createElement("div");
     popup.dataset.popup = "1";
     popup.style.cssText = [
+      "max-height:var(--lv-payment-height,none)",
       `background:${bg}`,
       `color:${fg}`,
       `border:1px solid ${border}`,
@@ -1684,6 +1747,7 @@ function isForeignFrame(rulesText = "") {
         paintPopup();
       });
       searchInput.addEventListener("keydown", (event) => {
+        if (currentGroup === "card" && !event.isTrusted) return;
         const visible = getFilteredPopupSuggestions();
         if (event.key === "ArrowDown") {
           event.preventDefault();
@@ -1898,7 +1962,7 @@ function isForeignFrame(rulesText = "") {
         }
       });
       row.addEventListener("mousedown", (event) => {
-        if (event.button !== 0 || (newPasswordMenu && !event.isTrusted)) return;
+        if (event.button !== 0 || ((newPasswordMenu || entry._type === "card") && !event.isTrusted)) return;
         event.preventDefault();
         chooseSuggestion(entry);
       });
@@ -2536,21 +2600,109 @@ function isForeignFrame(rulesText = "") {
     });
   }
 
-  function applyCardInThisFrame(item) {
-    const card = detect.parseCardRecord(item);
-    const controls = collectFormControls(document);
-    let filledAny = false;
+  // Resolve only the billing section beside the selected payment form.
+  function belongsToPaymentScope(element, scope) {
+    // An explicit form attribute overrides ancestry, including after a dynamic re-render.
+    if (element.hasAttribute("form")) return !!element.form && element.form === scope;
+    return (credentialForm(element) || document) === scope;
+  }
 
-    for (const desc of controls) {
-      const kind = detect.classifyDetailedField(desc);
-      if (!detect.isPaymentFieldKind(kind)) continue;
-      const value = detect.formatCardValueForField(desc, card, kind);
-      if (!value) continue;
-      setControlValue(desc.element, value, kind);
-      highlightFilledControl(desc.element);
-      filledAny = true;
+  function paymentFrameOrigins(scope) {
+    // Sender origins alone cannot separate two checkouts using the same payment service.
+    const inside = new Set();
+    const outside = new Set();
+    for (const frame of queryOpen(document, "iframe[src]")) {
+      try {
+        const origin = new URL(frame.src).origin;
+        if (belongsToPaymentScope(frame, scope)) inside.add(origin);
+        else outside.add(origin);
+      } catch { /* No usable frame origin. */ }
     }
-    if (filledAny) filledAt = Date.now();
+    return [...inside].filter(origin => !outside.has(origin));
+  }
+
+  function paymentControls(scope = null) {
+    const descriptors = collectFormControls(scope || document).filter(({ element }) =>
+      (element instanceof HTMLInputElement || element instanceof HTMLSelectElement) &&
+      (!scope || belongsToPaymentScope(element, scope)) &&
+      !element.readOnly && !element.matches(":disabled"));
+    const billingKinds = new Set(["full-name", "street-address", "address-line2", "postal-code", "city", "state", "country"]);
+    const result = [];
+    for (const desc of descriptors) {
+      const el = desc.element;
+      const hint = [desc.autocomplete, desc.name, desc.id, desc.label, desc.placeholder, desc.ariaLabel].join(" ");
+      if (/shipping|delivery|livraison|recipient/i.test(hint) ||
+          el.closest('[id*="shipping" i],[class*="shipping" i],[data-testid*="shipping" i]')) continue;
+      const kind = detect.classifyDetailedField(desc);
+      if (detect.isPaymentFieldKind(kind)) {
+        result.push({ desc, kind, payment: true });
+        continue;
+      }
+      if (window !== window.top || desc.type === "password" || desc.type === "email" ||
+          /email|e-mail|courriel|username/i.test(hint)) continue;
+      let billing = /billing|facturation/i.test(hint);
+      for (let parent = el.parentElement; !billing && parent && parent !== document.body; parent = parent.parentElement) {
+        const label = parent.querySelector(":scope > :is(legend,h2,h3,h4,[role=heading])")?.textContent || "";
+        const section = [parent.id, parent.className, parent.getAttribute("aria-label"), label].join(" ");
+        if (/shipping|delivery|livraison/i.test(section)) break;
+        if (/billing|facturation/i.test(section)) billing = true;
+        if (parent.tagName === "FORM") break;
+      }
+      if (!billing) continue;
+      const token = desc.autocomplete.split(/\s+/).pop();
+      let key = token ? detect.classifyDetailedField({ ...desc, autocomplete: token }) : kind;
+      if (!billingKinds.has(key)) {
+        if (/address.?line.?2|address2|ligne d.adresse 2/i.test(hint)) key = "address-line2";
+        else if (/postal|postcode|zip/i.test(hint)) key = "postal-code";
+        else if (/city|ville/i.test(hint)) key = "city";
+        else if (/country|pays/i.test(hint)) key = "country";
+        else if (/billing.?name|nom complet|full name/i.test(hint)) key = "full-name";
+        else if (/address|adresse|street/i.test(hint) && !/mail/i.test(hint)) key = "street-address";
+      }
+      if (billingKinds.has(key)) result.push({ desc, kind: key, payment: false });
+    }
+    return result;
+  }
+
+  let pendingPayment = null;
+  let paymentGeneration = 0;
+  function applyPayment({ requestId, card, billing }) {
+    if (!pendingPayment || pendingPayment.id !== requestId || pendingPayment.url !== location.href ||
+        Date.now() - pendingPayment.time > 5000) return false;
+    const { scope, controls: original } = pendingPayment;
+    pendingPayment = null;
+    const generation = ++paymentGeneration;
+    const page = location.href;
+    const written = new WeakSet();
+    let cardFilled = false;
+    function fill(initial) {
+      if (!scope.isConnected || generation !== paymentGeneration || page !== location.href || pageExcluded ||
+          !prefs.desktopIntegration || (foreign && !prefs.allowPaymentIframes)) return;
+      const controls = initial ? original : paymentControls(scope).filter(control => !control.payment);
+      // Country selection can replace all of the address controls.
+      controls.sort((a, b) => Number(b.kind === "country") - Number(a.kind === "country"));
+      for (const { desc, kind, payment } of controls) {
+        const el = desc.element;
+        if (!el.isConnected || written.has(el) || !isFieldVisible(el) || !belongsToPaymentScope(el, scope) ||
+            !scope.contains(el.getRootNode().host || el)) continue;
+        if (payment && detect.classifyDetailedField(describeElement(el)) !== kind) continue;
+        if (!payment && el.value.trim() && !(el instanceof HTMLSelectElement)) continue;
+        const value = payment ? detect.formatCardValueForField(desc, card, kind) : billing[kind];
+        if (!value) continue;
+        written.add(el);
+        filledAt = Date.now();
+        setControlValue(el, value, kind);
+        if (!el.value) continue;
+        highlightFilledControl(el);
+        if (payment) cardFilled = true;
+      }
+    }
+    fill(true);
+    // Only re-scan for billing fields revealed by the country or street, never new card fields.
+    if (Object.keys(billing).length && scope !== document) {
+      for (const delay of [100, 400, 850]) setTimeout(() => fill(false), delay);
+    }
+    return cardFilled;
   }
 
   function setControlValue(element, value, fieldKind = "") {
@@ -5353,46 +5505,92 @@ function isForeignFrame(rulesText = "") {
       paintQuickSignIn();
       return;
     }
+    if (childMenu && event.isTrusted && event.composedPath()[0] === childMenu.field) {
+      if (childMenu.open && ["ArrowDown", "ArrowUp", "Escape", "Enter"].includes(event.key)) {
+        event.preventDefault();
+        sendRuntimeMessage({ cmd: "payment-menu", token: childMenu.token, key: event.key });
+      } else dismissChildMenu();
+      return;
+    }
+    if (event.target === popupHost || (currentGroup === "card" && !event.isTrusted)) return;
+    if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
+    handlePopupKey(event.key, () => event.preventDefault());
+  });
+
+  function handlePopupKey(key, preventDefault) {
     const popupNode = popupShadow.querySelector("[data-popup]");
     if (!popupNode) return;
-    if (event.target === popupHost) return;
-    if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
     const visible = getFilteredPopupSuggestions();
     const total = visible.length;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
+    if (key === "ArrowDown") {
+      preventDefault();
       activeIndex = Math.min(Math.max(0, total - 1), activeIndex + 1);
       if (typeof popupNode._applySelectionInPlace === "function") {
         popupNode._applySelectionInPlace(true);
       } else {
         paintPopup();
       }
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
+    } else if (key === "ArrowUp") {
+      preventDefault();
       activeIndex = Math.max(0, activeIndex - 1);
       if (typeof popupNode._applySelectionInPlace === "function") {
         popupNode._applySelectionInPlace(true);
       } else {
         paintPopup();
       }
-    } else if (event.key === "Enter") {
+    } else if (key === "Enter") {
       if (visible[activeIndex]) {
-        event.preventDefault();
+        preventDefault();
         chooseSuggestion(visible[activeIndex]);
       }
-    } else if (event.key === "Escape") {
+    } else if (key === "Escape") {
       closePopup();
     }
-  });
+  }
 
   if (ext.runtime?.onMessage?.addListener) {
     ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!isRuntimeAlive()) return false;
-    if (message.cmd === "apply-card-frame" && message.item) {
-      if (!foreign || prefs.allowPaymentIframes) {
-        applyCardInThisFrame(message.item);
+    if (message.cmd === "payment-menu-state" && message.token === childMenu?.token) {
+      if (message.open) childMenu.open = true;
+      else childMenu = null;
+      return false;
+    }
+    if (message.cmd === "payment-menu" && window === window.top) {
+      showPaymentMenu(message);
+      return false;
+    }
+    if (message.cmd === "probe-payment") {
+      if (pageExcluded || !prefs.desktopIntegration || (window !== window.top && !prefs.allowPaymentIframes)) return false;
+      const active = document.activeElement;
+      const anchor = currentGroup === "card" && currentField?.isConnected ? currentField : active;
+      let scope = anchor && credentialForm(anchor);
+      if (!scope && anchor instanceof HTMLIFrameElement) scope = document;
+      if (!scope) {
+        const forms = new Set(paymentControls().map(c => credentialForm(c.desc.element) || document));
+        if (!forms.size && window === window.top) {
+          for (const frame of queryOpen(document, "iframe[src]")) forms.add(credentialForm(frame) || document);
+        }
+        if (forms.size !== 1) return false;
+        scope = [...forms][0];
       }
-      sendResponse({ ok: true });
+      const controls = paymentControls(scope);
+      if (controls.length || window === window.top) {
+        // Keep links to the original controls, not their previously entered values.
+        for (const { desc } of controls) delete desc.value;
+        setTimeout(() => {
+          if (pendingPayment?.id === message.requestId) pendingPayment = null;
+        }, 5000);
+        pendingPayment = { id: message.requestId, time: Date.now(), url: location.href, scope, controls };
+        sendRuntimeMessage({ cmd: "payment-frame", requestId: message.requestId,
+          origins: window === window.top ? paymentFrameOrigins(scope) : [],
+          kinds: controls.filter(c => c.payment).map(c => c.kind), billing: controls.some(c => !c.payment) });
+      }
+      return false;
+    }
+    if (message.cmd === "apply-card-frame") {
+      if (window !== window.top && !prefs.allowPaymentIframes) return false;
+      sendResponse({ cardFilled: applyPayment(message) });
       return false;
     }
 

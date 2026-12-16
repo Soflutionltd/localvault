@@ -4,9 +4,10 @@
   "type": "module",
   "description": "Replays saved pages in a throwaway browser with the real LocalVault extension and checks how every field is read.",
   "scripts": {
-    "test": "rocketwright test corpus.test.mjs popup.test.mjs"
+    "test": "rocketwright test corpus.test.mjs popup.test.mjs && node payment.test.mjs"
   },
   "devDependencies": {
+    "playwright-core": "1.65.2",
     "rocketwright": "github:Soflutionltd/rocketwright#2d489f1"
   }
 }

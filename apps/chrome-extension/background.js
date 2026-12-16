@@ -1,3 +1,5 @@
+importScripts("detect.js");
+
 const HOST = "com.localvault.host";
 const ACCENT_BLUE = "#1A6DFF";
 const LOCK_SYNC_ALARM = "lv-lock-sync";
@@ -1179,7 +1181,136 @@ async function pendingForTab(message, sender) {
   return {pending};
 }
 
+// Card values never travel in a tab-wide message. Discover the visible fields first,
+// then address the exact document that reported each one, even across navigations.
+const paymentProbes = new Map();
+const paymentProviders = new Set([
+  "https://js.stripe.com", "https://checkout.stripe.com", "https://hooks.stripe.com",
+  "https://assets.braintreegateway.com", "https://checkoutshopper-live.adyen.com",
+  "https://checkoutshopper-test.adyen.com",
+]);
+
+function paymentOrigin(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? parsed.origin : "";
+  } catch { return ""; }
+}
+
+function registerPaymentFrame(message, sender) {
+  const probe = paymentProbes.get(message.requestId);
+  if (!probe || !sender.documentId || sender.tab?.id !== probe.tabId ||
+      sender.tab.url !== probe.url || !Array.isArray(message.kinds)) return;
+  const same = sender.origin === probe.origin;
+  if (sender.frameId === 0 && same) probe.origins = new Set(message.origins);
+  if (sender.frameId !== 0 && !probe.allowFrames) return;
+  if (!same && !paymentProviders.has(sender.origin)) return;
+  const kinds = message.kinds.filter(kind => LocalVaultDetect.isPaymentFieldKind(kind));
+  const billing = same && !!message.billing;
+  if (kinds.length || billing) probe.frames.set(sender.documentId, { kinds, billing, origin: sender.origin, embedded: sender.frameId !== 0 });
+}
+
+function billingData(item) {
+  // Only accept address labels, never an identity's password or arbitrary card notes.
+  const allowed = /^(?:billing )?(?:adresse(?: de facturation| postale| 1| 2)?|address(?: line [12]|[12])?|street|rue|complement(?: d.adresse)?|code postal|postal code|zip|postcode|cp|ville|city|commune|town|state|region|province|pays|country)$/;
+  const fields = (item.custom_fields || []).filter(field => field.kind === "text" && allowed.test(
+    String(field.name).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase()));
+  const identity = LocalVaultDetect.parseIdentityRecord({ custom_fields: fields });
+  const result = {};
+  for (const key of ["street-address", "address-line2", "postal-code", "city", "state", "country"]) {
+    if (identity[key]) result[key] = identity[key];
+  }
+  return result;
+}
+
+async function paymentBilling(item, card) {
+  const data = billingData(item);
+  if (card.holder) data["full-name"] = card.holder;
+  if (data["street-address"] || data.city || data["postal-code"] || !card.holder || !item.vault_id) return data;
+  const normalize = value => String(value || "").normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+  const holder = normalize(card.holder);
+  const profiles = await sendNative({ cmd: "autofill_profiles" });
+  const matches = (profiles?.identities || []).filter(candidate => candidate.vault_id === item.vault_id &&
+    [candidate.title, candidate.subtitle?.split(" · ")[0]].some(label => normalize(label) === holder));
+  if (matches.length !== 1) return data;
+  const identity = await sendNative({ cmd: "reveal", item_id: matches[0].id });
+  if (identity?.kind !== "identity" || identity.ok === false || identity.vault_id !== item.vault_id ||
+      normalize(LocalVaultDetect.parseIdentityRecord({ custom_fields: (identity.custom_fields || []).filter(f => f.kind === "text") })["full-name"]) !== holder) return data;
+  return { ...billingData(identity), ...data };
+}
+
+function cardParts(card, kinds) {
+  const result = {};
+  if (kinds.includes("cc-number")) Object.assign(result, { digits: card.digits, formattedNumber: card.formattedNumber });
+  if (kinds.includes("cc-name")) result.holder = card.holder;
+  if (kinds.includes("cc-csc")) result.cvv = card.cvv;
+  if (kinds.includes("cc-exp") || kinds.includes("cc-exp-month")) result.expMonth = card.expMonth;
+  if (kinds.includes("cc-exp") || kinds.includes("cc-exp-year")) {
+    result.expYear4 = card.expYear4;
+    result.expYear2 = card.expYear2;
+  }
+  return result;
+}
+
+async function fillPayment(tab, itemId) {
+  const generation = scopeGeneration;
+  const prefs = await getPrefs();
+  const origin = paymentOrigin(tab.url);
+  const fail = { ok: false, error: "Aucun champ compatible détecté sur cette page." };
+  if (!origin || !prefs.desktopIntegration || prefs.excludedDomains.includes(baseHost(tab.url))) return fail;
+  const requestId = crypto.randomUUID();
+  const frames = new Map();
+  const probe = { tabId: tab.id, url: tab.url, origin, allowFrames: prefs.allowPaymentIframes, frames };
+  paymentProbes.set(requestId, probe);
+  try {
+    chrome.tabs.sendMessage(tab.id, { cmd: "probe-payment", requestId }).catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 180));
+  } finally {
+    paymentProbes.delete(requestId);
+  }
+  if (!probe.origins) return fail;
+  const targets = [...frames.entries()].filter(([, frame]) => !frame.embedded || probe.origins.has(frame.origin));
+  const cardFrames = targets.filter(([, frame]) => frame.kinds.some(kind => kind !== "cc-name"));
+  const kinds = targets.flatMap(([, frame]) => frame.kinds);
+  // Two matching inputs in separate hosted frames can mean two unrelated checkout forms.
+  if (!cardFrames.length || new Set(cardFrames.map(([, frame]) => frame.origin)).size > 1 ||
+      new Set(kinds).size !== kinds.length ||
+      (kinds.includes("cc-exp") && (kinds.includes("cc-exp-month") || kinds.includes("cc-exp-year")))) return fail;
+  if (generation !== scopeGeneration) return fail;
+  const item = await sendNative({ id: Date.now(), cmd: "reveal", item_id: itemId });
+  if (item?.kind !== "card" || item.ok === false) return { ok: false, error: item?.error || "Carte indisponible." };
+  const card = LocalVaultDetect.parseCardRecord(item);
+  // A protected custom field must not become a name or an identity lookup key.
+  card.holder = LocalVaultDetect.parseCardRecord({
+    custom_fields: (item.custom_fields || []).filter(field => field.kind === "text"),
+  }).holder;
+  const billing = targets.some(([, frame]) => frame.billing) ? await paymentBilling(item, card).catch(() => ({})) : {};
+  if ((await chrome.tabs.get(tab.id)).url !== tab.url || await evaluateBrowserAutoLock() || generation !== scopeGeneration) return fail;
+  const responses = await Promise.all(targets.map(([documentId, frame]) =>
+    chrome.tabs.sendMessage(tab.id, {
+      cmd: "apply-card-frame", requestId, card: cardParts(card, frame.kinds),
+      billing: frame.billing ? billing : {},
+    }, { documentId }).catch(() => null)));
+  return targets.every(([, frame], index) => !frame.kinds.length || responses[index]?.cardFilled)
+    ? { ok: true } : fail;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.cmd === "payment-frame") {
+    registerPaymentFrame(message, sender);
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (message.cmd === "payment-menu" && sender.frameId > 0 && sender.tab?.id) {
+    const origin = paymentOrigin(sender.tab.url);
+    if (!origin || (sender.origin !== origin && !paymentProviders.has(sender.origin))) return false;
+    chrome.tabs.sendMessage(sender.tab.id, { ...message, source: sender.documentId }, { frameId: 0 }).catch(() => {});
+    return false;
+  }
+  if (message.cmd === "payment-menu-state" && sender.frameId === 0 && sender.tab?.id && message.source) {
+    chrome.tabs.sendMessage(sender.tab.id, message, { documentId: message.source }).catch(() => {});
+    return false;
+  }
   if (message.cmd === "get-prefs") {
     getPrefs().then(sendResponse);
     return true;
@@ -1325,23 +1456,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
       }
-      const revealed = await sendNative({ id: Date.now(), cmd: "reveal", item_id: message.itemId });
-      if (!revealed || revealed.ok === false || revealed.kind !== "card") {
-        sendResponse({ ok: false, error: revealed?.error || "Carte introuvable." });
-        return;
-      }
-      const payload = {
-        cmd: "apply-card-frame",
-        item: {
-          id: revealed.item_id || message.itemId,
-          title: revealed.title,
-          kind: revealed.kind,
-          custom_fields: revealed.custom_fields || [],
-        },
-      };
-      chrome.tabs.sendMessage(tabId, payload).catch(() => {});
-      sendResponse({ ok: true });
-    })();
+      sendResponse(await fillPayment(targetTab, message.itemId));
+    })().catch(() => sendResponse({ ok: false, error: "Carte indisponible." }));
     return true;
   }
 
@@ -1570,24 +1686,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       if (message.kind === "card" && message.itemId) {
-        const revealed = await sendNative({ id: Date.now(), cmd: "reveal", item_id: message.itemId });
-        if (!revealed || revealed.ok === false) {
-          sendResponse({ ok: false, error: revealed?.error || "Carte indisponible." });
-          return;
-        }
-        chrome.tabs.sendMessage(
-          tab.id,
-          {
-            cmd: "apply-card-frame",
-            item: {
-              id: revealed.item_id || message.itemId,
-              title: revealed.title,
-              kind: revealed.kind,
-              custom_fields: revealed.custom_fields || [],
-            },
-          },
-          () => sendResponse({ ok: true }),
-        );
+        sendResponse(await fillPayment(tab, message.itemId).catch(() => ({ ok: false, error: "Carte indisponible." })));
         return;
       }
       if (message.itemId && tab.url) {
