@@ -73,6 +73,7 @@ flutter:
   # The picture of each kind of entry (Fluent Emoji by Microsoft, MIT: see LICENSE.txt beside them).
   assets:
     - assets/kinds/
+    - assets/vaults/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

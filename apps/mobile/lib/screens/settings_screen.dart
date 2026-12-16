@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mobile/models/categories.dart';
+import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/google_auth_import_screen.dart';
@@ -291,6 +291,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           vaults: _vaults,
           defaultVaultId: _defaultVaultId,
           onDone: _closeAllSettings,
+          onVaultsChanged: (fresh) => setState(() => _vaults = fresh),
           onSelectDefault: (id) async {
             setState(() => _defaultVaultId = id);
             await widget.onDefaultVaultChanged(id);
@@ -957,7 +958,10 @@ class _VaultsPage extends StatefulWidget {
   final Future<void> Function(String? vaultId) onSelectDefault;
   final Future<void> Function() onCreateVault;
 
+  final ValueChanged<List<MobileVault>> onVaultsChanged;
+
   const _VaultsPage({
+    required this.onVaultsChanged,
     required this.vaults,
     required this.defaultVaultId,
     required this.onDone,
@@ -989,9 +993,7 @@ class _VaultsPageState extends State<_VaultsPage> {
 
   Future<void> _editVaultAppearance(MobileVault vault) async {
     final current = _vaultMeta[vault.id] ?? const VaultCustomMeta();
-    var selectedIcon = current.iconKey.isEmpty
-        ? (vault.kind == 'personal' ? 'personal' : 'shared')
-        : current.iconKey;
+    var selectedIcon = vault.iconSlug;
     final descCtrl = TextEditingController(text: current.description);
     final saved = await showDialog<bool>(
       context: context,
@@ -1013,34 +1015,18 @@ class _VaultsPageState extends State<_VaultsPage> {
                       hintText: 'Ex. Comptes pros, Factures, Famille…',
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Icône du coffre',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final iconMeta in kVaultIcons)
-                        GestureDetector(
-                          onTap: () => setLocal(() => selectedIcon = iconMeta.id),
-                          child: Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: iconMeta.color.withValues(alpha: selectedIcon == iconMeta.id ? 0.24 : 0.10),
-                              borderRadius: BorderRadius.circular(11),
-                              border: selectedIcon == iconMeta.id
-                                  ? Border.all(color: iconMeta.color, width: 2)
-                                  : null,
-                            ),
-                            child: Icon(iconMeta.icon, color: iconMeta.color, size: 21),
-                          ),
-                        ),
-                    ],
-                  ),
+                  if (vault.canManage) ...[
+                    const SizedBox(height: 14),
+                    Text(
+                      'Icône du coffre',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 8),
+                    VaultIconPicker(
+                      selected: selectedIcon,
+                      onSelected: (slug) => setLocal(() => selectedIcon = slug),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1055,11 +1041,24 @@ class _VaultsPageState extends State<_VaultsPage> {
     final nextDesc = descCtrl.text.trim();
     descCtrl.dispose();
     if (saved != true) return;
-    await BiometricStore.saveVaultMeta(
-      vault.id,
-      VaultCustomMeta(iconKey: selectedIcon, description: nextDesc),
-    );
-    await _loadMeta();
+    try {
+      final changed = selectedIcon != vault.iconSlug;
+      if (changed) {
+        await setVaultIcon(vaultId: vault.id, slug: selectedIcon);
+        final fresh = await listVaults();
+        if (mounted) {
+          setState(() => _vaults = fresh);
+          widget.onVaultsChanged(fresh);
+        }
+      }
+      await BiometricStore.saveVaultMeta(
+        vault.id,
+        VaultCustomMeta(iconKey: changed ? selectedIcon : current.iconKey, description: nextDesc),
+      );
+      await _loadMeta();
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(vaultIconError(error))));
+    }
   }
 
   @override
@@ -1091,24 +1090,12 @@ class _VaultsPageState extends State<_VaultsPage> {
                 Builder(
                   builder: (_) {
                     final meta = _vaultMeta[vault.id];
-                    final iconMeta = vaultIconMetaOf(
-                      meta?.iconKey,
-                      isPersonal: vault.kind == 'personal',
-                    );
                     final desc = meta?.description ?? '';
                     final sub = desc.isNotEmpty
                         ? '$desc · ${vault.itemCount} élément(s)${vault.id == _defaultId ? ' · Par défaut' : ''}'
                         : '${vault.itemCount} élément(s)${vault.id == _defaultId ? ' · Par défaut' : ''}';
                     return ListTile(
-                      leading: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: iconMeta.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
-                      ),
+                      leading: VaultIcon(vault.iconSlug, size: 36),
                       title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(sub, maxLines: 2, overflow: TextOverflow.ellipsis),
                       trailing: Row(
@@ -1222,6 +1209,7 @@ class _GeneralPageState extends State<_GeneralPage> {
             ),
             for (final v in widget.vaults)
               ListTile(
+                leading: VaultIcon(v.iconSlug, size: 36),
                 title: Text(v.name),
                 subtitle: Text('${v.itemCount} élément(s)'),
                 trailing: _defaultVaultId == v.id ? const Icon(Icons.check_rounded) : null,

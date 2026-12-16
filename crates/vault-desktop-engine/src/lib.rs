@@ -5280,6 +5280,9 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                                 "name": vault.name,
                                 "kind": vault.kind.as_str(),
                                 "role": vault.role.as_str(),
+                                "icon": format!("fluent:{}", vault_core::vault_icon_slug(
+                                    &vault.icon, vault.id, vault.kind == vault_core::VaultKind::Personal
+                                )),
                                 "autofill_only": force_autofill_only || !vault.role.can_reveal_secret(),
                                 "account_id": acc_id,
                                 "account_name": acc_name,

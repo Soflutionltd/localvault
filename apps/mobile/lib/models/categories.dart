@@ -435,44 +435,6 @@ SsoProviderMeta? ssoProviderMetaOf(String? provider) {
   );
 }
 
-class VaultIconMeta {
-  final String id;
-  final String label;
-  final IconData icon;
-  final Color color;
-
-  const VaultIconMeta({
-    required this.id,
-    required this.label,
-    required this.icon,
-    required this.color,
-  });
-}
-
-const List<VaultIconMeta> kVaultIcons = [
-  VaultIconMeta(id: 'default', label: 'Standard', icon: Icons.shield_rounded, color: Color(0xFF0071E3)),
-  VaultIconMeta(id: 'personal', label: 'Personnel', icon: Icons.person_rounded, color: Color(0xFF2563EB)),
-  VaultIconMeta(id: 'work', label: 'Travail', icon: Icons.work_rounded, color: Color(0xFF0F766E)),
-  VaultIconMeta(id: 'family', label: 'Famille', icon: Icons.home_rounded, color: Color(0xFF16A34A)),
-  VaultIconMeta(id: 'finance', label: 'Finance', icon: Icons.account_balance_rounded, color: Color(0xFFD97706)),
-  VaultIconMeta(id: 'dev', label: 'Tech / Dev', icon: Icons.terminal_rounded, color: Color(0xFF4F46E5)),
-  VaultIconMeta(id: 'travel', label: 'Voyage', icon: Icons.flight_rounded, color: Color(0xFF0284C7)),
-  VaultIconMeta(id: 'shared', label: 'Équipe', icon: Icons.groups_rounded, color: Color(0xFF7C3AED)),
-  VaultIconMeta(id: 'heart', label: 'Favoris', icon: Icons.favorite_rounded, color: Color(0xFFE11D48)),
-  VaultIconMeta(id: 'star', label: 'Important', icon: Icons.star_rounded, color: Color(0xFFEAB308)),
-  VaultIconMeta(id: 'key', label: 'Clés', icon: Icons.vpn_key_rounded, color: Color(0xFF0891B2)),
-  VaultIconMeta(id: 'folder', label: 'Archives', icon: Icons.folder_rounded, color: Color(0xFF64748B)),
-];
-
-VaultIconMeta vaultIconMetaOf(String? iconKey, {required bool isPersonal}) {
-  if (iconKey != null && iconKey.isNotEmpty) {
-    for (final v in kVaultIcons) {
-      if (v.id == iconKey) return v;
-    }
-  }
-  return isPersonal ? kVaultIcons[1] : kVaultIcons[7];
-}
-
 /// The Wi-Fi password among the fields of a router, or null: an admin password, an API key or a token is not one.
 String? wifiPasswordOf(List<MobileCustomField> fields) {
   final otherSecret = RegExp(r'admin|cl[eé] api|api key|jeton|token', caseSensitive: false);

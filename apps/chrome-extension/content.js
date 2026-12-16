@@ -3748,7 +3748,7 @@ function isForeignFrame(rulesText = "") {
         opt.textContent = `Coffre : ${v.name}`;
         vaultSelect.append(opt);
       }
-      newFieldsWrap.append(titleInput, userInput, pwRow, vaultSelect);
+      newFieldsWrap.append(titleInput, userInput, pwRow, LocalVaultVaults.withVaultImage(vaultSelect, writableVaults));
     } else {
       newFieldsWrap.append(titleInput, userInput, pwRow);
     }
@@ -6263,7 +6263,7 @@ function isForeignFrame(rulesText = "") {
             selectedAccountId = accId || undefined;
             selectedVaultId = vid || undefined;
           });
-          wrap.append(lbl, sel);
+          wrap.append(lbl, LocalVaultVaults.withVaultImage(sel, writableVaults));
           body.insertBefore(wrap, errBox);
         }
 

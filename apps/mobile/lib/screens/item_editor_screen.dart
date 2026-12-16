@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
@@ -192,21 +193,9 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                 Builder(
                   builder: (_) {
                     final meta = widget.vaultMeta[v.id];
-                    final iconMeta = vaultIconMetaOf(
-                      meta?.iconKey,
-                      isPersonal: v.kind == 'personal',
-                    );
                     final isSel = v.id == _vaultId;
                     return ListTile(
-                      leading: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: iconMeta.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
-                      ),
+                      leading: VaultIcon(v.iconSlug, size: 36),
                       title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
                         (meta?.description.isNotEmpty ?? false)
@@ -452,11 +441,6 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final showLoginCore = _kind == 'login';
     final selectedVault = _selectedVault;
-    final vaultMeta = selectedVault != null ? widget.vaultMeta[selectedVault.id] : null;
-    final vaultIcon = vaultIconMetaOf(
-      vaultMeta?.iconKey,
-      isPersonal: selectedVault?.kind == 'personal',
-    );
     final pwStrength = evaluatePasswordStrength(_passwordCtrl.text);
     final editorTitle = widget.existing != null
         ? 'Modifier'
@@ -519,7 +503,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                         child: Text('·', style: TextStyle(color: scheme.onSurfaceVariant)),
                       ),
                     ],
-                    Icon(vaultIcon.icon, size: 17, color: vaultIcon.color),
+                    VaultIcon(selectedVault.iconSlug, size: 19),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(

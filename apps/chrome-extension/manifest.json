@@ -44,14 +44,14 @@
     },
     {
       "matches": ["<all_urls>"],
-      "js": ["vendor/jsQR.js", "detect.js", "fields.js", "site-brands.js", "vault-icons.js", "save-prompt.js", "content.js"],
+      "js": ["vendor/jsQR.js", "detect.js", "fields.js", "site-brands.js", "vault-art.js", "vault-icons.js", "save-prompt.js", "content.js"],
       "run_at": "document_idle",
       "all_frames": true
     }
   ],
   "web_accessible_resources": [
     {
-      "resources": ["public_suffix_list.dat", "icons/icon-32.png", "icons/icon-locked-32.png", "icons/google.svg", "icons/microsoft.svg"],
+      "resources": ["public_suffix_list.dat", "icons/icon-32.png", "icons/icon-locked-32.png", "icons/google.svg", "icons/microsoft.svg", "icons/vaults/*.webp"],
       "matches": ["<all_urls>"]
     }
   ]

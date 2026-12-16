@@ -103,19 +103,12 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     };
   };
 
-  const { colorForVault, colorForAccount, iconForVault } = LocalVaultVaults;
+  const { colorForAccount, vaultImage } = LocalVaultVaults;
   const accountBadge = (accountName, color) => {
     const badge = document.createElement("span");
     badge.textContent = accountName.trim().charAt(0).toUpperCase();
     badge.style.cssText = "width:19px;height:19px;border-radius:6px;color:white;font:700 11px/1 system-ui;display:inline-grid;place-items:center;flex:none";
     badge.style.backgroundColor = colorForAccount(color);
-    return badge;
-  };
-  const vaultBadge = (vault) => {
-    const badge = document.createElement("span");
-    badge.style.cssText = "width:20px;height:20px;border-radius:50%;color:white;display:inline-grid;place-items:center;flex:none";
-    badge.style.backgroundColor = colorForVault(vault);
-    badge.append(LocalVaultVaults.svgIcon(iconForVault(vault), 13));
     return badge;
   };
   const caption = (name) => {
@@ -130,7 +123,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     const pipe = document.createElement("span");
     pipe.style.cssText = `width:1px;height:14px;background:${border};flex:none`;
     row.append(accountBadge(meta.accountName, meta.accountColor), caption(meta.accountName), pipe,
-      vaultBadge(meta.vault), caption(meta.vaultName));
+      vaultImage(meta.vault), caption(meta.vaultName));
     return row;
   };
 
@@ -199,7 +192,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
         option.style.cssText = `display:flex;align-items:center;gap:9px;width:100%;padding:6px 9px 6px 21px;cursor:pointer;background:transparent;border:none;border-radius:7px;color:${fg};font:500 13px/1.3 system-ui`;
         const check = document.createElement("span");
         check.style.cssText = `margin-left:auto;color:${ACCENT};font-weight:700`;
-        option.append(vaultBadge(vault), caption(vault.name), check);
+        option.append(vaultImage(vault), caption(vault.name), check);
         option.onmouseenter = () => { option.style.background = hoverBg; };
         option.onmouseleave = () => { option.style.background = "transparent"; };
         option.onclick = () => {

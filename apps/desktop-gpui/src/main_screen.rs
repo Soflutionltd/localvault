@@ -3809,30 +3809,11 @@ pub(crate) fn initials(name: &str) -> String {
     name.trim().chars().take(2).flat_map(char::to_uppercase).collect()
 }
 
-/// Icons a vault gets when nobody chose one (`DEFAULT_SLUGS` in `vault-icon.js`).
-const DEFAULT_VAULT_ICONS: [&str; 28] = [
-    "key", "locked-with-key", "old-key", "briefcase", "gem-stone", "rocket", "star", "puzzle-piece",
-    "package", "globe-with-meridians", "high-voltage", "crown", "sun", "crescent-moon", "rainbow",
-    "seedling", "herb", "lotus", "fire", "red-heart", "camera", "musical-note", "books", "toolbox",
-    "gear", "envelope", "clipboard", "teddy-bear",
-];
-
-/// `vaultIconNode()`: the chosen picture, else the shield for Personal, else one drawn from the
-/// vault's id so it stays the same on every launch. A photo chosen as icon is not in this pilot.
 pub(crate) fn vault_icon(chosen: &str, id: Uuid, personal: bool) -> Option<Arc<Image>> {
-    let load = |slug: &str| {
-        VAULT_ICONS
-            .get_file(format!("{slug}.webp"))
-            .map(|file| Arc::new(Image::from_bytes(ImageFormat::Webp, file.contents().to_vec())))
-    };
-    if let Some(image) = chosen.strip_prefix("fluent:").and_then(load) {
-        return Some(image);
-    }
-    if personal {
-        return load("shield");
-    }
-    let slug = DEFAULT_VAULT_ICONS[(hash_string(&id.to_string()) as usize) % DEFAULT_VAULT_ICONS.len()];
-    load(slug)
+    let slug = vault_core::vault_icon_slug(chosen, id, personal);
+    VAULT_ICONS
+        .get_file(format!("{slug}.webp"))
+        .map(|file| Arc::new(Image::from_bytes(ImageFormat::Webp, file.contents().to_vec())))
 }
 
 fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {

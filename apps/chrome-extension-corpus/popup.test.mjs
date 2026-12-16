@@ -338,7 +338,7 @@ test('one vault across accounts survives closing, locking and reconnecting', asy
   const accounts = ['Hotel', 'Service', 'Office'].map((name, i) => ({id: 'acc' + i, name, unlocked: true}));
   const vaults = accounts.map(({id}, i) => ({
     account_id: id, id: '00000000-0000-4000-8000-00000000000' + i,
-    name: i === 2 ? 'Archive' : 'Restaurant', kind: 'shared',
+    name: i === 2 ? 'Archive' : 'Restaurant', kind: 'shared', icon: i === 1 ? 'fluent:lotus' : '',
   }));
   const items = Array.from({length: 15}, (_, i) => {
     const vault = vaults[i < 13 ? 0 : i - 12];
@@ -359,9 +359,13 @@ test('one vault across accounts survives closing, locking and reconnecting', asy
     await set({fixture, lv_suggestion_scope: null});
     await open('open');
     await drawer(3);
+    await until("view.document.querySelector('.drawer-account-group:nth-of-type(2) .drawer-vault-badge img')?.naturalWidth > 0");
+    assert.match(await popup("view.document.querySelector('.drawer-account-group:nth-of-type(2) .drawer-vault-badge img').src"), /\/lotus\.webp$/);
     assert.equal((await matches()).matches.length, 15);
     await click('.drawer-account-group:nth-of-type(2) .drawer-vault-row');
     await until("view.document.querySelector('.vault-scope-name')?.textContent === 'Service › Restaurant'");
+    await until("view.document.querySelector('.vault-scope-dot img')?.naturalWidth > 0");
+    assert.match(await popup("view.document.querySelector('.vault-scope-dot img').src"), /\/lotus\.webp$/);
     const scoped = await matches();
     assert.deepEqual(scoped.requested, [vaults[1].id]);
     assert.equal(scoped.scope, 'acc1');
@@ -724,7 +728,7 @@ async function withSavePopup(testBody) {
     accounts: [{id:'one',name:'Demo',unlocked:true},{id:'two',name:'Studio',unlocked:true}],
     vaults: [
       {id:'p', name:'Personal', kind:'personal', account_id:'one', account_name:'Demo'},
-      {id:'b', name:'Team', kind:'shared', account_id:'two', account_name:'Studio'},
+      {id:'b', name:'Team', kind:'shared', account_id:'two', account_name:'Studio', icon:'fluent:rocket'},
       {id:'r', name:'Read only', role:'readonly', account_id:'one', account_name:'Demo'},
       {id:'a', name:'Team', kind:'shared', account_id:'one', account_name:'Demo'},
       {id:'f', name:'Fill only', autofill_only:true, account_id:'two', account_name:'Studio'},
@@ -769,11 +773,13 @@ test('save popup groups writable vaults below the trigger and saves the last sub
       return {aligned:list.top >= button.bottom && list.left === button.left && list.width === button.width,
         groups:Array.from(root.querySelectorAll('[role=group]'), g=>g.getAttribute('aria-label')),
         ids:Array.from(root.querySelectorAll('[role=option]'), o=>o.value),
-        icons:root.querySelectorAll('[role=option] svg').length};
+        icons:Array.from(root.querySelectorAll('[role=option] img'), img=>new URL(img.src).pathname)};
     })()`);
-    assert.deepEqual(layout,{aligned:true,groups:['Demo','Studio'],ids:['p','a','b'],icons:3});
+    assert.deepEqual(layout,{aligned:true,groups:['Demo','Studio'],ids:['p','a','b'],
+      icons:['/icons/vaults/shield.webp','/icons/vaults/sun.webp','/icons/vaults/rocket.webp']});
     await popup(root + '.querySelector("button[value=b]").click()');
     assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await until(trigger + '.querySelector("img[src$=rocket\\\\.webp]")?.naturalWidth > 0');
     await popup('view.close()');
     await run(`const pw=document.querySelector('[name=password]');
       pw.value='Final-02';
@@ -784,6 +790,7 @@ test('save popup groups writable vaults below the trigger and saves the last sub
       btn.click();`);
     await until(trigger);
     assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await until(trigger + '.querySelector("img[src$=rocket\\\\.webp]")?.naturalWidth > 0');
     assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
     await click('Enregistrer');
     assert.deepEqual(await saved(), {vault:'b',password:'Final-02'});
@@ -827,6 +834,7 @@ test('save popup keeps the chosen vault through Suivant and a same-origin naviga
       btn.click();`);
     await until(trigger);
     assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await until(trigger + '.querySelector("img[src$=rocket\\\\.webp]")?.naturalWidth > 0');
     await click('Enregistrer');
     assert.deepEqual(await saved(), {vault:'b', password:'Final-02'});
   });

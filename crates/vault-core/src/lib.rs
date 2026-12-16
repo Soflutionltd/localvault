@@ -15,6 +15,9 @@ pub mod security;
 mod store;
 pub mod tfa_directory;
 mod totp;
+mod vault_icon;
+
+pub use vault_icon::{is_vault_art, vault_icon_slug};
 
 pub use error::{Error, Result};
 

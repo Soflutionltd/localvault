@@ -263,6 +263,8 @@ pub struct MobileStatus {
 #[derive(Debug, Clone)]
 pub struct MobileVault {
     pub id: String,
+    pub icon_slug: String,
+    pub can_manage: bool,
     pub name: String,
     pub kind: String,
     pub role: String,
@@ -1336,6 +1338,10 @@ pub fn list_vaults() -> Result<Vec<MobileVault>, String> {
                 .map(|items| items.len() as u32)
                 .unwrap_or(0);
             out.push(MobileVault {
+                icon_slug: vault_core::vault_icon_slug(
+                    &vault.icon, vault.id, vault.kind == VaultKind::Personal,
+                ).to_owned(),
+                can_manage: store.can_manage(vault.id).map_err(|e| e.to_string())?,
                 id: vault.id.to_string(),
                 name: vault.name,
                 kind: vault.kind.as_str().to_string(),
@@ -1344,6 +1350,19 @@ pub fn list_vaults() -> Result<Vec<MobileVault>, String> {
             });
         }
         Ok(out)
+    })
+}
+
+pub fn set_vault_icon(vault_id: String, slug: String) -> Result<(), String> {
+    let id = parse_uuid(&vault_id)?;
+    if !vault_core::is_vault_art(&slug) {
+        return Err("Invalid vault icon".into());
+    }
+    with_store_mut(|store| {
+        let vault = store.list_vaults().map_err(|e| e.to_string())?
+            .into_iter().find(|vault| vault.id == id).ok_or("Vault unavailable")?;
+        store.set_vault_details(id, &vault.name, &format!("fluent:{slug}"), &vault.description)
+            .map(|_| ()).map_err(|e| e.to_string())
     })
 }
 
@@ -3167,6 +3186,11 @@ mod tests {
         assert_eq!(list_vaults().unwrap().len(), 1);
 
         let vaults = list_vaults().unwrap();
+        assert_eq!(vaults[0].icon_slug, "shield");
+        assert!(vaults[0].can_manage);
+        set_vault_icon(vaults[0].id.clone(), "rocket".into()).unwrap();
+        assert!(set_vault_icon(vaults[0].id.clone(), "../invalid".into()).is_err());
+        assert_eq!(list_vaults().unwrap()[0].icon_slug, "rocket");
         let item_id = save_item(
             vaults[0].id.clone(),
             MobileItemDraft {

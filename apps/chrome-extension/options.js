@@ -233,6 +233,7 @@ function renderGeneral(main) {
           : "Personnel";
       row.append(
         cb,
+        LocalVaultVaults.vaultImage(v),
         el("span", v.name, "vault-name"),
         el("span", badgeLabel, "vault-kind"),
       );

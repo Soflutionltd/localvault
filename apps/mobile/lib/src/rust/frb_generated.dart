@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 190586740;
+  int get rustContentHash => -1897502228;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -357,6 +357,11 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiVaultSetDeviceId({required String deviceId});
 
   Future<int> crateApiVaultSetSyncFolder({required String path});
+
+  Future<void> crateApiVaultSetVaultIcon({
+    required String vaultId,
+    required String slug,
+  });
 
   Future<int> crateApiVaultSyncNow();
 
@@ -2949,6 +2954,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "set_sync_folder", argNames: ["path"]);
 
   @override
+  Future<void> crateApiVaultSetVaultIcon({
+    required String vaultId,
+    required String slug,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(vaultId, serializer);
+          sse_encode_String(slug, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 82,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiVaultSetVaultIconConstMeta,
+        argValues: [vaultId, slug],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiVaultSetVaultIconConstMeta => const TaskConstMeta(
+    debugName: "set_vault_icon",
+    argNames: ["vaultId", "slug"],
+  );
+
+  @override
   Future<int> crateApiVaultSyncNow() {
     return handler.executeNormal(
       NormalTask(
@@ -2957,7 +2996,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 82,
+            funcId: 83,
             port: port_,
           );
         },
@@ -2984,7 +3023,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 84,
             port: port_,
           );
         },
@@ -3016,7 +3055,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 85,
             port: port_,
           );
         },
@@ -3057,7 +3096,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 85,
+            funcId: 86,
             port: port_,
           );
         },
@@ -3096,7 +3135,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 86,
+            funcId: 87,
             port: port_,
           );
         },
@@ -3127,7 +3166,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 87,
+            funcId: 88,
             port: port_,
           );
         },
@@ -3155,7 +3194,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 88,
+            funcId: 89,
             port: port_,
           );
         },
@@ -3946,14 +3985,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileVault dco_decode_mobile_vault(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return MobileVault(
       id: dco_decode_String(arr[0]),
-      name: dco_decode_String(arr[1]),
-      kind: dco_decode_String(arr[2]),
-      role: dco_decode_String(arr[3]),
-      itemCount: dco_decode_u_32(arr[4]),
+      iconSlug: dco_decode_String(arr[1]),
+      canManage: dco_decode_bool(arr[2]),
+      name: dco_decode_String(arr[3]),
+      kind: dco_decode_String(arr[4]),
+      role: dco_decode_String(arr[5]),
+      itemCount: dco_decode_u_32(arr[6]),
     );
   }
 
@@ -5061,12 +5102,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileVault sse_decode_mobile_vault(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
+    var var_iconSlug = sse_decode_String(deserializer);
+    var var_canManage = sse_decode_bool(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_kind = sse_decode_String(deserializer);
     var var_role = sse_decode_String(deserializer);
     var var_itemCount = sse_decode_u_32(deserializer);
     return MobileVault(
       id: var_id,
+      iconSlug: var_iconSlug,
+      canManage: var_canManage,
       name: var_name,
       kind: var_kind,
       role: var_role,
@@ -5931,6 +5976,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_mobile_vault(MobileVault self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
+    sse_encode_String(self.iconSlug, serializer);
+    sse_encode_bool(self.canManage, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.kind, serializer);
     sse_encode_String(self.role, serializer);

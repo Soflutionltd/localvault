@@ -543,7 +543,7 @@ function svgIcon(name, size = 16) {
   return svg;
 }
 
-const { colorForAccount, colorForVault, iconForVault } = LocalVaultVaults;
+const { colorForAccount, vaultImage } = LocalVaultVaults;
 
 function isVaultEnabled(vaultId) {
   if (!enabledVaultIds || enabledVaultIds.length === 0) return true;
@@ -1575,7 +1575,7 @@ function renderLeftPane(left) {
     const account = allAccounts.find((a) => a.id === activeAccountScopeId);
     const chipBar = el("div", "", "vault-scope-bar");
     const dot = el("span", "", "vault-scope-dot");
-    dot.style.background = colorForVault(vault);
+    if (vault) dot.append(vaultImage(vault, 18));
     const label = vault ? [account?.name, vault.name].filter(Boolean).join(" › ") : "Coffre indisponible";
     const name = el("span", label, "vault-scope-name");
     name.title = label;
@@ -1874,8 +1874,7 @@ function renderDetailPane(right) {
   if (itemVault) {
     crumb.append(el("span", "", "crumb-sep"));
     const vBadge = el("span", "", "crumb-vault-dot");
-    vBadge.style.background = colorForVault(itemVault);
-    vBadge.append(svgIcon("vault", 11));
+    vBadge.append(vaultImage(itemVault));
     crumb.append(vBadge, el("span", itemVault.name, "crumb-vault-name"));
   } else if (item.account_name) {
     crumb.append(el("span", item.account_name, "crumb-vault-name"));
@@ -3671,12 +3670,10 @@ function renderAccountsDrawer() {
     group.append(accRow);
 
     for (const v of visibleVaults) {
-      const badgeClass = `drawer-vault-badge${v.kind === "personal" ? " personal" : ""}`;
+      const badge = el("span", "", "drawer-vault-badge");
+      badge.append(vaultImage(v, 22));
       if (editingVaultFilter) {
         const row = el("label", "", "drawer-vault-row editing");
-        const badge = el("span", "", badgeClass);
-        if (v.kind !== "personal") badge.style.background = colorForVault(v);
-        badge.append(svgIcon(iconForVault(v), 13));
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.className = "drawer-checkbox";
@@ -3691,9 +3688,6 @@ function renderAccountsDrawer() {
         const isScoped = activeVaultScopeId === v.id && activeAccountScopeId === acc.id;
         const row = el("button", "", `drawer-vault-row${isScoped ? " selected" : ""}`);
         row.type = "button";
-        const badge = el("span", "", badgeClass);
-        if (v.kind !== "personal") badge.style.background = colorForVault(v);
-        badge.append(svgIcon(iconForVault(v), 13));
         row.append(badge, el("span", v.name, "drawer-row-label"));
         row.setAttribute("aria-pressed", String(isScoped));
         row.addEventListener("click", () => applyDrawerScopeSelection(acc.id, v.id));

@@ -147,6 +147,12 @@ Future<String> createRecoveryCode() =>
 Future<List<MobileVault>> listVaults() =>
     RustLib.instance.api.crateApiVaultListVaults();
 
+Future<void> setVaultIcon({required String vaultId, required String slug}) =>
+    RustLib.instance.api.crateApiVaultSetVaultIcon(
+      vaultId: vaultId,
+      slug: slug,
+    );
+
 Future<String> createVault({required String name}) =>
     RustLib.instance.api.crateApiVaultCreateVault(name: name);
 
@@ -1820,6 +1826,8 @@ class MobileTotpSetup {
 
 class MobileVault {
   final String id;
+  final String iconSlug;
+  final bool canManage;
   final String name;
   final String kind;
   final String role;
@@ -1827,6 +1835,8 @@ class MobileVault {
 
   const MobileVault({
     required this.id,
+    required this.iconSlug,
+    required this.canManage,
     required this.name,
     required this.kind,
     required this.role,
@@ -1836,6 +1846,8 @@ class MobileVault {
   @override
   int get hashCode =>
       id.hashCode ^
+      iconSlug.hashCode ^
+      canManage.hashCode ^
       name.hashCode ^
       kind.hashCode ^
       role.hashCode ^
@@ -1847,6 +1859,8 @@ class MobileVault {
       other is MobileVault &&
           runtimeType == other.runtimeType &&
           id == other.id &&
+          iconSlug == other.iconSlug &&
+          canManage == other.canManage &&
           name == other.name &&
           kind == other.kind &&
           role == other.role &&

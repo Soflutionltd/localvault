@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
@@ -1212,22 +1213,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 Builder(
                   builder: (_) {
                     final meta = _vaultMeta[v.id];
-                    final iconMeta = vaultIconMetaOf(
-                      meta?.iconKey,
-                      isPersonal: v.kind == 'personal',
-                    );
                     final desc = meta?.description ?? '';
                     return ListTile(
                       contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-                      leading: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: iconMeta.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 19),
-                      ),
+                      leading: VaultIcon(v.iconSlug, size: 34),
                       title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
                         desc.isNotEmpty
@@ -1290,6 +1279,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (draft == null) return;
     try {
       final createdId = await createVault(name: draft.name);
+      if (draft.iconKey.isNotEmpty) {
+        await setVaultIcon(vaultId: createdId, slug: draft.iconKey);
+      }
       await BiometricStore.saveVaultMeta(
         createdId,
         VaultCustomMeta(iconKey: draft.iconKey, description: draft.description),
@@ -1297,7 +1289,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _snack('Coffre « ${draft.name} » créé.');
       await _refreshAll();
     } catch (err) {
-      _snack(err.toString());
+      _snack(vaultIconError(err));
+      if (mounted) await _refreshAll(silent: true);
     }
   }
 
@@ -1887,21 +1880,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   builder: (_) {
                     final vault = _vaults[i];
                     final meta = _vaultMeta[vault.id];
-                    final iconMeta = vaultIconMetaOf(
-                      meta?.iconKey,
-                      isPersonal: vault.kind == 'personal',
-                    );
                     final desc = meta?.description ?? '';
                     return ListTile(
-                      leading: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: iconMeta.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(9),
-                        ),
-                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 19),
-                      ),
+                      leading: VaultIcon(vault.iconSlug, size: 34),
                       title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text(
                         desc.isNotEmpty
@@ -2935,7 +2916,7 @@ class _CreateVaultDialog extends StatefulWidget {
 class _CreateVaultDialogState extends State<_CreateVaultDialog> {
   final _nameCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
-  var _selectedIcon = 'work';
+  var _selectedIcon = '';
 
   @override
   void dispose() {
@@ -2988,27 +2969,9 @@ class _CreateVaultDialogState extends State<_CreateVaultDialog> {
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final iconMeta in kVaultIcons)
-                  GestureDetector(
-                    onTap: () => setState(() => _selectedIcon = iconMeta.id),
-                    child: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: iconMeta.color.withValues(alpha: _selectedIcon == iconMeta.id ? 0.24 : 0.10),
-                        borderRadius: BorderRadius.circular(10),
-                        border: _selectedIcon == iconMeta.id
-                            ? Border.all(color: iconMeta.color, width: 2)
-                            : null,
-                      ),
-                      child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
-                    ),
-                  ),
-              ],
+            VaultIconPicker(
+              selected: _selectedIcon,
+              onSelected: (slug) => setState(() => _selectedIcon = slug),
             ),
           ],
         ),

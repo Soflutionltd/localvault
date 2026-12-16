@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
+import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/src/rust/api/vault.dart';
@@ -289,21 +290,8 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
               for (final v in otherVaults)
                 Builder(
                   builder: (_) {
-                    final meta = widget.vaultMeta[v.id];
-                    final iconMeta = vaultIconMetaOf(
-                      meta?.iconKey,
-                      isPersonal: v.kind == 'personal',
-                    );
                     return ListTile(
-                      leading: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: iconMeta.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(iconMeta.icon, color: iconMeta.color, size: 20),
-                      ),
+                      leading: VaultIcon(v.iconSlug, size: 36),
                       title: Text(v.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: Text('${v.itemCount} élément(s)'),
                       trailing: const Icon(Icons.chevron_right_rounded),
