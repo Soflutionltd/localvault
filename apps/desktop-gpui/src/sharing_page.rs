@@ -215,6 +215,7 @@ pub struct SharingPage {
     vault_id: String,
     data: Option<Loaded>,
     return_opacity: f32,
+    in_settings: bool,
     load_error: Option<SharedString>,
     reload_id: u64,
     pictures: HashMap<String, Option<Arc<Image>>>,
@@ -254,6 +255,7 @@ impl SharingPage {
             vault_id,
             data: None,
             return_opacity: 1.,
+            in_settings: false,
             load_error: None,
             reload_id: 0,
             pictures: HashMap::new(),
@@ -284,6 +286,10 @@ impl SharingPage {
     /// Gives the keyboard to the page.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
+    }
+
+    pub(crate) fn use_settings_sidebar(&mut self) {
+        self.in_settings = true;
     }
 
     pub fn mode(&self) -> Mode {
@@ -1603,9 +1609,13 @@ impl SharingPage {
     }
 
     fn organisation_page(&self, cx: &mut Context<Self>) -> Div {
-        let page = div()
-            .opacity(self.return_opacity)
-            .child(crate::ui::settings_header("Organisation", cx.listener(|_, _, _, cx| cx.emit(SharingEvent::Close))));
+        // The account menu also opens this page directly, without the settings sidebar.
+        let back = (!self.in_settings).then(|| {
+            crate::ui::icon_button("settings-back", crate::ui::paths::ARROW_LEFT, 20., crate::ui::secondary_color())
+                .debug_selector(|| "settings-back".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SharingEvent::Close)))
+        });
+        let page = div().opacity(self.return_opacity).child(crate::ui::settings_header("Organisation", back));
         let Some(data) = &self.data else { return page };
         page
             .child(self.organisation_invite(data, cx))

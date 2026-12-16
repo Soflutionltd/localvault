@@ -240,18 +240,15 @@ pub(crate) fn settings_content(id: &'static str, content: Div) -> Stateful<Div> 
         )
 }
 
-pub(crate) fn settings_header(title: &'static str, back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+pub(crate) fn settings_header(title: &'static str, back: Option<Stateful<Div>>) -> Div {
     div()
         .flex()
         .flex_none()
+        .h(px(30.))
         .items_center()
         .gap(px(8.))
         .mb(px(6.))
-        .child(
-            icon_button("settings-back", paths::ARROW_LEFT, 20., secondary_color())
-                .debug_selector(|| "settings-back".into())
-                .on_click(back),
-        )
+        .children(back)
         .child(
             div()
                 .debug_selector(|| "settings-title".into())

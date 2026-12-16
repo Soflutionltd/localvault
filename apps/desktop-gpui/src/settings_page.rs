@@ -1118,25 +1118,43 @@ impl SettingsPage {
             .w(px(232.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
             .pt(px(46.))
-            .pb(px(16.))
             .px(px(10.))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(
                 div()
+                    .id("settings-back")
+                    .debug_selector(|| "settings-sidebar-back".into())
                     .h(px(34.))
                     .flex_none()
                     .px(px(9.))
                     .mb(px(8.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
                     .flex()
                     .items_center()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Réglages"),
+                    .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                    .child(icon(paths::ARROW_LEFT, 16., secondary_color()))
+                    .child("Réglages")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
             )
+            .child(self.sidebar_items(cx))
+    }
+
+    fn sidebar_items(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("settings-sidebar-items")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
             .children(self.panes().enumerate().flat_map(|(index, entry)| {
                 let (pane, active) = (entry.pane, self.pane == entry.pane);
                 let line = entry.separated.then(|| div().my(px(6.)).mx(px(9.)).h(px(1.)).flex_none().bg(neutral_tint(BORDER_ALPHA)).into_any_element());
@@ -1525,6 +1543,9 @@ impl Render for SettingsPage {
                     center.use_backend(crate::share_data::backend_of(engine));
                 }
                 center.open_organisation(window, cx);
+                if let Some(page) = center.sharing_page() {
+                    page.update(cx, |page, _| page.use_settings_sidebar());
+                }
             });
             self.organisation = Some((center, watch));
         }
@@ -1550,7 +1571,7 @@ impl Render for SettingsPage {
             }
         };
         let content = div()
-            .child(crate::ui::settings_header(title, cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))))
+            .child(crate::ui::settings_header(title, None))
             .when_some(self.problem.clone(), |column, problem| {
                 column.child(div().text_size(px(13.)).text_color(rgb(danger_color())).child(problem))
             })
@@ -1617,19 +1638,31 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let account = super::OpenAccount { id: "layout-test".into(), name: "Demo".into() };
             let page = cx.new(|cx| super::SettingsPage::new(None, Vec::new(), Some(account), window, cx));
+            page.update(cx, |page, _| page.profile_type = Some(crate::settings::AccountType::Organization));
             settings = Some(page.clone());
             component::Root::new(page, window, cx)
         });
         let page = settings.unwrap();
-        for width in [1140., 900.] {
-            cx.simulate_resize(size(px(width), px(760.)));
+        let closes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let events = closes.clone();
+        let _watch = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, event: &super::SettingsEvent, _| {
+                if matches!(event, super::SettingsEvent::Close) {
+                    events.set(events.get() + 1);
+                }
+            })
+        });
+        for (width, height) in [(1140., 760.), (900., 440.)] {
+            cx.simulate_resize(size(px(width), px(height)));
             let mut reference = None;
             for entry in PANES {
                 page.update(cx, |page, cx| page.show(entry.pane, cx));
                 cx.run_until_parked();
+                assert_eq!(page.read_with(cx, |page, _| page.pane), entry.pane);
+                assert!(cx.debug_bounds("settings-back").is_none(), "duplicate return arrow in {}", entry.label);
                 let column = cx.debug_bounds("settings-column").unwrap();
                 let title = cx.debug_bounds("settings-title").unwrap();
-                let back = cx.debug_bounds("settings-back").unwrap();
+                let back = cx.debug_bounds("settings-sidebar-back").unwrap();
                 let version = cx.debug_bounds("settings-version");
                 if entry.pane == super::Pane::About {
                     let version = version.expect("the About pane shows the app version");
@@ -1642,6 +1675,34 @@ mod tests {
                 assert_eq!(*reference.get_or_insert(layout), layout, "{}", entry.label);
                 assert_eq!(column.size.width, px((width - 232. - 56.).min(680.)));
                 assert_eq!(column.center().x, px((width + 232.) / 2.));
+                assert_eq!(title.left(), column.left());
+                assert!(back.right() < column.left());
+
+                cx.simulate_event(gpui_kit::ScrollEvent {
+                    position: gpui_kit::point(column.center().x, px(400.)),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-620.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                let moved = cx.debug_bounds("settings-column").unwrap().top() < column.top();
+                if entry.pane == super::Pane::Developer {
+                    assert!(moved, "the long developer pane must scroll");
+                }
+                assert_eq!(cx.debug_bounds("settings-sidebar-back"), Some(back), "{}", entry.label);
+
+                if height < 500. {
+                    cx.simulate_event(gpui_kit::ScrollEvent {
+                        position: gpui_kit::point(px(100.), px(250.)),
+                        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+                        ..Default::default()
+                    });
+                    cx.run_until_parked();
+                    assert_eq!(cx.debug_bounds("settings-sidebar-back"), Some(back));
+                }
+                let before = closes.get();
+                cx.simulate_click(back.center(), gpui_kit::Modifiers::none());
+                cx.run_until_parked();
+                assert_eq!(closes.get(), before + 1, "back from {}", entry.label);
             }
         }
     }
