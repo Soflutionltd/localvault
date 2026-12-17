@@ -73,6 +73,7 @@ before(async () => {
         if (fixture.lockOnFrame && command.cmd === "matches" && command.url === "https://frame.example.org/") {
           await setBrowserLocked(true);
         }
+        if (fixture.matchTimeout && command.cmd === "matches") return nativeTimeoutAnswer();
         if (fixture.matchDelay && command.cmd === "matches") {
           const {reads = 0} = await chrome.storage.session.get("reads");
           await chrome.storage.session.set({reads: reads + 1});
@@ -144,6 +145,7 @@ before(async () => {
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
     globalThis.fieldMenu = {
+      hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
       badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
       newPassword() { openSuggestionsForField(document.getElementById('new'), {quickFillIfSingle:true,userAsked:true}); },
       pickPassword(index) { chooseSuggestion(getFilteredPopupSuggestions()[index]); },
@@ -704,6 +706,24 @@ test('foreground searches pass badges without crossing writes or sharing stale r
   assert.deepEqual(nativeQueue.map(({command}) => command.url || command.cmd),
     ['active', 'save', 'active', 'other', 'active', 'active', 'active', 'badge']);
   for (const entry of nativeQueue) entry.resolve({ok:false});
+});
+
+test('a timed out login search uses the localized message in the field menu', async () => {
+  await control.evaluate("return chrome.storage.local.set({fixture:{matchTimeout:true,items:[],accounts:[],vaults:[]}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.startLogin()');
+    let localized = false;
+    for (let attempt = 0; attempt < 60 && !localized; attempt++) {
+      await wait(25);
+      localized = await run('return fieldMenu.hasTimeoutMessage()');
+    }
+    assert.ok(localized);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
 });
 
 test('a slow login lookup serves the badge, field and banner together', async (t) => {

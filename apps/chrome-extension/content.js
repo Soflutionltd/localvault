@@ -1176,7 +1176,9 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       suggestionsError = !Array.isArray(response?.matches)
-        ? String(response?.error || "").trim() || accountText.unavailable
+        ? response?.offline && response.connection_error === "unreachable"
+          ? accountText.unavailable
+          : String(response?.error || "").trim() || accountText.unavailable
         : list.length === 0 && lockedAccounts.length > 0
           ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
           : "";
