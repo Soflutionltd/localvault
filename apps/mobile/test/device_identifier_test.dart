@@ -36,6 +36,21 @@ void main() {
     });
   });
 
+  test('iCloud choices and snapshot rotation are independent for each account', () async {
+    const second = 'acc-0123-abcd';
+    await BiometricStore.startBackupSetup();
+    expect(await BiometricStore.backupSetupPending(), isTrue);
+    await BiometricStore.saveIcloudAutoBackup(true);
+    expect(await BiometricStore.backupSetupPending(), isFalse);
+    expect(await BiometricStore.readIcloudAutoBackup(accountId: second), isNull);
+    await BiometricStore.saveIcloudAutoBackup(false, accountId: second);
+    expect(await BiometricStore.readIcloudAutoBackup(), isTrue);
+    expect(await BiometricStore.readIcloudAutoBackup(accountId: second), isFalse);
+    expect(ICloudBackupBridge.accountPath('/root', 'primary'), '/root');
+    expect(ICloudBackupBridge.accountPath('/root', second), '/root/accounts/$second');
+    expect(() => ICloudBackupBridge.accountPath('/root', '../other'), throwsStateError);
+  });
+
   test('a phone gets one identifier, written once and read back afterwards', () async {
     final first = await BiometricStore.deviceIdentifier();
     expect(first.length, 64);

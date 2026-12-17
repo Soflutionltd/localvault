@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
@@ -121,11 +122,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (!mounted || _locking) return false;
         // A previously configured folder may carry this device's signed factor.
         // Never block a local code prompt on iCloud or enable a backup here.
-        if (!_icloudInitialized) unawaited(_resumeVerificationSync(_accountGeneration));
+        if (!_icloudInitialized && _accountGeneration == 0) {
+          unawaited(_resumeVerificationSync(_accountGeneration));
+        }
+        final fresh = _accountGeneration == 0 && await BiometricStore.backupSetupPending();
+        if (!mounted || _locking) return false;
         final confirmed = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             fullscreenDialog: true,
-            builder: (_) => const AccountTotpPage(mandatory: true),
+            builder: (_) => AccountTotpPage(mandatory: true, freshAccount: fresh),
           ),
         );
         if (!mounted || _locking) return false;
@@ -182,6 +187,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _lockPolicy = await BiometricStore.readLockPolicy();
     if (!mounted || _locking) return;
     if (!await _enforceAccountTotp() || !mounted || _locking) return;
+    await _offerBackupSetup();
+    if (!mounted || _locking) return;
     // Opening a secondary temporarily changes the active session in Rust.
     // Restore the verified account before allowing refreshes or imports.
     await _autoUnlockSavedSecondaryAccounts();
@@ -333,58 +340,122 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (await BiometricStore.readIcloudAutoBackup() != true || !pending()) return;
       final path = await ICloudBackupBridge.getContainerPath();
       if (path == null || !pending() || await getSyncFolder() == path || !pending()) return;
-      await setSyncFolder(path: path);
+      await configureAccountBackup(accountId: 'primary', path: path, snapshot: false);
     } catch (err) {
       if (pending()) _snack(deviceUnlockError(err));
     }
   }
 
-  Future<String?> _syncIcloudAutoBackupState() async {
-    final containerPath = await ICloudBackupBridge.getContainerPath();
-    if (containerPath == null) return null;
+  String _text(String english, String french) =>
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr' ? french : english;
+
+  Future<void> _offerBackupSetup() async {
+    try {
+      final fresh = await BiometricStore.backupSetupPending();
+      if (!fresh && (!Platform.isIOS || await BiometricStore.readIcloudAutoBackup() != null)) return;
+      if (!mounted || _locking) return;
+      if (fresh) {
+        final status = await currentStatus();
+        if (!mounted || _locking) return;
+        if (!status.hasRecoveryCode && !await _showRecoveryDialog()) return;
+      }
+      if (!mounted || _locking) return;
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(_text('Back up your vaults', 'Sauvegarder vos coffres')),
+          content: Text(Theme.of(ctx).platform != TargetPlatform.iOS
+              ? _text('Keep your recovery code separate from your encrypted backup.',
+                  'Gardez le code de secours à part de votre sauvegarde chiffrée.')
+              : _text(
+            'Keep your recovery code separate. iCloud Drive keeps encrypted backups up to date. Files saves one encrypted copy.',
+            'Gardez le code de secours à part. iCloud Drive actualise les sauvegardes chiffrées. Fichiers enregistre une copie chiffrée unique.',
+          )),
+          actions: [
+            if (Theme.of(ctx).platform == TargetPlatform.iOS)
+              FilledButton(onPressed: () => Navigator.pop(ctx, 'icloud'),
+                  child: Text(_text('Automatic with iCloud Drive', 'Automatique avec iCloud Drive'))),
+            OutlinedButton(onPressed: () => Navigator.pop(ctx, 'files'),
+                child: Text(_text('Export to Files', 'Exporter vers Fichiers'))),
+            TextButton(onPressed: () => Navigator.pop(ctx, 'later'),
+                child: Text(_text('Later', 'Plus tard'))),
+          ],
+        ),
+      );
+      if (!mounted || _locking || choice == null) return;
+      if (choice == 'icloud') {
+        await _toggleIcloudAutoBackup(true);
+      } else if (choice == 'files') {
+        final bytes = await exportAutoBackupBytes();
+        if (!mounted || _locking) return;
+        final saved = await FilePicker.saveFile(
+          fileName: 'localvault-${DateTime.now().millisecondsSinceEpoch}.lvbk',
+          bytes: bytes,
+        );
+        if (saved == null) return;
+        await BiometricStore.saveIcloudAutoBackup(false);
+        _snack(_text('Encrypted backup saved.', 'Sauvegarde chiffrée enregistrée.'));
+      } else {
+        await BiometricStore.saveIcloudAutoBackup(false);
+      }
+    } catch (err) {
+      if (mounted && !_locking) _snack(deviceUnlockError(err));
+    }
+  }
+
+  Future<String?> _syncIcloudAutoBackupState(String accountId) async {
+    final generation = _accountGeneration;
+    final root = await ICloudBackupBridge.getContainerPath();
+    if (root == null || !mounted || _locking || generation != _accountGeneration) return null;
+    final path = ICloudBackupBridge.accountPath(root, accountId);
     if (!_icloudInitialized) {
       _icloudInitialized = true;
-      final savedPref = await BiometricStore.readIcloudAutoBackup();
-      final shouldEnable = savedPref ?? true;
-      if (shouldEnable) {
-        final currentFolder = await getSyncFolder();
-        if (currentFolder != containerPath) {
-          try {
-            await setSyncFolder(path: containerPath);
-          } catch (_) {
-            // Keep running even if iCloud folder sync is temporarily unavailable
-          }
-        }
+      final savedPref = await BiometricStore.readIcloudAutoBackup(accountId: accountId);
+      if (savedPref == true && generation == _accountGeneration && !_locking) {
         try {
-          await setAutoBackupEnabled(enabled: true);
-        } catch (_) {}
+          if (await getSyncFolder() != path || !await getAutoBackupEnabled()) {
+            await configureAccountBackup(accountId: accountId, path: path, snapshot: false);
+          }
+        } catch (err) {
+          _icloudInitialized = false;
+          if (mounted && !_locking) _snack(deviceUnlockError(err));
+        }
       }
     }
-    return containerPath;
+    return path;
   }
 
   Future<bool> _toggleIcloudAutoBackup(bool enable) async {
     if (_icloudBusy) return _icloudAutoBackup;
+    final accountId = _activeAccount?.id ?? 'primary';
+    final generation = _accountGeneration;
     setState(() => _icloudBusy = true);
     try {
-      await BiometricStore.saveIcloudAutoBackup(enable);
-      if (enable) {
-        final path = _icloudBackupPath ?? await ICloudBackupBridge.getContainerPath();
-        if (path == null) {
-          _snack('iCloud Drive indisponible : activez iCloud Drive dans Réglages iOS.');
-          return false;
-        }
-        await setSyncFolder(path: path);
-        await setAutoBackupEnabled(enabled: true);
-        await backupFolderNow();
-        _snack('Sauvegarde automatique iCloud Drive activée.');
-      } else {
-        await setAutoBackupEnabled(enabled: false);
-        _snack('Sauvegarde automatique iCloud Drive désactivée.');
+      final root = enable ? await ICloudBackupBridge.getContainerPath() : null;
+      if (enable && root == null) {
+        _snack(_text('Enable iCloud Drive in iOS Settings.', 'Activez iCloud Drive dans les réglages iOS.'));
+        return false;
       }
+      final path = root == null ? '' : ICloudBackupBridge.accountPath(root, accountId);
+      final previous = await getSyncFolder();
+      if (!mounted || _locking || generation != _accountGeneration) return false;
+      await configureAccountBackup(accountId: accountId, path: path, snapshot: enable);
+      try {
+        await BiometricStore.saveIcloudAutoBackup(enable, accountId: accountId);
+      } catch (_) {
+        await configureAccountBackup(accountId: accountId, path: previous, snapshot: false);
+        rethrow;
+      }
+      if (!mounted || _locking || generation != _accountGeneration) return false;
+      setState(() => _icloudAutoBackup = enable);
+      _snack(enable
+          ? _text('Automatic iCloud Drive backups enabled.', 'Sauvegarde automatique iCloud Drive activée.')
+          : _text('Automatic iCloud Drive backups disabled.', 'Sauvegarde automatique iCloud Drive désactivée.'));
       await _refreshAll(silent: true);
     } catch (err) {
-      _snack('Erreur iCloud Drive : $err');
+      if (mounted && !_locking) _snack(deviceUnlockError(err));
     } finally {
       if (mounted) setState(() => _icloudBusy = false);
     }
@@ -467,8 +538,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
       if (!isCurrent()) return;
-      final icloudPath = await _syncIcloudAutoBackupState();
-      final autoBackupEnabled = await getAutoBackupEnabled();
+      final icloudPath = activeAcc == null ? null : await _syncIcloudAutoBackupState(activeAcc.id);
+      final autoBackupEnabled = await getAutoBackupEnabled() && await getSyncFolder() == icloudPath;
 
       if (!isCurrent()) return;
       setState(() {
@@ -1036,6 +1107,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _suspendAccount() {
     setState(() {
       _accountGeneration++;
+      _icloudInitialized = false;
+      _icloudAutoBackup = false;
+      _icloudBackupPath = null;
       _accountVerified = false;
     });
   }
@@ -1540,10 +1614,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<bool> _showRecoveryDialog() async {
     try {
       final code = await createRecoveryCode();
-      if (!mounted) return false;
+      if (!mounted || _locking) return false;
       setState(() => _hasRecovery = true);
       await showDialog<void>(
         context: context,
+        barrierDismissible: false,
         builder: (ctx) => AlertDialog(
           title: const Text('Code de récupération'),
           content: Column(
@@ -1564,7 +1639,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           actions: [
             TextButton(
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: code));
+                unawaited(BiometricStore.copySecretWithAutoClear(code));
                 _snack('Code copié.');
               },
               child: const Text('Copier'),

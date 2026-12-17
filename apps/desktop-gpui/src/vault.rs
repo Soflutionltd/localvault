@@ -23,7 +23,7 @@ enum Inner {
 
 /// The sync node runs on Tokio; the window runs on its own executor. One runtime serves every
 /// account opened by this process.
-pub(crate) fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+pub fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
@@ -50,6 +50,7 @@ impl Vault {
         let settings = Settings::load();
         let mut options = NodeOptions::new(device_name(), account_peers_path(&account.id));
         options.auto_backup = settings.auto_backup_enabled;
+        options.local_backup_dir = options.peer_db.parent().map(|dir| dir.to_owned());
         let folder = settings.sync_folder_for_account(&account.id);
         if !folder.trim().is_empty() {
             options.sync_folder = Some(folder.trim().into());

@@ -141,6 +141,32 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('new phone-only accounts present an authenticator key without a peer lookup', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: AccountTotpPage(mandatory: true, freshAccount: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(vault.searches, 0);
+    expect(vault.setups, 1);
+    expect(find.byType(QrImageView), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Copy setup key'), 120);
+    expect(find.text('Copy setup key'), findsOneWidget);
+    expect(find.text('Back to recovery'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('pending backup consent never replaces an existing factor', (tester) async {
+    vault.enabled = true;
+    vault.canCreate = false;
+    await tester.pumpWidget(
+      const MaterialApp(home: AccountTotpPage(mandatory: true, freshAccount: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(vault.setups, 0);
+    expect(find.text('6-digit code'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('code throttling is distinct from a network failure', (
     tester,
   ) async {

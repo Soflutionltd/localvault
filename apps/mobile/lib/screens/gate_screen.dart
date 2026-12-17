@@ -28,6 +28,10 @@ class GateScreen extends StatefulWidget {
 }
 
 class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
+  String _text(String english, String french) =>
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr' ? french : english;
+  final _emailCtrl = TextEditingController();
+  String _comparison = '';
   final _pageCtrl = PageController();
   final _passwordCtrl = TextEditingController();
   final _confirmCtrl = TextEditingController();
@@ -70,6 +74,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _pageCtrl.dispose();
     _passwordCtrl.dispose();
+    _emailCtrl.dispose();
     _confirmCtrl.dispose();
     _recoveryCtrl.dispose();
     super.dispose();
@@ -209,11 +214,20 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       _error = null;
     });
     try {
+      final device = await previewDeviceLink(payload: raw);
+      if (!mounted) return;
+      if (device.request) {
+        setState(() => _error = _text('Open the existing account on one device first.',
+            'Ouvrez d’abord le compte existant sur l’un des appareils.'));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_error!)));
+        return;
+      }
       final preview = await previewPairingQr(payload: raw);
       if (!mounted) return;
       setState(() {
         _pairingPayload = raw;
         _pairingPreview = preview;
+        _comparison = device.code;
         _flow = _GateFlow.link;
         _passwordCtrl.clear();
         _confirmCtrl.clear();
@@ -533,6 +547,11 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _submitCreate() async {
+    final email = _emailCtrl.text.trim();
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      setState(() => _error = _text('Enter a valid email address.', 'Saisissez une adresse e-mail valide.'));
+      return;
+    }
     final password = _passwordCtrl.text;
     if (password.length < 10) {
       setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe.');
@@ -554,6 +573,10 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
         deviceName: BiometricStore.deviceDisplayName(),
         create: true,
       );
+      await BiometricStore.startBackupSetup();
+      final account = (await listAccounts()).singleWhere((item) => item.active);
+      await renameAccount(accountId: account.id, name: email.split('@').first, email: email, color: account.color);
+      _emailCtrl.clear();
       _passwordCtrl.clear();
       _confirmCtrl.clear();
       await _beginPostOnboarding(password);
@@ -751,38 +774,38 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   Widget _buildWelcomeCarousel(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomBg = isDark ? const Color(0xFF111216) : Colors.white;
-    const slides = [
+    final slides = [
       (
         icon: Icons.shield_rounded,
         badgeColor: Color(0xFFFFFFFF),
         iconColor: LocalVaultTheme.heroBlue,
-        overline: 'Bienvenue sur',
+        overline: _text('Welcome to', 'Bienvenue sur'),
         title: 'LocalVault',
-        subtitle: 'Vos mots de passe chiffrés en Rust sur vos appareils, sans cloud ni abonnement.',
+        subtitle: _text('Your passwords stay encrypted on your devices, with optional backups.', 'Vos mots de passe chiffrés sur vos appareils, avec sauvegarde facultative.'),
       ),
       (
         icon: Icons.credit_card_rounded,
         badgeColor: Color(0xFF38BDF8),
         iconColor: Color(0xFF002366),
         overline: '',
-        title: 'Plus que de simples mots de passe',
-        subtitle: 'Cartes bancaires, clés SSH, notes sécurisées, identités, Wi-Fi et codes 2FA.',
+        title: _text('More than passwords', 'Plus que de simples mots de passe'),
+        subtitle: _text('Cards, SSH keys, secure notes, identities, Wi-Fi and two-factor codes.', 'Cartes bancaires, clés SSH, notes sécurisées, identités, Wi-Fi et codes 2FA.'),
       ),
       (
         icon: Icons.wifi_tethering_rounded,
         badgeColor: Color(0xFF34D399),
         iconColor: Color(0xFF064E3B),
         overline: '',
-        title: 'Synchro directe par QR code',
-        subtitle: 'Connectez votre Mac et votre iPhone en un scan, en Wi-Fi local ou à distance via relais chiffré.',
+        title: _text('Link your devices', 'Synchro directe par QR code'),
+        subtitle: _text('On the same Wi-Fi, scan the QR code on your Mac with your iPhone and compare the codes.', 'Sur le même Wi-Fi, scannez le QR code de votre Mac avec votre iPhone et comparez les codes.'),
       ),
       (
         icon: Icons.verified_user_rounded,
         badgeColor: Color(0xFFFBBF24),
         iconColor: Color(0xFF451A03),
         overline: '',
-        title: 'Sécurisé par conception',
-        subtitle: 'Argon2id + XChaCha20-Poly1305, Face ID et remplissage automatique natif iOS.',
+        title: _text('Secure by design', 'Sécurisé par conception'),
+        subtitle: _text('Argon2id + XChaCha20-Poly1305, Face ID and built-in iOS AutoFill.', 'Argon2id + XChaCha20-Poly1305, Face ID et remplissage automatique natif iOS.'),
       ),
     ];
 
@@ -910,14 +933,15 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                 children: [
                   FilledButton(
                     onPressed: _busy ? null : _handleSignInTap,
-                    child: const Text(
-                      'S\'identifier (Scanner le QR Mac)',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                    child: Text(
+                      _text('I already have an account', 'J’ai déjà un compte'),
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Recommandé : créez d\'abord votre compte sur LocalVault Desktop (Mac / PC), puis scannez son QR code.',
+                    _text('Link another device or create your account directly on this phone.',
+                        'Associez un autre appareil ou créez votre compte directement sur ce téléphone.'),
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 12,
@@ -933,16 +957,16 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                               _flow = _GateFlow.create;
                               _error = null;
                             }),
-                    child: const Text(
-                      'Créer un nouveau coffre sur cet appareil',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                    child: Text(
+                      _text('Create an account', 'Créer un compte'),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                     ),
                   ),
                   const SizedBox(height: 6),
                   TextButton(
                     onPressed: _busy ? null : _openRestoreSheet,
-                    child: const Text(
-                      'Restaurer une sauvegarde (.lvbk ou proche gardien)',
+                    child: Text(
+                      _text('Restore my vaults', 'Récupérer mes coffres'),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -1202,6 +1226,8 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                               deviceName,
                               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                             ),
+                            Text(_text('Compare with the Mac', 'À comparer avec le Mac')),
+                            Text(_comparison, style: Theme.of(context).textTheme.titleLarge),
                           ],
                         ),
                       ),
@@ -1279,8 +1305,17 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Choisissez un mot de passe robuste (10 caractères minimum). Il chiffre votre coffre en local avec Argon2id + XChaCha20-Poly1305.',
+                _text('Your email identifies this account locally. Choose a password of at least 10 characters.',
+                    'Votre e-mail identifie ce compte localement. Choisissez un mot de passe de 10 caractères minimum.'),
                 style: TextStyle(fontSize: 14, color: scheme.onSurfaceVariant, height: 1.4),
+              ),
+              const SizedBox(height: 18),
+              TextField(
+                controller: _emailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                autocorrect: false,
+                autofillHints: const [AutofillHints.email],
+                decoration: InputDecoration(labelText: _text('Email', 'E-mail')),
               ),
               const SizedBox(height: 18),
               TextField(

@@ -4330,7 +4330,7 @@ pub async fn dispatch(
                 "peers_count": peers.len(),
                 "has_recovery_code": has_recovery_code,
                 "has_totp_guard": has_totp_guard,
-                "protected": has_folder_backup || has_active_guardian,
+                "protected": (!sync_folder_path.is_empty() && has_folder_backup) || has_active_guardian,
                 "local_snapshot": has_folder_backup,
                 "remote_confirmed": has_active_guardian,
             }))
@@ -6551,6 +6551,9 @@ async fn bind_account_store(
     };
     let mut options = NodeOptions::new(device_name(), peers_path);
     options.auto_backup = auto_backup_enabled;
+    if state.persist_settings {
+        options.local_backup_dir = options.peer_db.parent().map(PathBuf::from);
+    }
     if state.persist_settings && !sync_folder_path.trim().is_empty() {
         options.sync_folder = Some(PathBuf::from(sync_folder_path.trim()));
     }

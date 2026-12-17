@@ -36,6 +36,16 @@ impl Prompt {
     }
 }
 
+use localvault_gpui::language::tr;
+
+enum LinkStep {
+    Waiting,
+    Display(Arc<Image>, String),
+    Expired,
+    Manual,
+    Received(Zeroizing<String>),
+}
+
 struct Enrollment {
     account_type: AccountType,
     existing: Option<Account>,
@@ -56,6 +66,8 @@ pub(super) struct Entry {
     pub email: Entity<InputState>,
     confirm: Entity<InputState>,
     pairing: Entity<InputState>,
+    link: LinkStep,
+    link_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     enrollment: Option<Enrollment>,
     invited: Option<String>,
     owner_invitation: bool,
@@ -75,6 +87,14 @@ fn matching<'a>(accounts: &'a [Account], settings: &Settings, email: &str) -> Ve
 }
 
 impl Entry {
+    pub(super) fn link_hint(&self) -> &'static str {
+        match self.link {
+            LinkStep::Received(_) => tr("Approved. Choose a local password for this computer."),
+            LinkStep::Manual => tr("Enter the pairing code and choose a local password."),
+            _ => tr("On the same Wi-Fi, scan with LocalVault on your iPhone and compare the codes."),
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<UnlockScreen>) -> Self {
         let email = cx.new(|cx| InputState::new(window, cx).placeholder("Adresse e-mail"));
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Confirmer le mot de passe"));
@@ -91,7 +111,7 @@ impl Entry {
                 cx.notify();
             })
         }).collect();
-        Self { account_type: None, form: Form::Login, prompt: Prompt::Password, manual_for: None, setup_for: None, email, confirm, pairing, enrollment: None, invited: None, owner_invitation: false,
+        Self { account_type: None, form: Form::Login, prompt: Prompt::Password, manual_for: None, setup_for: None, email, confirm, pairing, link: LinkStep::Manual, link_cancel: None, enrollment: None, invited: None, owner_invitation: false,
             alternate: false, switching: None, welcome: None, _watch: watch }
     }
 
@@ -104,6 +124,8 @@ impl Entry {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
         self.account_type = None;
+        self.link_cancel = None;
+        self.link = LinkStep::Manual;
         self.form = Form::Login;
         self.prompt = Prompt::Password;
         self.manual_for = None;
@@ -210,9 +232,70 @@ impl UnlockScreen {
         self.entry.enrollment = None;
         if form != Form::Signup { self.entry.account_type = None; }
         self.entry.form = form;
+        self.entry.link_cancel = None;
+        self.entry.link = LinkStep::Manual;
         self.phase = Phase::Locked { error: None };
-        self.focus_entry(window, cx);
+        if self.entry.form == Form::Pair {
+            window.blur(cx);
+            self.request_phone_link(window, cx);
+        } else {
+            self.focus_entry(window, cx);
+        }
         cx.notify();
+    }
+
+    fn request_phone_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.entry.link = LinkStep::Expired;
+        if let Err(message) = self.start_engine(window, cx) { return self.menu_error(message, cx) }
+        let Some(engine) = self.engine.clone() else { return };
+        let generation = self.unlock_generation;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        self.entry.link_cancel = Some(cancel);
+        self.entry.link = LinkStep::Waiting;
+        let task = cx.background_spawn(async move {
+            let runtime = localvault_gpui::vault::runtime()?;
+            let listener = runtime.block_on(vault_sync::LinkListener::bind(localvault_gpui::device::device_name()))
+                .map_err(|e| e.to_string())?;
+            let (payload, code) = listener.display().map_err(|e| e.to_string())?;
+            let answer = engine.run(Command::QrSvg { payload })?;
+            let svg = answer["svg"].as_str().ok_or("QR")?.to_owned();
+            Ok::<_, String>((runtime, listener, svg, code))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let prepared = task.await;
+            let pending = this.update_in(cx, |this, _, cx| {
+                if generation != this.unlock_generation || !matches!(this.entry.link, LinkStep::Waiting) { return None }
+                cx.notify();
+                let Ok((runtime, listener, svg, code)) = prepared else {
+                    this.entry.link = LinkStep::Expired;
+                    return None;
+                };
+                this.entry.link = LinkStep::Display(svg_picture(&svg), code);
+                Some(runtime.spawn(async move {
+                    tokio::select! {
+                        _ = cancelled => None,
+                        reply = listener.receive() => reply.ok().map(Zeroizing::new),
+                    }
+                }))
+            }).ok().flatten();
+            let Some(pending) = pending else { return };
+            let reply = pending.await.ok().flatten();
+            let _ = this.update_in(cx, |this, window, cx| {
+                if generation != this.unlock_generation || !matches!(this.entry.link, LinkStep::Display(..)) { return }
+                this.entry.link_cancel = None;
+                this.entry.link = LinkStep::Expired;
+                if let Some(payload) = reply
+                    && let Ok(pairing) = vault_sync::parse_pairing_payload(&payload)
+                {
+                    let email = pairing.account_email.filter(|value| is_valid_email(value)).unwrap_or_default();
+                    this.entry.email.update(cx, |state, cx| state.set_value(email.clone(), window, cx));
+                    this.entry.link = LinkStep::Received(payload);
+                    let field = if email.is_empty() { &this.entry.email } else { &this.password };
+                    field.update(cx, |state, cx| state.focus(window, cx));
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn cancel_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,7 +359,11 @@ impl UnlockScreen {
         }
         if let Err(message) = self.start_engine(window, cx) { return self.menu_error(message, cx) }
         if self.entry.form == Form::Pair {
-            let payload = self.entry.pairing.read(cx).value().trim().to_string();
+            let payload = match &self.entry.link {
+                LinkStep::Manual => self.entry.pairing.read(cx).value().trim().to_string(),
+                LinkStep::Received(payload) => payload.to_string(),
+                _ => return,
+            };
             if payload.is_empty() { return self.menu_error("Collez le code d’appairage de votre autre appareil.".into(), cx) }
             let name = email.split('@').next().unwrap_or_default().to_owned();
             let command = Command::JoinInitialAccount { name, email, password: password.to_string(), payload, remember_touch_id: false };
@@ -489,6 +576,23 @@ impl UnlockScreen {
         let email = self.email_needed();
         let invited = self.entry.invited.is_some();
         let link = |id: &'static str, label: &'static str| button(id, label, ButtonTone::Ghost, false).text_color(rgb(accent_color())).self_center();
+        if pairing && !matches!(self.entry.link, LinkStep::Manual | LinkStep::Received(_)) {
+            body = match &self.entry.link {
+                LinkStep::Display(picture, code) => body
+                    .child(div().self_center().child(qr_box(picture, 192.)))
+                    .child(description(tr("Verification code")))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(21.)).child(code.clone())),
+                LinkStep::Expired => body.child(description(tr("QR code expired or unavailable.")))
+                    .child(link("retry-link", tr("Try again")).on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Pair, window, cx)))),
+                _ => body.child(description(tr("Preparing QR code…"))),
+            };
+            return body.child(link("manual-link", tr("Use a text code")).debug_selector(|| "manual-link".into()).on_click(cx.listener(|this, _, window, cx| {
+                this.entry.link_cancel = None;
+                this.entry.link = LinkStep::Manual;
+                this.focus_entry(window, cx);
+                cx.notify();
+            }))).child(link("cancel-link", tr("Cancel")).on_click(cx.listener(|this, _, window, cx| this.cancel_entry(window, cx))));
+        }
         let touch_first = login && !email && self.entry.prompt == Prompt::Touch && self.touch_ready();
         if signup && self.entry.owner_invitation {
             body = body.child(description("Cette invitation de propriétaire nécessite un compte Organisation."));
@@ -543,7 +647,7 @@ impl UnlockScreen {
             } else if email || !login {
                 body = body.child(self.line(&self.entry.email, window, cx));
             }
-            if pairing { body = body.child(self.line(&self.entry.pairing, window, cx)) }
+            if pairing && matches!(self.entry.link, LinkStep::Manual) { body = body.child(self.line(&self.entry.pairing, window, cx)) }
             body = body.child(self.unlock_row(window, cx));
             if login && !email && self.entry.prompt == Prompt::Setup {
                 let checked = self.entry.setup_for.is_some();
@@ -606,13 +710,13 @@ impl UnlockScreen {
         }
         if login && !invited {
             let signup = if matches!(self.target, Target::Empty) {
-                button("signup", "S’inscrire", ButtonTone::Primary, false)
+                button("signup", tr("Create an account"), ButtonTone::Primary, false)
             } else { link("signup", "S’inscrire") };
             body = body.child(signup.on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Signup, window, cx))));
             if matches!(self.target, Target::Empty) {
-                body = body.child(link("restore-file", "Restaurer mon coffre depuis une sauvegarde")
+                body = body.child(link("restore-file", tr("Restore my vaults"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_recovery(window, cx))));
-                body = body.child(link("pair", "J’ai déjà LocalVault sur un autre appareil")
+                body = body.child(link("pair", tr("I already have an account"))
                     .on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Pair, window, cx))));
             } else if self.choices.len() > 1 && !email {
                 body = body.child(link("another", "Changer de compte").on_click(cx.listener(|this, _, window, cx| {
@@ -678,6 +782,39 @@ mod tests {
         assert_eq!(Prompt::for_account(true, false, false, true), Prompt::Password);
         assert_eq!(Prompt::for_account(true, false, true, false), Prompt::Password);
         assert_eq!(Prompt::for_account(true, true, true, false), Prompt::Password);
+    }
+
+    #[gpui_kit::test]
+    fn text_fallback_and_cancellation_drop_the_pending_link(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Form, LinkStep, Target, UnlockScreen};
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = saved.clone();
+        let (cancel, mut receiver) = tokio::sync::oneshot::channel();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| {
+                let mut screen = UnlockScreen::new(Target::Empty, window, cx);
+                screen.entry.form = Form::Pair;
+                screen.entry.link = LinkStep::Waiting;
+                screen.entry.link_cancel = Some(cancel);
+                screen
+            });
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = saved.borrow().clone().unwrap();
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("manual-link").expect("text pairing fallback");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(receiver.try_recv().is_err_and(|e| e == tokio::sync::oneshot::error::TryRecvError::Closed));
+        assert!(screen.read_with(cx, |s, _| matches!(s.entry.link, LinkStep::Manual)));
+        screen.update_in(cx, |screen, window, cx| {
+            screen.entry.link = LinkStep::Received(zeroize::Zeroizing::new("fixture".to_owned()));
+            screen.cancel_entry(window, cx);
+        });
+        assert!(screen.read_with(cx, |s, _| s.entry.form == Form::Login && matches!(s.entry.link, LinkStep::Manual)));
     }
 
     #[gpui_kit::test]

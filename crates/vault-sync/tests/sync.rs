@@ -9,6 +9,44 @@ const TOTP: &str =
     "otpauth://totp/Bank:bob@example?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Bank";
 
 #[tokio::test]
+async fn blank_computer_receives_phone_authorization_then_syncs_both_ways() {
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let personal = {
+        let mut store = phone.store().lock().unwrap();
+        let id = store.ensure_personal_vault().unwrap();
+        store.put_item(id, login("Phone", "https://one.example", "fixture")).unwrap();
+        id
+    };
+    let listener = vault_sync::LinkListener::bind("Mac".into()).await.unwrap();
+    let (qr, display) = listener.display().unwrap();
+    let request = vault_sync::LinkRequest::parse(&qr).unwrap();
+    assert_eq!(request.code(), display);
+    assert!(vault_sync::parse_pairing_payload(&qr).is_err());
+    let mut invalid: serde_json::Value = serde_json::from_str(&qr).unwrap();
+    invalid["expires"] = 0.into();
+    assert!(vault_sync::LinkRequest::parse(&invalid.to_string()).is_err());
+    let token = phone.pairing_payload().unwrap();
+    assert!(vault_sync::LinkRequest::parse(&token).is_err());
+    assert!(request.reply(&mac, &token).await.is_err());
+    assert!(phone.trusted_peers().unwrap().is_empty());
+    let (received, sent) = tokio::join!(listener.receive(), request.reply(&phone, &token));
+    sent.unwrap();
+    let received = received.unwrap();
+    assert!(mac.trusted_peers().unwrap().is_empty());
+    mac.connect_with_pairing(&received).await.unwrap();
+    assert_eq!(titles(&mac, personal), vec!["Phone".to_owned()]);
+    mac.store().lock().unwrap().put_item(personal, login("Mac", "https://two.example", "fixture")).unwrap();
+    mac.sync_with(phone.endpoint_addr()).await.unwrap();
+    assert!(titles(&phone, personal).contains(&"Mac".to_string()));
+    assert_eq!(titles(&phone, personal).len(), 2);
+    mac.shutdown().await;
+    phone.shutdown().await;
+}
+
+#[tokio::test]
 async fn two_nodes_pair_sync_and_converge() {
     let alice_dir = tempfile::tempdir().unwrap();
     let bob_dir = tempfile::tempdir().unwrap();
@@ -732,6 +770,31 @@ async fn auto_backup_folder_writes_and_rotates_five_lvbk_v2_snapshots() {
     let reopened = Store::open(&restored_db, "new-master-password-99").unwrap();
     assert_eq!(reopened.list_all_items().unwrap().len(), 8);
 
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_backup_without_folder_sync_can_restore_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(&dir.path().join("vault.db"), "test-password", &KdfParams::testing()).unwrap();
+    let vault = store.ensure_personal_vault().unwrap();
+    let rescue = store.create_recovery_code().unwrap();
+    let mut options = NodeOptions::new("Test Mac", dir.path().join("peers.db"));
+    options.auto_sync = false;
+    options.local_backup_dir = Some(dir.path().join("local"));
+    let node = Node::bind(store, options).await.unwrap();
+    assert!(node.sync_folder().is_none());
+    node.store().lock().unwrap().put_item(vault, login("MonApp", "https://app.example", "synthetic")).unwrap();
+    node.notify_local_change();
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while node.list_folder_backups().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let bytes = std::fs::read(&node.list_folder_backups()[0].path).unwrap();
+    let dest = dir.path().join("restored.db");
+    Store::restore_backup_with_recovery_code(&dest, &rescue, "restored-pass", &bytes).unwrap();
+    assert_eq!(Store::open(&dest, "restored-pass").unwrap().list_all_items().unwrap().len(), 1);
     node.shutdown().await;
 }
 

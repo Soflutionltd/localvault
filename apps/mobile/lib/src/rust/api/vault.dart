@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`, `PendingLinkedTotp`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -374,8 +374,21 @@ Future<void> replaceAccountTotp({
   code: code,
 );
 
-/// True when showing the pairing code needs the account's two-factor code: the new device would
-/// join as administrator of the account's protected vaults.
+Future<DeviceLinkPreview> previewDeviceLink({required String payload}) =>
+    RustLib.instance.api.crateApiVaultPreviewDeviceLink(payload: payload);
+
+Future<void> authorizeComputer({
+  required String payload,
+  required String totpCode,
+  String? currentPassword,
+  required String accountId,
+}) => RustLib.instance.api.crateApiVaultAuthorizeComputer(
+  payload: payload,
+  totpCode: totpCode,
+  currentPassword: currentPassword,
+  accountId: accountId,
+);
+
 Future<bool> pairingNeedsTwoFactor() =>
     RustLib.instance.api.crateApiVaultPairingNeedsTwoFactor();
 
@@ -398,6 +411,18 @@ Future<int> syncNow() => RustLib.instance.api.crateApiVaultSyncNow();
 
 Future<BigInt> syncRevision() =>
     RustLib.instance.api.crateApiVaultSyncRevision();
+
+/// Bind the folder to the verified account, never whichever session happened to
+/// become active while iCloud was responding. No peer needs to be online.
+Future<void> configureAccountBackup({
+  required String accountId,
+  required String path,
+  required bool snapshot,
+}) => RustLib.instance.api.crateApiVaultConfigureAccountBackup(
+  accountId: accountId,
+  path: path,
+  snapshot: snapshot,
+);
 
 Future<int> setSyncFolder({required String path}) =>
     RustLib.instance.api.crateApiVaultSetSyncFolder(path: path);
@@ -529,6 +554,32 @@ Future<List<MobileAutofillPasskey>> listAutofillPasskeys() =>
 
 Future<List<MobileAutofillProfile>> listAutofillProfiles() =>
     RustLib.instance.api.crateApiVaultListAutofillProfiles();
+
+/// True when showing the pairing code needs the account's two-factor code: the new device would
+/// join as administrator of the account's protected vaults.
+class DeviceLinkPreview {
+  final String name;
+  final String code;
+  final bool request;
+
+  const DeviceLinkPreview({
+    required this.name,
+    required this.code,
+    required this.request,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ code.hashCode ^ request.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceLinkPreview &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          code == other.code &&
+          request == other.request;
+}
 
 class Mobile1PuxPreview {
   final String accountName;

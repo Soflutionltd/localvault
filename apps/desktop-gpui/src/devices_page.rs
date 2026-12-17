@@ -1072,7 +1072,12 @@ impl DevicesPage {
             Qr::Failed(message) => message_frame().child(problem(message.clone())).child(show()),
             Qr::Ready { picture, .. } => qr_frame().child(img(picture.clone()).size(px(182.)).flex_none()),
         };
-        div().flex_none().flex().flex_col().items_center().gap(px(8.)).child(frame).child(
+        div().flex_none().flex().flex_col().items_center().gap(px(8.)).child(frame)
+            .when_some(match &self.qr {
+                Qr::Ready { payload, .. } => vault_sync::pairing_code(payload).ok(),
+                _ => None,
+            }, |column, code| column.child(note(code)))
+            .child(
             div()
                 .id("qr-refresh")
                 .text_size(px(12.5))

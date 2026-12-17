@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
+import 'package:mobile/services/biometric_store.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
@@ -13,7 +13,9 @@ class AccountTotpPage extends StatefulWidget {
   final bool mandatory;
   final bool replacing;
 
-  const AccountTotpPage({super.key, this.mandatory = false, this.replacing = false});
+  final bool freshAccount;
+
+  const AccountTotpPage({super.key, this.mandatory = false, this.replacing = false, this.freshAccount = false});
 
   @override
   State<AccountTotpPage> createState() => _AccountTotpPageState();
@@ -59,6 +61,12 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
       }
       // A late background sync may deliver only the guard, with no item revision.
       _watch ??= Timer.periodic(const Duration(seconds: 3), (_) => _checkLateSync());
+      if (widget.freshAccount && account.canCreate && account.otherDevices == 0 &&
+          !await accountTotpEnabled() && mounted && !_closed && !_synced) {
+        setState(() => _requestedSetup = true);
+        await _begin();
+        return;
+      }
       // Older phones can prove a previous pairing from the signed personal vault.
       if (!account.canCreate && (account.otherDevices == 0 || await accountTotpEnabled())) {
         await _refreshProtection();
@@ -481,7 +489,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                 ),
               ],
             ] else ...[
-              if (!widget.replacing)
+              if (!widget.replacing && !widget.freshAccount)
                 TextButton(
                   onPressed: _busy ? null : () {
                     _password.clear();
@@ -507,8 +515,8 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                 widget.replacing
                     ? _text('Scan this QR with your new authenticator app. This changes the setup on all devices.',
                         'Scannez ce QR avec votre nouvelle application d’authentification. Le changement vaut pour tous vos appareils.')
-                    : _text('Scan this new QR with a separate authenticator app. Enter the code it generates for this setup.',
-                        'Scannez ce nouveau QR avec une autre application d’authentification. Saisissez le code qu’elle génère pour cette configuration.'),
+                    : _text('On this phone, copy the setup key into your authenticator app. On another device, scan the QR code. Then enter the generated code.',
+                        'Sur ce téléphone, copiez la clé dans votre application d’authentification. Sur un autre appareil, scannez le QR code. Saisissez ensuite le code généré.'),
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 20),
@@ -530,7 +538,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                 Center(
                   child: TextButton.icon(
                     onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: setup.otpauthUri));
+                      await BiometricStore.copySecretWithAutoClear(setup.otpauthUri);
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text(_text('Link copied. Paste it in your authenticator app.', 'Lien copié. Collez-le dans votre application d’authentification.'))),
@@ -538,6 +546,20 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                     },
                     icon: const Icon(Icons.copy_rounded, size: 16),
                     label: Text(_text('Copy link', 'Copier le lien')),
+                  ),
+                ),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      await BiometricStore.copySecretWithAutoClear(setup.secret);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+                        _text('Key copied. Paste it in your authenticator app.',
+                            'Clé copiée. Collez-la dans votre application d’authentification.'),
+                      )));
+                    },
+                    icon: const Icon(Icons.key, size: 16),
+                    label: Text(_text('Copy setup key', 'Copier la clé')),
                   ),
                 ),
                 const SizedBox(height: 12),

@@ -3,6 +3,8 @@ mod error;
 mod folder;
 mod guardian;
 mod invitation;
+mod link;
+pub use link::{LinkListener, LinkRequest, pairing_code};
 mod peers;
 
 use std::collections::{HashMap, HashSet};
@@ -81,7 +83,9 @@ pub struct NodeOptions {
     /// used to exchange immutable end-to-end encrypted `.lvdelta` files asynchronously
     /// and store rotating `.lvbk` snapshots when `auto_backup` is enabled.
     pub sync_folder: Option<PathBuf>,
-    /// When true and `sync_folder` is configured, writes rotating encrypted LVBK v2 snapshots
+    /// Device-only snapshot root, never used for exchanging operations.
+    pub local_backup_dir: Option<PathBuf>,
+    /// When enabled, writes rotating encrypted LVBK v2 snapshots
     /// automatically after vault edits.
     pub auto_backup: bool,
 }
@@ -94,6 +98,7 @@ impl NodeOptions {
             peer_db,
             auto_sync: true,
             sync_folder: None,
+            local_backup_dir: None,
             auto_backup: true,
         }
     }
@@ -193,6 +198,7 @@ struct Inner {
     // Never persist it or grant trust before the user proves the code.
     linked_reply: watch::Sender<Option<(Instant, EndpointId, AccountGuardRecord)>>,
     sync_folder: Mutex<Option<PathBuf>>,
+    local_backup_dir: Option<PathBuf>,
     auto_backup_enabled: AtomicBool,
     auto_backup_dirty: AtomicBool,
     guardian_push_dirty: AtomicBool,
@@ -247,7 +253,7 @@ impl Node {
         let needs_initial_backup = opts.auto_backup
             && opts
                 .sync_folder
-                .as_ref()
+                .as_ref().or(opts.local_backup_dir.as_ref())
                 .is_some_and(|dir| backup::list_folder_backups(dir).is_empty());
         let guardian_dir = opts.peer_db.with_file_name("guardian_blobs");
         let inner = Arc::new(Inner {
@@ -261,6 +267,7 @@ impl Node {
             change_tx,
             linked_reply: watch::channel(None).0,
             sync_folder: Mutex::new(opts.sync_folder),
+            local_backup_dir: opts.local_backup_dir,
             auto_backup_enabled: AtomicBool::new(opts.auto_backup),
             auto_backup_dirty: AtomicBool::new(needs_initial_backup),
             guardian_push_dirty: AtomicBool::new(false),
@@ -270,17 +277,25 @@ impl Node {
         });
         spawn_accept(inner.clone());
         let node = Self { inner };
+        if node.inner.local_backup_dir.is_some() {
+            spawn_auto(node.inner.clone());
+        }
         if opts.auto_sync || has_sync_folder {
-            if has_sync_folder {
+            if has_sync_folder || needs_initial_backup {
                 node.inner.poke.notify_one();
             }
             node.start_auto_sync();
+        } else if node.inner.local_backup_dir.is_some() {
+            if needs_initial_backup {
+                node.inner.poke.notify_one();
+            }
         }
         Ok(node)
     }
 
     pub fn start_auto_sync(&self) {
-        if !self.inner.auto_sync_started.swap(true, Ordering::SeqCst) {
+        if !self.inner.auto_sync_started.swap(true, Ordering::SeqCst)
+            && self.inner.local_backup_dir.is_none() {
             spawn_auto(self.inner.clone());
         }
     }
@@ -292,7 +307,7 @@ impl Node {
             .sync_folder
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = path;
-        if has_path && self.inner.auto_backup_enabled.load(Ordering::Relaxed) {
+        if (has_path || self.inner.local_backup_dir.is_some()) && self.inner.auto_backup_enabled.load(Ordering::Relaxed) {
             self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
         }
         self.inner.poke.notify_one();
@@ -306,8 +321,12 @@ impl Node {
             .clone()
     }
 
+    fn backup_root(&self) -> Option<PathBuf> {
+        self.sync_folder().or_else(|| self.inner.local_backup_dir.clone())
+    }
+
     pub fn schedule_credential_backup(&self) {
-        if self.auto_backup_enabled() && self.sync_folder().is_some() {
+        if self.auto_backup_enabled() && self.backup_root().is_some() {
             self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
             self.inner.poke.notify_one();
         }
@@ -317,7 +336,7 @@ impl Node {
         self.inner
             .auto_backup_enabled
             .store(enabled, Ordering::Relaxed);
-        if enabled && self.sync_folder().is_some() {
+        if enabled && self.backup_root().is_some() {
             self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
             self.inner.poke.notify_one();
         }
@@ -328,7 +347,7 @@ impl Node {
     }
 
     pub fn backup_folder_now(&self) -> Result<Option<FolderBackupEntry>> {
-        let Some(root_dir) = self.sync_folder() else {
+        let Some(root_dir) = self.backup_root() else {
             return Ok(None);
         };
         let entry =
@@ -338,7 +357,7 @@ impl Node {
     }
 
     pub fn list_folder_backups(&self) -> Vec<FolderBackupEntry> {
-        let Some(root_dir) = self.sync_folder() else {
+        let Some(root_dir) = self.backup_root() else {
             return Vec::new();
         };
         backup::list_folder_backups(&root_dir)
@@ -888,9 +907,37 @@ fn spawn_auto(inner: Arc<Inner>) {
             if inner.endpoint.is_closed() {
                 return;
             }
-            let _ = sync_all(&inner, true).await;
+            if inner.auto_sync_started.load(Ordering::SeqCst) {
+                let _ = sync_all(&inner, true).await;
+            } else {
+                write_pending_backup(&inner).await;
+            }
         }
     });
+}
+
+async fn write_pending_backup(inner: &Arc<Inner>) {
+    let backup_folder = inner
+        .sync_folder
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone().or_else(|| inner.local_backup_dir.clone());
+    if inner.auto_backup_enabled.load(Ordering::Relaxed)
+        && inner.auto_backup_dirty.swap(false, Ordering::Relaxed)
+        && let Some(root_dir) = backup_folder
+    {
+        let inner_backup = Arc::clone(inner);
+        let write_ok = tokio::task::spawn_blocking(move || {
+            backup::write_auto_backup_to_folder(&inner_backup, &root_dir, DEFAULT_KEEP_SNAPSHOTS)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .is_some();
+        if !write_ok {
+            inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<ApplyReport>> {
@@ -912,27 +959,7 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
         inner.guardian_push_dirty.store(true, Ordering::Relaxed);
         reports.push(folder_report);
     }
-    let backup_folder = inner
-        .sync_folder
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    if inner.auto_backup_enabled.load(Ordering::Relaxed)
-        && inner.auto_backup_dirty.swap(false, Ordering::Relaxed)
-        && let Some(root_dir) = backup_folder
-    {
-        let inner_backup = Arc::clone(inner);
-        let write_ok = tokio::task::spawn_blocking(move || {
-            backup::write_auto_backup_to_folder(&inner_backup, &root_dir, DEFAULT_KEEP_SNAPSHOTS)
-        })
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .is_some();
-        if !write_ok {
-            inner.auto_backup_dirty.store(true, Ordering::Relaxed);
-        }
-    }
+    write_pending_backup(inner).await;
     if inner.guardian_push_dirty.swap(false, Ordering::Relaxed) {
         let inner_guardian = Arc::clone(inner);
         tokio::spawn(async move {
@@ -1416,6 +1443,7 @@ fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
             .send_modify(|rev| *rev = rev.saturating_add(1));
     }
     if report.applied_ops > 0 || vault_added {
+        inner.auto_backup_dirty.store(true, Ordering::Relaxed);
         // Relay newly received changes immediately to other connected peers (strictly gated on
         // real new ops/vaults to prevent ping-pong loops).
         inner.poke.notify_one();

@@ -2273,6 +2273,39 @@ pub fn replace_account_totp(
 
 /// True when showing the pairing code needs the account's two-factor code: the new device would
 /// join as administrator of the account's protected vaults.
+pub struct DeviceLinkPreview {
+    pub name: String,
+    pub code: String,
+    pub request: bool,
+}
+
+pub fn preview_device_link(payload: String) -> Result<DeviceLinkPreview, String> {
+    if let Ok(request) = vault_sync::LinkRequest::parse(&payload) {
+        return Ok(DeviceLinkPreview {
+            name: request.name().to_owned(),
+            code: request.code(),
+            request: true,
+        });
+    }
+    let pairing = vault_sync::parse_pairing_payload(&payload).map_err(|_| "INVALID_PAIRING_QR")?;
+    Ok(DeviceLinkPreview {
+        name: pairing.device_name,
+        code: vault_sync::pairing_code(&payload).map_err(|_| "INVALID_PAIRING_QR")?,
+        request: false,
+    })
+}
+
+pub fn authorize_computer(
+    payload: String,
+    totp_code: String,
+    current_password: Option<String>,
+    account_id: String,
+) -> Result<(), String> {
+    let request = vault_sync::LinkRequest::parse(&payload).map_err(|_| "INVALID_PAIRING_QR")?;
+    let (node, pairing) = issue_mobile_pairing(Some(totp_code), current_password, Some(&account_id))?;
+    shared_runtime()?.block_on(request.reply(&node, &pairing)).map_err(|_| "LINK_FAILED".into())
+}
+
 pub fn pairing_needs_two_factor() -> Result<bool, String> {
     with_store(|store, _| store.administers_protected_vault().map_err(|e| e.to_string()))
 }
@@ -2284,6 +2317,14 @@ pub fn get_pairing_payload(
     totp_code: Option<String>,
     current_password: Option<String>,
 ) -> Result<String, String> {
+    issue_mobile_pairing(totp_code, current_password, None).map(|(_, payload)| payload)
+}
+
+fn issue_mobile_pairing(
+    totp_code: Option<String>,
+    current_password: Option<String>,
+    expected_account: Option<&str>,
+) -> Result<(Node, String), String> {
     let current_password = current_password.map(Zeroizing::new);
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("coffre verrouillé")?;
@@ -2292,13 +2333,19 @@ pub fn get_pairing_payload(
     } else {
         PRIMARY_ACCOUNT_ID
     };
+    if expected_account.is_some_and(|id| id != active_id) {
+        return Err("SESSION_CHANGED".into());
+    }
     {
         let mut store = active
             .node
             .store()
             .lock()
             .map_err(|_| "coffre occupé".to_string())?;
-        if store.administers_protected_vault().map_err(|e| e.to_string())? {
+        if expected_account.is_some() && !device_ready(&store)? {
+            return Err("DEVICE_PROOF_REQUIRED".into());
+        }
+        if expected_account.is_some() || store.administers_protected_vault().map_err(|e| e.to_string())? {
             if store.has_account_totp().map_err(|e| e.to_string())?.is_none() {
                 return Err("Activez d'abord la double authentification du compte (Réglages > Sécurité) : elle protège l'ajout d'un appareil.".into());
             }
@@ -2331,6 +2378,7 @@ pub fn get_pairing_payload(
             meta.map(|m| m.email.as_str()),
             meta.map(|m| m.color.as_str()),
         )
+        .map(|pairing| (active.node.clone(), pairing))
         .map_err(|e| e.to_string())
 }
 
@@ -2386,6 +2434,50 @@ pub fn sync_revision() -> u64 {
         .values()
         .map(|sess| sess.node.change_revision())
         .sum()
+}
+
+/// Bind the folder to the verified account, never whichever session happened to
+/// become active while iCloud was responding. No peer needs to be online.
+pub fn configure_account_backup(
+    account_id: String,
+    path: String,
+    snapshot: bool,
+) -> Result<(), String> {
+    let node = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        if guard.active_account_id != account_id {
+            return Err("SESSION_CHANGED".into());
+        }
+        let active = guard.active_session().ok_or("SESSION_CHANGED")?;
+        if snapshot {
+            let store = active.node.store().lock().map_err(|_| "DEVICE_PROOF_REQUIRED")?;
+            if !device_ready(&store)? {
+                return Err("DEVICE_PROOF_REQUIRED".into());
+            }
+        }
+        active.node.clone()
+    };
+    let folder = if path.is_empty() {
+        None
+    } else {
+        let root = PathBuf::from(path);
+        if !root.is_absolute() {
+            return Err("INVALID_BACKUP_PATH".into());
+        }
+        std::fs::create_dir_all(&root).map_err(|_| "BACKUP_WRITE_FAILED")?;
+        Some(root)
+    };
+    let previous = node.sync_folder();
+    let enabled = node.auto_backup_enabled();
+    node.set_auto_backup_enabled(false);
+    node.set_sync_folder(folder.clone());
+    if snapshot && !matches!(node.backup_folder_now(), Ok(Some(_))) {
+        node.set_sync_folder(previous);
+        node.set_auto_backup_enabled(enabled);
+        return Err("BACKUP_WRITE_FAILED".into());
+    }
+    node.set_auto_backup_enabled(folder.is_some());
+    Ok(())
 }
 
 pub fn set_sync_folder(path: String) -> Result<u32, String> {
@@ -3622,7 +3714,31 @@ mod tests {
         assert_eq!(audit.no_totp_ids.len(), 1);
 
         assert!(list_autofill_entries().unwrap().is_empty());
+        let request = rt.block_on(vault_sync::LinkListener::bind("Test Mac".into())).unwrap();
+        let (request_qr, display) = request.display().unwrap();
+        let comparison = preview_device_link(request_qr.clone()).unwrap();
+        assert!(comparison.request);
+        assert_eq!(comparison.code, display);
+        assert_eq!(authorize_computer(request_qr.clone(), String::new(), None, "another".into()).unwrap_err(), "SESSION_CHANGED");
+        assert_eq!(authorize_computer(request_qr.clone(), String::new(), None, PRIMARY_ACCOUNT_ID.into()).unwrap_err(), "DEVICE_PROOF_REQUIRED");
         confirm_synced_totp(code, None, None).unwrap();
+        assert!(authorize_computer(request_qr, String::new(), None, PRIMARY_ACCOUNT_ID.into()).is_err());
+        drop(request);
+        let root = linked_dir.path().join("phone-backups");
+        let primary = PRIMARY_ACCOUNT_ID.to_owned();
+        assert!(configure_account_backup("switched".into(), root.display().to_string(), true).is_err());
+        assert!(!root.exists());
+        configure_account_backup(primary.clone(), root.display().to_string(), true).unwrap();
+        assert!(!list_folder_backups().unwrap().is_empty());
+        let broken = linked_dir.path().join("not-writable");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("backups"), b"fixture").unwrap();
+        assert!(configure_account_backup(primary.clone(), broken.display().to_string(), true).is_err());
+        assert_eq!(get_sync_folder(), root.display().to_string());
+        assert!(get_auto_backup_enabled());
+        configure_account_backup(primary, String::new(), false).unwrap();
+        assert!(get_sync_folder().is_empty());
+        assert!(!get_auto_backup_enabled());
         let autofill = list_autofill_entries().unwrap();
         assert_eq!(autofill.len(), 1);
         assert_eq!(autofill[0].domain, "mac.test");

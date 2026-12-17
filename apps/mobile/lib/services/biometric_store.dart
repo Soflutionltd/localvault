@@ -460,10 +460,17 @@ class BiometricStore {
     await _writeSafely(_setupDoneKey, '1');
   }
 
-  /// Returns `null` if the user has not explicitly chosen yet (default = auto-enable when iCloud is ready).
-  static Future<bool?> readIcloudAutoBackup() async {
+  static Future<void> startBackupSetup() async {
+    await _storage.write(key: _icloudAutoBackupKey, value: 'pending');
+  }
+
+  static Future<bool> backupSetupPending() async =>
+      await _storage.read(key: _icloudAutoBackupKey) == 'pending';
+
+  /// Returns null until a destination has been explicitly selected.
+  static Future<bool?> readIcloudAutoBackup({String accountId = 'primary'}) async {
     try {
-      final raw = await _storage.read(key: _icloudAutoBackupKey);
+      final raw = await _storage.read(key: _backupKey(accountId));
       if (raw == '1') return true;
       if (raw == '0') return false;
       return null;
@@ -472,8 +479,11 @@ class BiometricStore {
     }
   }
 
-  static Future<void> saveIcloudAutoBackup(bool enabled) async {
-    await _writeSafely(_icloudAutoBackupKey, enabled ? '1' : '0');
+  static String _backupKey(String accountId) =>
+      accountId == 'primary' ? _icloudAutoBackupKey : '${_icloudAutoBackupKey}_$accountId';
+
+  static Future<void> saveIcloudAutoBackup(bool enabled, {String accountId = 'primary'}) async {
+    await _storage.write(key: _backupKey(accountId), value: enabled ? '1' : '0');
   }
 
   static String _accountSecretKey(String accountId) => 'localvault_account_secret_v1_$accountId';
@@ -678,6 +688,16 @@ class BiometricStore {
 }
 
 class ICloudBackupBridge {
+  // Keep the original primary directory readable. Each extra account rotates
+  // only its own files, even when two accounts share the same Apple ID.
+  static String accountPath(String root, String accountId) {
+    if (accountId == 'primary') return root;
+    if (!RegExp(r'^acc-[a-fA-F0-9-]+$').hasMatch(accountId)) {
+      throw StateError('INVALID_BACKUP_PATH');
+    }
+    return '$root/accounts/$accountId';
+  }
+
   static const MethodChannel _channel = MethodChannel('com.soflution.localvault/icloud');
 
   static Future<String?> getContainerPath() async {

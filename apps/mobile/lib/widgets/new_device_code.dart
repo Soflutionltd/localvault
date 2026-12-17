@@ -15,6 +15,18 @@ String deviceUnlockError(Object error) {
       ? raw.substring('AnyhowException('.length, raw.length - 1).trim()
       : raw;
   return switch (message) {
+    'BACKUP_WRITE_FAILED' || 'INVALID_BACKUP_PATH' => _french
+        ? 'Sauvegarde impossible. Vérifiez le dossier et l’espace disponible.'
+        : 'Backup failed. Check the folder and available space.',
+    'SESSION_CHANGED' => _french
+        ? 'Le compte ouvert a changé. Vérifiez le compte et réessayez.'
+        : 'The active account changed. Check the account and try again.',
+    'DEVICE_PROOF_REQUIRED' => _french
+        ? 'Vérifiez votre identité sur ce téléphone avant d’associer un appareil.'
+        : 'Verify your identity on this phone before linking another device.',
+    'INVALID_PAIRING_QR' => _french
+        ? 'QR code invalide ou expiré. Scannez un nouveau code.'
+        : 'Invalid or expired QR code. Scan a new code.',
     'OTP_RATE_LIMIT' => _french
         ? 'Trop de codes incorrects. Attendez 90 secondes avant de réessayer.'
         : 'Too many incorrect codes. Wait 90 seconds before trying again.',

@@ -1345,7 +1345,7 @@ impl Render for UnlockScreen {
                     Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
                     Form::Verify if self.enrolling_existing() => self.head("Activer la double authentification", "Scannez ce code QR avec une autre application d’authentification, puis saisissez le code à six chiffres pour déverrouiller votre compte."),
                     Form::Verify => self.head("Double authentification", "Scannez ce QR avec une autre application d’authentification. Saisissez les six chiffres affichés. Ce code est personnel, même si vous êtes invité."),
-                    Form::Pair => self.head("Associer cet appareil", "Collez le code de votre autre appareil et choisissez un mot de passe local."),
+                    Form::Pair => self.head(localvault_gpui::language::tr("I already have an account"), self.entry.link_hint()),
                 }
             });
         if let Some(request) = self.gate_request(cx) {
