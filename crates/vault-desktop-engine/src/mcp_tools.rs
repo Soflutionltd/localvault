@@ -50,6 +50,18 @@ pub(crate) fn handle(state: &AppState, cmd: &str, request: &Value, access: &mut 
         "mcp_add_attachment" => add_attachment(state, request, access),
         "mcp_get_attachment" => get_attachment(state, request, access),
         "mcp_get_field" => get_field(state, request, access),
+        "mcp_search_archived_titles" => {
+            let vault_id = required_uuid(request, "vault_id")?;
+            let query = text(request, "query").ok_or("Missing archive search term")?;
+            let account_id = find_account_for_vault(state, vault_id)?;
+            with_account_store(state, &account_id, |store| {
+                if !agents_may_read(store, vault_id) || !access.searchable(vault_id) {
+                    return Err("Archive search denied".into());
+                }
+                let titles = ui(store.search_archived_titles(vault_id, query))?;
+                Ok(json!({ "titles": titles }))
+            })
+        }
         "mcp_password_health" => password_health(state, access),
         "mcp_audit_log" => audit_log(state, request, access),
         other => Err(format!("commande inconnue : {other}")),
@@ -370,7 +382,7 @@ fn create_item(state: &AppState, request: &Value, access: &mut Access) -> Result
             passkeys: Vec::new(),
         };
         let vault_id = vault_id.ok_or("coffre de destination introuvable")?;
-        let saved = ui(store.put_item(vault_id, draft))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.put_item(vault_id, draft)))?;
         record_agent_access(store, "created by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "vault_id": saved.vault_id })))
     })
@@ -457,7 +469,7 @@ fn update_item(state: &AppState, request: &Value, access: &mut Access) -> Result
         if !confirmed {
             return Ok(plan(summary, changes, false));
         }
-        let saved = ui(store.put_item(item.vault_id, draft))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.put_item(item.vault_id, draft)))?;
         record_agent_access(store, "updated by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "changes": changes })))
     })
@@ -528,7 +540,7 @@ fn set_password(state: &AppState, request: &Value, access: &mut Access) -> Resul
             });
         }
         draft.password = new_password;
-        let saved = ui(store.put_item(item.vault_id, draft))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.put_item(item.vault_id, draft)))?;
         record_agent_access(store, "password changed by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id })))
     })
@@ -589,9 +601,9 @@ fn move_or_copy(state: &AppState, request: &Value, copy: bool, access: &mut Acce
             return Ok(plan(summary, changes, waits));
         }
         let result = if copy {
-            ui(store.duplicate_item(item_id, Some(destination)))?
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.duplicate_item(item_id, Some(destination))))?
         } else {
-            ui(store.move_item(item_id, destination))?
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.move_item(item_id, destination)))?
         };
         record_agent_access(
             store,
@@ -620,7 +632,7 @@ fn archive_item(state: &AppState, request: &Value, access: &mut Access) -> Resul
                 false,
             ));
         }
-        let saved = ui(store.archive_item(item_id, true))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.archive_item(item_id, true)))?;
         record_agent_access(store, "archived by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id })))
     })
@@ -647,7 +659,7 @@ fn restore_item(state: &AppState, request: &Value, access: &mut Access) -> Resul
         if !confirmed {
             return Ok(plan(summary, Vec::new(), false));
         }
-        let saved = ui(store.restore_item(item_id))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.restore_item(item_id)))?;
         record_agent_access(store, "restored by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id })))
     })
@@ -683,9 +695,9 @@ fn delete_item(state: &AppState, request: &Value, access: &mut Access) -> Result
             return Ok(plan(summary, changes, access.waits));
         }
         if permanent {
-            ui(store.purge_item(item_id))?;
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.purge_item(item_id)))?;
         } else {
-            ui(store.delete_item(item_id))?;
+            ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.delete_item(item_id)))?;
         }
         record_agent_access(
             store,
@@ -729,7 +741,7 @@ fn add_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
         }
         let attachment = ui(Attachment::from_bytes(name.clone(), mime, &bytes))?;
         let attachment_id = attachment.id;
-        let saved = ui(store.add_attachment(item_id, attachment))?;
+        let saved = ui(store.with_origin(vault_core::ItemOrigin::Agent, |store| store.add_attachment(item_id, attachment)))?;
         record_agent_access(store, "file attached by an agent", &saved);
         Ok(applied(summary, json!({ "item_id": saved.id, "attachment_id": attachment_id })))
     })
@@ -742,7 +754,8 @@ fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
     if wanted_id.is_none() && wanted_name.is_none() {
         return Err("attachment_id ou name manquant".into());
     }
-    with_item_store(state, item_id, |_, store| {
+    let limits = state.agent_limits();
+    with_item_store(state, item_id, |account, store| {
         let item = ui(store.get_item(item_id))?;
         require_readable_secrets(store, item.vault_id)?;
         access.require(Some(item.vault_id), &[Permission::Attachment], false)?;
@@ -760,7 +773,7 @@ fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
                 AGENT_MAX_ATTACHMENT_BYTES / (1024 * 1024)
             ));
         }
-        record_agent_access(store, &format!("file “{}” read by an agent", attachment.name), &item);
+        state.record_agent_read(account, store, "file read by an agent", &item, limits)?;
         Ok(json!({
             "attachment_id": attachment.id,
             "name": attachment.name,
@@ -774,7 +787,8 @@ fn get_attachment(state: &AppState, request: &Value, access: &mut Access) -> Res
 fn get_field(state: &AppState, request: &Value, access: &mut Access) -> Result<Value, String> {
     let item_id = required_uuid(request, "item_id")?;
     let field = text(request, "field").ok_or("field manquant")?;
-    with_item_store(state, item_id, |_, store| {
+    let limits = state.agent_limits();
+    with_item_store(state, item_id, |account, store| {
         let item = ui(store.get_item(item_id))?;
         require_readable_secrets(store, item.vault_id)?;
         let permission = match field {
@@ -799,7 +813,13 @@ fn get_field(state: &AppState, request: &Value, access: &mut Access) -> Result<V
                 .map(|candidate| candidate.value.to_string())
                 .ok_or_else(|| format!("champ « {custom} » introuvable dans cette fiche"))?,
         };
-        record_agent_access(store, &format!("field “{field}” read by an agent"), &item);
+        let action = match field {
+            "totp" => "two-factor code read by an agent",
+            "password" => "password read by an agent",
+            "username" => "field “username” read by an agent",
+            _ => "field read by an agent",
+        };
+        state.record_agent_read(account, store, action, &item, limits)?;
         Ok(json!({ "item_id": item.id, "field": field, "value": value }))
     })
 }

@@ -214,6 +214,10 @@ impl Engine {
         self.close_sessions(Some(account_id.to_string()));
     }
 
+    pub fn agents_suspended(&self) -> bool {
+        self.state.agents_suspended()
+    }
+
     pub fn lock_all(&self) {
         self.close_sessions(None);
     }
@@ -248,6 +252,10 @@ impl Engine {
 
     /// Runs one command of the shipped interface and waits for its answer. Blocks: call it off
     /// the window's thread. The settings are read again first, since this window writes them too.
+    pub fn security_activity(&self) -> Result<Vec<vault_desktop_engine::SecurityActivity>, String> {
+        self.state.security_activity()
+    }
+
     pub fn run(&self, command: Command) -> Result<Value, String> {
         self.state.reload_settings();
         if let Some(id) = &self.account {

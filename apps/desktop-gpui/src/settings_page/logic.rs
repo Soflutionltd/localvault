@@ -177,6 +177,22 @@ pub fn merged(mut current: Value, patch: &Value) -> Result<Settings, String> {
     let fields = current.as_object_mut().ok_or("réglages illisibles")?;
     for (key, value) in patch.as_object().ok_or("modification illisible")? {
         let old = fields.get(key).ok_or_else(|| format!("réglage inconnu : {key}"))?;
+        // Merge a switch into the latest saved list inside the serialized save, so
+        // quickly changing two different shortcuts never loses the first one.
+        if key == "sidebar_categories" && let Some(changes) = value.as_object() {
+            let mut keys: Vec<String> = serde_json::from_value(old.clone()).map_err(|err| err.to_string())?;
+            for (name, enabled) in changes {
+                if !crate::templates::ALL.into_iter().any(|kind| kind.key() == name) {
+                    return Err(crate::language::tr("Unknown sidebar category.").into());
+                }
+                keys.retain(|entry| entry != name);
+                if enabled.as_bool().ok_or(crate::language::tr("Invalid shortcut setting."))? {
+                    keys.push(name.clone());
+                }
+            }
+            fields.insert(key.clone(), Value::from(keys));
+            continue;
+        }
         if std::mem::discriminant(old) != std::mem::discriminant(value) {
             return Err(format!("valeur refusée pour le réglage {key}"));
         }

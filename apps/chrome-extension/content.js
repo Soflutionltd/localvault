@@ -167,6 +167,7 @@ function isForeignFrame(rulesText = "") {
   let popupSearchQuery = "";
   let fieldTypedQuery = "";
   let popupViewMode = "list";
+  let emailPicker = null;
   let popupGeneratedPassword = "";
   let newPasswordMenu = false;
   let popupPreferIdentitiesFirst = false;
@@ -182,6 +183,7 @@ function isForeignFrame(rulesText = "") {
   let quickDismissedKey = "";
   let suggestionDismissedKey = "";
   let quickCheckTimer = null;
+  let quickRequest = 0;
   let quickOpeningRetries = 0;
   let flowCheckTimer = null;
   const completedFlowSteps = new Set();
@@ -242,15 +244,17 @@ function isForeignFrame(rulesText = "") {
     ext.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
       if (changes.lv_browser_locked?.newValue && (saveOffer || activeSaveCandidate)) dismissSaveFloatingBanner();
-      if (changes.lv_suggestion_scope ||
+      if (changes.lv_browser_locked?.newValue || changes.lv_suggestion_scope ||
           JSON.stringify(changes.lv_prefs?.oldValue?.enabledVaultIds) !==
           JSON.stringify(changes.lv_prefs?.newValue?.enabledVaultIds)) {
         suggestionGeneration++;
+        pendingPayment = null;
+        paymentGeneration++;
         suggestions = [];
         quickMatches = [];
         closePopup();
         closeQuickSignIn(false);
-        scheduleQuickSignInCheck();
+        if (!changes.lv_browser_locked?.newValue) scheduleQuickSignInCheck();
       }
       if (!changes.lv_prefs?.newValue) return;
       const next = changes.lv_prefs.newValue;
@@ -262,9 +266,9 @@ function isForeignFrame(rulesText = "") {
       // « Masquer sur cette page » or the excluded sites in the settings apply at once.
       const host = location.hostname.replace(/^www\./, "").toLowerCase();
       const nextExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
-      if (nextExcluded !== pageExcluded) {
+      if (nextExcluded !== pageExcluded || changes.lv_prefs.oldValue?.desktopIntegration !== prefs.desktopIntegration) {
         pageExcluded = nextExcluded;
-        if (pageExcluded) {
+        if (pageExcluded || !prefs.desktopIntegration) {
           closePopup();
           clearBadges();
         } else if (!foreign && prefs.desktopIntegration) {
@@ -275,9 +279,9 @@ function isForeignFrame(rulesText = "") {
         if (saveOffer || activeSaveCandidate) dismissSaveFloatingBanner();
       }
       // The quick sign-in bar follows its setting at once.
-      if (prefs.showQuickSignInBanner === false) {
-        if (quickHost.isConnected) closeQuickSignIn(false);
-      } else if (!pageExcluded) {
+      if (pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) {
+        closeQuickSignIn(false);
+      } else {
         scheduleQuickSignInCheck();
       }
     });
@@ -427,17 +431,44 @@ function isForeignFrame(rulesText = "") {
     return { detailedKind, group, controls };
   }
 
-  function isNewPasswordContext(target, detailedKind) {
+  function hasLoginButton(root) {
+    const buttons = root.querySelectorAll('button, input[type="submit"]');
+    return Array.from(buttons).some(button =>
+      /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
+  }
+
+  function isPublicHandle(handle) {
+    if (!handle) return false;
+    const hints = [handle.placeholder, handle.label, handle.ariaLabel].join(" ");
+    return /visible (?:par tous|to (?:all|everyone))|public (?:user ?name|handle)|pseudo public/i.test(hints);
+  }
+
+  // Registration headings are often outside the form. Require a separate email, handle
+  // and password owned by this form before using a nearby heading or a public handle hint.
+  function isRegistrationWithHandle(target, controls) {
+    const form = credentialForm(target);
+    if (!form) return false;
+    const owned = (controls || collectFormControls(form)).filter(c => credentialForm(c.element) === form);
+    const { identity, login } = detect.pickStructuredFields(owned);
+    if (!identity.email || !identity.username || !login.password) return false;
+    if (owned.some(c => c.autocomplete?.split(/\s+/).includes("current-password"))) return false;
+    if (isPublicHandle(identity.username) || login.newPasswords.length) return true;
+    if (hasLoginButton(form)) return false;
+    const heading = form.parentElement?.querySelector(":scope > :is(h1, h2, [role=heading])");
+    return detect.isSignup(form.innerText) ||
+      Boolean(heading && (heading.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        detect.isSignup(heading.innerText));
+  }
+
+  function isNewPasswordContext(target, detailedKind, controls) {
     if (detailedKind === "new-password") return true;
     if (!(target instanceof HTMLInputElement) || target.type !== "password") return false;
     if (target.autocomplete.split(/\s+/).includes("current-password")) return false;
     const root = credentialForm(target) || document.body;
     // A login often links to registration in the same form.
     if (root.querySelector('input[autocomplete="new-password"]')) return false;
-    const buttons = root.querySelectorAll('button, input[type="submit"]');
-    const hasLoginSubmit = Array.from(buttons).some(button =>
-      /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
-    return detect.isSignupContext({ text: root.innerText || "", hasLoginSubmit });
+    return detect.isSignupContext({ text: root.innerText || "", hasLoginSubmit: hasLoginButton(root) }) ||
+      isRegistrationWithHandle(target, controls);
   }
 
   function scheduleScan() {
@@ -808,6 +839,43 @@ function isForeignFrame(rulesText = "") {
   let childMenu = null;
   let paymentAnchor = null;
   let paymentSource = null;
+  let cardRequest = 0;
+  let identityRequest = 0;
+  let loginRequest = 0;
+  const cardLocale = ["en", "fr", "es", "it", "de", "pt"].indexOf((ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0]);
+  const emailText = {
+    more: ["More email addresses", "Autres adresses e-mail", "Más direcciones de correo", "Altri indirizzi e-mail", "Weitere E-Mail-Adressen", "Outros endereços de e-mail"],
+    search: ["Search email addresses", "Rechercher une adresse e-mail", "Buscar una dirección de correo", "Cerca un indirizzo e-mail", "E-Mail-Adresse suchen", "Pesquisar um endereço de e-mail"],
+    empty: ["No matching email addresses.", "Aucune adresse correspondante.", "No hay direcciones coincidentes.", "Nessun indirizzo corrispondente.", "Keine passende E-Mail-Adresse.", "Nenhum endereço correspondente."],
+    back: ["Back", "Retour", "Volver", "Indietro", "Zurück", "Voltar"],
+  };
+  const emailLabel = key => emailText[key][Math.max(0, cardLocale)];
+  const accountText = {
+    loading: [
+      "Looking for accounts…", "Recherche de comptes…", "Buscando cuentas…",
+      "Ricerca di account…", "Konten werden gesucht…", "A procurar contas…",
+    ][Math.max(0, cardLocale)],
+    opening: [
+      "Opening your accounts…", "Ouverture de vos comptes…", "Abriendo sus cuentas…",
+      "Apertura degli account…", "Konten werden geöffnet…", "A abrir as suas contas…",
+    ][Math.max(0, cardLocale)],
+    unavailable: [
+      "LocalVault did not respond. Try again shortly.",
+      "LocalVault n'a pas répondu. Réessayez dans un instant.",
+      "LocalVault no ha respondido. Vuelva a intentarlo en unos instantes.",
+      "LocalVault non ha risposto. Riprovi tra poco.",
+      "LocalVault hat nicht geantwortet. Versuchen Sie es gleich noch einmal.",
+      "O LocalVault não respondeu. Tente novamente dentro de instantes.",
+    ][Math.max(0, cardLocale)],
+  };
+  const cardText = {
+    incomplete: ["Could not fill the card. Check the form and try again.", "Remplissage impossible. Vérifiez le formulaire et réessayez.", "No se pudo rellenar la tarjeta. Revise el formulario e inténtelo de nuevo.", "Impossibile compilare i dati della carta. Verifichi il modulo e riprovi.", "Kartendaten konnten nicht ausgefüllt werden. Prüfen Sie das Formular und versuchen Sie es erneut.", "Não foi possível preencher o cartão. Verifique o formulário e tente novamente."][Math.max(0, cardLocale)],
+    loading: ["Loading cards…","Chargement des cartes…","Cargando tarjetas…","Caricamento carte…","Karten werden geladen…","A carregar cartões…"][Math.max(0, cardLocale)],
+    empty: ["No cards in the selected vaults.","Aucune carte dans les coffres sélectionnés.","No hay tarjetas en las bóvedas seleccionadas.","Nessuna carta nelle casseforti selezionate.","Keine Karten in den ausgewählten Tresoren.","Sem cartões nos cofres selecionados."][Math.max(0, cardLocale)],
+    unavailable: ["Cards unavailable. Open LocalVault and try again.","Cartes indisponibles. Ouvrez LocalVault et réessayez.","Tarjetas no disponibles. Abra LocalVault e inténtelo de nuevo.","Carte non disponibili. Apra LocalVault e riprovi.","Karten nicht verfügbar. Öffnen Sie LocalVault und versuchen Sie es erneut.","Cartões indisponíveis. Abra o LocalVault e tente novamente."][Math.max(0, cardLocale)],
+    locked: ["No cards in the unlocked accounts.","Aucune carte dans les comptes déverrouillés.","No hay tarjetas en las cuentas desbloqueadas.","Nessuna carta negli account sbloccati.","Keine Karten in den entsperrten Konten.","Sem cartões nas contas desbloqueadas."][Math.max(0, cardLocale)],
+    restricted: ["Card suggestions are disabled in autofill-only mode.","Les suggestions de cartes sont désactivées en mode remplissage seul.","Las sugerencias de tarjetas están desactivadas en el modo de solo autorrelleno.","I suggerimenti delle carte sono disattivati nella modalità di sola compilazione automatica.","Im reinen Ausfüllmodus sind Kartenvorschläge deaktiviert.","As sugestões de cartões estão desativadas no modo de preenchimento automático exclusivo."][Math.max(0, cardLocale)],
+  };
   function notifyPaymentMenu(open) {
     if (paymentAnchor && paymentSource) {
       sendRuntimeMessage({ cmd: "payment-menu-state", source: paymentSource, token: paymentAnchor, open });
@@ -819,7 +887,7 @@ function isForeignFrame(rulesText = "") {
     if (!(frame instanceof HTMLIFrameElement) || !frame.isConnected || pageExcluded ||
         !prefs.desktopIntegration || !prefs.allowPaymentIframes) return;
     if (message.key) {
-      if (paymentAnchor !== message.token || currentField !== frame) return;
+      if (paymentAnchor !== message.token || currentField !== frame || paymentSource !== message.source) return;
       if (message.key === "Escape") closePopup();
       else if (popupHost.isConnected) handlePopupKey(message.key, () => {});
       return;
@@ -838,15 +906,27 @@ function isForeignFrame(rulesText = "") {
   }
 
   document.addEventListener("focusout", event => {
-    if (event.isTrusted && event.composedPath()[0] === childMenu?.field) dismissChildMenu();
+    const menu = childMenu;
+    if (!menu || !event.isTrusted || event.composedPath()[0] !== menu.field) return;
+    // A browser window losing focus also fires focusout in the active frame.
+    // Only dismiss when focus actually moved away from this field.
+    const moved = !!event.relatedTarget;
+    setTimeout(() => {
+      if (menu !== childMenu) return;
+      if (!menu.field.isConnected || moved ||
+          (document.hasFocus() && menu.field.getRootNode().activeElement !== menu.field)) dismissChildMenu();
+    }, 0);
   }, true);
 
   function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
-    const { detailedKind, group, controls } = options.paymentAnchor
+    const { detailedKind, group: detectedGroup, controls } = options.paymentAnchor
       ? { detailedKind: "cc-number", group: "card", controls: [] }
       : getFieldContext(target);
-    if (detailedKind === "ignore" || group === "ignore") return;
+    if (detailedKind === "ignore" || detectedGroup === "ignore") return;
+    const registration = !foreign && (detectedGroup === "identity" || detailedKind === "email" || detailedKind === "username") &&
+      isRegistrationWithHandle(target, controls);
+    const group = registration ? "identity" : detectedGroup;
 
     // Cross-origin frame policy: strictly payment fields only!
     if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(detailedKind))) return;
@@ -862,6 +942,8 @@ function isForeignFrame(rulesText = "") {
       sendRuntimeMessage({ cmd: "payment-menu", token, quickFillIfSingle, forceOpen, userAsked });
       return;
     }
+    emailPicker = null;
+    const lookup = ++loginRequest;
     paymentAnchor = options.paymentAnchor || null;
     currentField = target;
     currentDetailedKind = detailedKind;
@@ -870,7 +952,7 @@ function isForeignFrame(rulesText = "") {
     popupViewMode = "list";
     popupGeneratedPassword = "";
     popupPreferIdentitiesFirst = false;
-    newPasswordMenu = !foreign && isNewPasswordContext(target, detailedKind);
+    newPasswordMenu = !foreign && isNewPasswordContext(target, detailedKind, controls);
 
     if (!foreign && group === "totp" && !forceOpen) {
       const hasPendingConfirm = Boolean(
@@ -928,16 +1010,18 @@ function isForeignFrame(rulesText = "") {
     // Ask once more, then close instead of claiming there is nothing for this site.
     const askExtension = (message, onAnswer) => {
       const generation = suggestionGeneration;
+      const request = loginRequest;
+      const stale = () => generation !== suggestionGeneration || request !== loginRequest;
       sendRuntimeMessage(message, (first) => {
-        if (generation !== suggestionGeneration) return;
+        if (stale()) return;
         if (first) {
           onAnswer(first);
           return;
         }
         setTimeout(() => {
-          if (generation !== suggestionGeneration) return;
+          if (stale()) return;
           sendRuntimeMessage(message, (second) => {
-            if (generation !== suggestionGeneration) return;
+            if (stale()) return;
             if (!second) {
               closePopup();
               return;
@@ -980,53 +1064,77 @@ function isForeignFrame(rulesText = "") {
     }
 
     if (group === "card") {
-      const anchor = paymentAnchor;
-      askExtension({ cmd: "autofill_profiles" }, (response) => {
-        if (anchor !== paymentAnchor || currentField !== target || !target.isConnected) return;
-        if (isLockedResponse(response)) {
-          handleLockedFieldResponse(response);
-          return;
-        }
-        const cards = response && Array.isArray(response.cards) ? response.cards : [];
-        suggestions = cards.map((card) => ({ ...card, _type: "card" }));
-        suggestionsError = "";
+      const request = ++cardRequest;
+      const generation = suggestionGeneration;
+      const active = () => request === cardRequest && generation === suggestionGeneration &&
+        currentField === target && currentGroup === "card" && target.isConnected;
+      const show = (message) => {
+        suggestionsError = message;
         activeIndex = 0;
-        if (quickFillIfSingle && suggestions.length === 1) {
-          chooseSuggestion(suggestions[0]);
-          return;
-        }
-        if (!suggestions.length && !forceOpen) {
-          closePopup();
-          return;
-        }
         placePopup(target);
         paintPopup();
         notifyPaymentMenu(true);
-      });
+      };
+      fieldTypedQuery = "";
+      suggestions = [];
+      show(cardText.loading);
+      const loadCards = (attempt) => {
+        if (!active()) return;
+        sendRuntimeMessage({ cmd: "autofill_profiles" }, response => {
+          if (!active()) return;
+          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          const failed = !Array.isArray(response?.cards) || response.ok === false || response.offline;
+          const opening = !response?.cards?.length && response?.accounts_opening;
+          if ((opening && attempt < 10) || (failed && !attempt && !response?.hostMissing &&
+              (!response || (response.offline && !["denied", "missing"].includes(response.connection_error))))) {
+            window.setTimeout(() => loadCards(attempt + 1), opening ? 500 : 250);
+            return;
+          }
+          if (failed || opening) return show(cardText.unavailable);
+          suggestions = response.cards.map(card => ({ ...card, _type: "card" }));
+          if (quickFillIfSingle && suggestions.length === 1) return chooseSuggestion(suggestions[0]);
+          if (suggestions.length) return show("");
+          if (response.profiles_unavailable) return show(cardText.unavailable);
+          if (hostStatus.browser_autofill_only) return show(cardText.restricted);
+          if (response.has_locked_accounts) return show(cardText.locked);
+          if (!forceOpen) return closePopup();
+          show(cardText.empty);
+        });
+      };
+      loadCards(0);
       return;
     }
 
     if (group === "identity") {
-      askExtension({ cmd: "autofill_profiles" }, (response) => {
-        if (isLockedResponse(response)) {
-          handleLockedFieldResponse(response);
-          return;
-        }
-        const ids = response && Array.isArray(response.identities) ? response.identities : [];
-        suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
-        suggestionsError = "";
-        activeIndex = 0;
-        if (quickFillIfSingle && suggestions.length === 1) {
-          chooseSuggestion(suggestions[0]);
-          return;
-        }
-        if (!suggestions.length && !forceOpen) {
-          closePopup();
-          return;
-        }
-        placePopup(target);
-        paintPopup();
-      });
+      // Do not let Enter select a previous field's login while the profiles load.
+      closePopup();
+      suggestions = [];
+      const request = ++identityRequest;
+      const active = () => !emailPicker && request === identityRequest && currentField === target &&
+        target.isConnected && currentGroup === group;
+      const loadIdentities = (attempt) => {
+        if (!active()) return;
+        askExtension({ cmd: "autofill_profiles" }, response => {
+          if (!active()) return;
+          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          const failed = !Array.isArray(response.identities) || response.ok === false || response.offline;
+          const ids = failed ? [] : response.identities;
+          const opening = !ids.length && !failed && response.accounts_opening && attempt < 10;
+          suggestions = ids.map(id => ({ ...id, _type: "identity" }));
+          suggestionsError = opening ? accountText.opening
+            : !ids.length && (failed || response.profiles_unavailable || response.accounts_opening)
+              ? accountText.unavailable : "";
+          activeIndex = 0;
+          if (opening) window.setTimeout(() => loadIdentities(attempt + 1), 500);
+          if (!registration && !attempt && quickFillIfSingle && suggestions.length === 1) {
+            return chooseSuggestion(suggestions[0]);
+          }
+          if (!suggestions.length && !suggestionsError && !forceOpen) return closePopup();
+          placePopup(target);
+          paintPopup();
+        });
+      };
+      loadIdentities(0);
       return;
     }
 
@@ -1043,8 +1151,19 @@ function isForeignFrame(rulesText = "") {
       controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
     const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
-    askExtension({ cmd: "matches", url: location.href }, (response) => {
-      if (currentField !== target || !target.isConnected || currentGroup !== group) return;
+    const lookupUrl = location.href;
+    const active = () => !emailPicker && lookup === loginRequest && currentField === target && target.isConnected &&
+      currentGroup === group && location.href === lookupUrl && !pageExcluded && prefs.desktopIntegration;
+    const loading = window.setTimeout(() => {
+      if (!active() || popupHost.isConnected || (!userAsked && target.getRootNode().activeElement !== target)) return;
+      suggestions = [];
+      suggestionsError = accountText.loading;
+      placePopup(target);
+      paintPopup();
+    }, 140);
+    askExtension({ cmd: "matches", url: lookupUrl }, (response) => {
+      window.clearTimeout(loading);
+      if (!active()) return;
       if (isLockedResponse(response)) {
         handleLockedFieldResponse(response);
         return;
@@ -1056,28 +1175,30 @@ function isForeignFrame(rulesText = "") {
       const openingRetries = Number(options.openingRetries || 0);
       if (list.length === 0 && response?.accounts_opening === true && openingRetries < 20) {
         suggestions = [];
-        suggestionsError = "Ouverture de vos comptes…";
+        suggestionsError = accountText.opening;
         placePopup(target);
         paintPopup();
         window.setTimeout(() => {
-          if (currentField !== target || !target.isConnected) return;
+          if (!active()) return;
           openSuggestionsForField(target, { ...options, forceOpen: true, openingRetries: openingRetries + 1 });
         }, 500);
         return;
       }
       suggestionsError = !Array.isArray(response?.matches)
-        ? String(response?.error || "").trim() || "LocalVault n'a pas répondu. Réessayez dans un instant."
+        ? response?.offline && response.connection_error === "unreachable"
+          ? accountText.unavailable
+          : String(response?.error || "").trim() || accountText.unavailable
         : list.length === 0 && lockedAccounts.length > 0
           ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
           : "";
       // LocalVault was unlocked after the page loaded: the quick sign-in bar shows up now.
-      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck();
+      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck(response);
       const loginSuggestions = list
         .filter((item) => group !== "totp" || item.has_totp)
         .map((item) => ({ ...item, _type: "login" }));
 
       const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true) => {
-        if (currentField !== target || !target.isConnected || currentGroup !== group) return;
+        if (!active()) return;
         suggestions = combinedSuggestions;
         activeIndex = 0;
         const visible = getFilteredPopupSuggestions();
@@ -1101,6 +1222,7 @@ function isForeignFrame(rulesText = "") {
         (detailedKind === "email" || detailedKind === "username");
       if (hasIdentitySiblings || signupIdentities) {
         askExtension({ cmd: "autofill_profiles" }, (profileResponse) => {
+          if (!active()) return;
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities
@@ -1163,6 +1285,10 @@ function isForeignFrame(rulesText = "") {
   }
 
   function closePopup() {
+    emailPicker = null;
+    loginRequest++;
+    identityRequest++;
+    cardRequest++;
     notifyPaymentMenu(false);
     paymentAnchor = null;
     paymentSource = null;
@@ -1381,7 +1507,65 @@ function isForeignFrame(rulesText = "") {
     return matched?.username ? String(matched.username) : "";
   }
 
+  function canOfferEmails(field) {
+    return !foreign && !pageExcluded && prefs.desktopIntegration && !hostStatus.browser_autofill_only &&
+      !newPasswordMenu && field instanceof HTMLInputElement && field.isConnected &&
+      !field.disabled && !field.readOnly && ["email", "text"].includes(field.type) &&
+      (field.type === "email" || detect.classifyDetailedField(describeElement(field)) === "email");
+  }
+
+  function showEmailPicker() {
+    if (!canOfferEmails(currentField)) return;
+    const picker = {field: currentField, url: location.href, addresses: [], note: accountText.loading,
+      previousQuery: popupSearchQuery, previousIndex: activeIndex};
+    emailPicker = picker;
+    activeIndex = 0;
+    popupSearchQuery = "";
+    paintPopup();
+    popupShadow.querySelector("[data-lv-popup-search]")?.focus({preventScroll: true});
+    sendRuntimeMessage({cmd: "email-choices"}, reply => {
+      if (picker !== emailPicker) return;
+      if (!emailPickerActive(picker) || reply?.locked) return closePopup();
+      picker.note = reply?.ok ? "" : accountText.unavailable;
+      picker.addresses = reply?.addresses || [];
+      paintPopup();
+    });
+  }
+
+  function emailPickerActive(picker) {
+    return picker === emailPicker && popupHost.isConnected && picker.url === location.href &&
+      currentField === picker.field && canOfferEmails(picker.field) && picker.field.getClientRects().length > 0;
+  }
+
+  function chooseEmail(address) {
+    const picker = emailPicker;
+    if (!picker || picker.busy || !emailPickerActive(picker) || !picker.addresses.includes(address)) return;
+    const previousValue = picker.field.value;
+    picker.busy = true;
+    // The vault may have locked or the address may have been removed since the menu opened.
+    sendRuntimeMessage({cmd: "email-choices"}, reply => {
+      if (picker !== emailPicker) return;
+      if (!emailPickerActive(picker) || picker.field.value !== previousValue || reply?.locked) return closePopup();
+      if (!reply?.ok || !reply.addresses?.includes(address)) {
+        picker.busy = false;
+        picker.addresses = reply?.addresses || [];
+        picker.note = reply?.ok ? "" : accountText.unavailable;
+        paintPopup();
+        return;
+      }
+      closePopup();
+      filledAt = Date.now();
+      setControlValue(picker.field, address, "email");
+      highlightFilledControl(picker.field);
+    });
+  }
+
   function getFilteredPopupSuggestions() {
+    if (emailPicker) {
+      const term = popupSearchQuery.trim().toLowerCase();
+      return emailPicker.addresses.filter(address => address.toLowerCase().includes(term))
+        .map(address => ({_type: "email", title: address}));
+    }
     const activeQuery = popupSearchQuery.trim()
       ? popupSearchQuery
       : currentDetailedKind === "username" || currentDetailedKind === "email"
@@ -1427,8 +1611,26 @@ function isForeignFrame(rulesText = "") {
       : [...rankedLogins, ...filteredExtras];
   }
 
+  // A payment widget can put its logo and label outside the actual input.
+  // Stop before a row containing another field or the whole payment form.
+  function cardFieldRect(field, input) {
+    let rect = input;
+    let parent = field.parentElement;
+    for (let depth = 0; parent && depth < 4 && parent !== document.body; depth++, parent = parent.parentElement) {
+      if (parent.matches("form,fieldset,[role=form]") ||
+          parent.querySelectorAll("input:not([type=hidden]),select,textarea,iframe").length !== 1) break;
+      const box = parent.getBoundingClientRect();
+      if (box.height > Math.max(86, input.height + 36) || box.width > input.width + 150 ||
+          box.width < input.width || box.left > input.left || box.right < input.right) break;
+      const style = getComputedStyle(parent);
+      if (parseFloat(style.borderLeftWidth) || style.boxShadow !== "none" || parseFloat(style.outlineWidth)) rect = box;
+    }
+    return rect;
+  }
+
   function placePopup(field) {
-    const rect = field.getBoundingClientRect();
+    const input = field.getBoundingClientRect();
+    const rect = currentGroup === "card" && input.width && input.height ? cardFieldRect(field, input) : input;
     // A page that draws its form again (sign-out, account switch) leaves the old field detached
     // or hidden: its box is then empty and the menu would sit in the page's top-left corner.
     if (!field.isConnected || (rect.width === 0 && rect.height === 0)) {
@@ -1436,7 +1638,7 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     const maxViewportW = Math.max(1, window.innerWidth - 16);
-    const width = Math.min(maxViewportW, Math.max(360, Math.min(440, Math.max(rect.width, 380))));
+    const width = Math.min(maxViewportW, Math.max(380, Math.min(currentGroup === "card" ? 540 : 440, rect.width)));
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
     const belowSpace = window.innerHeight - rect.bottom - 12;
     const aboveSpace = rect.top - 12;
@@ -1658,7 +1860,7 @@ function isForeignFrame(rulesText = "") {
       headLeft.append(headLogo);
     }
     const headTitle = document.createElement("span");
-    headTitle.textContent = newPasswordMenu
+    headTitle.textContent = emailPicker ? "LocalVault · " + emailLabel("more") : newPasswordMenu
       ? "LocalVault · Nouveau mot de passe"
       : popupPreferIdentitiesFirst ? labelMap.identity : labelMap[currentGroup] || "LocalVault";
     headTitle.style.cssText = `color:${fg};font-weight:700;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
@@ -1721,13 +1923,14 @@ function isForeignFrame(rulesText = "") {
       });
     };
 
-    if (!newPasswordMenu && currentGroup === "login" && suggestions.length >= 3) {
+    if (emailPicker || (!newPasswordMenu && currentGroup === "login" && suggestions.length >= 3)) {
       const searchWrap = document.createElement("div");
       searchWrap.style.cssText = "padding:7px 8px 4px;flex:0 0 auto;";
       const searchInput = document.createElement("input");
       searchInput.type = "search";
       searchInput.dataset.lvPopupSearch = "1";
-      searchInput.placeholder = "Filtrer les comptes…";
+      searchInput.placeholder = emailPicker ? emailLabel("search") : "Filtrer les comptes…";
+      searchInput.setAttribute("aria-label", searchInput.placeholder);
       searchInput.value = popupSearchQuery;
       searchInput.style.cssText = [
         "width:100%",
@@ -1747,7 +1950,7 @@ function isForeignFrame(rulesText = "") {
         paintPopup();
       });
       searchInput.addEventListener("keydown", (event) => {
-        if (currentGroup === "card" && !event.isTrusted) return;
+        if ((emailPicker || currentGroup === "card") && !event.isTrusted) return;
         const visible = getFilteredPopupSuggestions();
         if (event.key === "ArrowDown") {
           event.preventDefault();
@@ -1788,7 +1991,7 @@ function isForeignFrame(rulesText = "") {
 
     if (!visibleSuggestions.length) {
       const empty = document.createElement("div");
-      empty.textContent = suggestionsError
+      empty.textContent = emailPicker ? emailPicker.note || emailLabel("empty") : suggestionsError
         ? suggestionsError
         : popupSearchQuery.trim() || fieldTypedQuery.trim()
           ? "Aucun identifiant correspondant."
@@ -1901,7 +2104,7 @@ function isForeignFrame(rulesText = "") {
         `color:${isSelected ? "#ffffff" : fg}`,
       ].join(";");
 
-      const badge = buildRichEntryIcon(entry, isSelected);
+      const badge = entry._type === "email" ? null : buildRichEntryIcon(entry, isSelected);
 
       const meta = document.createElement("div");
       meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;";
@@ -1918,8 +2121,14 @@ function isForeignFrame(rulesText = "") {
           : entry.subtitle || (entry._type === "card" ? entry.brand || "Carte" : "Identité");
       detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
-      meta.append(title, detail);
-      row.append(badge, meta);
+      meta.append(title);
+      if (badge) {
+        meta.append(detail);
+        row.append(badge);
+      } else {
+        row.title = entry.title;
+      }
+      row.append(meta);
 
       let statusTag = null;
       let statusTone = "";
@@ -1945,7 +2154,7 @@ function isForeignFrame(rulesText = "") {
         row.append(otpTag);
       }
 
-      const starEl = badge.querySelector("span[title='Favori']");
+      const starEl = badge?.querySelector("span[title='Favori']");
       rowRefs.push({
         row,
         detail,
@@ -1962,7 +2171,7 @@ function isForeignFrame(rulesText = "") {
         }
       });
       row.addEventListener("mousedown", (event) => {
-        if (event.button !== 0 || ((newPasswordMenu || entry._type === "card") && !event.isTrusted)) return;
+        if (event.button !== 0 || ((newPasswordMenu || entry._type === "card" || entry._type === "email") && !event.isTrusted)) return;
         event.preventDefault();
         chooseSuggestion(entry);
       });
@@ -1970,7 +2179,7 @@ function isForeignFrame(rulesText = "") {
     });
 
     // A locked account hides its logins, not the suggestions of the open ones: say so under them.
-    if (visibleSuggestions.length && suggestionsError) {
+    if (!emailPicker && visibleSuggestions.length && suggestionsError) {
       const note = document.createElement("div");
       note.textContent = suggestionsError;
       note.style.cssText = `font-size:11.5px;line-height:1.35;color:${sub};padding:8px 9px 4px;`;
@@ -2011,11 +2220,35 @@ function isForeignFrame(rulesText = "") {
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg><span>Outils</span>';
     toolsBtn.addEventListener("mousedown", (event) => {
       event.preventDefault();
+      if (emailPicker) {
+        popupSearchQuery = emailPicker.previousQuery;
+        emailPicker = null;
+      }
       popupViewMode = "tools";
       paintPopup();
     });
 
-    // The header already names LocalVault: the footer only holds the tools.
+    if (emailPicker || canOfferEmails(currentField)) {
+      const more = toolsBtn.cloneNode(false);
+      more.style.marginRight = "auto";
+      more.style.minWidth = "24px";
+      more.style.justifyContent = "center";
+      more.title = emailLabel(emailPicker ? "back" : "more");
+      more.setAttribute("aria-label", more.title);
+      more.textContent = emailPicker ? "‹ " + more.title : "+";
+      if (!emailPicker) more.style.fontSize = "15px";
+      more.dataset.lvEmails = "1";
+      more.addEventListener("mousedown", event => event.preventDefault());
+      more.addEventListener("click", event => {
+        if (!event.isTrusted) return;
+        if (!emailPicker) return showEmailPicker();
+        popupSearchQuery = emailPicker.previousQuery;
+        activeIndex = emailPicker.previousIndex;
+        emailPicker = null;
+        paintPopup();
+      });
+      footer.append(more);
+    }
     footer.append(toolsBtn);
     popup.append(footer);
 
@@ -2035,6 +2268,8 @@ function isForeignFrame(rulesText = "") {
 
   function chooseSuggestion(entry) {
     if (!currentField) return;
+    if (entry._type === "email") return chooseEmail(entry.title);
+    if (emailPicker) return;
     if (entry._type === "generate") return fillGeneratedPassword();
     if (entry._type === "usual-password") {
       const field = currentField;
@@ -2050,9 +2285,24 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (entry._type === "card") {
-      // Coordinate across all payment iframes in this tab on explicit user click
-      sendRuntimeMessage({ cmd: "fill-card-all-frames", itemId: entry.id });
-      closePopup();
+      const target = currentField;
+      const request = ++cardRequest;
+      suggestions = [];
+      suggestionsError = cardText.loading;
+      paintPopup();
+      sendRuntimeMessage({ cmd: "fill-card-all-frames", itemId: entry.id }, response => {
+        if (request !== cardRequest || target !== currentField || currentGroup !== "card") return;
+        if (response?.ok || !target.isConnected) return closePopup();
+        if (response?.locked) {
+          closePopup();
+          sendRuntimeMessage({ cmd: "open-popup" });
+          return;
+        }
+        // Never repeat a reveal automatically, even after the host reconnects.
+        suggestionsError = !response || response.offline ? cardText.unavailable : cardText.incomplete;
+        placePopup(target);
+        paintPopup();
+      });
       return;
     }
     if (entry._type === "identity") {
@@ -2069,7 +2319,7 @@ function isForeignFrame(rulesText = "") {
   function fillGeneratedPassword() {
     if (!currentField) return;
     const generated = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true });
-    fillPasswordValue(currentField, generated);
+    fillPasswordValue(currentField, generated, { offerSave: isRegistrationWithHandle(currentField) ? "once-sent" : "now" });
     closePopup();
   }
 
@@ -2537,6 +2787,17 @@ function isForeignFrame(rulesText = "") {
       const controls = collectFormControls(scope).filter(control => belongs(control.element));
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
+      const registration = isRegistrationWithHandle(field, controls);
+      if (registration || isPublicHandle(structured.identity.username)) {
+        // Only use a deliberately saved alias, never the account identifier or email.
+        const fields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
+        const alias = fields.find(c => c?.kind === "text" &&
+          /^(pseudo|identifiant \/ pseudo|alias|handle|nickname|username|nom d['’]utilisateur)$/i.test(String(c.name || "").trim()));
+        const handle = String(alias?.value || "").trim();
+        const privateNames = [record["full-name"], record["given-name"], record["family-name"]];
+        record.username = handle.includes("@") || privateNames.some(name => name?.toLowerCase() === handle.toLowerCase())
+          ? "" : handle;
+      }
       const selectedEmail = controls.find(control => control.element === field && detect.classifyDetailedField(control) === "email");
       if (selectedEmail) structured.identity.email = selectedEmail;
 
@@ -2585,7 +2846,7 @@ function isForeignFrame(rulesText = "") {
           getFieldContext(field).group === "login"
             ? { username: filledName, url: location.href, at: Date.now(), form: field.form || null, field }
             : null;
-        if (!record.password && !changesPassword && !hostStatus.browser_autofill_only &&
+        if (!registration && !record.password && !changesPassword && !hostStatus.browser_autofill_only &&
             isSignupForm && allPasswordsEmpty && credentialForm(field)) {
           const generated = detect.generateSmartPassword({
             mode: "random",
@@ -2621,34 +2882,47 @@ function isForeignFrame(rulesText = "") {
     return [...inside].filter(origin => !outside.has(origin));
   }
 
+  const deliveryLabel = /shipping|delivery|livraison|recipient|destinataire|versand|liefer|env[ií]o|spedizione|entrega|destinat[aá]rio/i;
+  const billingLabel = /billing|facturation|rechnung|facturaci[oó]n|fatturazione|fatura[cç][aã]o/i;
   function paymentControls(scope = null) {
     const descriptors = collectFormControls(scope || document).filter(({ element }) =>
       (element instanceof HTMLInputElement || element instanceof HTMLSelectElement) &&
       (!scope || belongsToPaymentScope(element, scope)) &&
       !element.readOnly && !element.matches(":disabled"));
+    // A compact card form often labels only the country and postal code. Never
+    // infer a whole address from an arbitrary form or an unrelated frame.
+    const kinds = descriptors.map(desc => detect.classifyDetailedField(desc));
+    const numberIndex = kinds.indexOf("cc-number");
+    const compactBilling = scope && scope !== document && window === window.top && numberIndex >= 0 &&
+      kinds.some(kind => ["cc-exp", "cc-exp-month", "cc-csc"].includes(kind)) &&
+      !kinds.some(kind => ["street-address", "address-line2", "city", "state"].includes(kind));
     const billingKinds = new Set(["full-name", "street-address", "address-line2", "postal-code", "city", "state", "country"]);
     const result = [];
-    for (const desc of descriptors) {
+    for (const [index, desc] of descriptors.entries()) {
       const el = desc.element;
       const hint = [desc.autocomplete, desc.name, desc.id, desc.label, desc.placeholder, desc.ariaLabel].join(" ");
-      if (/shipping|delivery|livraison|recipient/i.test(hint) ||
+      if (deliveryLabel.test(hint) ||
           el.closest('[id*="shipping" i],[class*="shipping" i],[data-testid*="shipping" i]')) continue;
-      const kind = detect.classifyDetailedField(desc);
+      const kind = kinds[index];
       if (detect.isPaymentFieldKind(kind)) {
         result.push({ desc, kind, payment: true });
         continue;
       }
       if (window !== window.top || desc.type === "password" || desc.type === "email" ||
           /email|e-mail|courriel|username/i.test(hint)) continue;
-      let billing = /billing|facturation/i.test(hint);
-      for (let parent = el.parentElement; !billing && parent && parent !== document.body; parent = parent.parentElement) {
+      let shipping = false;
+      let billing = billingLabel.test(hint);
+      for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
         const label = parent.querySelector(":scope > :is(legend,h2,h3,h4,[role=heading])")?.textContent || "";
-        const section = [parent.id, parent.className, parent.getAttribute("aria-label"), label].join(" ");
-        if (/shipping|delivery|livraison/i.test(section)) break;
-        if (/billing|facturation/i.test(section)) billing = true;
+        const section = [parent.id, parent.className, parent.getAttribute("aria-label"), parent.getAttribute("data-testid"), label].join(" ");
+        if (deliveryLabel.test(section)) {
+          shipping = true;
+          break;
+        }
+        if (billingLabel.test(section)) billing = true;
         if (parent.tagName === "FORM") break;
       }
-      if (!billing) continue;
+      if (shipping || (!billing && (!compactBilling || index <= numberIndex))) continue;
       const token = desc.autocomplete.split(/\s+/).pop();
       let key = token ? detect.classifyDetailedField({ ...desc, autocomplete: token }) : kind;
       if (!billingKinds.has(key)) {
@@ -2659,9 +2933,10 @@ function isForeignFrame(rulesText = "") {
         else if (/billing.?name|nom complet|full name/i.test(hint)) key = "full-name";
         else if (/address|adresse|street/i.test(hint) && !/mail/i.test(hint)) key = "street-address";
       }
-      if (billingKinds.has(key)) result.push({ desc, kind: key, payment: false });
+      if (!billing && (key !== "postal-code" && key !== "country")) continue;
+      if (billingKinds.has(key)) result.push({ desc, kind: key, payment: false, inferred: !billing });
     }
-    return result;
+    return result.filter(entry => !entry.inferred || !result.some(other => other !== entry && other.kind === entry.kind));
   }
 
   let pendingPayment = null;
@@ -4637,7 +4912,7 @@ function isForeignFrame(rulesText = "") {
     const primaryField = pw || user;
     const root = activeModal || primaryField.form || document.body;
     const rootText = (root?.innerText || "").slice(0, 2000);
-    if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)))) return null;
+    if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)), controls)) return null;
     if (!pw && detect.isSignup(rootText)) return null;
 
     // If only username/email is visible (multi-step login), require a login/next submit control
@@ -4660,6 +4935,9 @@ function isForeignFrame(rulesText = "") {
   });
 
   function closeQuickSignIn(rememberDismiss) {
+    quickRequest++;
+    clearTimeout(quickCheckTimer);
+    quickCheckTimer = null;
     quickAccountObserver.disconnect();
     quickAccountField = null;
     if (rememberDismiss) {
@@ -5043,7 +5321,7 @@ function isForeignFrame(rulesText = "") {
     requestAnimationFrame(() => searchInput.focus());
   }
 
-  function scheduleQuickSignInCheck() {
+  function scheduleQuickSignInCheck(fieldResult = null) {
     if (
       foreign ||
       window !== window.top ||
@@ -5054,7 +5332,8 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (quickCheckTimer) clearTimeout(quickCheckTimer);
-    quickCheckTimer = setTimeout(() => {
+    const check = () => {
+      const request = ++quickRequest;
       quickCheckTimer = null;
       const pageKey = `${location.origin}${location.pathname}`;
       if (quickDismissedKey === pageKey) return;
@@ -5067,8 +5346,11 @@ function isForeignFrame(rulesText = "") {
       }
       const nextTyped =
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
-      sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
-        if (!ctx.primaryField.isConnected) return;
+      const lookupUrl = location.href;
+      const render = (response) => {
+        if (request !== quickRequest || pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) return;
+        if (!ctx.primaryField.isConnected || lookupUrl !== location.href || quickDismissedKey === pageKey ||
+            (quickExpanded && quickHost.isConnected)) return;
         const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";
         quickAccountObserver.disconnect();
         quickAccountField = ctx.passwordField;
@@ -5102,8 +5384,12 @@ function isForeignFrame(rulesText = "") {
         quickTypedQuery = nextTyped;
         quickPreferredUsername = nextPreferred;
         if (!same) paintQuickSignIn();
-      });
-    }, 260);
+      };
+      if (fieldResult) render(fieldResult);
+      else sendRuntimeMessage({ cmd: "matches", url: lookupUrl }, render);
+    };
+    if (fieldResult) check();
+    else quickCheckTimer = setTimeout(check, 260);
   }
 
   /** Ends a multi-page sign-in without filling anything, and says why. @param {string} reason */
@@ -5180,7 +5466,7 @@ function isForeignFrame(rulesText = "") {
     }, 140);
   }
 
-  // Event listeners
+  // Listen during capture so validation widgets cannot swallow the field focus.
   document.addEventListener("focusin", (event) => {
     if (isProgrammaticFill) return;
     if (event.composedPath()[0] !== event.target) scheduleScan();
@@ -5194,7 +5480,7 @@ function isForeignFrame(rulesText = "") {
         paintQuickSignIn();
       }
     }
-  });
+  }, true);
 
   document.addEventListener(
     "input",
@@ -5251,14 +5537,17 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (!popupShadow.querySelector("[data-popup]")) return;
-    if (target === popupHost || target === badgesHost || target === currentField) return;
+    if (event.composedPath().includes(popupHost) || event.composedPath().includes(badgesHost) || target === currentField) return;
     closePopup();
   });
 
   window.addEventListener("scroll", scheduleRepositionBadges, true);
   window.addEventListener("resize", scheduleRepositionBadges);
   document.addEventListener("click", scheduleRepositionBadges, true);
-  document.addEventListener("focusin", scheduleRepositionBadges, true);
+  document.addEventListener("focusin", event => {
+    if (paymentAnchor && event.composedPath()[0] !== currentField && event.target !== popupHost) closePopup();
+    scheduleRepositionBadges();
+  }, true);
   document.addEventListener("focusout", scheduleRepositionBadges, true);
   document.addEventListener("keydown", scheduleRepositionBadges, true);
 
@@ -5512,7 +5801,7 @@ function isForeignFrame(rulesText = "") {
       } else dismissChildMenu();
       return;
     }
-    if (event.target === popupHost || (currentGroup === "card" && !event.isTrusted)) return;
+    if (event.target === popupHost || ((emailPicker || currentGroup === "card") && !event.isTrusted)) return;
     if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
     handlePopupKey(event.key, () => event.preventDefault());
   });

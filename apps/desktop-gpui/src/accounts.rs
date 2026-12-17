@@ -12,6 +12,19 @@ use crate::device::{device_name, this_device_id};
 use crate::unlock_policy::{DeviceUnlockPolicy, evaluate_device_unlock};
 use crate::settings::{PRIMARY_ACCOUNT_ID, Settings, primary_db_path};
 
+/// Read the local avatar choice once when the authorization request arrives.
+pub struct AccountPicture(crate::avatar::Avatar);
+
+impl AccountPicture {
+    pub fn load(id: &str) -> Self {
+        Self(crate::avatar::Avatar::load(id))
+    }
+
+    pub fn draw(&self, side: f32) -> gpui_kit::Div {
+        self.0.draw(side)
+    }
+}
+
 /// One account of this computer: its own vault file, unlocked with its own password.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -237,6 +250,20 @@ fn open_unheld(account: &Account, password: &str, proof: Proof, factor: Option<&
     open_with_clock(account, password, proof, factor, Instant::now)
 }
 
+// Failed attempts are held in memory until this exact account can encrypt them.
+fn failed_unlocks() -> &'static Mutex<HashMap<PathBuf, Vec<u64>>> {
+    static ATTEMPTS: OnceLock<Mutex<HashMap<PathBuf, Vec<u64>>>> = OnceLock::new();
+    ATTEMPTS.get_or_init(Mutex::default)
+}
+
+fn failed_attempt(account: &Account) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let mut pending = failed_unlocks().lock().unwrap_or_else(|e| e.into_inner());
+    let times = pending.entry(account.db_path.clone()).or_default();
+    if times.len() == 32 { times.remove(0); }
+    times.push(now);
+}
+
 fn open_with_clock(
     account: &Account,
     password: &str,
@@ -245,7 +272,10 @@ fn open_with_clock(
     clock: impl FnOnce() -> Instant,
 ) -> Result<Store, OpenError> {
     let mut store = Store::open(&account.db_path, password).map_err(|err| match err {
-        vault_core::Error::ShortPassword | vault_core::Error::BadPassword => "Mot de passe incorrect".to_string(),
+        vault_core::Error::ShortPassword | vault_core::Error::BadPassword => {
+            failed_attempt(account);
+            "Mot de passe incorrect".to_string()
+        }
         other => other.to_string(),
     })?;
     store.set_app(AppKind::Desktop);
@@ -286,6 +316,7 @@ fn open_with_clock(
             _ => store.confirm_device_with_totp(code).map_err(text)?,
         };
         if !verified {
+            failed_attempt(account);
             recent.push(now);
             return Err(OpenError::Refused("Code 2FA incorrect ou déjà utilisé.".into()));
         }
@@ -306,6 +337,10 @@ fn open_with_clock(
     }
     if let Err(err) = store.purge_expired_trash(30 * 86_400) {
         eprintln!("[localvault] expired bin not emptied: {err}");
+    }
+    let pending = failed_unlocks().lock().unwrap_or_else(|e| e.into_inner()).remove(&account.db_path);
+    for at in pending.into_iter().flatten() {
+        let _ = store.record_activity_at(at, "unlock_failed", "Unlock failed", "", None, None);
     }
     let method = match proof {
         Proof::Password => "Mot de passe",

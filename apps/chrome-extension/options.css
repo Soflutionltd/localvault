@@ -422,3 +422,37 @@ body {
   margin-top: 0;
 }
 
+
+.downloads {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 0 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.desktop-download { flex: 1 1 230px; }
+.desktop-download .btn {
+  display: inline-block;
+  margin: 12px 0 3px;
+  background: #095ed5;
+  text-decoration: none;
+}
+.desktop-download .btn:hover { background: #074eb1; }
+.mobile-download {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  width: 144px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--fg);
+  text-decoration: none;
+}
+.mobile-download img { border-radius: 8px; }
+.mobile-download:hover span { text-decoration: underline; }
+@media (max-width: 720px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .page { padding: 20px 16px; }
+  .row { flex-wrap: wrap; }
+}

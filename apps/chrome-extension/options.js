@@ -61,8 +61,9 @@ function send(message) {
 }
 
 async function savePrefs(patch) {
-  prefs = { ...prefs, ...patch };
-  const res = await send({ cmd: "set-prefs", prefs });
+  if (loading) return;
+  const res = await send({ cmd: "set-prefs", prefs: patch });
+  if (res?.ok) prefs = { ...prefs, ...res.prefs };
   if (res && res.browserOverride) {
     browserOverride = res.browserOverride;
   }
@@ -112,8 +113,48 @@ async function load() {
   }
 }
 
+const desktopPage = "https://lobby.antoinep-templates.workers.dev/apps/localvault";
+const iphonePage = "https://apps.apple.com/app/id6846352307";
+
+function renderDownloads() {
+  const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+  const labels = {
+    en: ["LocalVault on your computer", "Install the desktop app to use autofill in this browser.", "Download from Lobby Suite", "Scan to install on iPhone", "Open in the App Store"],
+    fr: ["LocalVault sur ordinateur", "Installez l’application de bureau pour utiliser le remplissage automatique dans ce navigateur.", "Télécharger sur Lobby Suite", "Scannez pour installer sur iPhone", "Ouvrir dans l’App Store"],
+    es: ["LocalVault en tu ordenador", "Instala la aplicación de escritorio para usar el autorrelleno en este navegador.", "Descargar desde Lobby Suite", "Escanea para instalar en el iPhone", "Abrir en el App Store"],
+    it: ["LocalVault sul computer", "Installa l’app desktop per usare la compilazione automatica in questo browser.", "Scarica da Lobby Suite", "Scansiona per installare su iPhone", "Apri nell’App Store"],
+    de: ["LocalVault auf dem Computer", "Installiere die Desktop-App, um das automatische Ausfüllen in diesem Browser zu nutzen.", "Von Lobby Suite herunterladen", "Zum Installieren auf dem iPhone scannen", "Im App Store öffnen"],
+    pt: ["LocalVault no computador", "Instale a aplicação de computador para usar o preenchimento automático neste navegador.", "Descarregar na Lobby Suite", "Leia o código para instalar no iPhone", "Abrir na App Store"],
+  };
+  const [title, help, download, scan, store] = labels[language] || labels.en;
+  const link = (url, label, style) => {
+    const anchor = el("a", label, style);
+    anchor.href = url;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    return anchor;
+  };
+  const section = el("section", "", "downloads");
+  section.lang = labels[language] ? language : "en";
+  const desktop = el("div", "", "desktop-download");
+  desktop.append(el("div", title, "row-title"), el("p", help, "row-desc"),
+    link(desktopPage, download, "btn"), el("div", "Mac · Windows · Linux", "row-desc"));
+  const mobile = link(iphonePage, "", "mobile-download");
+  mobile.title = store;
+  const qr = el("img");
+  qr.src = "icons/localvault-iphone.png";
+  qr.width = qr.height = 111;
+  qr.alt = store;
+  mobile.append(qr, el("span", scan));
+  section.append(desktop, mobile);
+  return section;
+}
+
+let loading = true;
+
 function renderGeneral(main) {
-  main.append(el("h2", "Général"));
+  main.append(el("h2", "Général"), renderDownloads());
+  if (loading) return;
 
   main.append(
     makeToggleRow(
@@ -537,6 +578,7 @@ function draw() {
   for (const [id, label, iconChar, colorClass] of sections) {
     const btn = el("button", "", `nav-item${activeSection === id ? " active" : ""}`);
     btn.type = "button";
+    btn.disabled = loading;
     btn.append(el("span", iconChar, `nav-icon ${colorClass}`), el("span", label));
     btn.addEventListener("click", () => {
       activeSection = id;
@@ -558,7 +600,12 @@ function draw() {
   root.append(layout);
 }
 
-load().then(() => draw());
+// Installation links must work even before the native app answers.
+if (activeSection === "general") draw();
+load().then(() => {
+  loading = false;
+  draw();
+});
 
 // A site hidden from the page right-click menu shows up here at once.
 ext.storage?.onChanged?.addListener((changes, areaName) => {

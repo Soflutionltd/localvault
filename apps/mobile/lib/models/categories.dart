@@ -451,6 +451,46 @@ const List<({String label, String name, String kind})> addableFieldChoices = [
   (label: 'Clé API ou jeton', name: 'Clé API ou jeton', kind: 'password'),
 ];
 
+// Keep existing labels and values when a card was edited in another language.
+const _billingLabels = <List<String>>[
+  ['Billing address','Adresse de facturation','Dirección de facturación','Indirizzo di fatturazione','Rechnungsadresse','Endereço de faturação'],
+  ['Street address','Adresse','Dirección','Indirizzo','Straße und Hausnummer','Endereço'],
+  ['Address line 2','Complément d’adresse','Complemento de dirección','Indirizzo aggiuntivo','Adresszusatz','Complemento de endereço'],
+  ['Postal code','Code postal','Código postal','Codice postale','Postleitzahl','Código postal'],
+  ['City','Ville','Ciudad','Città','Stadt','Cidade'],
+  ['State or province','Région ou province','Estado o provincia','Regione o provincia','Bundesland oder Provinz','Estado ou província'],
+  ['Country','Pays','País','Paese','Land','País'],
+];
+
+bool isCardBillingSection(String name) => _billingLabels.first.contains(name);
+
+bool isCardBillingLabel(String name) => _billingLabels.skip(1).any((row) => row.contains(name));
+
+List<MobileCustomField> withCardBillingFields(List<MobileCustomField> fields, String language) {
+  final index = const ['en', 'fr', 'es', 'it', 'de', 'pt'].indexOf(language);
+  final locale = index < 0 ? 0 : index;
+  final shipping = RegExp(r'shipping|delivery|livraison|versand|liefer|env[ií]o|spedizione|entrega', caseSensitive: false);
+  final names = fields.where((field) => field.kind == 'text' && !shipping.hasMatch(field.section)).map((field) =>
+      field.name.trim().toLowerCase().replaceFirst(RegExp(r'^billing '), '')).toSet();
+  final section = fields.map((field) => field.section).firstWhere(isCardBillingSection,
+      orElse: () => _billingLabels.first[locale]);
+  const aliases = [
+    ['address', 'address line 1', 'adresse de facturation', 'street', 'rue'],
+    ['address2', 'adresse 2', 'complément'],
+    ['zip', 'postcode', 'cp'],
+    ['commune', 'town'],
+    ['region', 'région', 'province', 'state'],
+    <String>[],
+  ];
+  final entries = [...fields];
+  for (var i = 1; i < _billingLabels.length; i++) {
+    final row = _billingLabels[i];
+    if (row.any((name) => names.contains(name.toLowerCase())) || aliases[i - 1].any(names.contains)) continue;
+    entries.add(MobileCustomField(name: row[locale], value: '', kind: 'text', section: section));
+  }
+  return entries;
+}
+
 List<MobileCustomField> defaultFieldsForKind(String kind) {
   switch (kind) {
     case 'card':

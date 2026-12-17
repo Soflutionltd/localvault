@@ -519,7 +519,7 @@ async function getPrefs() {
 
 let nativePort = null;
 let nextNativeReqId = 1;
-/** @type {Array<{ id: number, command: any, resolve: (val: any) => void, timeoutMs: number, timer: any }>} */
+/** @type {Array<{ id: number, command: any, followers: Array<(val: any) => void>, resolve: (val: any) => void, timeoutMs: number, timer: any }>} */
 const nativeQueue = [];
 let nativeInFlight = null;
 
@@ -672,9 +672,10 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   }).catch(() => {});
 });
 
-async function sendNative(command) {
+async function sendNative(command, backgroundMatch = false) {
   if (!scopedCommands.has(command.cmd)) return queueNative(command);
   const generation = scopeGeneration;
+  const lock = lockGeneration;
   const empty = { ok: false, matches: [], items: [], identities: [], cards: [], error: "Coffre indisponible." };
   try {
     const stored = await chrome.storage.local.get([SCOPE_KEY, "lv_prefs"]);
@@ -690,9 +691,10 @@ async function sendNative(command) {
           (enabled.length && !enabled.includes(vaultId))) return empty;
       ids = [vaultId];
     }
-    if (generation !== scopeGeneration) return empty;
-    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId });
-    if (generation !== scopeGeneration) return empty;
+    const stale = () => generation !== scopeGeneration || (command.cmd === "matches" && lock !== lockGeneration);
+    if (stale()) return empty;
+    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
+    if (stale()) return empty;
     if (ids.length && answer) {
       for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
         if (Array.isArray(answer[key])) {
@@ -733,7 +735,44 @@ function requestTouch(command) {
   });
 }
 
-function queueNative(command) {
+function queueNative(command, backgroundMatch = false) {
+  // Only live, identical lookups may join across a pending read-only status.
+  // Never cross writes or locks, cache replies or share per-tab ranking mutations.
+  let matchKey;
+  let index = nativeQueue.length;
+  if (command.cmd === "matches") {
+    const fields = Object.keys(command).filter(key => key !== "id" && command[key] !== undefined).sort();
+    matchKey = JSON.stringify([scopeGeneration, lockGeneration, fields.map(key => [key, command[key]])]);
+    let first = index;
+    while (first && nativeQueue[first - 1].command.cmd === "matches") first--;
+    if (!backgroundMatch) {
+      while (index > first && nativeQueue[index - 1].backgroundMatch) index--;
+    }
+    const waiting = nativeQueue.find((entry, pos) => pos >= first && entry.matchKey === matchKey);
+    const canJoin = nativeInFlight?.matchKey === matchKey && nativeQueue.slice(0, first).every(({ command }) =>
+      command.cmd === "status" && !command.account_id && !command.scope_account_id);
+    const shared = waiting || (canJoin ? nativeInFlight : null);
+    if (shared) {
+      if (waiting?.backgroundMatch && !backgroundMatch) {
+        waiting.backgroundMatch = false;
+        nativeQueue.splice(nativeQueue.indexOf(waiting), 1);
+        nativeQueue.splice(index, 0, waiting);
+      }
+      return new Promise(resolve => shared.followers.push(answer => resolve(structuredClone(answer))));
+    }
+  }
+  // Many tabs can ask for the same status on startup. Only join requests which
+  // have not yet been sent, so a later check never reuses a stale lock state.
+  if (command.cmd === "status" && !command.account_id && !command.scope_account_id) {
+    for (let index = nativeQueue.length - 1; index >= 0; index--) {
+      const waiting = nativeQueue[index];
+      if (waiting.command.cmd === "matches") continue;
+      if (waiting.command.cmd === "status" && !waiting.command.account_id && !waiting.command.scope_account_id) {
+        return new Promise(resolve => waiting.followers.push(resolve));
+      }
+      break;
+    }
+  }
   const id = nextNativeReqId++;
   const payload = { ...command, id };
   if (command.cmd === "unlock_touch_id") return requestTouch(payload);
@@ -741,7 +780,13 @@ function queueNative(command) {
     const entry = {
       id,
       command: payload,
-      resolve,
+      matchKey,
+      backgroundMatch: Boolean(matchKey && backgroundMatch),
+      followers: [],
+      resolve(answer) {
+        resolve(answer);
+        for (const notify of entry.followers) notify(answer);
+      },
       timeoutMs: 7_000,
       timer: null,
     };
@@ -749,11 +794,14 @@ function queueNative(command) {
       const idx = nativeQueue.indexOf(entry);
       if (idx < 0) return;
       nativeQueue.splice(idx, 1);
-      resolve(nativeTimeoutAnswer());
+      entry.resolve(nativeTimeoutAnswer());
     }, NATIVE_QUEUE_WAIT_MS);
-    // The popup's status goes first: many pages asking at once never make it look offline.
-    if (command?.cmd === "status") nativeQueue.unshift(entry);
-    else nativeQueue.push(entry);
+    // A user waiting for a card should not wait for badge searches in other tabs.
+    // Keep the relative order of writes, locks and all other privileged requests.
+    if (["status", "autofill_profiles", "reveal", "autofill_fill", "totp"].includes(command.cmd)) {
+      while (index && nativeQueue[index - 1].command.cmd === "matches") index--;
+    }
+    nativeQueue.splice(index, 0, entry);
     pumpNativeQueue();
   });
 }
@@ -1027,8 +1075,48 @@ async function cacheTabFaviconLocally(tabId, url) {
   }
 }
 
+// Only send addresses to the field menu. Item titles, URLs, cards and secrets
+// must stay out of this cross-site picker, including when a legacy host replies.
+async function savedEmailAddresses(current) {
+  const [profiles, catalog] = await Promise.all([
+    sendNative({cmd: "autofill_profiles", id: Date.now()}),
+    sendNative({cmd: "list_items", id: Date.now() + 1}),
+  ]);
+  if (!current() || !Array.isArray(profiles?.identities) || !Array.isArray(catalog?.items) ||
+      [profiles, catalog].some(reply => reply.ok === false || reply.locked || reply.offline)) {
+    return {ok: false};
+  }
+  const unique = new Map();
+  function add(row, value) {
+    if (row.archived || row.deleted || row.autofill_only || typeof value !== "string") return;
+    const address = value.trim();
+    const key = address.toLowerCase();
+    if (address.length <= 254 && /^[^\s@<>·]+@[^\s@<>·]+\.[^\s@<>·]+$/u.test(address) && !unique.has(key)) {
+      unique.set(key, address);
+    }
+  }
+  for (const profile of profiles.identities) {
+    if (profile.kind !== "identity") continue;
+    // Desktop renders the contact as either "Name · address" or "address".
+    add(profile, profile.subtitle?.split(" · ").at(-1));
+  }
+  for (const item of catalog.items) {
+    if (item.kind === "identity" || item.kind === "login") add(item, item.username);
+  }
+  return {ok: true, addresses: [...unique.values()]};
+}
+
+// The initial access decision must still apply after every asynchronous step.
+function watchMatchAccess() {
+  const lock = lockGeneration;
+  const scope = scopeGeneration;
+  return () => lock === lockGeneration && scope === scopeGeneration;
+}
+
 async function updateBadgeForTab(tabId, url) {
+  const current = watchMatchAccess();
   const browserLocked = await evaluateBrowserAutoLock();
+  if (!current()) return;
   if (browserLocked) {
     setActionLockIcon("browser_locked");
     return;
@@ -1039,6 +1127,7 @@ async function updateBadgeForTab(tabId, url) {
     return;
   }
   const prefs = await getPrefs();
+  if (!current()) return;
   if (!prefs.desktopIntegration) {
     setActionLockIcon("offline");
     return;
@@ -1058,7 +1147,8 @@ async function updateBadgeForTab(tabId, url) {
     cmd: "matches",
     url,
     vault_ids: prefs.enabledVaultIds,
-  });
+  }, true);
+  if (!current()) return;
   if (!response || response.offline || response.hostMissing) {
     setActionLockIcon("offline");
     return;
@@ -1067,8 +1157,10 @@ async function updateBadgeForTab(tabId, url) {
     setActionLockIcon("locked");
     return;
   }
-  setActionLockIcon("unlocked");
-  cacheTabFaviconLocally(tabId, url).catch(() => {});
+  if (response.ok !== false) {
+    setActionLockIcon("unlocked");
+    cacheTabFaviconLocally(tabId, url).catch(() => {});
+  }
   if (response && response.browser_show_badge === false) {
     clearAllTabBadges();
     return;
@@ -1106,7 +1198,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === "complete" && tab.url && !isExtensionPopupTab(tab)) {
+  if (tab.active && changeInfo.status === "complete" && tab.url && !isExtensionPopupTab(tab)) {
     updateBadgeForTab(tabId, tab.url).catch(() => {});
   }
 });
@@ -1210,11 +1302,30 @@ function registerPaymentFrame(message, sender) {
   if (kinds.length || billing) probe.frames.set(sender.documentId, { kinds, billing, origin: sender.origin, embedded: sender.frameId !== 0 });
 }
 
+// The editors store editable labels in the language used at creation time.
+const billingLabels = new Map();
+for (const [key, labels] of Object.entries({
+  "address": ["Street address","Adresse","Dirección","Indirizzo","Straße und Hausnummer","Endereço","address","address line 1","address1","street","rue","adresse de facturation","adresse postale","adresse 1"],
+  "address line 2": ["Address line 2","Complément d’adresse","Complemento de dirección","Indirizzo aggiuntivo","Adresszusatz","Complemento de endereço","address2","adresse 2","complément","complément d'adresse"],
+  "postal code": ["Postal code","Code postal","Código postal","Codice postale","Postleitzahl","zip","postcode","cp"],
+  "city": ["City","Ville","Ciudad","Città","Stadt","Cidade","commune","town"],
+  "state": ["State or province","Région ou province","Estado o provincia","Regione o provincia","Bundesland oder Provinz","Estado ou província","region","région","state","province"],
+  "country": ["Country","Pays","País","Paese","Land"],
+})) {
+  for (const label of labels) billingLabels.set(normalizeBillingLabel(label), key);
+}
+
+function normalizeBillingLabel(value) {
+  return String(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/^billing /, "");
+}
+
 function billingData(item) {
-  // Only accept address labels, never an identity's password or arbitrary card notes.
-  const allowed = /^(?:billing )?(?:adresse(?: de facturation| postale| 1| 2)?|address(?: line [12]|[12])?|street|rue|complement(?: d.adresse)?|code postal|postal code|zip|postcode|cp|ville|city|commune|town|state|region|province|pays|country)$/;
-  const fields = (item.custom_fields || []).filter(field => field.kind === "text" && allowed.test(
-    String(field.name).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase()));
+  const fields = [];
+  for (const field of item.custom_fields || []) {
+    if (field.kind !== "text" || !field.value?.trim() || /shipping|livraison|delivery|versand|liefer|env[ií]o|spedizione|entrega/i.test(field.section)) continue;
+    const name = billingLabels.get(normalizeBillingLabel(field.name));
+    if (name) fields.push({ name, value: field.value, kind: "text" });
+  }
   const identity = LocalVaultDetect.parseIdentityRecord({ custom_fields: fields });
   const result = {};
   for (const key of ["street-address", "address-line2", "postal-code", "city", "state", "country"]) {
@@ -1223,16 +1334,17 @@ function billingData(item) {
   return result;
 }
 
-async function paymentBilling(item, card) {
+async function paymentBilling(item, card, active) {
   const data = billingData(item);
   if (card.holder) data["full-name"] = card.holder;
-  if (data["street-address"] || data.city || data["postal-code"] || !card.holder || !item.vault_id) return data;
+  // Never combine a partial card address with another address from the holder's identity.
+  if (Object.keys(data).some(key => key !== "full-name") || !card.holder || !item.vault_id) return data;
   const normalize = value => String(value || "").normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
   const holder = normalize(card.holder);
   const profiles = await sendNative({ cmd: "autofill_profiles" });
   const matches = (profiles?.identities || []).filter(candidate => candidate.vault_id === item.vault_id &&
     [candidate.title, candidate.subtitle?.split(" · ")[0]].some(label => normalize(label) === holder));
-  if (matches.length !== 1) return data;
+  if (matches.length !== 1 || !active()) return data;
   const identity = await sendNative({ cmd: "reveal", item_id: matches[0].id });
   if (identity?.kind !== "identity" || identity.ok === false || identity.vault_id !== item.vault_id ||
       normalize(LocalVaultDetect.parseIdentityRecord({ custom_fields: (identity.custom_fields || []).filter(f => f.kind === "text") })["full-name"]) !== holder) return data;
@@ -1254,12 +1366,17 @@ function cardParts(card, kinds) {
 
 async function fillPayment(tab, itemId) {
   const generation = scopeGeneration;
+  const lock = lockGeneration;
   const prefs = await getPrefs();
   const origin = paymentOrigin(tab.url);
   const fail = { ok: false, error: "Aucun champ compatible détecté sur cette page." };
   if (!origin || !prefs.desktopIntegration || prefs.excludedDomains.includes(baseHost(tab.url))) return fail;
   const requestId = crypto.randomUUID();
   const frames = new Map();
+  // The frame bindings expire five seconds after probing. Never release a late
+  // response into a new form, or start a second lookup after a lock or timeout.
+  const deadline = Date.now() + 4800;
+  const active = () => generation === scopeGeneration && lock === lockGeneration && Date.now() < deadline;
   const probe = { tabId: tab.id, url: tab.url, origin, allowFrames: prefs.allowPaymentIframes, frames };
   paymentProbes.set(requestId, probe);
   try {
@@ -1276,16 +1393,21 @@ async function fillPayment(tab, itemId) {
   if (!cardFrames.length || new Set(cardFrames.map(([, frame]) => frame.origin)).size > 1 ||
       new Set(kinds).size !== kinds.length ||
       (kinds.includes("cc-exp") && (kinds.includes("cc-exp-month") || kinds.includes("cc-exp-year")))) return fail;
-  if (generation !== scopeGeneration) return fail;
+  if (!active()) return fail;
   const item = await sendNative({ id: Date.now(), cmd: "reveal", item_id: itemId });
-  if (item?.kind !== "card" || item.ok === false) return { ok: false, error: item?.error || "Carte indisponible." };
+  if (!active()) return nativeTimeoutAnswer();
+  if (item?.kind !== "card" || item.ok === false) return {
+    ok: false, offline: !!(item?.offline || item?.hostMissing), locked: !!item?.locked,
+    error: item?.error || "Carte indisponible.",
+  };
   const card = LocalVaultDetect.parseCardRecord(item);
   // A protected custom field must not become a name or an identity lookup key.
   card.holder = LocalVaultDetect.parseCardRecord({
     custom_fields: (item.custom_fields || []).filter(field => field.kind === "text"),
   }).holder;
-  const billing = targets.some(([, frame]) => frame.billing) ? await paymentBilling(item, card).catch(() => ({})) : {};
-  if ((await chrome.tabs.get(tab.id)).url !== tab.url || await evaluateBrowserAutoLock() || generation !== scopeGeneration) return fail;
+  const billing = targets.some(([, frame]) => frame.billing) ? await paymentBilling(item, card, active).catch(() => ({})) : {};
+  if ((await chrome.tabs.get(tab.id)).url !== tab.url || await evaluateBrowserAutoLock() ||
+      !active()) return fail;
   const responses = await Promise.all(targets.map(([documentId, frame]) =>
     chrome.tabs.sendMessage(tab.id, {
       cmd: "apply-card-frame", requestId, card: cardParts(card, frame.kinds),
@@ -1790,6 +1912,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   (async () => {
+    const current = ["matches", "email-choices", "search", "list_items"].includes(message.cmd)
+      ? watchMatchAccess() : null;
     const prefs = await getPrefs();
     if (message.cmd === "open-popup") {
       await openActionPopup(sender.tab || null).catch(() => {});
@@ -1821,7 +1945,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    const discardStaleMatches = () => {
+      if (!current || current()) return false;
+      sendResponse({ok: false, matches: []});
+      return true;
+    };
     const browserLocked = await evaluateBrowserAutoLock();
+    if (discardStaleMatches()) return;
 
     if (
       browserLocked &&
@@ -1846,6 +1976,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!prefs.desktopIntegration && message.cmd !== "status") {
       setActionLockIcon("offline");
       sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée dans les paramètres." });
+      return;
+    }
+
+    if (message.cmd === "email-choices") {
+      if (!sender.tab?.active || !sender.origin || sender.origin === "null" ||
+          !/^https?:\/\//i.test(sender.tab.url || "") || sender.origin !== new URL(sender.tab.url).origin) {
+        sendResponse({ok: false});
+        return;
+      }
+      const choices = await savedEmailAddresses(current);
+      if (!discardStaleMatches()) sendResponse(choices);
       return;
     }
 
@@ -1915,7 +2056,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       return;
     }
-    const response = await sendNative(command);
+    const backgroundMatch = message.cmd === "matches" && !popup && sender.tab?.active === false;
+    const response = await sendNative(command, backgroundMatch);
+    if (discardStaleMatches()) return;
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
@@ -1969,7 +2112,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const frameUrl = message.url || "";
       const tabUrl = sender.tab?.url || "";
       if (tabUrl && frameUrl && baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
-        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl });
+        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl }, backgroundMatch);
+        if (discardStaleMatches()) return;
         if (tabRes && Array.isArray(tabRes.matches) && tabRes.matches.length > 0) {
           const seenIds = new Set(merged.map((m) => m && m.id).filter(Boolean));
           merged = [
@@ -2012,7 +2156,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
       }
     }
-    sendResponse(response);
+    if (!discardStaleMatches()) sendResponse(response);
   })();
   return true;
 });

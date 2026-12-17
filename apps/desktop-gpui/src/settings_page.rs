@@ -4,6 +4,7 @@
 //! drawn by the modules of this folder.
 
 mod about;
+pub(crate) mod activity;
 mod account;
 mod backup;
 mod browser;
@@ -114,6 +115,15 @@ const PANES: [PaneEntry; 14] = [
     entry(Pane::About, "À propos", glyphs::INFO, 0x0ea5e9),
 ];
 
+// Sidebar and Appearance edits share the same read-modify-write lock.
+pub(crate) fn save_patch(engine: &Engine, patch: &Value) -> Result<Value, String> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _turn = SAVING.lock().unwrap_or_else(|err| err.into_inner());
+    let current = engine.run(Command::GetSettings)?;
+    let settings = logic::merged(current, patch)?;
+    engine.run(Command::SaveSettings { settings: Box::new(settings) })
+}
+
 const NO_ENGINE: &str = "Les réglages ne peuvent pas être enregistrés : le moteur n'est pas démarré.";
 
 /// One value a list of choices can save.
@@ -139,6 +149,7 @@ enum Choices {
 }
 
 enum Row {
+    Shortcut(crate::templates::Template),
     Toggle { key: &'static str, title: &'static str, detail: &'static str },
     /// `needs`: a switch that must be on for this choice to mean something.
     Choice { key: &'static str, label: &'static str, choices: Choices, needs: Option<&'static str> },
@@ -274,8 +285,27 @@ fn sections(pane: Pane) -> Vec<Section> {
             ),
             section(Some("Densité"), None, vec![Row::Density]),
             section(Some("Réduire / agrandir l'interface"), None, vec![Row::Zoom]),
+            section(Some("Sidebar shortcuts"), None, crate::templates::ALL.into_iter().map(Row::Shortcut).collect()),
         ],
         Pane::Security => vec![
+            section(None, None, vec![choice("activity_retention_days", "Delete local activity after", &[
+                (Number(7), "7 days"), (Number(14), "14 days"), (Number(0), "6 months")
+            ])]),
+            section(
+                Some("AI agent alerts"),
+                None,
+                vec![
+                    choice(
+                        "agent_read_threshold",
+                        "Distinct items read in five minutes per account",
+                        &[(Number(1), "1"), (Number(3), "3"), (Number(5), "5"),
+                          (Number(10), "10"), (Number(15), "15"), (Number(25), "25"),
+                          (Number(50), "50"), (Number(100), "100")],
+                    ),
+                    toggle("agent_auto_lock", "Lock automatically at the threshold",
+                        "Lock all accounts on this device and suspend agents until you unlock. When off, only alert me."),
+                ],
+            ),
             Section {
                 after: Some(After::RecoveryLink),
                 ..section(
@@ -591,6 +621,7 @@ struct Loaded {
 }
 
 pub struct SettingsPage {
+    activity_log: activity::ActivityLog,
     organisation: Option<(Entity<Center>, Subscription)>,
     engine: Option<Engine>,
     /// The settings as last read or saved.
@@ -639,9 +670,6 @@ pub struct SettingsPage {
     focus: FocusHandle,
     /// Where the open pane is scrolled to: a pane opens at its top.
     scroll: ScrollHandle,
-    /// Held from the reading of the settings to their writing, so two changes made one after
-    /// the other never save over each other.
-    saving: Arc<Mutex<()>>,
     _watch: Vec<Subscription>,
 }
 
@@ -734,6 +762,7 @@ impl SettingsPage {
         // What is typed moves the strength bar and wakes the buttons of its form.
         let watch = fields.all().into_iter().map(|field| cx.subscribe(field, |_, _, _: &InputEvent, cx| cx.notify())).collect();
         let mut page = Self {
+            activity_log: Default::default(),
             organisation: None,
             engine,
             values: json!(Settings::load().normalized()),
@@ -770,7 +799,6 @@ impl SettingsPage {
             manual_extension: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            saving: Arc::default(),
             _watch: watch,
         };
         page.load(window, cx);
@@ -796,6 +824,10 @@ impl SettingsPage {
             self.organisation = None;
         }
         self.pane = pane;
+        self.activity_log = Default::default();
+        if pane == Pane::Security {
+            self.refresh_activity(cx);
+        }
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.open = None;
         self.preset_menu = false;
@@ -1067,20 +1099,16 @@ impl SettingsPage {
             cx.notify();
             return;
         };
+        let retention_changed = patch.get("activity_retention_days").is_some();
         let backup_changed = patch.get("auto_backup_enabled").is_some();
-        let turn = self.saving.clone();
-        let saving = cx.background_spawn(async move {
-            let _turn = turn.lock().unwrap_or_else(|err| err.into_inner());
-            let current = engine.run(Command::GetSettings)?;
-            let settings = logic::merged(current, &patch)?;
-            engine.run(Command::SaveSettings { settings })
-        });
+        let saving = cx.background_spawn(async move { save_patch(&engine, &patch) });
         cx.spawn_in(window, async move |this, cx| {
             let saved = saving.await;
             this.update_in(cx, |this, window, cx| {
                 match saved {
                     Ok(values) => {
                         this.values = values;
+                        if retention_changed && this.pane == Pane::Security { this.refresh_activity(cx); }
                         if let Some(language) = this.values["language"].as_str() {
                             crate::language::apply(language);
                             cx.refresh_windows();
@@ -1194,6 +1222,26 @@ impl SettingsPage {
                     .into_any_element();
                 line.into_iter().chain(std::iter::once(row))
             }))
+    }
+
+    fn shortcut_row(&self, category: crate::templates::Template, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.values["sidebar_categories"].as_array().is_some_and(|keys| {
+            keys.iter().any(|key| key.as_str() == Some(category.key()))
+        });
+        div()
+            .id((ElementId::from("sidebar-category"), category.key()))
+            .px(px(16.))
+            .py(px(11.))
+            .gap(px(14.))
+            .flex()
+            .items_center()
+            .child(category.art(18.))
+            .child(labels(category.shortcut_label(), ""))
+            .child(switch(on))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.save(json!({"sidebar_categories": {category.key(): !on}}), None, window, cx);
+            }))
+            .into_any_element()
     }
 
     fn toggle_row(&self, key: &'static str, title: &'static str, detail: &'static str, cx: &mut Context<Self>) -> AnyElement {
@@ -1511,6 +1559,7 @@ impl SettingsPage {
                     Row::Touch => self.touch_row(cx),
                     Row::Density => Some(self.density_row(cx)),
                     Row::Zoom => Some(self.zoom_row(cx)),
+                    Row::Shortcut(kind) => Some(self.shortcut_row(*kind, cx)),
                 })
                 .collect();
             if let Some(title) = section.title {
@@ -1567,6 +1616,7 @@ impl Render for SettingsPage {
                 let mut blocks = Vec::new();
                 if pane == Pane::Security {
                     blocks.push(self.preset_block(cx));
+                    if self.engine.is_some() { blocks.push(self.activity_block(cx)); }
                 }
                 blocks.extend(self.section_blocks(pane, cx));
                 match pane {
@@ -1633,7 +1683,7 @@ impl Render for SettingsPage {
 #[cfg(test)]
 mod tests {
     // Named one by one: the interface kit exports a `test` attribute of its own.
-    use super::{Choices, PANES, Row, Settings, changed, sections};
+    use super::{Choices, PANES, Row, Settings, changed, logic, sections};
     use serde_json::json;
 
     #[cfg(debug_assertions)]
@@ -1722,6 +1772,18 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_shortcuts_migrate_and_can_be_completely_hidden() {
+        let mut old = json!(Settings::default());
+        old.as_object_mut().unwrap().remove("sidebar_categories");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.sidebar_categories, ["card"]);
+        let cleared = logic::merged(json!(restored), &json!({"sidebar_categories":{"card":false}})).unwrap();
+        assert!(cleared.sidebar_categories.is_empty());
+        assert!(logic::merged(json!(cleared), &json!({"sidebar_categories":{"unknown":true}})).is_err());
+        assert!(logic::merged(json!(cleared), &json!({"sidebar_categories":{"card":"true"}})).is_err());
+    }
+
+    #[test]
     fn every_row_names_a_setting_of_the_kind_it_saves() {
         let defaults = json!(Settings::default());
         for entry in &PANES {
@@ -1743,6 +1805,15 @@ mod tests {
                     Row::Density => {
                         assert_eq!(defaults["density"], "comfortable");
                         changed(defaults.clone(), "density", json!("compact")).unwrap();
+                    }
+                    Row::Shortcut(kind) => {
+                        let enable = json!({"sidebar_categories": {kind.key(): true}});
+                        let enabled = logic::merged(defaults.clone(), &enable).unwrap();
+                        assert!(enabled.sidebar_categories.iter().any(|key| key == kind.key()));
+                        let disable = json!({"sidebar_categories": {kind.key(): false}});
+                        let disabled = logic::merged(json!(enabled), &disable).unwrap();
+                        assert!(!disabled.sidebar_categories.iter().any(|key| key == kind.key()));
+                        assert_eq!(disabled.sidebar_categories.contains(&"card".into()), kind.key() != "card");
                     }
                     Row::Zoom => {
                         assert_eq!(defaults["ui_zoom"], 100);

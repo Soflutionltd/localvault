@@ -1,3 +1,9 @@
+#[path = "activity.rs"]
+mod activity;
+#[path = "item_history.rs"]
+mod item_history;
+pub use item_history::{ItemAction, ItemEvent, ItemOrigin, ItemPlatform};
+use item_history::{Stamp, StampedItem};
 #[path = "enterprise.rs"]
 mod enterprise;
 
@@ -24,7 +30,7 @@ use crate::import_1pux::{
 use crate::import_csv::{CsvImportReport, parse_1password_csv, parse_csv_universal};
 use crate::import_cxf::{
     CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
-    parse_cxf_json,
+    normalize_b64url_str, parse_cxf_json,
 };
 use crate::kdf::{KdfParams, zeroize_key};
 use crate::migration::{conflicting_fields, contains_key, find_item, unique_keys};
@@ -169,11 +175,13 @@ pub struct Store {
     unlocked: Option<Unlocked>,
     kdf: KdfParams,
     time_override: Option<u64>,
+    activity_days: u8,
     hlc_ts: u64,
     hlc_counter: u32,
     /// The app this store is opened in: vaults its managers closed to that app stay locked.
     /// `None` (tests, tools) enforces nothing.
     app: Option<AppKind>,
+    origin: Option<ItemOrigin>,
 }
 
 impl std::fmt::Debug for Store {
@@ -231,6 +239,7 @@ impl Store {
             conn,
             device_tag: None,
             app: None,
+            origin: None,
             unlocked: Some(Unlocked {
                 signing_seed,
                 exchange_seed,
@@ -240,6 +249,7 @@ impl Store {
             }),
             kdf: params,
             time_override: None,
+            activity_days: 0,
             hlc_ts: 0,
             hlc_counter: 0,
         })
@@ -333,6 +343,7 @@ impl Store {
             conn,
             device_tag: None,
             app: None,
+            origin: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -342,6 +353,7 @@ impl Store {
             }),
             kdf,
             time_override: None,
+            activity_days: 0,
             hlc_ts,
             hlc_counter,
         };
@@ -962,124 +974,6 @@ impl Store {
         self.record_activity_at(self.now(), kind, title, detail, item_id, vault_id)
     }
 
-    pub fn record_activity_at(
-        &self,
-        created_at: u64,
-        kind: &str,
-        title: &str,
-        detail: &str,
-        item_id: Option<uuid::Uuid>,
-        vault_id: Option<uuid::Uuid>,
-    ) -> Result<()> {
-        let unlocked = self.unlocked()?;
-        let mut identity = [0u8; 64];
-        identity[..32].copy_from_slice(&*unlocked.signing_seed);
-        identity[32..].copy_from_slice(&*unlocked.exchange_seed);
-        let mut log_key = derive_activity_log_key(&identity)?;
-        identity.zeroize();
-
-        #[derive(serde::Serialize)]
-        struct Payload<'a> {
-            kind: &'a str,
-            title: &'a str,
-            detail: &'a str,
-            item_id: Option<String>,
-            vault_id: Option<String>,
-        }
-
-        let payload = Payload {
-            kind,
-            title,
-            detail,
-            item_id: item_id.map(|id| id.to_string()),
-            vault_id: vault_id.map(|id| id.to_string()),
-        };
-        let mut plain = serde_json::to_vec(&payload)
-            .map_err(|e| Error::Message(format!("activity json: {e}")))?;
-        let nonce = random_bytes::<24>()?;
-        let ct = aead_encrypt(&log_key, &nonce, b"localvault-activity-log-v1", &plain);
-        plain.zeroize();
-        zeroize_key(&mut log_key);
-        let ct = ct?;
-
-        ensure_activity_and_alerts_tables(&self.conn)?;
-        self.conn.execute(
-            "INSERT INTO activity_log (created_at, nonce, payload_ct) VALUES (?1, ?2, ?3)",
-            params![created_at as i64, nonce.as_slice(), ct.as_slice()],
-        )?;
-        // Cap local activity log at 500 most recent entries per account store.
-        self.conn.execute(
-            "DELETE FROM activity_log WHERE id NOT IN (
-                SELECT id FROM activity_log ORDER BY id DESC LIMIT 500
-            )",
-            [],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_activity(&self, limit: usize) -> Result<Vec<ActivityEvent>> {
-        let unlocked = self.unlocked()?;
-        ensure_activity_and_alerts_tables(&self.conn)?;
-        let cap = limit.clamp(1, 500) as i64;
-        let mut stmt = self.conn.prepare(
-            "SELECT id, created_at, nonce, payload_ct
-             FROM activity_log
-             ORDER BY created_at DESC, id DESC
-             LIMIT ?1",
-        )?;
-        let rows: Vec<(i64, i64, Vec<u8>, Vec<u8>)> = stmt
-            .query_map(params![cap], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-
-        let mut identity = [0u8; 64];
-        identity[..32].copy_from_slice(&*unlocked.signing_seed);
-        identity[32..].copy_from_slice(&*unlocked.exchange_seed);
-        let mut log_key = derive_activity_log_key(&identity)?;
-        identity.zeroize();
-
-        #[derive(serde::Deserialize)]
-        struct Payload {
-            kind: String,
-            title: String,
-            detail: String,
-            item_id: Option<String>,
-            vault_id: Option<String>,
-        }
-
-        let mut out = Vec::with_capacity(rows.len());
-        for (id, created_at, nonce_vec, ct) in rows {
-            let Ok(nonce): std::result::Result<[u8; 24], _> = nonce_vec.try_into() else {
-                continue;
-            };
-            let Ok(mut plain) = aead_decrypt(&log_key, &nonce, b"localvault-activity-log-v1", &ct)
-            else {
-                continue;
-            };
-            let parsed: std::result::Result<Payload, _> = serde_json::from_slice(&plain);
-            plain.zeroize();
-            if let Ok(p) = parsed {
-                out.push(ActivityEvent {
-                    id,
-                    created_at: created_at.max(0) as u64,
-                    kind: p.kind,
-                    title: p.title,
-                    detail: p.detail,
-                    item_id: p.item_id,
-                    vault_id: p.vault_id,
-                });
-            }
-        }
-        zeroize_key(&mut log_key);
-        Ok(out)
-    }
-
     // Local to this store, never part of a sync event. Separate associated data
     // prevents substitution of an activity record for a Watchtower result.
     fn watchtower_key(&self) -> Result<Zeroizing<[u8; 32]>> {
@@ -1315,6 +1209,7 @@ impl Store {
             conn,
             device_tag: None,
             app: None,
+            origin: None,
             unlocked: Some(Unlocked {
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
@@ -1324,6 +1219,7 @@ impl Store {
             }),
             kdf,
             time_override: None,
+            activity_days: 0,
             hlc_ts,
             hlc_counter,
         };
@@ -1471,7 +1367,7 @@ impl Store {
             item.deleted = true;
             item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
             item.key_version = version;
-            let payload = seal_item(&dek, &item)?;
+            let payload = seal_item(&dek, &item, Stamp::new(ItemOrigin::System, ItemAction::Rekeyed))?;
             delete_ops.push(self.sign_op(&item, payload)?);
         }
         let removal = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
@@ -1881,7 +1777,7 @@ impl Store {
         for mut item in plaintext {
             item.key_version = new_version;
             item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
-            let payload = seal_item(&new_dek, &item)?;
+            let payload = seal_item(&new_dek, &item, Stamp::new(ItemOrigin::System, ItemAction::Rekeyed))?;
             ops.push(self.sign_op(&item, payload)?);
         }
         let mut removals = Vec::new();
@@ -3110,8 +3006,10 @@ impl Store {
             return Err(Error::AccessDenied);
         }
         let id = draft.id.unwrap_or_else(random_uuid);
+        let row = self.find_item_row(id)?;
+        let existing_row = row.is_some();
         let (existing_archived, existing_attachments, existing_passkeys, existing_link, previous) =
-            if let Some(existing) = self.find_item_row(id)? {
+            if let Some(existing) = row {
                 if existing.vault_id != vault_id {
                     return Err(Error::Message("entrée rattachée à un autre coffre".into()));
                 }
@@ -3178,7 +3076,12 @@ impl Store {
             key_version: version,
             link_id: existing_link,
         };
-        self.commit_item(&item, ts, counter)?;
+        let action = match previous.as_ref() {
+            None if !existing_row => ItemAction::Created,
+            Some(old) if old.password != item.password => ItemAction::PasswordChanged,
+            _ => ItemAction::Edited,
+        };
+        self.commit_item(&item, ts, counter, action)?;
         if item.link_id.is_some()
             && let Some(previous) = previous.as_ref()
             && !previous.same_linked_content(&item)
@@ -3335,7 +3238,7 @@ impl Store {
         let mut counter = self.hlc_counter;
         item.passkeys.push(passkey);
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::PasskeyAdded)?;
         Ok(item)
     }
 
@@ -3353,7 +3256,7 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::PasskeyRemoved)?;
         Ok(item)
     }
 
@@ -3548,7 +3451,7 @@ impl Store {
             let mut ts = self.hlc_ts;
             let mut counter = self.hlc_counter;
             item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-            self.commit_item(&item, ts, counter)?;
+            self.commit_item(&item, ts, counter, ItemAction::PasskeyUsed)?;
         }
         Ok(output)
     }
@@ -3570,7 +3473,7 @@ impl Store {
         item.attachments.push(attachment);
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::AttachmentAdded)?;
         Ok(item)
     }
 
@@ -3593,7 +3496,7 @@ impl Store {
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::AttachmentRemoved)?;
         Ok(item)
     }
 
@@ -3608,7 +3511,7 @@ impl Store {
         item.favorite = favorite;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, if favorite { ItemAction::Favorited } else { ItemAction::Unfavorited })?;
         Ok(item)
     }
 
@@ -3623,7 +3526,7 @@ impl Store {
         item.archived = archived;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, if archived { ItemAction::Archived } else { ItemAction::Unarchived })?;
         Ok(item)
     }
 
@@ -3642,7 +3545,7 @@ impl Store {
         item.purged = false;
         item.updated = Hlc::tick(&mut ts, &mut counter, now, self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)
+        self.commit_item(&item, ts, counter, ItemAction::Deleted)
     }
 
     pub fn move_item(&mut self, item_id: uuid::Uuid, target_vault_id: uuid::Uuid) -> Result<Item> {
@@ -3735,7 +3638,7 @@ impl Store {
         item.purged = false;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::Restored)?;
         Ok(item)
     }
 
@@ -3762,7 +3665,7 @@ impl Store {
         item.purged = true;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
         item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter)
+        self.commit_item(&item, ts, counter, ItemAction::Purged)
     }
 
     pub fn empty_trash(&mut self) -> Result<u64> {
@@ -3831,6 +3734,30 @@ impl Store {
                 .then(left.id.cmp(&right.id))
         });
         Ok(items)
+    }
+
+    /// Search only the requested vault and never return archived records to the caller.
+    pub fn search_archived_titles(&self, vault_id: uuid::Uuid, query: &str) -> Result<Vec<String>> {
+        self.require_open(vault_id)?;
+        if !self.vault_role(vault_id)?.can_reveal_secret() {
+            return Err(Error::AccessDenied);
+        }
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Err(Error::Message("Missing archive search term".into()));
+        }
+        let mut titles = Vec::new();
+        for row in self.raw_items(vault_id)? {
+            if row.deleted {
+                continue;
+            }
+            let item = self.decrypt_row(&row)?;
+            if item.archived && !item.purged && item.title.to_lowercase().contains(&query) {
+                titles.push(item.title.clone());
+            }
+        }
+        titles.sort();
+        Ok(titles)
     }
 
     pub fn list_archived_items(&self) -> Result<Vec<Item>> {
@@ -3913,7 +3840,7 @@ impl Store {
         let drafts = parse_1password_csv(csv_text)?;
         let mut count = 0u64;
         for draft in drafts {
-            self.put_item(vault_id, draft)?;
+            self.with_origin(ItemOrigin::Import, |store| store.put_item(vault_id, draft))?;
             count += 1;
         }
         Ok(count)
@@ -3961,7 +3888,7 @@ impl Store {
                 continue;
             }
 
-            let saved = self.put_item(vault_id, draft)?;
+            let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(vault_id, draft))?;
             existing.push(saved);
             imported += 1;
             if draft_has_totp {
@@ -4137,9 +4064,9 @@ impl Store {
 
                 let att_count = entry.draft.attachments.len() as u64;
                 let pk_count = entry.draft.passkeys.len() as u64;
-                let item = self.put_item(target_vault_id, entry.draft)?;
+                let item = self.with_origin(ItemOrigin::Import, |store| store.put_item(target_vault_id, entry.draft))?;
                 if entry.archived {
-                    self.archive_item(item.id, true)?;
+                    self.with_origin(ItemOrigin::Import, |store| store.archive_item(item.id, true))?;
                     archived += 1;
                 }
                 existing_in_vault.push(item);
@@ -4180,7 +4107,7 @@ impl Store {
                 .iter()
                 .any(|a| a.name == att.name && a.size == att.size && a.data_b64 == att.data_b64);
             if !duplicate {
-                current = self.add_attachment(current.id, att)?;
+                current = self.with_origin(ItemOrigin::Import, |store| store.add_attachment(current.id, att))?;
                 added_atts += 1;
             }
         }
@@ -4264,7 +4191,7 @@ impl Store {
                 attachments: current.attachments.clone(),
                 passkeys: current.passkeys.clone(),
             };
-            current = self.put_item(current.vault_id, updated_draft)?;
+            current = self.with_origin(ItemOrigin::Import, |store| store.put_item(current.vault_id, updated_draft))?;
         }
 
         Ok((current, added_atts > 0 || updated_meta, added_atts, added_pks))
@@ -4276,7 +4203,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_file(path)?;
-        self.apply_parsed_cxf(parsed, target_vault_id)
+        self.apply_parsed_cxf(parsed, target_vault_id, false)
     }
 
     pub fn import_cxf_json(
@@ -4285,7 +4212,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
-        self.apply_parsed_cxf(parsed, target_vault_id)
+        self.apply_parsed_cxf(parsed, target_vault_id, false)
     }
 
     /// Apple hands off a live credential. Check every key before writing the first entry.
@@ -4300,7 +4227,10 @@ impl Store {
                 crate::passkey::validate_transferred_key(key)?;
             }
         }
-        self.apply_parsed_cxf(parsed, target_vault_id)
+        if target_vault_id.is_none() && parsed.source_accounts != 1 {
+            return Err(Error::Message("Select one source account".into()));
+        }
+        self.apply_parsed_cxf(parsed, target_vault_id, true)
     }
 
     pub fn export_cxf_json(
@@ -4336,29 +4266,45 @@ impl Store {
         )
     }
 
+    /// Incoming device transfers can only enrich a single account's known vaults.
+    pub fn import_credential_exchange(&mut self, payload: &str) -> Result<CxfImportReport> {
+        let parsed = parse_cxf_json(payload)?;
+        if parsed.source_accounts != 1 {
+            return Err(Error::Message("Select one source account".into()));
+        }
+        self.apply_parsed_cxf(parsed, None, true)
+    }
+
     fn apply_parsed_cxf(
         &mut self,
         parsed: ParsedCxf,
         target_vault_id: Option<uuid::Uuid>,
+        transfer: bool,
     ) -> Result<CxfImportReport> {
-        let default_vault_id = match target_vault_id {
-            Some(vid) => vid,
-            None => self.ensure_personal_vault()?,
+        let default_vault = match (target_vault_id, transfer) {
+            (Some(id), _) => Some(id),
+            (None, false) => Some(self.ensure_personal_vault()?),
+            (None, true) => None,
         };
-        let writable_vaults: HashSet<uuid::Uuid> = self
-            .list_vaults()?
-            .into_iter()
+        let vaults = self.list_vaults()?;
+        let writable_vaults: HashSet<uuid::Uuid> = vaults.iter()
             .filter(|v| v.role.can_write())
             .map(|v| v.id)
             .collect();
-        if !writable_vaults.contains(&default_vault_id) { return Err(Error::AccessDenied) }
+        if default_vault.is_some_and(|id| !writable_vaults.contains(&id)) {
+            return Err(Error::AccessDenied);
+        }
         let mut vaults_created = Vec::new();
         let mut all_existing = self.list_all_items()?;
         all_existing.extend(self.list_archived_items()?);
-        all_existing.retain(|item| writable_vaults.contains(&item.vault_id)
-            && target_vault_id.is_none_or(|id| id == item.vault_id));
+        // Direct transfers must detect existing credentials even in read-only shares.
+        if !transfer {
+            all_existing.retain(|item| writable_vaults.contains(&item.vault_id)
+                && target_vault_id.is_none_or(|id| id == item.vault_id));
+        }
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
+        let mut items_deferred = 0u64;
         let mut passkeys_imported = 0u64;
         let mut passkeys_skipped = 0u64;
         let total_items = parsed.items.len() as u64;
@@ -4366,22 +4312,60 @@ impl Store {
         for entry in parsed.items {
             let mut draft = entry.draft;
             passkeys_skipped += unique_keys(&mut draft)?;
-            let scoped = target_vault_id.is_some() || entry.collection_name.is_some();
-            let resolved_vault_id = if let Some(vid) = target_vault_id {
-                vid
-            } else if let Some(coll) = entry.collection_name.as_deref() {
-                self.resolve_1pux_target_vault(coll, "", &mut vaults_created)?
+            let name = entry.collection_name.as_deref().unwrap_or("").trim();
+            let lower = name.to_lowercase();
+            let destination = if transfer && target_vault_id.is_none() {
+                let personal = matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
+                let mut candidates = vaults.iter().filter(|v| {
+                    if personal { v.kind == VaultKind::Personal }
+                    else { v.kind != VaultKind::Personal && v.name.trim().to_lowercase() == lower }
+                });
+                candidates.next().filter(|v| {
+                    !name.is_empty() && !parsed.ambiguous_collections.contains(&lower)
+                        && candidates.next().is_none() && v.role.can_write()
+                        && draft.kind == ItemKind::Login
+                }).map(|v| v.id)
+            } else if let Some(vid) = target_vault_id {
+                Some(vid)
+            } else if !name.is_empty() {
+                Some(self.resolve_1pux_target_vault(name, "", &mut vaults_created)?)
+            } else if entry.collection_name.is_none() {
+                default_vault
             } else {
-                default_vault_id
+                None
             };
-
-            // A collection is a boundary. Without one, only a unique account may match.
-            let matched_idx = find_item(&all_existing, &draft, scoped.then_some(resolved_vault_id), false)?;
+            let Some(resolved_vault_id) = destination else {
+                items_deferred += 1;
+                continue;
+            };
+            let matched_idx = if transfer {
+                match cxf_match(&all_existing, &draft, resolved_vault_id, true) {
+                    CxfMatch::Existing(index) => Some(index),
+                    CxfMatch::New if target_vault_id.is_none() => None,
+                    // Selecting one key must never create a second login, even on a stale device.
+                    CxfMatch::New | CxfMatch::Deferred => {
+                        items_deferred += 1;
+                        continue;
+                    }
+                }
+            } else {
+                let scoped = target_vault_id.is_some() || entry.collection_name.is_some();
+                find_item(&all_existing, &draft, scoped.then_some(resolved_vault_id), false)?
+            };
             if let Some(idx) = matched_idx {
                 if all_existing[idx].vault_id != resolved_vault_id {
                     return Err(Error::AmbiguousImport);
                 }
                 let mut existing = all_existing[idx].clone();
+                // Only a scoped, key-only file can supplement an archived credential.
+                // Live transfers never edit archives, linked entries, or ambiguous accounts.
+                if existing.link_id.is_some() || (existing.archived && (transfer
+                    || (target_vault_id.is_none() && entry.collection_name.is_none())
+                    || draft.passkeys.is_empty() || !draft.password.is_empty() || draft.totp_uri.is_some()))
+                {
+                    items_deferred += 1;
+                    continue;
+                }
                 let mut changed = false;
 
                 for pk in draft.passkeys {
@@ -4428,13 +4412,13 @@ impl Store {
                         attachments: existing.attachments.clone(),
                         passkeys: existing.passkeys.clone(),
                     };
-                    let saved = self.put_item(existing.vault_id, updated_draft)?;
+                    let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(existing.vault_id, updated_draft))?;
                     all_existing[idx] = saved;
                     items_updated += 1;
                 }
             } else {
                 let pk_count = draft.passkeys.len() as u64;
-                let saved = self.put_item(resolved_vault_id, draft)?;
+                let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(resolved_vault_id, draft))?;
                 all_existing.push(saved);
                 items_created += 1;
                 passkeys_imported += pk_count;
@@ -4448,6 +4432,7 @@ impl Store {
             passkeys_imported,
             passkeys_skipped,
             total_items,
+            items_deferred,
         })
     }
 
@@ -5090,14 +5075,14 @@ impl Store {
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
         item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        self.commit_item(&item, ts, counter)?;
+        self.commit_item(&item, ts, counter, ItemAction::Edited)?;
         Ok(item)
     }
 
-    fn commit_item(&mut self, item: &Item, ts: u64, counter: u32) -> Result<()> {
+    fn commit_item(&mut self, item: &Item, ts: u64, counter: u32, action: ItemAction) -> Result<()> {
         self.require_open(item.vault_id)?;
         let dek = self.copy_dek(item.vault_id, item.key_version)?;
-        let payload = seal_item(&dek, item)?;
+        let payload = seal_item(&dek, item, Stamp::new(self.write_origin(), action))?;
         let op = self.sign_op(item, payload)?;
         let tx = self.conn.transaction()?;
         insert_op(&tx, &op)?;
@@ -5574,8 +5559,8 @@ impl Store {
     }
 }
 
-fn seal_item(dek: &[u8; 32], item: &Item) -> Result<Vec<u8>> {
-    let mut json = serde_json::to_vec(item).map_err(|err| Error::Message(err.to_string()))?;
+fn seal_item(dek: &[u8; 32], item: &Item, provenance: Stamp) -> Result<Vec<u8>> {
+    let mut json = serde_json::to_vec(&StampedItem { item, provenance }).map_err(|err| Error::Message(err.to_string()))?;
     let nonce = random_bytes::<24>()?;
     let aad = item_aad(
         item.vault_id.as_bytes(),
@@ -6781,6 +6766,7 @@ fn ensure_activity_and_alerts_tables(conn: &Connection) -> Result<()> {
             nonce BLOB NOT NULL,
             payload_ct BLOB NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS activity_time ON activity_log(created_at, id);
         CREATE TABLE IF NOT EXISTS dismissed_alerts (
             alert_key TEXT PRIMARY KEY,
             dismissed_at INTEGER NOT NULL
@@ -6923,6 +6909,64 @@ fn sql_i64(value: u64) -> i64 {
 
 fn sql_err(err: Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+}
+
+enum CxfMatch {
+    New,
+    Existing(usize),
+    Deferred,
+}
+
+fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfer: bool) -> CxfMatch {
+    let user = draft.username.trim();
+    let mut matched = None;
+    let mut elsewhere = false;
+    let hosts: HashSet<_> = draft.urls.iter().filter_map(|url| crate::model::normalize_host(url))
+        .chain(draft.passkeys.iter().map(|pk| pk.rp_id.to_lowercase())).collect();
+    for (index, item) in existing.iter().enumerate() {
+        let same_key = draft.passkeys.iter().any(|pk| !pk.credential_id.is_empty()
+            && item.passkeys.iter().any(|known| normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&pk.credential_id)
+                && known.rp_id.eq_ignore_ascii_case(&pk.rp_id)));
+        let same_user = item.username.trim().eq_ignore_ascii_case(user);
+        if !same_key && (draft.kind != item.kind
+            || (!same_user && !user.is_empty() && !item.username.trim().is_empty())) {
+            continue;
+        }
+        let same_title = draft.title.trim().eq_ignore_ascii_case(item.title.trim());
+        let same_host = item.urls.iter().filter_map(|url| crate::model::normalize_host(url))
+            .any(|host| hosts.contains(&host)
+                || draft.passkeys.iter().any(|pk| !pk.rp_id.is_empty()
+                    && (host == format!("www.{}", pk.rp_id.to_lowercase()) || same_title || (!pk.rp_name.is_empty() && pk.rp_name.trim().eq_ignore_ascii_case(item.title.trim())))
+                    && host.ends_with(&format!(".{}", pk.rp_id.to_lowercase()))
+                    && hosts_match(&host, &pk.rp_id)))
+            || item.passkeys.iter().any(|pk| hosts.contains(&pk.rp_id.to_lowercase()));
+        if !same_key && !same_host && !same_title {
+            if transfer && same_user && item.urls.iter().any(|url| hosts.iter().any(|host| hosts_match(url, host))) {
+                return CxfMatch::Deferred;
+            }
+            continue;
+        }
+        if item.vault_id != vault_id {
+            if transfer && same_key {
+                return CxfMatch::Deferred;
+            }
+            elsewhere = true;
+            continue;
+        }
+        // Never guess between identities, restore an archive, or attach a secret to a namesake.
+        if item.archived || item.link_id.is_some() || matched.is_some() || !same_user || item.kind != draft.kind
+            || (!same_key && !same_host && !hosts.is_empty() && !item.urls.is_empty())
+            || (transfer && !same_key && (user.is_empty() || !same_host))
+        {
+            return CxfMatch::Deferred;
+        }
+        matched = Some(index);
+    }
+    match matched {
+        Some(index) => CxfMatch::Existing(index),
+        None if transfer && elsewhere => CxfMatch::Deferred,
+        None => CxfMatch::New,
+    }
 }
 
 /// The keys of one vault, kept by the desktop app in the system keychain so AI agents can read

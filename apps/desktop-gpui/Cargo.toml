@@ -1,6 +1,6 @@
 [package]
 name = "localvault-gpui"
-version = "0.1.24"
+version = "0.1.25"
 description = "Pilot of the LocalVault desktop interface written in Rust with GPUI"
 edition = "2024"
 license-file = "../../LICENSE"
@@ -92,4 +92,8 @@ role = "viewer"
 schemes = ["otpauth"]
 # Keep the development examples' unwind tables within the macOS linker's 16 MiB limit.
 [profile.dev.package.localvault-gpui]
+opt-level = 1
+
+# The test binary also links the desktop engine and exceeds the macOS unwind table limit.
+[profile.test.package.vault-desktop-engine]
 opt-level = 1

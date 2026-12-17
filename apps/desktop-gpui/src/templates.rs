@@ -70,6 +70,10 @@ impl Template {
     pub fn key(self) -> &'static str { self.info().0 }
     pub fn label(self) -> &'static str { self.info().1 }
     pub fn plural(self) -> &'static str { self.info().2 }
+    pub fn shortcut_label(self) -> &'static str {
+        crate::language::tr(if self == Native(ItemKind::Card) { "Payment cards" } else { self.plural() })
+    }
+
     pub fn primary(self) -> bool { ALL[..7].contains(&self) }
 
     fn info(self) -> (&'static str, &'static str, &'static str) {

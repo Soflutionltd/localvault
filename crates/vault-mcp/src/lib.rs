@@ -307,7 +307,9 @@ mod tests {
         .await
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 20);
+        assert!(tools.iter().any(|tool| tool["name"] == "search_archived_titles"
+            && tool["inputSchema"]["required"] == json!(["vault_id", "query"])));
         for tool in tools {
             assert!(tool["inputSchema"]["type"] == "object", "{}", tool["name"]);
         }

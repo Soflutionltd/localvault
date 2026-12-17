@@ -80,7 +80,7 @@ pub use security::{
     hibp_prefix_and_suffix, is_insecure_http_url, is_very_weak_password, is_weak_password,
     parse_hibp_range_response, sha1_hex_upper,
 };
-pub use store::{AgentVaultKeys, AgentVaultReader, BackupInfo, DeviceCode, Store};
+pub use store::{ItemAction, ItemEvent, ItemOrigin, ItemPlatform, AgentVaultKeys, AgentVaultReader, BackupInfo, DeviceCode, Store};
 pub use tfa_directory::{
     PASSKEYS_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_TOTP_URL,
     TfaDirectoryMatch, bundled_domain_count, lookup_passkey_support, lookup_tfa_support,

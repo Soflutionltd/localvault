@@ -17,7 +17,7 @@ fn save_zoom(engine: Option<Engine>, step: ZoomStep) -> Result<u16, String> {
         .map_err(|err| format!("Réglages illisibles : {err}"))?;
     let zoom = zoom_after(settings.ui_zoom, step);
     settings.ui_zoom = zoom;
-    engine.run(Command::SaveSettings { settings })?;
+    engine.run(Command::SaveSettings { settings: Box::new(settings) })?;
     Ok(zoom)
 }
 

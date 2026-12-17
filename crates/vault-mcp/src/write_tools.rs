@@ -262,6 +262,20 @@ pub fn schemas() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "search_archived_titles",
+            "description": "Find archived titles containing a term in a single unlocked vault. Returns only titles. Never restores entries.",
+            "annotations": annotations(true, false),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vault_id": { "type": "string", "format": "uuid" },
+                    "query": { "type": "string", "minLength": 1 }
+                },
+                "required": ["vault_id", "query"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "password_health",
             "description": "List items whose password is weak, reused, found in known breaches, or used on a plain http address. Never returns passwords.",
             "annotations": annotations(true, false),
@@ -287,7 +301,7 @@ pub fn build_request(tool_name: &str, args: &Value) -> Option<Result<Value, Stri
     let request = match tool_name {
         "create_item" | "update_item" | "set_password" | "move_item" | "copy_item"
         | "archive_item" | "restore_item" | "delete_item" | "get_field" | "password_health"
-        | "audit_log" => Ok(forward(&format!("mcp_{tool_name}"), args)),
+        | "search_archived_titles" | "audit_log" => Ok(forward(&format!("mcp_{tool_name}"), args)),
         "generate_password" => Ok(generate_request(args)),
         "add_attachment" => attachment_upload(args),
         "get_attachment" => check_save_to(args).map(|()| forward("mcp_get_attachment", args)),

@@ -50,7 +50,14 @@ pub(super) fn run() {
             totp_uri: None, notes: String::new().into(), custom_fields: Vec::new(), tags: Vec::new(),
             favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
         }).unwrap();
+        if insights {
+            store.with_origin(vault_core::ItemOrigin::Agent, |writer| writer.set_favorite(item.id, true)).unwrap();
+            store.with_origin(vault_core::ItemOrigin::Browser, |writer| writer.set_favorite(item.id, false)).unwrap();
+        }
         store.record_activity("item_created", "Élément enregistré.", "", Some(item.id), Some(vault)).unwrap();
+        if insights {
+            store.record_activity("agent", &item.title, "item read by an agent", Some(item.id), Some(vault)).unwrap();
+        }
     }
     if std::env::args().nth(2).as_deref() == Some("--navigation") {
         let vault = store.list_vaults().unwrap()[0].id;
@@ -65,6 +72,11 @@ pub(super) fn run() {
                 custom_fields: Vec::new(), tags: Vec::new(), favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
             }).unwrap();
         }
+    }
+    let cards = std::env::args().nth(2).as_deref() == Some("--cards");
+    let shortcuts = std::env::args().nth(2).as_deref() == Some("--shortcuts");
+    if insights || cards || shortcuts {
+        localvault_gpui::language::apply("fr");
     }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
 
@@ -125,10 +137,12 @@ pub(super) fn run() {
         click(&mut cx, 1089., 111.);
         shoot(&mut cx, "entry-alerts.png");
         click(&mut cx, 1089., 111.);
-        scroll(&mut cx, 740., 500., 900.);
-        click(&mut cx, 603., 697.);
-        scroll(&mut cx, 740., 500., 900.);
+        shoot(&mut cx, "entry-summary.png");
+        click(&mut cx, 714., 181.);
         shoot(&mut cx, "entry-journal.png");
+        click(&mut cx, 714., 181.);
+        scroll(&mut cx, 740., 500., 900.);
+        shoot(&mut cx, "entry-last-use.png");
         return;
     }
     // A quick check of the collection editor without visiting every other screen.
@@ -136,6 +150,30 @@ pub(super) fn run() {
         click(&mut cx, 116., 69.);
         click(&mut cx, 90., 301.);
         shoot(&mut cx, "collections.png");
+        return;
+    }
+    if shortcuts {
+        shoot(&mut cx, "sidebar.png");
+        click(&mut cx, 207., 121.);
+        shoot(&mut cx, "sidebar-add.png");
+        click(&mut cx, 550., 260.);
+        cx.simulate_event(window.into(), MouseDownEvent {
+            button: MouseButton::Right,
+            position: point(px(105.), px(157.)),
+            ..Default::default()
+        });
+        shoot(&mut cx, "sidebar-remove.png");
+        return;
+    }
+    if cards {
+        click(&mut cx, 116., 157.);
+        click(&mut cx, 380., 158.);
+        shoot(&mut cx, "cards.png");
+        click(&mut cx, 116., 69.);
+        click(&mut cx, 63., 423.);
+        shoot(&mut cx, "settings.png");
+        click(&mut cx, 120., 143.);
+        shoot(&mut cx, "settings-sidebar.png");
         return;
     }
     shoot(&mut cx, "main-empty.png");
@@ -203,11 +241,13 @@ pub(super) fn run() {
     shoot(&mut cx, "picker-more.png");
     click(&mut cx, 760., 290.);
     shoot(&mut cx, "editor-new-card.png");
+    scroll(&mut cx, 570., 400., 950.);
+    shoot(&mut cx, "editor-card-billing.png");
     click(&mut cx, 833., 72.);
 
     // An entry of the bin, with the way back.
     click(&mut cx, 931., 181.);
-    click(&mut cx, 116., 450.);
+    click(&mut cx, 116., 522.);
     click(&mut cx, 380., 160.);
     shoot(&mut cx, "trash.png");
 
@@ -225,7 +265,7 @@ pub(super) fn run() {
 
     // The tags of the sidebar and the menu of the account.
     click(&mut cx, 479., 75.);
-    click(&mut cx, 40., 390.);
+    click(&mut cx, 40., 426.);
     click(&mut cx, 116., 69.);
     shoot(&mut cx, "menu-account.png");
     click(&mut cx, 90., 301.);
@@ -234,7 +274,7 @@ pub(super) fn run() {
 
     // The security page, the entries of its first card, then the help menu.
     click(&mut cx, 700., 400.);
-    click(&mut cx, 116., 193.);
+    click(&mut cx, 116., 229.);
     shoot(&mut cx, "watchtower.png");
     click(&mut cx, 380., 478.);
     shoot(&mut cx, "watchtower-issue.png");
@@ -245,8 +285,10 @@ pub(super) fn run() {
     // list of choices unfolded. Nothing is changed: the pictures only read.
     click(&mut cx, 700., 400.);
     click(&mut cx, 116., 69.);
-    click(&mut cx, 63., 460.);
+    click(&mut cx, 63., 423.);
     shoot(&mut cx, "settings.png");
+    click(&mut cx, 120., 143.);
+    shoot(&mut cx, "settings-sidebar.png");
     click(&mut cx, 120., 179.);
     click(&mut cx, 880., 352.);
     shoot(&mut cx, "settings-security.png");
@@ -254,9 +296,8 @@ pub(super) fn run() {
 
     // The payment cards: the mark of the network, the masked number, and the card opened.
     click(&mut cx, 116., 121.);
-    click(&mut cx, 340., 75.);
-    click(&mut cx, 340., 228.);
-    click(&mut cx, 380., 128.);
+    click(&mut cx, 116., 155.);
+    click(&mut cx, 380., 158.);
     shoot(&mut cx, "cards.png");
 
     // The same page on a vault with things to fix: a shared password, a weak one, an http site.

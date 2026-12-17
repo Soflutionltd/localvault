@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
@@ -12,6 +13,7 @@ import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/settings_screen.dart';
+import 'package:mobile/widgets/activity_labels.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/services/transfer_key.dart';
 import 'package:mobile/widgets/transfer_picker.dart';
@@ -83,7 +85,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     CredentialExchangeBridge.setHandlers(
       onReady: _drainCredentialExchange,
       onError: (msg) {
-        if (mounted) _snack(msg);
+        if (mounted) _snack(credentialTransferError(msg));
       },
     );
     _refreshAll();
@@ -135,14 +137,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) await _refreshAll(silent: true);
   }
 
+  bool _locking = false;
+
   Future<void> _autoUnlockSavedSecondaryAccounts() async {
     try {
       final accounts = await listAccounts();
+      if (!mounted || _locking) return;
       final activeBefore = accounts.where((a) => a.active).firstOrNull?.id;
       var unlockedAny = false;
       for (final acc in accounts) {
+        if (!mounted || _locking) return;
         if (acc.isPrimary || acc.unlocked) continue;
         final saved = await BiometricStore.readAccountSecret(acc.id);
+        if (!mounted || _locking) return;
         if (saved == null || saved.isEmpty) continue;
         try {
           await unlockSecondaryAccount(
@@ -153,13 +160,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           unlockedAny = true;
         } catch (_) {}
       }
+      if (!mounted || _locking) return;
       if (unlockedAny) {
         if (activeBefore != null) {
           try {
             await setActiveAccount(accountId: activeBefore);
           } catch (_) {}
         }
-        if (mounted) await _refreshAll(silent: true);
+        if (mounted && !_locking) await _refreshAll(silent: true);
       }
     } catch (_) {}
   }
@@ -180,7 +188,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _credentialExchangeBusy = true;
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
-      if (err != null && err.isNotEmpty && mounted) _snack(err);
+      if (err != null && err.isNotEmpty && mounted) _snack(credentialTransferError(err));
       while (mounted) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
@@ -197,12 +205,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           }
           continue;
         }
+        final source = credentialTransferSource(payload);
+        if (source == null) {
+          await CredentialExchangeBridge.ackPendingPayload();
+          if (mounted) {
+            _snack(_french
+                ? 'Sélectionnez un seul compte source et relancez le transfert.'
+                : 'Select one source account and start the transfer again.');
+          }
+          continue;
+        }
         final accounts = await listAccounts();
         final active = accounts.where((account) => account.active).firstOrNull;
         final vaults = (await listVaults()).where((vault) =>
           const {'owner', 'editor', 'admin', 'manager', 'coowner'}.contains(vault.role)).toList();
         if (!mounted || active == null || !active.unlocked || _accountTotpPageOpen) return;
-        final selection = await chooseTransfer(context, keys, active.name, vaults);
+        final destination = active.name.trim().isEmpty ? active.email : active.name;
+        final selection = await chooseTransfer(context, keys, destination, vaults, source: source);
         if (!mounted) return;
         if (selection == null) {
           await CredentialExchangeBridge.ackPendingPayload();
@@ -211,19 +230,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final (:key, :target) = selection;
         final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
         if (!mounted || current?.id != active.id || _accountTotpPageOpen) return;
-        final report = await importCxfJson(jsonPayload: key?.selectedPayload() ?? payload, targetVaultId: target);
+        final report = await importCredentialExchange(
+          jsonPayload: key == null ? payload : key.selectedPayload(vaultId: target!),
+          accountId: active.id,
+        );
         await CredentialExchangeBridge.ackPendingPayload();
         if (!mounted) return;
         await _refreshAll(silent: true);
         if (!mounted) return;
-        final summary = _french
-          ? 'Clés ajoutées ${report.passkeysImported} · Déjà présentes ${report.passkeysSkipped} · Fiches créées ${report.itemsCreated} · Complétées ${report.itemsUpdated}'
-          : 'Passkeys added ${report.passkeysImported} · Already saved ${report.passkeysSkipped} · Entries created ${report.itemsCreated} · Updated ${report.itemsUpdated}';
-        _snack(summary);
-        unawaited(_syncTransfer());
+        if (report.itemsUpdated + report.itemsCreated > BigInt.zero) {
+          unawaited(_syncTransfer());
+        }
+        _snack(credentialTransferSummary(report, french: _french));
       }
     } catch (_) {
-      if (mounted) _snack(_french ? 'Transfert interrompu. Vérifiez les fiches en double et le coffre choisi.' : 'Transfer interrupted. Check for duplicate logins and verify the destination vault.');
+      if (mounted) {
+        final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+        _snack(fr
+            ? 'Transfert interrompu. Vérifiez le compte déverrouillé avant de réessayer.'
+            : 'Transfer interrupted. Check the unlocked account before retrying.');
+      }
     } finally {
       _credentialExchangeBusy = false;
     }
@@ -457,6 +483,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _lockNow({bool clearAutofill = false}) async {
+    if (!mounted || _locking) return;
+    _locking = true;
     if (clearAutofill) {
       await AutofillBridge.clearIndex();
     }
@@ -689,12 +717,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _vaults.where((v) => v.id == _selectedVaultId).map((v) => v.name).firstOrNull ?? 'LocalVault';
   }
 
-  Future<void> _openWatchtowerSheet() async {
+  Future<void> _openWatchtowerSheet({bool openJournal = false}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => WatchtowerSheet(
+        openJournal: openJournal,
         initialAudit: _audit,
         hibpEnabled: _hibpEnabled,
         onSetHibpEnabled: (enabled) async {
@@ -723,6 +752,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => SettingsScreen(
+          onOpenJournal: () => _openWatchtowerSheet(openJournal: true),
           accounts: _accounts,
           activeAccount: _activeAccount,
           vaults: _vaults,
@@ -1693,6 +1723,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
       await BiometricStore.copySecretWithAutoClear(value);
+      try {
+        await recordFieldUsage(accountId: detail.sourceAccountId, itemId: detail.id,
+            vaultId: detail.vaultId, copied: true);
+      } catch (_) {
+        if (mounted) _snack(activityText('Local activity unavailable.'));
+        return;
+      }
+      if (!mounted) return;
       HapticFeedback.lightImpact();
       _snack('${ref.fieldLabel} ($itemTitle) copié.');
     } catch (err) {
@@ -3024,4 +3062,42 @@ class _CreateVaultDialogState extends State<_CreateVaultDialog> {
       ],
     );
   }
+}
+
+
+String credentialTransferError(String code) {
+  final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+  if (code == 'missing_transfer_token') {
+    return fr
+        ? 'Autorisation manquante. Relancez le transfert depuis l’application source.'
+        : 'Missing authorization. Start the transfer again in the source app.';
+  }
+  return fr
+      ? 'Le transfert a échoué. Vérifiez le compte source avant de réessayer.'
+      : 'Transfer failed. Check the source account before retrying.';
+}
+
+/// Limit the confirmation to the source name. A payload can contain passwords and keys.
+String? credentialTransferSource(String payload) {
+  final document = jsonDecode(payload);
+  if (document is! Map || document['accounts'] is! List) return null;
+  final accounts = document['accounts'] as List;
+  if (accounts.length != 1 || accounts.first is! Map) return null;
+  final account = accounts.first as Map;
+  final labels = [document['exporter'], account['email'], account['userName']]
+      .whereType<String>()
+      .map((label) => label.trim())
+      .where((label) => label.isNotEmpty)
+      .take(2);
+  return labels.isEmpty ? null : labels.join(' · ');
+}
+
+String credentialTransferSummary(MobileCxfReport report, {required bool french}) {
+  final created = report.itemsCreated;
+  final updated = report.itemsUpdated;
+  final keys = report.passkeysImported;
+  final deferred = report.itemsDeferred;
+  return french
+      ? 'Créations : $created · Mises à jour : $updated · Clés ajoutées : $keys · À vérifier : $deferred'
+      : 'Created $created · Updated $updated · Passkeys added $keys · To review $deferred';
 }

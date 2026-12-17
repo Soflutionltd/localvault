@@ -7,8 +7,9 @@ Future<TransferSelection?> chooseTransfer(
   BuildContext context,
   List<TransferKey> keys,
   String accountName,
-  List<MobileVault> vaults,
-) async {
+  List<MobileVault> vaults, {
+  String? source,
+}) async {
   final french =
       WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
   final selection = await showDialog<int>(
@@ -23,6 +24,7 @@ Future<TransferSelection?> chooseTransfer(
         child: ListView(
           shrinkWrap: true,
           children: [
+            if (source != null) Text(french ? 'Depuis $source' : 'From $source'),
             Text(
               keys.isEmpty
                   ? (french

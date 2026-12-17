@@ -53,7 +53,8 @@ class TransferKey {
     return keys;
   }
 
-  String selectedPayload() => jsonEncode({
+  String selectedPayload({required String vaultId}) => jsonEncode({
+    'selectedVaultId': vaultId,
     'exporter': 'Credential Exchange',
     'items': [
       {

@@ -48,7 +48,8 @@ void main() {
   test('single transfer excludes passwords, TOTP and other passkeys', () {
     final keys = TransferKey.read(payload);
     expect(keys.length, 2);
-    final selected = keys.first.selectedPayload();
+    final selected = keys.first.selectedPayload(vaultId: vault.id);
+    expect(jsonDecode(selected)['selectedVaultId'], vault.id);
     expect(selected, isNot(contains('not-selected')));
     expect(selected, isNot(contains('other.example')));
     final item = jsonDecode(selected)['items'].single;

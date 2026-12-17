@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:mobile/widgets/activity_labels.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -16,9 +17,11 @@ import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/password_generator_sheet.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-const _kAppVersion = '1.0.6 (16)';
+// Flutter supplies these from the same build options as the native app metadata.
+const appVersionLabel = '$appBuildName ($appBuildNumber)';
 
 class SettingsScreen extends StatefulWidget {
+  final VoidCallback onOpenJournal;
   final List<MobileAccount> accounts;
   final MobileAccount? activeAccount;
   final List<MobileVault> vaults;
@@ -55,6 +58,7 @@ class SettingsScreen extends StatefulWidget {
   final Future<void> Function() onImportCxf;
 
   const SettingsScreen({
+    required this.onOpenJournal,
     super.key,
     required this.accounts,
     required this.activeAccount,
@@ -334,6 +338,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => _SecuritySettingsPage(
+          onOpenJournal: widget.onOpenJournal,
           biometricLabel: widget.biometricLabel,
           biometricSupported: widget.biometricSupported,
           biometricEnabled: _biometricEnabled,
@@ -1280,6 +1285,7 @@ class _GeneralPageState extends State<_GeneralPage> {
 }
 
 class _SecuritySettingsPage extends StatefulWidget {
+  final VoidCallback onOpenJournal;
   final String biometricLabel;
   final bool biometricSupported;
   final bool biometricEnabled;
@@ -1294,6 +1300,7 @@ class _SecuritySettingsPage extends StatefulWidget {
   final Future<void> Function() onLockAndSuspendBiometrics;
 
   const _SecuritySettingsPage({
+    required this.onOpenJournal,
     required this.biometricLabel,
     required this.biometricSupported,
     required this.biometricEnabled,
@@ -1401,6 +1408,12 @@ class _SecuritySettingsPageState extends State<_SecuritySettingsPage> {
                 subtitle: Text(policyLabel, style: TextStyle(color: scheme.onSurfaceVariant)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _openLockPolicy,
+              ),
+              ListTile(
+                title: Text(activityText('Security activity')),
+                subtitle: Text(activityText('Encrypted on this device')),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: widget.onOpenJournal,
               ),
             ],
           ),
@@ -1798,7 +1811,7 @@ class _AboutPage extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Text(
-            'LocalVault ${Platform.isIOS ? 'iOS' : 'Android'} $_kAppVersion',
+            'LocalVault ${Platform.isIOS ? 'iOS' : 'Android'} $appVersionLabel',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
           ),
@@ -1807,7 +1820,7 @@ class _AboutPage extends StatelessWidget {
             children: [
               const ListTile(
                 title: Text('Version', style: TextStyle(fontWeight: FontWeight.w600)),
-                trailing: Text(_kAppVersion, style: TextStyle(fontSize: 15)),
+                trailing: Text(appVersionLabel, style: TextStyle(fontSize: 15)),
               ),
               ListTile(
                 title: const Text('100 % Rust · Chiffrement local', style: TextStyle(fontWeight: FontWeight.w600)),

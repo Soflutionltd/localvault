@@ -946,23 +946,25 @@
         return card.cvv || "";
       case "cc-exp-month":
         return card.expMonth || "";
-      case "cc-exp-year":
-        if (field && field.maxLength === 2) return card.expYear2 || "";
-        return card.expYear4 || card.expYear2 || "";
+      case "cc-exp-year": {
+        const hint = norm([field?.placeholder, field?.ariaLabel, field?.label].join(" "));
+        const short = field?.maxLength === 2 || /\b(?:yy|aa|jj)\b/.test(hint);
+        return short ? card.expYear2 || "" : card.expYear4 || card.expYear2 || "";
+      }
       case "cc-exp": {
         if (!card.expMonth || !card.expYear2) return "";
-        const ph = norm(field?.placeholder || "");
-        const maxLen = field?.maxLength;
-        if (ph.includes("yyyy") || ph.includes("aaaa") || maxLen === 7 || maxLen === 9) {
-          return `${card.expMonth}/${card.expYear4}`;
+        if (field?.type === "month") return card.expYear4 + "-" + card.expMonth;
+        const hint = norm([field?.placeholder, field?.ariaLabel, field?.label].join(" "));
+        const mask = hint.match(/\bmm(\s*[/.-]?\s*)(y{4}|a{4}|j{4}|yy|aa|jj)\b/);
+        const limit = field?.maxLength;
+        // A seven-character mask can also mean "MM / YY". Respect explicit masks first.
+        const long = mask ? mask[2].length === 4 : [6, 7, 9].includes(limit);
+        const year = long && (!limit || limit >= 6) ? card.expYear4 : card.expYear2;
+        let separator = mask ? mask[1] : "/";
+        if (limit && 2 + year.length + separator.length > limit) {
+          separator = limit > 2 + year.length ? separator.trim() : "";
         }
-        if (ph.includes(" / ")) {
-          return `${card.expMonth} / ${card.expYear2}`;
-        }
-        if (maxLen === 4) {
-          return `${card.expMonth}${card.expYear2}`;
-        }
-        return `${card.expMonth}/${card.expYear2}`;
+        return card.expMonth + separator + year;
       }
       default:
         return "";

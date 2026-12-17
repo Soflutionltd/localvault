@@ -822,7 +822,7 @@ impl ImportPage {
             } else {
                 let created = if self.format == Format::Cxf { "items_created" } else { "imported" };
                 let skipped = if self.format == Format::Cxf { "passkeys_skipped" } else { "items_skipped" };
-                format!("{} {} · {} {} · {} {} · {} {}", tr("Created"), count(report, created),
+                format!("{} {} · {} {} · {} {} · {} {}", tr("Entries created"), count(report, created),
                     tr("Updated"), count(report, "items_updated"), tr("Skipped"), count(report, skipped),
                     tr("Passkeys"), count(report, "passkeys_imported"))
             }));

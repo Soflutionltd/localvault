@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { startTestSession } from 'rocketwright/testing';
 
 // Run the real action popup and service worker. Never connect to a real vault.
@@ -69,14 +70,36 @@ before(async () => {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
-        if (command.cmd === "autofill_profiles") return {ok:true, identities:fixture.profiles || [], cards:[]};
+        if (fixture.lockOnFrame && command.cmd === "matches" && command.url === "https://frame.example.org/") {
+          await setBrowserLocked(true);
+        }
+        if (fixture.matchTimeout && command.cmd === "matches") return nativeTimeoutAnswer();
+        if (fixture.matchDelay && command.cmd === "matches") {
+          const {reads = 0} = await chrome.storage.session.get("reads");
+          await chrome.storage.session.set({reads: reads + 1});
+          await new Promise(resolve => setTimeout(resolve, fixture.matchDelay));
+        }
+        if (command.cmd === "autofill_profiles") {
+          if (fixture.opening) {
+            await chrome.storage.local.set({fixture:{...fixture,opening:false}});
+            return {ok:true,identities:[],cards:[],accounts_opening:true};
+          }
+          return {ok:true, identities:fixture.profiles || [], cards:[]};
+        }
         if (command.cmd === "save") {
           await chrome.storage.session.set({savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
         }
         // An older host may ignore request filters. Never return an unrelated suggestion.
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
-        if (command.cmd === "matches") return {ok: true, matches: items, requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "matches") return {ok: true, matches: fixture.siteItems || items, requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "list_items" && fixture.globalSearch) {
+          await new Promise(resolve => setTimeout(resolve, 450));
+        }
+        if (command.cmd === "search" && fixture.globalSearch) {
+          await new Promise(resolve => setTimeout(resolve, 300));
+          return {ok:true, items:items.filter(row => row.username.includes(command.query))};
+        }
         if (command.cmd === "list_items" || command.cmd === "search") return {ok: true, items};
         if (command.cmd === "autofill_fill") {
           const item = items.find(row => row.id === command.item_id);
@@ -126,9 +149,21 @@ before(async () => {
     };
   `);
   // Only expose the closed field popup in the disposable test copy.
+  writeFileSync(file('options.js'), readFileSync(file('options.js'), 'utf8').replace(
+    'async function load() {', 'async function load() { await new Promise(resolve => { window.resumeSettings = resolve; });',
+  ));
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
     globalThis.fieldMenu = {
+      moreEmails() { showEmailPicker(); },
+      hasMoreEmails() { return !!popupShadow.querySelector("[data-lv-emails]"); },
+      filterEmails(query) {
+        const input = popupShadow.querySelector("input[data-lv-popup-search]");
+        input.value = query;
+        input.dispatchEvent(new Event('input'));
+        return getFilteredPopupSuggestions().map(row => row.title);
+      },
+      hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
       badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
       newPassword() { openSuggestionsForField(document.getElementById('new'), {quickFillIfSingle:true,userAsked:true}); },
       pickPassword(index) { chooseSuggestion(getFilteredPopupSuggestions()[index]); },
@@ -139,6 +174,7 @@ before(async () => {
       text() { return popupShadow.textContent; },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
+      badge(id) { openSuggestionsForField(document.getElementById(id), {quickFillIfSingle:true,userAsked:true,forceOpen:true}); },
       fillProfile(id) { revealAndFillIdentity('profile', document.getElementById(id)); },
       fillLogin(id) { revealAndFillLogin('login', document.getElementById(id), false); },
       startLogin() {
@@ -205,12 +241,57 @@ async function calls() {
   return control.evaluate("return chrome.storage.local.get('calls').then(data => data.calls)");
 }
 
+test('settings link to Lobby Suite and ship a scannable iPhone code without the desktop app', async () => {
+  const url = await control.evaluate("return chrome.runtime.getURL('options.html')");
+  const page = await session.open(url);
+  try {
+    assert.equal(await page.evaluate(`
+      document.querySelectorAll('.nav-item')[1].click();
+      return !location.hash && !document.querySelector('input, select, .nav-item:enabled')
+        && !!document.querySelector('.desktop-download a');
+    `), true);
+    const links = await page.evaluate(`
+      const image = document.querySelector('.mobile-download img');
+      await image.decode();
+      const script = document.createElement('script');
+      script.src = chrome.runtime.getURL('vendor/jsQR.js');
+      await new Promise((resolve, reject) => {
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.append(script);
+      });
+      const canvas = document.createElement('canvas');
+      const width = canvas.width = image.width;
+      const height = canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0, width, height);
+      const code = jsQR(ctx.getImageData(0, 0, width, height).data, width, height);
+      return [...Array.from(document.querySelectorAll('.downloads a'), link => link.href), code?.data];
+    `);
+    assert.deepEqual(links, ['https://lobby.antoinep-templates.workers.dev/apps/localvault',
+      'https://apps.apple.com/app/id6846352307', 'https://apps.apple.com/app/id6846352307']);
+    assert.equal(await page.evaluate(`
+      window.resumeSettings();
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (document.querySelector('.nav-item:enabled') && document.querySelector('input')) return true;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      return false;
+    `), true);
+  } finally {
+    await page.close();
+  }
+});
+
 test('the popup renders before a slow host replies', async (t) => {
   const elapsed = await open('slow');
   assert.ok(elapsed < 2000, 'loading UI after ' + elapsed + ' ms');
   t.diagnostic('Loading UI after ' + elapsed + ' ms');
   assert.equal(await popup('view.lightweightBoot'), true);
   await wait(100);
+  assert.equal(await popup("!!view.document.querySelector('#left-pane')"), false);
+  await wait(950);
+  assert.doesNotMatch(await popup("view.document.body.innerText"), /Autoriser|autorisation/i);
   assert.equal(await popup("!!view.document.querySelector('#left-pane')"), false);
   await popup('view.close()');
 });
@@ -650,6 +731,138 @@ test('Google logins use one bundled icon across domains, generic titles and cach
   }
 });
 
+test('foreground searches pass badges without crossing writes or sharing stale results', async () => {
+  const source = readFileSync(new URL('../chrome-extension/background.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function queueNative(');
+  const end = source.indexOf('\n}', start) + 2;
+  assert.ok(start > 0 && end > start);
+  const nativeQueue = [];
+  const worker = {nativeQueue, nativeInFlight:null, scopeGeneration:0, lockGeneration:0, nextNativeReqId:1,
+    structuredClone, setTimeout(){}, NATIVE_QUEUE_WAIT_MS:30000, pumpNativeQueue(){}};
+  runInNewContext(source.slice(start, end), worker);
+  const request = (url, background = false, account = 'one') =>
+    worker.queueNative({cmd:'matches', url, scope_account_id:account, vault_ids:['v']}, background);
+  const initial = request('active', true);
+  worker.nativeInFlight = nativeQueue.shift();
+  worker.queueNative({cmd:'status'});
+  const joined = request('active');
+  assert.deepEqual(nativeQueue.map(entry => entry.command.cmd), ['status']);
+  nativeQueue.shift().resolve({ok:true});
+  worker.nativeInFlight.resolve({matches:[{id:'one'}]});
+  worker.nativeInFlight = null;
+  (await initial).matches[0].id = 'changed';
+  assert.equal((await joined).matches[0].id, 'one');
+  request('active');
+  worker.queueNative({cmd:'save'});
+  request('badge', true);
+  request('active', true);
+  request('active');
+  request('other');
+  request('active', false, 'two');
+  worker.scopeGeneration++;
+  request('active');
+  worker.lockGeneration++;
+  request('active');
+  assert.deepEqual(nativeQueue.map(({command}) => command.url || command.cmd),
+    ['active', 'save', 'active', 'other', 'active', 'active', 'active', 'badge']);
+  for (const entry of nativeQueue) entry.resolve({ok:false});
+});
+
+test('a timed out login search uses the localized message in the field menu', async () => {
+  await control.evaluate("return chrome.storage.local.set({fixture:{matchTimeout:true,items:[],accounts:[],vaults:[]}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.startLogin()');
+    let localized = false;
+    for (let attempt = 0; attempt < 60 && !localized; attempt++) {
+      await wait(25);
+      localized = await run('return fieldMenu.hasTimeoutMessage()');
+    }
+    assert.ok(localized);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a slow login lookup serves the badge, field and banner together', async (t) => {
+  const fixture = {matchDelay: 550, accounts:[], vaults:[], items:[
+    {account_id:'demo', vault_id:'v', id:'login', title:'Example', kind:'login',
+      username:'member@example.org', has_password:true, has_totp:true},
+  ]};
+  await control.evaluate("return chrome.storage.session.remove('reads')");
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    const start = Date.now();
+    await run('fieldMenu.startLogin(); fieldMenu.startLogin()');
+    let menuAt, accountAt, bannerAt;
+    while (Date.now() - start < 6000) {
+      const [menu, banner] = await run('return [fieldMenu.text(), fieldMenu.banner()]');
+      if (menu) menuAt ??= Date.now() - start;
+      if (menu.includes('member@example.org')) accountAt ??= Date.now() - start;
+      if (banner.includes('member@example.org')) bannerAt ??= Date.now() - start;
+      if (accountAt && bannerAt) break;
+      await wait(20);
+    }
+    await wait(360);
+    const reads = await control.evaluate("return chrome.storage.session.get('reads').then(entry => entry.reads)");
+    t.diagnostic(JSON.stringify({menuAt, accountAt, bannerAt, reads}));
+    assert.ok(accountAt && bannerAt);
+    assert.ok(menuAt < accountAt);
+    assert.equal(reads, 1);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a lock during frame lookup discards both the frame and parent matches', async () => {
+  const fixture = {lockOnFrame:true, accounts:[], vaults:[], items:[
+    {id:'private', kind:'login', username:'member@example.org', has_password:true},
+  ]};
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  try {
+    const reply = await page.inExtension('LocalVault',
+      "return chrome.runtime.sendMessage({cmd:'matches',url:'https://frame.example.org/'})", 8000);
+    assert.equal(reply.ok, false);
+    assert.deepEqual(reply.matches, []);
+    assert.equal(await control.evaluate("return chrome.storage.local.get('lv_browser_locked').then(entry => entry.lv_browser_locked)"), true);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a dismissed field and a disabled banner stay hidden when a slow search finishes', async () => {
+  const fixture = {matchDelay: 900, accounts:[], vaults:[], items:[
+    {id:'private', kind:'login', username:'member@example.org', has_password:true},
+  ]};
+  const prefs = await control.evaluate("return chrome.storage.local.get('lv_prefs')");
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.startLogin()');
+    for (let i=0; i<60 && !(await run('return fieldMenu.text()')); i++) await wait(25);
+    assert.ok(await run('return fieldMenu.text()'));
+    await run("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    await control.evaluate('return chrome.storage.local.set({lv_prefs:{desktopIntegration:true,showQuickSignInBanner:false}})');
+    await wait(1200);
+    assert.deepEqual(await run('return [fieldMenu.text(),fieldMenu.banner()]'), ['', '']);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs'])");
+    await control.evaluate("return chrome.storage.local.set(" + JSON.stringify(prefs) + ")");
+  }
+});
+
 test('quick sign-in keeps the primary login in place and hides technical entries', async () => {
   const items = ['login','login','login','api','ssh','server','database','securenote','login'].map((kind,i) => ({
     account_id:'demo', vault_id:'v', id:'item'+i, title:i === 8 ? 'OAuth web client' : 'Account '+i,
@@ -683,6 +896,122 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('global search is immediate from site suggestions and all items, even across a filter switch', async () => {
+  const site = {id:'here', account_id:'demo', vault_id:'v', kind:'login', title:'Site', username:'here@example.org'};
+  const other = {...site, id:'other', vault_id:'second', title:'Elsewhere', username:'rare@example.net'};
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}],
+    vaults:[{id:'v',name:'Test',account_id:'demo'},{id:'second',name:'Other',account_id:'demo'}],
+    items:[site,other], siteItems:[site], globalSearch:true, preview:true};
+  const page = await session.open('22-admin-icon.html');
+  const type = value => popup(`(() => {
+    const input = view.document.querySelector(".search-input");
+    input.focus();
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new view.Event("input"));
+    return Array.from(view.document.querySelectorAll(".row-title"), row=>row.textContent);
+  })()`);
+  const rows = () => popup("Array.from(view.document.querySelectorAll('.row-title'), row=>row.textContent)");
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await open('open');
+    await until("view.document.querySelector('.filter-trigger-label')?.textContent === 'Suggestions' && view.document.querySelector('.row-title')");
+    await until("view.document.querySelector('.row-title')?.textContent === 'Site' && view.document.querySelector('.detail-avatar')");
+    // Site logins can render before the catalog arrives. At cold start, switch
+    // views immediately and apply the pending query when the catalog is ready.
+    const initialRows = await type('rare');
+    assert.ok(await popup("!!view.document.querySelector('.list-scroll progress, .row-title')"));
+    assert.ok(initialRows.every(title => title === 'Elsewhere'));
+    assert.equal(await popup("view.document.querySelector('.filter-trigger-label').textContent"), 'Tous les éléments');
+    await until("view.getVaultById('second') && view.document.querySelector('.row-title')?.textContent === 'Elsewhere'");
+    assert.deepEqual(await type(''), ['Site']);
+    assert.equal(await popup("view.document.querySelector('.filter-trigger-label').textContent"), 'Suggestions');
+    // Once loaded the matching row must appear in the same input event.
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    await popup("view.document.querySelector('.filter-trigger').click()");
+    await popup("Array.from(view.document.querySelectorAll('.filter-option')).find(node=>node.textContent.includes('Tous les éléments')).click()");
+    assert.equal(await popup("view.document.querySelector('.search-input').value"),'rare');
+    assert.deepEqual(await rows(), ['Elsewhere']);
+    await wait(180);
+    assert.deepEqual(await type('here@'), ['Site']);
+    await wait(750);
+    assert.deepEqual(await rows(), ['Site']);
+    assert.deepEqual((await type('')).sort(), ['Elsewhere','Site']);
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    assert.deepEqual(await type('nomatch'), []);
+    assert.deepEqual((await type('')).sort(), ['Elsewhere','Site']);
+    await wait(500);
+    assert.deepEqual((await rows()).sort(), ['Elsewhere','Site']);
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    await popup("view.document.querySelector('.filter-trigger').click()");
+    await popup("Array.from(view.document.querySelectorAll('.filter-option')).find(node=>node.textContent.includes('Favoris')).click()");
+    assert.equal(await popup("view.document.querySelector('.search-input').value"),'');
+    assert.deepEqual(await rows(), []);
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    await until("view.document.querySelector('#right-pane')?.textContent.includes('Elsewhere')");
+    const click = selector => popup(`view.document.querySelector('${selector}').click()`);
+    await click('.brand-btn');
+    await click('.drawer-edit-btn');
+    await popup("Array.from(view.document.querySelectorAll('.drawer-vault-row')).find(row=>row.textContent.includes('Other')).querySelector('input').click()");
+    await click('.drawer-save-btn');
+    await until("view.document.querySelector('.search-input').value === '' && !view.document.querySelector('.drawer-save-btn')");
+    assert.deepEqual(await type('rare'), []);
+    await wait(750);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await popup("view.document.querySelector('#right-pane').textContent.includes('Elsewhere')"),false);
+  } finally {
+    await popup("view.close()");
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs'])");
+  }
+});
+
+test('other email addresses are scoped, deduplicated and only fill the selected field', async () => {
+  const account = {id:'demo',name:'Demo',unlocked:true};
+  const login = {account_id:'demo',vault_id:'v',kind:'login',title:'Private service',username:'demo@example.org',id:'site'};
+  const fixture = {accounts:[account],vaults:[{id:'v',name:'Test',account_id:'demo'}],siteItems:[login],
+    profiles:[{id:'person',kind:'identity',vault_id:'v',subtitle:'Example · Demo@example.org'}],
+    items:[login, {...login,id:'other',username:'other@example.net'},
+      ...[{archived:true},{deleted:true},{autofill_only:true},{vault_id:'excluded'},{kind:'card'}]
+        .map((extra,i)=>({...login,id:'skip'+i,username:'skip'+i+'@example.org',...extra}))]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open',
+    lv_browser_enrolled:true,lv_browser_locked:false,lv_prefs:{enabledVaultIds:['v']}})`);
+  const page = await session.open('24-email-confirmation.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`document.body.innerHTML='<form><label>Email address<input type=email id=contact></label><input type=password id=password value=unchanged><input type=email id=second></form>';
+      window.submitted = false;
+      document.querySelector("form").onsubmit=e=>{e.preventDefault();window.submitted=true;};`);
+    await page.focus("#contact");
+    for (let i=0;i<80 && !await run("return fieldMenu.hasMoreEmails()");i++) await wait(25);
+    assert.ok(await run("return fieldMenu.hasMoreEmails()"));
+    await run("fieldMenu.moreEmails()");
+    for (let i=0;i<80 && !(await run("return fieldMenu.text()")).includes("other@example.net");i++) await wait(25);
+    assert.deepEqual(await run("return fieldMenu.filterEmails('')"),['Demo@example.org','other@example.net']);
+    assert.doesNotMatch(await run("return fieldMenu.text()"), /Private service|skip/);
+    assert.deepEqual(await run("return fieldMenu.filterEmails('OTHER')"),['other@example.net']);
+    await run("fieldMenu.choose()");
+    for (let i=0;i<80 && !await page.evaluate("return document.getElementById('contact').value");i++) await wait(25);
+    assert.deepEqual(await page.evaluate("return [...document.querySelectorAll('input')].map(el=>el.value)"),['other@example.net','unchanged','']);
+    assert.equal(await page.evaluate('return window.submitted'),false);
+    await run("fieldMenu.password()");
+    await wait(250);
+    assert.equal(await run("return fieldMenu.hasMoreEmails()"),false);
+    await page.focus("#second");
+    for (let i=0;i<80 && !await run("return fieldMenu.hasMoreEmails()");i++) await wait(25);
+    assert.ok(await run("return fieldMenu.hasMoreEmails()"));
+    await run("fieldMenu.moreEmails()");
+    for (let i=0;i<80 && !(await run("return fieldMenu.text()")).includes("other@example.net");i++) await wait(25);
+    assert.match(await run("return fieldMenu.text()"), /other@example.net/);
+    await control.evaluate("return chrome.storage.local.set({lv_browser_locked:true})");
+    for (let i=0;i<80 && await run("return fieldMenu.text()");i++) await wait(25);
+    assert.equal(await run("return fieldMenu.text()"),'');
+    assert.equal(await page.evaluate("return document.getElementById('second').value"),'');
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs','lv_browser_locked'])");
   }
 });
 
@@ -1027,6 +1356,89 @@ test('new password stays within a composed form and requires a separate choice f
     for (let i=0;i<60 && !(await values())[1];i++) await wait(25);
     assert.deepEqual(await values(), ['new@example.org',' Test secret 5 ','']);
     assert.equal(await page.evaluate("return document.getElementById('host').shadowRoot.querySelector('input').value"),' Test secret 5 ');
+  });
+});
+
+test('registration with a separate public username suggests identities and a new password', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.opening = true;
+    fixture.items[0].username = 'private-name';
+    fixture.items[0].custom_fields = [{name:'E-mail',kind:'text',value:'demo@example.org'}];
+    fixture.items[0].custom_fields.push({name:'Ville',kind:'text',value:'Lyon'});
+    fixture.items.push({id:'login',kind:'login',title:'Existing login',account_id:'one',vault_id:'v',
+      username:'existing@example.org',has_password:true});
+    await set();
+    await page.evaluate(`document.body.innerHTML = \`
+      <h1>Inscription 100% gratuite</h1>
+      <form>
+        <label>E-mail<input type="email" name="email" placeholder="Par ex. johndoe@example.com"></label>
+        <label>Nom d'utilisateur<input name="username" placeholder="Visible par tous les membres"></label>
+        <label>Mot de passe<input name="password" type="password" placeholder="Longueur minimale : 6 caractères"></label>
+        <label>Emplacement<input name="location" placeholder="Entrez votre ville"></label>
+        <label>Âge<input type="number" name="age"></label>
+        <button>Continuer</button>
+      </form>\`;
+      document.querySelector('form').addEventListener('focusin',event => event.stopPropagation());`);
+    const focus = async (name, expected) => {
+      await page.evaluate("document.getElementsByName('" + name + "')[0].focus()");
+      for (let i=0;i<60 && !expected.test(await run('return fieldMenu.text()'));i++) await wait(25);
+      assert.match(await run('return fieldMenu.text()'), expected);
+    };
+    await focus('email', /Camille/);
+    assert.match(await run('return fieldMenu.text()'), /Identités/);
+    assert.doesNotMatch(await run('return fieldMenu.text()'), /Existing login/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','','','Lyon','']);
+    fixture.opening = false;
+    fixture.items[0].custom_fields.push({name:'Identifiant / Pseudo',kind:'text',value:'skyline'});
+    await page.evaluate("document.querySelector('h1').remove()");
+    await set();
+    await focus('username', /Camille/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[1];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','skyline','','Lyon','']);
+    await focus('password', /Générer un mot de passe fort/);
+    await run('fieldMenu.choose()');
+    assert.equal((await values())[2].length,20);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'),false);
+  });
+});
+
+test('the city badge on registration waits for consent and protects a public handle beside a login link', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.profiles = fixture.profiles.slice(0,1);
+    fixture.items[0].username = 'private-name';
+    fixture.items[0].custom_fields = [{name:'Ville',kind:'text',value:'Lyon'},
+      {name:'E-mail',kind:'text',value:'demo@example.org'},
+      {name:'Pseudo',kind:'text',value:'private@example.org'}];
+    await set();
+    await page.evaluate(`document.body.innerHTML =
+      '<form><input type="email"><input name="username" placeholder="Visible par tous les membres">' +
+      '<input type="password"><input id="city" autocomplete="address-level2">' +
+      '<button>Continuer</button><button type="button">Se connecter</button></form>';`);
+    await run("fieldMenu.badge('city')");
+    for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /Camille/);
+    assert.deepEqual(await values(), ['','','','']);
+    await run("fieldMenu.choose()");
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','','','Lyon']);
+  });
+});
+
+test('a sign-in next to a registration heading keeps its existing login menu', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items.push({id:'login',kind:'login',title:'Existing login',account_id:'one',vault_id:'v',
+      username:'existing@example.org',has_password:true});
+    await set();
+    await page.evaluate(`document.body.innerHTML =
+      '<h1>Inscription</h1><form><input type="email"><input name="username">' +
+      '<input type="password" autocomplete="current-password"><button>Se connecter</button></form>';
+      document.querySelector('input[type=password]').focus();`);
+    for (let i=0;i<60 && !/existing@example.org/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /existing@example.org/);
+    assert.doesNotMatch(await run('return fieldMenu.text()'), /Générer un mot de passe fort/);
   });
 });
 

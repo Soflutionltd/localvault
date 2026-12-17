@@ -1301,6 +1301,135 @@ fn strict_host_match_limits_domain_lookup_to_exact_subdomain() {
     assert_eq!(exact.len(), 2);
 }
 
+fn device_transfer(collection: &str) -> serde_json::Value {
+    serde_json::json!({"exporter":"1Password","accounts":[{
+        "id":"a", "collections":[{"title":collection, "items":[{"item":"sample"}]}],
+        "items":[{"id":"sample","title":"Sample","scope":{"urls":["https://sample.example"]},
+        "credentials":[
+            {"type":"basic-auth","userName":{"value":"Sample@example"},"password":{"value":"incoming"}},
+            {"type":"totp","secret":"JBSWY3DPEHPK3PXP","digits":6,"period":30},
+            {"type":"passkey","rpId":"sample.example","credentialId":"sample-credential",
+            "userName":"Sample@example","userHandle":"YWxpY2U","key":"YWJjZA"}
+        ]}]
+    }]})
+}
+
+#[test]
+fn device_transfer_defers_archived_ambiguous_and_unknown_destinations() {
+    let (_dir, mut store) = fresh("transfer-scope.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let create = || login("Sample", "https://sample.example", "");
+    let other_item = store.put_item(other, create()).unwrap();
+    let payload = device_transfer("Personal").to_string();
+    for _ in 0..2 {
+        assert_eq!(store.import_credential_exchange(&payload).unwrap().items_deferred, 1);
+    }
+    assert!(store.list_items(primary).unwrap().is_empty());
+    assert!(store.get_item(other_item.id).unwrap().password.is_empty());
+    let first = store.put_item(primary, create()).unwrap();
+    store.archive_item(first.id, true).unwrap();
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_deferred, 1);
+    assert_eq!(store.import_cxf_json(&payload, None).unwrap().items_created, 0);
+    assert!(store.list_items(primary).unwrap().is_empty());
+    assert!(store.get_item(first.id).unwrap().archived);
+    store.archive_item(first.id, false).unwrap();
+    store.put_item(primary, create()).unwrap();
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_deferred, 1);
+    assert!(store.list_items(primary).unwrap().iter().all(|i| i.totp_uri.is_none()));
+    let mut multiple = device_transfer("Other");
+    multiple["accounts"][0]["collections"].as_array_mut().unwrap().push(
+        serde_json::json!({"title":"Personal","items":[{"item":"sample"}]}));
+    for input in [multiple, device_transfer("Unknown"), device_transfer("")] {
+        assert_eq!(store.import_credential_exchange(&input.to_string()).unwrap().items_deferred, 1);
+    }
+    assert_eq!(store.list_vaults().unwrap().len(), 2);
+    let mut accounts = device_transfer("Personal");
+    accounts["accounts"].as_array_mut().unwrap().push(serde_json::json!({}));
+    assert!(store.import_credential_exchange(&accounts.to_string()).is_err());
+}
+
+#[test]
+fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
+    let (_dir, mut store) = fresh("transfer-link.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let mut incoming = device_transfer("Personal");
+    let credentials = incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap();
+    credentials[0]["password"]["value"] = serde_json::json!("  keep spaces  ");
+    credentials[2]["credentialId"] = serde_json::json!("+/8=");
+    let mut repeated = credentials[2].clone();
+    repeated["credentialId"] = serde_json::json!("-_8");
+    credentials.push(repeated);
+    let report = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!(report.passkeys_imported, 1);
+    let saved = store.list_items(primary).unwrap().remove(0);
+    assert_eq!(saved.password.as_str(), "  keep spaces  ");
+    incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().remove(2);
+    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_updated, 0);
+    store.link_item_to_vaults(saved.id, &[other]).unwrap();
+    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_deferred, 1);
+}
+
+#[test]
+fn device_transfer_defers_a_related_host_without_proof_of_identity() {
+    let (_dir, mut store) = fresh("transfer-related.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let mut draft = login("Account", "https://login.sample.example", "keep");
+    draft.username = "Sample@example".into();
+    store.put_item(primary, draft).unwrap();
+    let mut incoming = device_transfer("Personal");
+    incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().pop();
+    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_deferred, 1);
+    assert_eq!(store.list_items(primary).unwrap().len(), 1);
+}
+
+#[test]
+fn device_transfer_detects_passkeys_in_read_only_shares() {
+    let (_owner_dir, mut owner) = fresh("owner.db");
+    let (_reader_dir, mut reader) = fresh("reader.db");
+    let shared = owner.create_vault("Other", VaultKind::Shared).unwrap();
+    let personal = reader.ensure_personal_vault().unwrap();
+    let identity = reader.identity().unwrap();
+    owner.invite(shared, &identity, Role::ReadOnly).unwrap();
+    let bundle = owner.share_bundle(shared, &identity.ed25519).unwrap();
+    reader.accept_share_bundle(&bundle).unwrap();
+    let original = device_transfer("Other").to_string();
+    assert_eq!(owner.import_credential_exchange(&original).unwrap().items_created, 1);
+    sync(&mut owner, &mut reader);
+    assert_eq!(reader.list_items(shared).unwrap()[0].passkeys.len(), 1);
+    let incoming = device_transfer("Personal").to_string();
+    let report = reader.import_credential_exchange(&incoming).unwrap();
+    assert_eq!((report.items_created, report.items_updated, report.items_deferred), (0, 0, 1));
+    assert!(reader.list_items(personal).unwrap().is_empty());
+    assert_eq!(reader.import_credential_exchange(&original).unwrap().items_deferred, 1);
+}
+
+#[test]
+fn device_transfer_enriches_only_the_destination_and_repeats_cleanly() {
+    let (_dir, mut store) = fresh("transfer-update.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let payload = device_transfer("Other").to_string();
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_created, 1);
+    assert_eq!(store.import_credential_exchange(&payload).unwrap().items_created, 0);
+    let original = store.put_item(primary, login("Sample", "https://sample.example", "keep")).unwrap();
+    let identical_key = device_transfer("Personal").to_string();
+    assert_eq!(store.import_credential_exchange(&identical_key).unwrap().items_deferred, 1);
+    assert!(store.get_item(original.id).unwrap().passkeys.is_empty());
+    let mut incoming = device_transfer("Personal");
+    incoming["accounts"][0]["items"][0]["credentials"][2]["credentialId"] = serde_json::json!("another-id");
+    let first = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!((first.items_updated, first.passkeys_imported), (1,1));
+    let second = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!((second.items_updated, second.items_created, second.passkeys_imported), (0,0,0));
+    let item = store.get_item(original.id).unwrap();
+    assert_eq!(item.password.as_str(), "keep");
+    assert!(item.totp_uri.is_some());
+    assert_eq!(item.passkeys.len(), 1);
+    assert_eq!(store.list_items(other).unwrap()[0].passkeys[0].credential_id,"sample-credential");
+}
+
 #[test]
 fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
     let (_d, mut store) = fresh("cxf-passkeys.db");
@@ -3019,6 +3148,14 @@ fn desktop_archive_then_apple_passkeys_sync_without_duplicate_logins() {
                 "title":"registry.example", "credentials":[credential, credential]
             }]}]
         }).to_string();
+        let projection = serde_json::json!({
+            "exporter":"Credential Exchange", "selectedVaultId":vault,
+            "items":[{"title":"registry.example","credentials":[credential]}]
+        }).to_string();
+        let other_vault = phone.ensure_personal_vault().unwrap();
+        let refused = phone.import_apple_exchange(&projection, Some(other_vault)).unwrap();
+        assert_eq!((refused.items_created, refused.items_updated, refused.items_deferred), (0, 0, 1));
+        assert!(phone.list_items(other_vault).unwrap().is_empty());
         for added in [1, 0] {
             let report = phone.import_apple_exchange(&exchange, Some(vault)).unwrap();
             assert_eq!(report.items_created, 0);
@@ -3027,6 +3164,8 @@ fn desktop_archive_then_apple_passkeys_sync_without_duplicate_logins() {
             assert_eq!(report.items_updated, added);
             sync(&mut phone, &mut mac);
         }
+        let again = phone.import_apple_exchange(&projection, Some(vault)).unwrap();
+        assert_eq!((again.items_created, again.items_updated, again.passkeys_skipped), (0, 0, 1));
         let entries = mac.list_items(vault).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, id);
@@ -3083,4 +3222,141 @@ fn transfer_respects_vaults_archives_and_conflicting_accounts() {
     assert!(store.list_items(team).unwrap().is_empty());
     assert_eq!(store.list_archived_items().unwrap().len(), 1);
     assert_eq!(store.list_items(personal).unwrap().len(), 1);
+}
+
+#[test]
+fn item_history_survives_activity_eviction_and_backup_without_exposing_values() {
+    use crate::{AppKind, ItemAction, ItemOrigin};
+    let (dir, mut store) = fresh("timeline.db");
+    store.set_app(AppKind::Desktop);
+    let vault = store.ensure_personal_vault().unwrap();
+    let item = store.with_origin(ItemOrigin::Agent, |store| {
+        store.put_item(vault, login("PrivateTitle", "https://sample.example", "old-value"))
+    }).unwrap();
+    store.record_activity("created", "test", "", Some(item.id), Some(vault)).unwrap();
+    let mut next = login("PrivateTitle", "https://sample.example", "new-value");
+    next.id = Some(item.id);
+    store.put_item(vault, next).unwrap();
+    store.with_origin(ItemOrigin::Browser, |s| s.archive_item(item.id, true)).unwrap();
+    for _ in 0..501 {
+        store.record_activity("unrelated", "test", "", None, None).unwrap();
+    }
+    assert!(store.list_activity(500).unwrap().iter().all(|e| e.item_id.is_none()));
+    let backup = store.export_backup("backup-phrase").unwrap();
+    let path = dir.path().join("restored.db");
+    Store::restore_backup(&path, "backup-phrase", &backup).unwrap();
+    let mut copy = Store::open(&path, "correct-horse").unwrap();
+    let history = copy.item_history(item.id).unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!((history[2].action, history[2].origin), (ItemAction::Created, ItemOrigin::Agent));
+    assert_eq!(history[2].timestamp_ms, item.updated.ts);
+    assert_eq!((history[1].action, history[1].origin), (ItemAction::PasswordChanged, ItemOrigin::Desktop));
+    assert_eq!((history[0].action, history[0].origin), (ItemAction::Archived, ItemOrigin::Browser));
+    assert!(history.iter().all(|e| e.own_account));
+    let json = serde_json::to_string(&history).unwrap();
+    for value in ["old-value", "new-value", "PrivateTitle", "sample.example"] {
+        assert!(!json.contains(value));
+    }
+    copy.delete_item(item.id).unwrap();
+    assert_eq!(copy.item_history(item.id).unwrap()[0].action, ItemAction::Deleted);
+    copy.purge_item(item.id).unwrap();
+    assert!(copy.item_history(item.id).is_err());
+    store.lock();
+    assert!(store.item_history(item.id).is_err());
+}
+
+#[test]
+fn item_history_follows_the_signer_across_sync() {
+    let (_a, mut alice) = fresh("sender.db");
+    let (_b, mut bob) = fresh("recipient.db");
+    let vault = alice.create_vault("Shared", VaultKind::Shared).unwrap();
+    let identity = bob.identity().unwrap();
+    alice.invite(vault, &identity, Role::ReadOnly).unwrap();
+    bob.accept_share_bundle(&alice.share_bundle(vault, &identity.ed25519).unwrap()).unwrap();
+    let item = alice.with_origin(crate::ItemOrigin::Mobile, |s| {
+        s.put_item(vault, login("Example", "https://example.com", "sample"))
+    }).unwrap();
+    sync(&mut alice, &mut bob);
+    let events = bob.item_history(item.id).unwrap();
+    assert_eq!(events[0].origin, crate::ItemOrigin::Mobile);
+    assert!(!events[0].own_account);
+    alice.revoke(vault, &identity.ed25519).unwrap();
+    sync(&mut alice, &mut bob);
+    assert!(bob.item_history(item.id).is_err());
+}
+
+#[test]
+fn six_calendar_months_retain_more_than_five_hundred_events_and_expire_on_read() {
+    let (_dir, mut store) = fresh("activity.db");
+    // 31 August 2024 minus six months clamps to 29 February, preserving milliseconds.
+    let now = 1_725_062_400_123;
+    let cutoff = 1_709_164_800_123;
+    store.set_time_ms(cutoff - 1);
+    store.record_activity("unlock", "old", "", None, None).unwrap();
+    store.set_time_ms(cutoff);
+    store.record_activity("unlock", "boundary", "", None, None).unwrap();
+    store.set_time_ms(now);
+    let at_boundary = store.list_activity(100).unwrap();
+    assert!(at_boundary.iter().any(|e| e.title == "boundary"));
+    assert!(!at_boundary.iter().any(|e| e.title == "old"));
+    for _ in 0..505 {
+        store.record_activity("unlock", "recent", "", None, None).unwrap();
+    }
+    assert!(store.list_activity(1000).unwrap().iter().any(|e| e.title == "boundary"));
+    store.set_time_ms(now+1);
+    assert!(!store.list_activity(1000).unwrap().iter().any(|e| e.title == "boundary"));
+}
+
+#[test]
+fn usage_ignores_agent_edits_and_is_scoped_to_the_item_and_vault() {
+    let (_dir, mut store) = fresh("activity.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let item = store.put_item(vault, login("Example", "https://example.com", "sample")).unwrap();
+    for detail in ["created by an agent","item read by an agent","two-factor code read by an agent while locked"] {
+        store.record_activity("agent", "Item", detail, Some(item.id), Some(vault)).unwrap();
+    }
+    store.record_activity("agent", "Other", "item read by an agent", Some(item.id), Some(uuid::Uuid::new_v4())).unwrap();
+    let events = store.item_activity(item.id).unwrap();
+    assert_eq!(events.len(),3);
+    assert_eq!(events.iter().filter(|e|e.is_usage()).count(),2);
+    store.clear_activity().unwrap();
+    assert!(store.list_activity(1).unwrap().is_empty());
+}
+
+#[test]
+fn encrypted_activity_footprint_with_synthetic_events() {
+    let (dir, store) = fresh("usage.db");
+    let db = rusqlite::Connection::open(dir.path().join("usage.db")).unwrap();
+    let size = || db.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |row| row.get::<_,i64>(0)).unwrap();
+    let vault = uuid::Uuid::new_v4();
+    let before = size();
+    for index in 0..1000 {
+        let (kind, detail) = match index % 4 {
+            0 => ("agent", "two-factor code read by an agent"),
+            1 => ("browser_fill", ""),
+            2 => ("field_view", ""),
+            _ => ("field_copy", ""),
+        };
+        store.record_activity(kind, "Example application", detail, Some(uuid::Uuid::new_v4()), Some(vault)).unwrap();
+    }
+    let bytes = size() - before;
+    eprintln!("synthetic log growth (1000 events): {bytes} bytes");
+    assert_eq!(store.list_activity(1000).unwrap().len(), 1000);
+}
+
+#[test]
+fn short_activity_retention_purges_on_change_and_on_the_next_read() {
+    let (_dir, mut store) = fresh("expiry.db");
+    let now = 1_800_000_000_000;
+    store.set_time_ms(now);
+    for days in [7, 8, 14, 15] {
+        store.record_activity_at(now - days * 86_400_000, "unlock", "Example", "", None, None).unwrap();
+    }
+    assert!(store.set_activity_retention(1).is_err());
+    store.set_activity_retention(14).unwrap();
+    assert_eq!(store.list_activity(20).unwrap().len(),3);
+    store.set_activity_retention(7).unwrap();
+    assert_eq!(store.list_activity(20).unwrap().len(),1);
+    store.set_time_ms(now+1);
+    assert!(store.list_activity(20).unwrap().is_empty());
 }

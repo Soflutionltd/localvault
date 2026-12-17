@@ -86,7 +86,10 @@ if [[ "$UNSIGNED" -eq 0 && "$LOCAL_BUILD" -eq 0 ]]; then
   source "$DESKTOP_DIR/scripts/release-env.sh"
 fi
 
-echo "▶ LocalVault $VERSION (Rust interface) -> $APP_BUNDLE"
+# Reserve once for both CPU slices, the app and its AutoFill extension.
+LOCALVAULT_BUILD_NUMBER="$(python3 "$REPO_ROOT/scripts/apple_build_number.py" macos)"
+export LOCALVAULT_BUILD_NUMBER
+echo "▶ LocalVault $VERSION ($LOCALVAULT_BUILD_NUMBER) -> $APP_BUNDLE"
 
 for triple in "${ARCH_TRIPLES[@]}"; do
   (cd "$GPUI_DIR" && CARGO_TARGET_DIR="$GPUI_TARGET_DIR" cargo build --release --locked --target "$triple" --bin localvault-gpui)
@@ -112,7 +115,7 @@ chmod 755 "$APP_BUNDLE"/Contents/MacOS/*
 cp "$DESKTOP_DIR/src-tauri/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 cp "$GPUI_DIR/packaging/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP_BUNDLE/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "$VERSION" "$APP_BUNDLE/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$LOCALVAULT_BUILD_NUMBER" "$APP_BUNDLE/Contents/Info.plist"
 plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
 
 # The AutoFill extension is the Tauri app's, built from the same sources by the same script.
@@ -126,6 +129,10 @@ else
   LOCALVAULT_APP_VERSION="$VERSION" LOCALVAULT_SIGNING_IDENTITY="${LOCALVAULT_SIGNING_IDENTITY:-$SIGNING_ID}" \
     "$AUTOFILL_DIR/build-macos-autofill.sh" "$APP_BUNDLE"
 fi
+
+for info in "$APP_BUNDLE/Contents/Info.plist" "$APP_BUNDLE"/Contents/PlugIns/*.appex/Contents/Info.plist; do
+  [[ "$(plutil -extract CFBundleVersion raw "$info")" == "$LOCALVAULT_BUILD_NUMBER" ]] || { echo "Build mismatch: $info" >&2; exit 1; }
+done
 
 # Both slices, arm64 + x86_64, in every binary of the bundle
 for bin_file in "$APP_BUNDLE"/Contents/MacOS/* "$APP_BUNDLE"/Contents/PlugIns/*.appex/Contents/MacOS/*; do

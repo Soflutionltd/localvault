@@ -41,7 +41,7 @@ fn the_backend_answers_on_an_account_the_window_opened_and_refuses_once_it_is_lo
     let read = engine.run(Command::GetSettings).unwrap();
     assert_eq!(read["auto_lock_minutes"], 0);
     let next = changed(read, "auto_lock_minutes", serde_json::json!(5)).unwrap();
-    engine.run(Command::SaveSettings { settings: next }).unwrap();
+    engine.run(Command::SaveSettings { settings: Box::new(next) }).unwrap();
     let on_disk: serde_json::Value =
         serde_json::from_slice(&std::fs::read(home.join(".localvault").join("settings.json")).unwrap()).unwrap();
     assert_eq!(on_disk["auto_lock_minutes"], 5);

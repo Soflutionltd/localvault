@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'activity_labels.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 
@@ -225,6 +226,7 @@ class ItemSecurityBanner extends StatelessWidget {
 
 /// Modal bottom sheet for the Notification Bell: Security Alerts + Encrypted Activity Log.
 class WatchtowerSheet extends StatefulWidget {
+  final bool openJournal;
   final MobileSecurityAudit? initialAudit;
   final bool hibpEnabled;
   final Future<void> Function(bool enabled) onSetHibpEnabled;
@@ -235,6 +237,7 @@ class WatchtowerSheet extends StatefulWidget {
 
   const WatchtowerSheet({
     super.key,
+    this.openJournal = false,
     required this.initialAudit,
     required this.hibpEnabled,
     required this.onSetHibpEnabled,
@@ -256,11 +259,59 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
   bool _hibpBusy = false;
   List<MobileActivityEvent> _events = [];
   bool _eventsLoading = false;
+  bool _eventsFailed = false;
+  String? _logAccount;
+  String? _logVault;
+  String _logSource = 'All activity';
+  int _request = 0;
+  int? _retentionDays;
+  static const _periods = {7: '7 days', 14: '14 days', 0: '6 months'};
+
+  Future<void> _setRetention(int days) async {
+    if (_retentionDays == days) return;
+    try {
+      await setActivityRetentionDays(days: days);
+      if (mounted) await _loadEvents();
+    } catch (_) {
+      if (mounted) widget.onFeedback(activityText('Local activity unavailable.'));
+    }
+  }
+
+  Future<void> _clearLog() async {
+    final account = _logAccount;
+    if (account == null) return;
+    final name = _events.firstWhere((row) => row.accountId == account).accountName;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(name),
+        content: Text(activityText('Clear all local activity for this account?')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(activityText('Cancel'))),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: Text(activityText('Clear activity'))),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || _logAccount != account) return;
+    try {
+      await clearActivityLog(accountId: account);
+      if (!mounted) return;
+      widget.onFeedback(activityText('Activity cleared'));
+      await _loadEvents();
+    } catch (_) {
+      if (mounted) widget.onFeedback(activityText('Local activity unavailable.'));
+    }
+  }
+
 
   @override
   void initState() {
     super.initState();
     _audit = widget.initialAudit;
+    if (widget.openJournal) {
+      _tab = 1;
+      _loadEvents();
+    }
     _hibpEnabled = widget.hibpEnabled;
     _reloadAudit();
   }
@@ -273,17 +324,31 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
   }
 
   Future<void> _loadEvents() async {
-    setState(() => _eventsLoading = true);
+    final request = ++_request;
+    setState(() {
+      _eventsLoading = true;
+      _eventsFailed = false;
+      _events = [];
+    });
     try {
-      final list = await listActivityLog(limit: 120);
-      if (mounted) {
+      final days = await activityRetentionDays();
+      final list = await listActivityLog(limit: 0xffffffff);
+      if (mounted && request == _request) {
         setState(() {
+          _retentionDays = days;
           _events = list;
+          if (!list.any((e) => e.accountId == _logAccount)) _logAccount = null;
+          if (!list.any((e) => e.accountId == _logAccount && e.vaultId == _logVault)) _logVault = null;
           _eventsLoading = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _eventsLoading = false);
+      if (mounted && request == _request) {
+        setState(() {
+          _eventsLoading = false;
+          _eventsFailed = true;
+        });
+      }
     }
   }
 
@@ -448,10 +513,10 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
                   label: Text(totalAlerts > 0 ? 'Alertes ($totalAlerts)' : 'Alertes'),
                   icon: const Icon(Icons.shield_outlined, size: 17),
                 ),
-                const ButtonSegment(
+                ButtonSegment(
                   value: 1,
-                  label: Text('Journal'),
-                  icon: Icon(Icons.history_rounded, size: 17),
+                  label: Text(activityText('Journal')),
+                  icon: const Icon(Icons.history_rounded, size: 17),
                 ),
               ],
               selected: {_tab},
@@ -479,7 +544,7 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
                   child: Text(
                     _tab == 0
                         ? '${audit?.tfaDomainCount ?? 1654} sites · 2FA Directory (MIT)'
-                        : 'Journal chiffré localement · 500 entrées max',
+                        : activityText('Encrypted on this device'),
                     style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -495,15 +560,8 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
                     },
                     child: Text('Réafficher (${audit!.dismissedCount})'),
                   ),
-                if (_tab == 1 && _events.isNotEmpty)
-                  TextButton(
-                    onPressed: () async {
-                      await clearActivityLog();
-                      if (mounted) setState(() => _events = []);
-                      widget.onFeedback('Journal local vidé.');
-                    },
-                    child: const Text('Vider'),
-                  ),
+                if (_tab == 1 && _logAccount != null && _events.isNotEmpty)
+                  TextButton(onPressed: _clearLog, child: Text(activityText('Clear activity'))),
               ],
             ),
           ),
@@ -719,25 +777,56 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
     if (_eventsLoading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_events.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            'Aucun événement enregistré pour l\'instant. Les déverrouillages, échecs de mot de passe, exports et vérifications HIBP apparaîtront ici.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-          ),
-        ),
-      );
+    String stamp(MobileActivityEvent event) {
+      final date = DateTime.fromMillisecondsSinceEpoch(event.tsMs.toInt());
+      final parts = date.toString().split('.').first.split(' ');
+      final day = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'en'
+          ? parts.first : parts.first.split('-').reversed.join('/');
+      return '$day · ${parts.last}';
     }
+    final accounts = {for (final row in _events) row.accountId: row.accountName};
+    final scoped = _events.where((row) => _logAccount == null || row.accountId == _logAccount);
+    final vaults = {for (final row in scoped) if (row.vaultId != null) row.vaultId!: row.vaultName};
+    final unlock = scoped.where((row) => ['unlock', 'unlock_success'].contains(row.kind)).firstOrNull;
+    final rows = scoped.where((row) =>
+        (_logVault == null || row.vaultId == _logVault) &&
+        (_logSource == 'All activity' || activitySource(row.kind) == _logSource ||
+            (_logSource == 'AI agents' && row.kind == 'agent_alert'))).toList();
+    Widget filter(String label, bool selected, VoidCallback select) => ChoiceChip(
+      label: Text(label, overflow: TextOverflow.ellipsis),
+      selected: selected,
+      onSelected: (_) => setState(select),
+    );
+    Widget filters() => Wrap(spacing: 6, runSpacing: 4, children: [
+      SizedBox(width: double.infinity, child: Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        Text(activityText('Delete local activity after')),
+        for (final period in _periods.entries)
+          ChoiceChip(label: Text(activityText(period.value)), selected: _retentionDays == period.key,
+            onSelected: (_) => _setRetention(period.key)),
+      ])),
+      IconButton(tooltip: activityText('Refresh'), onPressed: _loadEvents, icon: const Icon(Icons.refresh)),
+      filter(activityText('All accounts'), _logAccount == null, () { _logAccount = null; _logVault = null; }),
+      for (final entry in accounts.entries)
+        filter(entry.value, entry.key == _logAccount, () { _logAccount = entry.key; _logVault = null; }),
+      if (_logAccount != null) ...[
+        filter(activityText('All vaults'), _logVault == null, () => _logVault = null),
+        for (final entry in vaults.entries)
+          filter(entry.value, entry.key == _logVault, () => _logVault = entry.key),
+      ],
+      for (final key in ['All activity', 'App', 'AI agents', 'Browser', 'Alerts'])
+        filter(activityText(key), _logSource == key, () => _logSource = key),
+      if (unlock != null)
+        Text([activityText('Last unlock on this device'), unlock.accountName, stamp(unlock)].join(' · ')),
+      if (rows.isEmpty) Text(activityText(_eventsFailed ? 'Local activity unavailable.' : 'No activity')),
+    ]);
     return ListView.separated(
       controller: scrollCtrl,
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      itemCount: _events.length,
+      itemCount: rows.length + 1,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, idx) {
-        final ev = _events[idx];
+        if (idx == 0) return filters();
+        final ev = rows[idx - 1];
         final color = _eventColor(ev.kind, scheme);
         return Container(
           padding: const EdgeInsets.all(11),
@@ -762,27 +851,13 @@ class _WatchtowerSheetState extends State<WatchtowerSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            ev.title,
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                          ),
-                        ),
-                        Text(
-                          formatRelativeFrench(ev.tsMs.toInt(), isMillis: true),
-                          style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                    if (ev.detail.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        ev.detail,
-                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                      ),
-                    ],
+                    Text(activityName(ev.kind, ev.detail),
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                    const SizedBox(height: 2),
+                    Text([ev.accountName, if (ev.vaultName.isNotEmpty) ev.vaultName,
+                      if (ev.itemId != null) ev.title].join(' · '),
+                      style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                    Text(stamp(ev), style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
                   ],
                 ),
               ),

@@ -79,6 +79,7 @@ pub struct CxfImportReport {
     pub passkeys_imported: u64,
     pub passkeys_skipped: u64,
     pub total_items: u64,
+    pub items_deferred: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +90,8 @@ pub struct CxfExportResult {
 }
 
 pub(crate) struct ParsedCxf {
+    pub source_accounts: usize,
+    pub ambiguous_collections: HashSet<String>,
     pub exporter: String,
     pub collections: Vec<String>,
     pub items: Vec<ParsedCxfItem>,
@@ -144,6 +147,7 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
     let mut parsed_items = Vec::new();
     let mut collection_names = Vec::new();
     let mut seen_collections = HashSet::new();
+    let mut ambiguous_collections = HashSet::new();
 
     if let Some(accounts) = obj.get("accounts").and_then(Value::as_array) {
         for account in accounts {
@@ -158,6 +162,7 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
                         &mut item_to_collection,
                         &mut collection_names,
                         &mut seen_collections,
+                        &mut ambiguous_collections,
                     );
                 }
             }
@@ -183,6 +188,8 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
     }
 
     Ok(ParsedCxf {
+        source_accounts: obj.get("accounts").and_then(Value::as_array).map_or(0, Vec::len),
+        ambiguous_collections,
         exporter,
         collections: collection_names,
         items: parsed_items,
@@ -194,6 +201,7 @@ fn collect_collection_links(
     item_to_collection: &mut HashMap<String, String>,
     collection_names: &mut Vec<String>,
     seen_collections: &mut HashSet<String>,
+    ambiguous: &mut HashSet<String>,
 ) {
     let Some(obj) = coll.as_object() else {
         return;
@@ -204,8 +212,12 @@ fn collect_collection_links(
         .map(str::trim)
         .unwrap_or("")
         .to_string();
-    if !title.is_empty() && seen_collections.insert(title.to_lowercase()) {
-        collection_names.push(title.clone());
+    if !title.is_empty() {
+        if seen_collections.insert(title.to_lowercase()) {
+            collection_names.push(title.clone());
+        } else {
+            ambiguous.insert(title.to_lowercase());
+        }
     }
     if let Some(linked_items) = obj.get("items").and_then(Value::as_array) {
         for link in linked_items {
@@ -219,13 +231,14 @@ fn collect_collection_links(
             {
                 item_to_collection
                     .entry(id.to_string())
+                    .and_modify(|previous| previous.clear())
                     .or_insert_with(|| title.clone());
             }
         }
     }
     if let Some(subs) = obj.get("subCollections").or_else(|| obj.get("subcollections")).and_then(Value::as_array) {
         for sub in subs {
-            collect_collection_links(sub, item_to_collection, collection_names, seen_collections);
+            collect_collection_links(sub, item_to_collection, collection_names, seen_collections, ambiguous);
         }
     }
 }
@@ -332,6 +345,7 @@ fn parse_cxf_item(
                             pk.rp_id.clone()
                         };
                     }
+                    // Verify repeated IDs against the key material before counting them as skipped.
                     passkeys.push(pk);
                 }
             }
@@ -344,10 +358,11 @@ fn parse_cxf_item(
                 {
                     username = u;
                 }
-                if let Some(p) = editable_field_value(cobj.get("password"))
-                    && password.is_empty()
+                if password.is_empty()
+                    && let Some(field) = cobj.get("password")
+                    && let Some(raw) = field.get("value").unwrap_or(field).as_str()
                 {
-                    password = p;
+                    password = raw.to_owned();
                 }
                 if let Some(urls_arr) = cobj.get("urls").and_then(Value::as_array) {
                     for u in urls_arr {
@@ -818,7 +833,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     Some(era * 146_097 + (doe as i64) - 719_468)
 }
 
-fn normalize_b64url_str(raw: &str) -> String {
+pub(crate) fn normalize_b64url_str(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
