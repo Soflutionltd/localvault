@@ -157,6 +157,58 @@ async fn unknown_endpoint_is_refused() {
 }
 
 #[tokio::test]
+async fn legacy_guard_requires_known_mac_signed_personal_membership_and_live_code() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let code = vault_core::totp_now(&secret).unwrap().code.to_string();
+    {
+        let mut store = mac.store().lock().unwrap();
+        store.ensure_personal_vault().unwrap();
+        store.create_vault("Shared", VaultKind::Shared).unwrap();
+    }
+    let initial = mac.pairing_payload().unwrap();
+    assert!(phone.legacy_guard(&initial).await.is_err());
+    assert!(phone.store().lock().unwrap().can_start_account_totp().unwrap());
+    phone.connect_with_pairing(&initial).await.unwrap();
+    assert!(!phone.store().lock().unwrap().can_start_account_totp().unwrap());
+    // Model an old client that kept its peers and signed vault memberships
+    // but predates the own_device table. Only edit the isolated fixture.
+    let db = rusqlite::Connection::open(phone_dir.path().join("phone.db")).unwrap();
+    db.execute("DELETE FROM own_device", []).unwrap();
+    assert!(!phone.store().lock().unwrap().can_start_account_totp().unwrap());
+    mac.store().lock().unwrap().enable_account_totp(PASSWORD, &secret, &code).unwrap();
+    phone.sync_now().await.unwrap();
+    let qr = mac.pairing_payload().unwrap();
+    let mut tampered: serde_json::Value = serde_json::from_str(&qr).unwrap();
+    tampered["ed25519"] = tampered["x25519"].clone();
+    assert!(phone.legacy_guard(&tampered.to_string()).await.is_err());
+    let (source, sealed) = phone.legacy_guard(&qr).await.unwrap();
+    {
+        let mut store = phone.store().lock().unwrap();
+        store.set_device_id("test-device").unwrap();
+        assert_eq!(store.other_own_device_count().unwrap(), 0);
+        assert!(store.has_account_totp().unwrap().is_none());
+        let mut altered = sealed.clone();
+        altered.signature[0] ^= 1;
+        assert!(store.recover_legacy_guard(&source, &altered, &code).is_err());
+        assert!(!store.recover_legacy_guard(&source, &sealed, "invalid").unwrap());
+        assert_eq!(store.other_own_device_count().unwrap(), 0);
+        assert!(store.has_account_totp().unwrap().is_none());
+        assert!(store.recover_legacy_guard(&source, &sealed, &code).unwrap());
+        assert!(!store.needs_totp_on_this_device().unwrap());
+        assert!(!store.verify_account_totp(&code).unwrap());
+        assert_eq!(store.other_own_device_count().unwrap(), 1);
+        assert_eq!(store.list_vaults().unwrap().len(), 2);
+        assert!(store.recover_legacy_guard(&source, &sealed, &code).is_err());
+    }
+    mac.shutdown().await;
+    phone.shutdown().await;
+}
+
+#[tokio::test]
 async fn new_device_links_via_pairing_qr_and_receives_all_vaults() {
     let mac_dir = tempfile::tempdir().unwrap();
     let iphone_dir = tempfile::tempdir().unwrap();

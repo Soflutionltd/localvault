@@ -1800,8 +1800,12 @@ pub fn import_credential_exchange(
         return Err("Destination account changed".into());
     }
     let session = guard.sessions.get(&account_id).ok_or("Destination account locked")?;
-    let report = session.node.store().lock().unwrap_or_else(|err| err.into_inner())
-        .import_apple_exchange(&payload, selection.vault).map_err(|err| err.to_string())?;
+    let mut store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
+    if !device_ready(&store)? {
+        return Err("DEVICE_PROOF_REQUIRED".into());
+    }
+    let report = store.import_apple_exchange(&payload, selection.vault).map_err(|err| err.to_string())?;
+    drop(store);
     if report.items_created + report.items_updated > 0 {
         session.node.notify_local_change();
     }
@@ -2015,12 +2019,64 @@ pub fn account_totp_enabled() -> Result<bool, String> {
     })
 }
 
+fn device_ready(store: &Store) -> Result<bool, String> {
+    Ok(store.has_account_totp().map_err(|e| e.to_string())?.is_some()
+        && !store.needs_totp_on_this_device().map_err(|e| e.to_string())?)
+}
+
+pub fn account_totp_ready() -> Result<bool, String> {
+    with_store(|store, _| device_ready(store))
+}
+
+/// Validate a synced factor or recover it from an already linked device. Do not
+/// hold the session lock across network I/O or confirm a different session.
+pub fn confirm_synced_totp(code: String, pairing_qr: Option<String>) -> Result<(), String> {
+    let code = Zeroizing::new(code);
+    let node = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.active_session().ok_or("SESSION_CHANGED")?.node.clone()
+    };
+    check_two_factor_rate_limit()?;
+    let recovery = if let Some(qr) = pairing_qr {
+        let qr = Zeroizing::new(qr);
+        Some(shared_runtime()?.block_on(node.legacy_guard(&qr)).map_err(|err| match err {
+            vault_sync::SyncError::BadToken => "INVALID_PAIRING_QR",
+            vault_sync::SyncError::Untrusted => "NOT_LINKED",
+            _ => "SYNC_FAILED",
+        })?)
+    } else {
+        None
+    };
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("SESSION_CHANGED")?;
+    if !std::ptr::eq(active.node.store(), node.store()) {
+        return Err("SESSION_CHANGED".into());
+    }
+    let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+    check_two_factor_rate_limit()?;
+    let verified = if let Some((source, sealed)) = recovery {
+        store.recover_legacy_guard(&source, &sealed, code.trim())
+    } else if store.needs_totp_on_this_device().map_err(|e| e.to_string())? {
+        store.confirm_device_with_totp(code.trim())
+    } else {
+        return Err("SESSION_CHANGED".into());
+    }.map_err(|_| "SYNC_FAILED")?;
+    if !verified {
+        record_two_factor_failure();
+        return Err("Code 2FA incorrect ou déjà utilisé.".into());
+    }
+    drop(store);
+    node.notify_local_change();
+    Ok(())
+}
+
 /// The open account, named for the two-factor page, and how many other devices of the person
 /// this phone knows: when there are some, the account's code may already live on one of them.
 pub struct MobileTotpContext {
     pub account_name: String,
     pub account_email: String,
     pub other_devices: u32,
+    pub can_create: bool,
 }
 
 pub fn account_totp_context() -> Result<MobileTotpContext, String> {
@@ -2039,13 +2095,17 @@ pub fn account_totp_context() -> Result<MobileTotpContext, String> {
             .map(|m| (m.name.trim().to_string(), m.email.trim().to_string()))
             .unwrap_or_default()
     };
-    let other_devices = with_store(|store, _| {
-        store.other_own_device_count().map_err(|e| e.to_string())
+    let (other_devices, can_create) = with_store(|store, _| {
+        Ok((
+            store.other_own_device_count().map_err(|e| e.to_string())?,
+            store.can_start_account_totp().map_err(|e| e.to_string())?,
+        ))
     })?;
     Ok(MobileTotpContext {
         account_name,
         account_email,
         other_devices,
+        can_create,
     })
 }
 
@@ -2080,6 +2140,9 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
     let current_password = Zeroizing::new(current_password);
     let secret = Zeroizing::new(secret);
     let outcome = with_store_mut(|store| {
+        if !store.can_start_account_totp().map_err(|e| e.to_string())? {
+            return Err("RECOVERY_REQUIRED".into());
+        }
         store
             .enable_account_totp(&current_password, &secret, code.trim())
             .map(|_| ())

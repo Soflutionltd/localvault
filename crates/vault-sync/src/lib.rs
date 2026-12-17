@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use vault_core::{
-    ApplyReport, GuardSyncBundle, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
+    AccountGuardRecord, ApplyReport, GuardSyncBundle, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
     Watermark,
     decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
@@ -577,6 +577,30 @@ impl Node {
         self.sync_with(addr).await
     }
 
+    /// Recover from an existing link only. Do not register the QR token, add a
+    /// peer, send it to the other device for enrollment, or use QR-supplied routes.
+    pub async fn legacy_guard(&self, qr: &str) -> Result<(IdentityPublic, AccountGuardRecord)> {
+        let payload = parse_pairing_payload(qr)?;
+        let peer = lock_peers(&self.inner).get(&payload.endpoint_id)?.ok_or(Error::Untrusted)?;
+        let source = IdentityPublic { x25519: peer.x25519, ed25519: peer.ed25519 };
+        if encode_public_key(&source.ed25519) != payload.ed25519
+            || encode_public_key(&source.x25519) != payload.x25519
+            || peer.present_token.is_some()
+            || !lock_store(&self.inner).legacy_guard_source(&source)?
+        {
+            return Err(Error::Untrusted);
+        }
+        let addr = build_endpoint_addr(&payload.endpoint_id, &peer.addrs)?;
+        let (_, sealed) = sync_one_unlocked(&self.inner, addr).await?;
+        let guard = sealed.ok_or(Error::Untrusted)?;
+        if guard.signer_ed25519 != source.ed25519 || !guard.enabled
+            || payload.expires_unix < unix_now()?
+        {
+            return Err(Error::Untrusted);
+        }
+        Ok((source, guard))
+    }
+
     pub fn request_sync(&self) {
         self.inner.poke.notify_one();
     }
@@ -858,7 +882,7 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
             let _guard = try_acquire_in_flight(&inner_clone, &peer_id)?;
             let _permit = permit_sem.acquire_owned().await.ok()?;
             match sync_one_unlocked(&inner_clone, addr).await {
-                Ok(report) => {
+                Ok((report, _)) => {
                     record_peer_success(&inner_clone, &peer_id);
                     Some(report)
                 }
@@ -881,10 +905,13 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
 async fn sync_one(inner: &Arc<Inner>, addr: EndpointAddr) -> Result<ApplyReport> {
     let peer_id = addr.id.to_string();
     let _guard = try_acquire_in_flight(inner, &peer_id);
-    sync_one_unlocked(inner, addr).await
+    sync_one_unlocked(inner, addr).await.map(|(report, _)| report)
 }
 
-async fn sync_one_unlocked(inner: &Arc<Inner>, addr: EndpointAddr) -> Result<ApplyReport> {
+async fn sync_one_unlocked(
+    inner: &Arc<Inner>,
+    addr: EndpointAddr,
+) -> Result<(ApplyReport, Option<AccountGuardRecord>)> {
     let (conn, codec) = match tokio::time::timeout(
         CONNECT_TIMEOUT,
         inner.endpoint.connect(addr.clone(), ALPN_V2),
@@ -928,7 +955,7 @@ async fn exchange(
     mut send: SendStream,
     mut recv: RecvStream,
     codec: WireCodec,
-) -> Result<ApplyReport> {
+) -> Result<(ApplyReport, Option<AccountGuardRecord>)> {
     let hello = make_hello(inner, &remote);
     let peer_hello: Hello = roundtrip(&mut send, &mut recv, &hello, codec).await?;
     let peer = authorize(inner, &remote, &peer_hello)?;
@@ -943,7 +970,9 @@ async fn exchange(
         .map_err(|_| Error::Protocol)??;
     let their_bundle = roundtrip_bundle(&mut send, &mut recv, &bundle, codec).await?;
     let inner_apply = Arc::clone(inner);
-    let report = tokio::task::spawn_blocking(move || apply_bundle(&inner_apply, &their_bundle))
+    let (report, sealed) = tokio::task::spawn_blocking(move || {
+        (apply_bundle(&inner_apply, &their_bundle), their_bundle.account_guard)
+    })
         .await
         .map_err(|_| Error::Protocol)?;
     if report.is_ok() && !peer_hello.known_peers.is_empty() {
@@ -953,7 +982,7 @@ async fn exchange(
     let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack, codec).await?;
     let _ = send.finish();
     let _ = lock_peers(inner).clear_present_token(&remote.to_string());
-    report
+    report.map(|applied| (applied, sealed))
 }
 
 fn make_hello(inner: &Inner, remote: &EndpointId) -> Hello {

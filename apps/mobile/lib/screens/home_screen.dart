@@ -117,7 +117,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_accountTotpPageOpen || !mounted) return;
     final bool enabled;
     try {
-      enabled = await accountTotpEnabled();
+      enabled = await accountTotpReady();
     } catch (_) {
       // The vault locked meanwhile: the check runs again at the next unlock.
       return;
@@ -192,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       while (mounted) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
-        if (!await accountTotpEnabled()) return;
+        if (!await accountTotpReady()) return;
         final List<TransferKey> keys;
         try {
           keys = TransferKey.read(payload);

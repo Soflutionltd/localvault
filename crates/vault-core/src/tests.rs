@@ -2294,6 +2294,24 @@ fn failed_vault_loading_never_approves_the_phone() {
 }
 
 #[test]
+fn linked_phone_distinguishes_explicit_recovery_from_missing_sync() {
+    let (dir, mut phone) = fresh("phone.db");
+    let (_mac_dir, mac) = fresh("mac.db");
+    phone.mark_own_device(&mac.identity().unwrap(), false).unwrap();
+    assert!(!phone.can_start_account_totp().unwrap());
+    let recovery = phone.create_recovery_code().unwrap();
+    let secret = crate::generate_totp_secret().unwrap();
+    let code = crate::totp_now(&secret).unwrap().code.to_string();
+    phone.enable_account_totp("correct-horse", &secret, &code).unwrap();
+    assert!(!phone.can_start_account_totp().unwrap());
+    drop(phone);
+    let restored = Store::recover_with_code(&dir.path().join("phone.db"), &recovery, "new-test-password").unwrap();
+    assert_eq!(restored.other_own_device_count().unwrap(), 1);
+    assert!(restored.has_account_totp().unwrap().is_none());
+    assert!(restored.can_start_account_totp().unwrap());
+}
+
+#[test]
 fn account_totp_guard_lifecycle_anti_replay_and_recovery_reset() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("totp-guard.db");

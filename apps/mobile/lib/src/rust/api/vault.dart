@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -322,6 +322,17 @@ Future<bool> moveTotpToItem({
 /// Whether the account has a two-factor code, set here or on another of the person's devices.
 Future<bool> accountTotpEnabled() =>
     RustLib.instance.api.crateApiVaultAccountTotpEnabled();
+
+Future<bool> accountTotpReady() =>
+    RustLib.instance.api.crateApiVaultAccountTotpReady();
+
+/// Validate a synced factor or recover it from an already linked device. Do not
+/// hold the session lock across network I/O or confirm a different session.
+Future<void> confirmSyncedTotp({required String code, String? pairingQr}) =>
+    RustLib.instance.api.crateApiVaultConfirmSyncedTotp(
+      code: code,
+      pairingQr: pairingQr,
+    );
 
 Future<MobileTotpContext> accountTotpContext() =>
     RustLib.instance.api.crateApiVaultAccountTotpContext();
@@ -1844,16 +1855,21 @@ class MobileTotpContext {
   final String accountName;
   final String accountEmail;
   final int otherDevices;
+  final bool canCreate;
 
   const MobileTotpContext({
     required this.accountName,
     required this.accountEmail,
     required this.otherDevices,
+    required this.canCreate,
   });
 
   @override
   int get hashCode =>
-      accountName.hashCode ^ accountEmail.hashCode ^ otherDevices.hashCode;
+      accountName.hashCode ^
+      accountEmail.hashCode ^
+      otherDevices.hashCode ^
+      canCreate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1862,7 +1878,8 @@ class MobileTotpContext {
           runtimeType == other.runtimeType &&
           accountName == other.accountName &&
           accountEmail == other.accountEmail &&
-          otherDevices == other.otherDevices;
+          otherDevices == other.otherDevices &&
+          canCreate == other.canCreate;
 }
 
 class MobileTotpSetup {

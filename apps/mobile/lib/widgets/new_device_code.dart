@@ -71,7 +71,9 @@ Future<T> withNewDeviceCode<T>(
 class NewDeviceCodeDialog extends StatefulWidget {
   final String? problem;
 
-  const NewDeviceCodeDialog({super.key, this.problem});
+  final bool recovering;
+
+  const NewDeviceCodeDialog({super.key, this.problem, this.recovering = false});
 
   @override
   State<NewDeviceCodeDialog> createState() => _NewDeviceCodeDialogState();
@@ -101,7 +103,9 @@ class _NewDeviceCodeDialogState extends State<NewDeviceCodeDialog> {
     final problem = widget.problem;
     return AlertDialog(
       scrollable: true,
-      title: Text(_french ? 'Nouvel appareil' : 'New device'),
+      title: Text(widget.recovering
+          ? (_french ? 'Vérifier mon code' : 'Verify my code')
+          : (_french ? 'Nouvel appareil' : 'New device')),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

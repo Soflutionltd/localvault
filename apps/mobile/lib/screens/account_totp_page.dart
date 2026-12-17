@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/src/rust/api/vault.dart';
+import 'package:mobile/screens/qr_scanner_screen.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 /// Links the account to an authenticator app. [mandatory]: shown after unlocking an account that
@@ -31,41 +33,97 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
   bool _busy = false;
   bool _searching = false;
 
-  /// The person said their other devices are gone: a new code may be set here, which replaces
-  /// the one those devices hold.
-  bool _otherDevicesGone = false;
-
+  bool _requestedSetup = false;
+  bool _synced = false;
+  bool _checking = false;
+  Timer? _watch;
   static const _searchTimeout = Duration(seconds: 20);
+
+  String _text(String english, String french) =>
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr' ? french : english;
 
   @override
   void initState() {
     super.initState();
-    _begin();
     unawaited(_loadContext());
   }
 
   Future<void> _loadContext() async {
-    if (mounted && _contextError.isNotEmpty) setState(() => _contextError = '');
+    if (_contextError.isNotEmpty) setState(() => _contextError = '');
     try {
-      final context = await accountTotpContext();
+      final account = await accountTotpContext();
       if (!mounted) return;
-      setState(() => _context = context);
-      // A phone added to the account receives its code from the person's other devices.
-      if (!widget.replacing && context.otherDevices > 0) unawaited(_syncFirst(quiet: true));
+      setState(() => _context = account);
+      if (widget.replacing) {
+        await _begin();
+        return;
+      }
+      // A late background sync may deliver only the guard, with no item revision.
+      _watch ??= Timer.periodic(const Duration(seconds: 3), (_) => _checkLateSync());
+      await _syncFirst();
     } catch (err) {
-      // Without it, the page cannot tell whether a code already exists elsewhere: no new code
-      // is offered until it loads.
-      if (mounted) setState(() => _contextError = err.toString());
+      if (mounted) setState(() => _contextError = deviceUnlockError(err));
     }
   }
 
-  /// The account may already have a code on another of the person's devices: a new one is then
-  /// set only once they say those devices are gone, never by default.
-  bool get _mustFetchFirst =>
-      !widget.replacing && (_context?.otherDevices ?? 0) > 0 && !_otherDevicesGone;
+  bool get _mustFetchFirst => !widget.replacing && (!_requestedSetup || _synced);
+
+  Future<void> _checkLateSync() async {
+    if (_checking || _busy || _closed || _searching ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _checking = true;
+    try {
+      await _refreshProtection();
+    } catch (err) {
+      if (mounted && !_closed) setState(() => _error = deviceUnlockError(err));
+    } finally {
+      _checking = false;
+    }
+  }
+
+  Future<void> _refreshProtection({bool afterSearch = false}) async {
+    final account = await accountTotpContext();
+    final enabled = await accountTotpEnabled();
+    if (!mounted || _closed || _busy || (!afterSearch && _searching) ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    if (enabled) {
+      if (!_synced) _showSynced();
+      return;
+    }
+    if (_synced || account != _context) {
+      if (!account.canCreate) {
+        _password.clear();
+        _code.clear();
+        _setup = null;
+        _requestedSetup = false;
+      }
+      setState(() {
+        _context = account;
+        _synced = false;
+        _error = '';
+      });
+    }
+  }
+
+  void _showSynced() {
+    if (!mounted || _closed) return;
+    _password.clear();
+    _code.clear();
+    setState(() {
+      _setup = null;
+      _synced = true;
+      _searchStatus = '';
+      _error = '';
+    });
+  }
 
   @override
   void dispose() {
+    _watch?.cancel();
     _password.dispose();
     _currentCode.dispose();
     _code.dispose();
@@ -76,7 +134,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     if (mounted && _setupError.isNotEmpty) setState(() => _setupError = '');
     try {
       final setup = await beginAccountTotp();
-      if (mounted) setState(() => _setup = setup);
+      if (mounted && !_synced) setState(() => _setup = setup);
     } catch (err) {
       if (mounted) setState(() => _setupError = err.toString());
     }
@@ -89,69 +147,122 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     Navigator.of(context).pop(true);
   }
 
-  /// Another device may already hold the account's code: it arrives here by syncing. [quiet]: the
-  /// automatic try when the page opens, which says it is searching but reports no failure.
-  Future<void> _syncFirst({bool quiet = false}) async {
-    if (_searching) return;
+  Future<void> _syncFirst() async {
+    if (_searching || _busy || _closed) return;
     setState(() {
       _searching = true;
       _error = '';
-      _searchStatus = 'Recherche de vos autres appareils…';
+      _searchStatus = '';
     });
     try {
-      final sync = syncNow();
-      // The search goes on past the timeout: a code that arrives later still closes the page.
-      unawaited(sync.then((_) async {
-        if (mounted && await accountTotpEnabled()) _close();
-      }).catchError((Object _) {}));
-      await sync.timeout(_searchTimeout);
-      if (await accountTotpEnabled()) {
+      if (!await accountTotpEnabled()) await syncNow().timeout(_searchTimeout);
+      if (!mounted || _closed) return;
+      if (await accountTotpReady()) {
         _close();
-        return;
-      }
-      if (mounted) {
-        setState(() {
-          _searching = false;
-          _searchStatus = quiet
-              ? ''
-              : 'Aucune double authentification trouvée sur vos autres appareils. Si c\'est la première fois, créez un nouveau code ici.';
-        });
+      } else if (mounted) {
+        await _refreshProtection(afterSearch: true);
+        if (!mounted || _synced) return;
+        setState(() => _searchStatus = _text(
+          'No setup received yet. Keep LocalVault unlocked on your other device.',
+          'Aucune configuration reçue pour le moment. Gardez LocalVault déverrouillé sur votre autre appareil.',
+        ));
       }
     } on TimeoutException {
       if (mounted) {
-        setState(() {
-          _searching = false;
-          _searchStatus = quiet
-              ? ''
-              : 'Aucun appareil n\'a répondu. Sur votre autre appareil, ouvrez LocalVault et déverrouillez-le, puis réessayez.';
-        });
+        setState(() => _searchStatus = _text(
+          'Sync is taking longer than expected. Try again.',
+          'La synchronisation prend plus de temps que prévu. Réessayez.',
+        ));
       }
     } catch (err) {
-      if (mounted) {
-        setState(() {
-          _searching = false;
-          _searchStatus = '';
-          if (!quiet) _error = err.toString();
-        });
+      if (mounted) setState(() => _error = deviceUnlockError(err));
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _verifyExisting({bool scan = false}) async {
+    if (_busy || _searching || _closed) return;
+    setState(() {
+      _busy = true;
+      _error = '';
+    });
+    try {
+      String? qr;
+      if (scan && !await accountTotpEnabled()) {
+        if (!mounted) return;
+        qr = await Navigator.of(context).push<String>(MaterialPageRoute(
+          fullscreenDialog: true,
+          builder: (_) => QrScannerScreen(
+            cameraOnly: true,
+            title: _text('Recognize this Mac', 'Reconnaître ce Mac'),
+            stepOne: _text(
+              'On your linked Mac, open LocalVault and display the device pairing QR code for this account.',
+              'Sur le Mac déjà lié, ouvrez LocalVault et affichez le QR d’appairage des appareils pour ce compte.',
+            ),
+            stepTwo: _text(
+              'Scan it here. Never scan an authenticator setup code or a code sent by someone else.',
+              'Scannez-le ici. Ne scannez ni un QR de configuration 2FA ni un code envoyé par un tiers.',
+            ),
+          ),
+        ));
+        if (!mounted || qr == null || qr.isEmpty) return;
       }
+      if (!mounted) return;
+      final code = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const NewDeviceCodeDialog(recovering: true),
+      );
+      if (!mounted || code == null) return;
+      await confirmSyncedTotp(code: code, pairingQr: qr);
+      if (mounted && await accountTotpReady()) _close();
+    } catch (err) {
+      if (!mounted) return;
+      final message = deviceUnlockError(err);
+      setState(() => _error = switch (message) {
+        'INVALID_PAIRING_QR' => _text('Invalid or expired pairing QR code.', 'QR d’appairage invalide ou expiré.'),
+        'NOT_LINKED' => _text(
+          'Could not verify the previous link and two-factor setup. Check the Mac and account.',
+          'Impossible de vérifier le lien antérieur et la double authentification. Vérifiez le Mac et le compte.',
+        ),
+        'SYNC_FAILED' => _text('Could not sync. Unlock your Mac and retry.', 'Synchronisation impossible. Déverrouillez le Mac et réessayez.'),
+        'SESSION_CHANGED' => _text('The account changed. Unlock it again.', 'Le compte a changé. Déverrouillez-le à nouveau.'),
+        _ => message,
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _confirmOtherDevicesGone() async {
+    if (_context?.canCreate != true) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Créer un nouveau code ?'),
-        content: const Text(
-          'Si votre autre appareil a déjà une double authentification, ce nouveau code la remplacera sur tous vos appareils, et l\'ancien code de votre application d\'authentification ne fonctionnera plus.',
-        ),
+        title: Text(_text('Set up a new code?', 'Configurer un nouveau code ?')),
+        content: Text(_text(
+          'This may replace your code on other devices. If you already have a code, cancel and recover it instead.',
+          'Cette opération peut remplacer votre code sur vos autres appareils. Si vous avez déjà un code, annulez et récupérez-le.',
+        )),
         actions: [
-          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Annuler')),
-          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('Créer un nouveau code')),
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(_text('Cancel', 'Annuler'))),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: Text(_text('Create a new code', 'Créer un nouveau code'))),
         ],
       ),
     );
-    if (confirmed == true && mounted) setState(() => _otherDevicesGone = true);
+    if (confirmed != true || !mounted || _synced) return;
+    try {
+      if (await accountTotpEnabled()) {
+        _showSynced();
+        return;
+      }
+      if (!mounted || _synced) return;
+      setState(() => _requestedSetup = true);
+      await _begin();
+    } catch (err) {
+      if (mounted) setState(() => _error = deviceUnlockError(err));
+    }
   }
 
   Future<void> _confirm() async {
@@ -160,15 +271,15 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     final digits = _code.text.replaceAll(RegExp(r'\D'), '');
     final currentDigits = _currentCode.text.replaceAll(RegExp(r'\D'), '');
     if (_password.text.isEmpty) {
-      setState(() => _error = 'Saisissez votre mot de passe.');
+      setState(() => _error = _text('Enter your password.', 'Saisissez votre mot de passe.'));
       return;
     }
     if (widget.replacing && currentDigits.length != 6) {
-      setState(() => _error = 'Saisissez le code à 6 chiffres de l\'ancienne application.');
+      setState(() => _error = _text('Enter the 6-digit code from your previous app.', 'Saisissez le code à 6 chiffres de l’ancienne application.'));
       return;
     }
     if (digits.length != 6) {
-      setState(() => _error = 'Saisissez le code à 6 chiffres de votre application.');
+      setState(() => _error = _text('Enter the 6-digit code from your app.', 'Saisissez le code à 6 chiffres de votre application.'));
       return;
     }
     setState(() {
@@ -192,7 +303,8 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
           // never replaced.
         }
         if (await accountTotpEnabled()) {
-          _close();
+          _showSynced();
+          if (mounted) setState(() => _busy = false);
           return;
         }
         await enableAccountTotp(currentPassword: _password.text, secret: setup.secret, code: digits);
@@ -202,7 +314,12 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = err.toString();
+          _error = switch (deviceUnlockError(err)) {
+            'RECOVERY_REQUIRED' => _text('Recover the existing setup first.', 'Récupérez d’abord la configuration existante.'),
+            'Code 2FA incorrect.' => _text('Check the code for the new QR.', 'Vérifiez le code correspondant au nouveau QR.'),
+            'Mot de passe incorrect.' => _text('Incorrect password.', 'Mot de passe incorrect.'),
+            final message => message,
+          };
         });
       }
     }
@@ -221,7 +338,9 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
       child: Scaffold(
         appBar: AppBar(
           automaticallyImplyLeading: !widget.mandatory,
-          title: Text(widget.replacing ? 'Changer d\'application 2FA' : 'Double authentification'),
+          title: Text(widget.replacing
+              ? _text('Change authenticator app', 'Changer d’application 2FA')
+              : _text('Two-factor authentication', 'Double authentification')),
         ),
         body: ListView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
@@ -262,7 +381,10 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
             ],
             if (widget.mandatory) ...[
               Text(
-                'Chaque compte LocalVault est protégé par un code à 6 chiffres venu d\'une autre application. Il est demandé pour ajouter un appareil, gérer les coffres partagés et ouvrir le compte sur un nouvel appareil.',
+                _text(
+                  'LocalVault uses the 6-digit code from your authenticator app to protect your account and shared vaults.',
+                  'LocalVault utilise le code à 6 chiffres de votre application d’authentification pour protéger votre compte et vos coffres partagés.',
+                ),
                 style: TextStyle(color: scheme.onSurface),
               ),
               const SizedBox(height: 16),
@@ -270,56 +392,83 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
             if (_contextError.isNotEmpty) ...[
               Text(_contextError, style: TextStyle(color: scheme.error)),
               const SizedBox(height: 12),
-              FilledButton(onPressed: _loadContext, child: const Text('Réessayer')),
+              FilledButton(onPressed: _loadContext, child: Text(_text('Try again', 'Réessayer'))),
             ] else if (accountContext == null)
               const Center(child: CircularProgressIndicator())
             else if (mustFetchFirst) ...[
               Text(
-                'Ce compte est déjà ouvert sur un autre de vos appareils, où la double authentification est peut-être déjà activée. Sur cet appareil, ouvrez LocalVault et déverrouillez-le, puis récupérez-la ici.',
+                _synced
+                    ? _text('Confirm your existing authenticator code on this phone.', 'Confirmez votre code habituel sur ce téléphone.')
+                    : !accountContext.canCreate
+                    ? _text('This phone is already linked. Recover the existing setup from your other device.',
+                        'Ce téléphone est déjà lié. Récupérez votre configuration depuis votre autre appareil.')
+                    : _text('Already using two-factor authentication? Recover your existing setup before creating a code.',
+                        'Vous utilisez déjà la double authentification ? Récupérez votre configuration avant de créer un code.'),
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: _searching ? null : () => _syncFirst(),
-                icon: _searching
+                onPressed: _searching || _busy ? null : _synced ? () => _verifyExisting() : _syncFirst,
+                icon: _searching || _busy
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.sync_rounded, size: 18),
-                label: Text(_searching ? 'Recherche en cours…' : 'Récupérer la double authentification'),
+                    : Icon(_synced ? Icons.verified_user_outlined : Icons.sync_rounded, size: 18),
+                label: Text(_searching ? _text('Searching…', 'Recherche en cours…')
+                    : _synced ? _text('Verify my code', 'Vérifier mon code')
+                    : _text('Recover existing setup', 'Récupérer ma configuration')),
               ),
               if (_searchStatus.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Text(_searchStatus, style: TextStyle(color: scheme.onSurfaceVariant)),
               ],
-              const SizedBox(height: 8),
-              Center(
-                child: TextButton(
-                  onPressed: _searching ? null : _confirmOtherDevicesGone,
-                  child: const Text('Créer un nouveau code ici'),
+              if (!_synced && !_searching) ...[
+                const SizedBox(height: 8),
+                if (accountContext.otherDevices == 0)
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _verifyExisting(scan: true),
+                    icon: const Icon(Icons.qr_code_scanner, size: 18),
+                    label: Text(_text('Scan my linked Mac’s QR code', 'Scanner le QR de mon Mac déjà lié')),
+                  ),
+                if (accountContext.canCreate) TextButton(
+                  onPressed: _busy ? null : _confirmOtherDevicesGone,
+                  child: Text(_text('Set up a new code', 'Configurer un nouveau code')),
                 ),
-              ),
+              ],
             ] else ...[
+              if (!widget.replacing)
+                TextButton(
+                  onPressed: _busy ? null : () {
+                    _password.clear();
+                    _code.clear();
+                    setState(() {
+                      _requestedSetup = false;
+                      _setup = null;
+                      _setupError = '';
+                      _error = '';
+                    });
+                    unawaited(_syncFirst());
+                  },
+                  child: Text(_text('Back to recovery', 'Retour à la récupération')),
+                ),
               if (widget.mandatory) ...[
                 Text(
-                  (_context?.otherDevices ?? 0) == 0
-                      ? 'Première fois ? Activez la double authentification.'
-                      : 'Activez la double authentification.',
+                  _text('Set up a new authenticator code', 'Configurer un nouveau code d’authentification'),
                   style: TextStyle(color: scheme.onSurface, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
               ],
               Text(
                 widget.replacing
-                    ? 'Scannez ce QR code avec votre nouvelle application d\'authentification, jamais avec LocalVault. Le changement vaut pour tous vos appareils.'
-                    : widget.mandatory
-                        ? 'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même.'
-                        : 'Scannez ce QR code avec une autre application d\'authentification, comme Google Authenticator, jamais avec LocalVault : ce code protège LocalVault lui-même. Il protégera l\'ajout d\'appareils et la gestion des coffres partagés, sur tous vos appareils.',
+                    ? _text('Scan this QR with your new authenticator app. This changes the setup on all devices.',
+                        'Scannez ce QR avec votre nouvelle application d’authentification. Le changement vaut pour tous vos appareils.')
+                    : _text('Scan this new QR with a separate authenticator app. Enter the code it generates for this setup.',
+                        'Scannez ce nouveau QR avec une autre application d’authentification. Saisissez le code qu’elle génère pour cette configuration.'),
                 style: TextStyle(color: scheme.onSurfaceVariant),
               ),
               const SizedBox(height: 20),
               if (_setupError.isNotEmpty) ...[
                 Text(_setupError, style: TextStyle(color: scheme.error)),
                 const SizedBox(height: 12),
-                FilledButton(onPressed: _begin, child: const Text('Réessayer')),
+                FilledButton(onPressed: _begin, child: Text(_text('Try again', 'Réessayer'))),
               ] else if (setup == null)
                 const Center(child: CircularProgressIndicator())
               else ...[
@@ -337,11 +486,11 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                       await Clipboard.setData(ClipboardData(text: setup.otpauthUri));
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Lien copié : collez-le dans votre application d\'authentification.')),
+                        SnackBar(content: Text(_text('Link copied. Paste it in your authenticator app.', 'Lien copié. Collez-le dans votre application d’authentification.'))),
                       );
                     },
                     icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copier le lien'),
+                    label: Text(_text('Copy link', 'Copier le lien')),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -349,9 +498,9 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                   controller: _password,
                   obscureText: true,
                   autofillHints: const [AutofillHints.password],
-                  decoration: const InputDecoration(
-                    labelText: 'Mot de passe',
-                    helperText: 'Pour confirmer que c\'est bien vous.',
+                  decoration: InputDecoration(
+                    labelText: _text('Password', 'Mot de passe'),
+                    helperText: _text('To confirm your identity.', 'Pour confirmer que c’est bien vous.'),
                   ),
                 ),
                 if (widget.replacing) ...[
@@ -361,7 +510,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                     keyboardType: TextInputType.number,
                     autofillHints: const [AutofillHints.oneTimeCode],
                     maxLength: 6,
-                    decoration: const InputDecoration(labelText: 'Code de l\'ancienne application', counterText: ''),
+                    decoration: InputDecoration(labelText: _text('Code from previous app', 'Code de l’ancienne application'), counterText: ''),
                   ),
                 ],
                 const SizedBox(height: 12),
@@ -371,7 +520,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                   autofillHints: const [AutofillHints.oneTimeCode],
                   maxLength: 6,
                   decoration: InputDecoration(
-                    labelText: widget.replacing ? 'Code de la nouvelle application' : 'Code à 6 chiffres',
+                    labelText: widget.replacing ? _text('Code from new app', 'Code de la nouvelle application') : _text('6-digit code', 'Code à 6 chiffres'),
                     counterText: '',
                   ),
                   onSubmitted: (_) => _confirm(),
@@ -381,10 +530,10 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                   onPressed: _busy ? null : _confirm,
                   child: Text(
                     _busy
-                        ? 'Patientez…'
+                        ? _text('Please wait…', 'Patientez…')
                         : widget.replacing
-                            ? 'Changer d\'application'
-                            : 'Activer',
+                            ? _text('Change app', 'Changer d’application')
+                            : _text('Enable', 'Activer'),
                   ),
                 ),
               ],

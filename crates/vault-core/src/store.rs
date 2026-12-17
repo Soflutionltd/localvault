@@ -908,15 +908,95 @@ impl Store {
         Ok(Some(record))
     }
 
-    /// Takes the account's two-factor state from another of this person's devices when it is
-    /// newer than this device's. Returns whether it changed anything.
-    pub fn apply_account_guard(&mut self, record: &AccountGuardRecord) -> Result<bool> {
-        if record.recipient_x25519 != self.x25519()?
-            || record.signer_ed25519 == self.actor()?
-            || !self.accepts_account_guard_from(&record.signer_ed25519)?
+    /// Unknown is not a new account. An older phone may still belong to a
+    /// personal vault signed by another device even without an own_device row.
+    /// This hint can block creation, never authorize sync or disclosure.
+    pub fn can_start_account_totp(&self) -> Result<bool> {
+        if self.has_account_totp()?.is_some() {
+            return Ok(false);
+        }
+        // A dated removal is an explicit Emergency Kit reset (or its signed
+        // replica). An unanswered sync never writes this tombstone.
+        if self.account_guard_updated_at()? > 0 {
+            return Ok(true);
+        }
+        if self.other_own_device_count()? != 0 {
+            return Ok(false);
+        }
+        Ok(!self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM members me JOIN vaults v ON v.id = me.vault_id
+                WHERE v.kind = 'personal' AND me.removed = 0 AND me.ed25519_pub = ?1
+                  AND me.signer_ed25519 != ?1
+            )",
+            params![self.actor()?.as_slice()],
+            |row| row.get::<_, bool>(0),
+        )?)
+    }
+
+    /// Legacy pairing predates own_device. A shared vault, a display name or a peer
+    /// address alone is never evidence that this is the user's other device.
+    pub fn legacy_guard_source(&self, source: &IdentityPublic) -> Result<bool> {
+        if self.account_guard_updated_at()? != 0 || self.other_own_device_count()? != 0
+            || self.has_account_totp()?.is_some() || self.actor()? == source.ed25519
         {
             return Ok(false);
         }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM members me JOIN vaults v ON v.id = me.vault_id
+                JOIN members mac ON mac.vault_id = me.vault_id
+                WHERE v.kind = 'personal' AND me.removed = 0 AND mac.removed = 0
+                  AND me.role IN ('owner','admin') AND mac.role IN ('owner','admin')
+                  AND me.ed25519_pub = ?1 AND me.signer_ed25519 = ?2
+                  AND mac.ed25519_pub = ?2 AND mac.x25519_pub = ?3
+            )",
+            params![self.actor()?.as_slice(), source.ed25519.as_slice(), source.x25519.as_slice()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The caller pins a scanned, previously known device. Require the existing authenticator
+    /// as independent proof before trusting its signed state. Never issue or rotate a secret.
+    pub fn recover_legacy_guard(
+        &mut self,
+        source: &IdentityPublic,
+        record: &AccountGuardRecord,
+        code: &str,
+    ) -> Result<bool> {
+        if self.device_tag.is_none() || !record.enabled || record.signer_ed25519 != source.ed25519
+            || record.recipient_x25519 != self.x25519()? || !self.legacy_guard_source(source)?
+        {
+            return Err(Error::Corrupt);
+        }
+        let Some(Some(secret)) = self.open_account_guard(record)? else {
+            return Err(Error::Corrupt);
+        };
+        let Some(step) = crate::totp::verify_totp_code(&secret, code, self.now() / 1000, None)? else {
+            return Ok(false);
+        };
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let write = (|| -> Result<()> {
+            if !self.legacy_guard_source(source)? {
+                return Err(Error::Corrupt);
+            }
+            self.install_verified_totp(&secret, record.updated_at, step)?;
+            self.mark_own_device(source, false)?;
+            self.conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if let Err(error) = write {
+            self.conn.execute_batch("ROLLBACK")?;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    /// None means stale, Some(None) is a signed removal.
+    fn open_account_guard(
+        &self,
+        record: &AccountGuardRecord,
+    ) -> Result<Option<Option<Zeroizing<String>>>> {
         verify(
             &record.signer_ed25519,
             &account_guard_message(record),
@@ -926,7 +1006,7 @@ impl Store {
         if record.updated_at <= totp_guard_updated_at(&self.conn)?
             || record.updated_at > self.now().saturating_add(ACCOUNT_GUARD_CLOCK_SKEW_MS)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut seed = [0u8; 32];
         seed.copy_from_slice(&self.unlocked()?.exchange_seed[..]);
@@ -950,6 +1030,25 @@ impl Store {
             {
                 return Err(Error::Corrupt);
             }
+            Ok(Some(Some(secret)))
+        } else {
+            Ok(Some(None))
+        }
+    }
+
+    /// Takes the account's two-factor state from another of this person's devices when it is
+    /// newer than this device's. Returns whether it changed anything.
+    pub fn apply_account_guard(&mut self, record: &AccountGuardRecord) -> Result<bool> {
+        if record.recipient_x25519 != self.x25519()?
+            || record.signer_ed25519 == self.actor()?
+            || !self.accepts_account_guard_from(&record.signer_ed25519)?
+        {
+            return Ok(false);
+        }
+        let Some(secret) = self.open_account_guard(record)? else {
+            return Ok(false);
+        };
+        if let Some(secret) = secret {
             let last_step = self
                 .totp_guard_secret()?
                 .map(|(_, step)| step)
