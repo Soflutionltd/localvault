@@ -413,15 +413,6 @@ async function recordItemUsage(itemId, url, tabId) {
   }
 }
 
-// Older desktop hosts match by domain across all item types. Keep technical
-// records in the vault and the explicit search, never in login suggestions.
-function isLoginSuggestion(item) {
-  if (item?.kind !== "login") return false;
-  if (String(item.username || "").trim()) return true;
-  // Some imports stored API credentials as logins without an account name.
-  return !/\b(?:api|oauth2?|ssh|client[ _-]?secret|access[ _-]?token|private[ _-]?key)\b/i.test(item.title || "");
-}
-
 async function annotateAndSortMatches(matches, url, tabId) {
   if (!Array.isArray(matches) || matches.length <= 1) return matches;
   const host = baseHost(url || "");
@@ -1101,7 +1092,7 @@ async function savedEmailAddresses(current) {
     add(profile, profile.subtitle?.split(" · ").at(-1));
   }
   for (const item of catalog.items) {
-    if (item.kind === "identity" || item.kind === "login") add(item, item.username);
+    if (item.kind === "identity" || LocalVaultDetect.isLoginSuggestion(item)) add(item, item.username);
   }
   return {ok: true, addresses: [...unique.values()]};
 }
@@ -1174,7 +1165,7 @@ async function updateBadgeForTab(tabId, url) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
-  const count = response.matches.filter(isLoginSuggestion).length;
+  const count = response.matches.filter(LocalVaultDetect.isLoginSuggestion).length;
   if (!count) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
@@ -2135,11 +2126,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const activeTab = await resolveTargetTab();
         tabId = activeTab?.id || null;
       }
-      response.matches = await annotateAndSortMatches(
-        merged.filter(isLoginSuggestion),
+      const matches = await annotateAndSortMatches(
+        merged.filter(LocalVaultDetect.isLoginSuggestion),
         tabUrl || frameUrl,
         tabId,
       );
+      // Do not offer to save an existing service login or expose it as an update target.
+      const candidate = String(message.saveCheckUsername || "").trim().toLowerCase();
+      const excludedLoginExists = Boolean(candidate) && merged.some(item =>
+        item?.kind === "login" && String(item.username || "").trim().toLowerCase() === candidate &&
+        !LocalVaultDetect.isLoginSuggestion(item));
+      if (!discardStaleMatches()) sendResponse({ ...response, matches, excludedLoginExists });
+      return;
     }
     if (
       message.cmd === "save" &&

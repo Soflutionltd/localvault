@@ -752,7 +752,10 @@ async function hydratePopupSnapshot(preloadedSession = null) {
         ? { ...snap.siteMatchesByDomain }
         : {};
     if (pageInfo.domain && Array.isArray(siteMatchesByDomain[pageInfo.domain])) {
-      siteMatches = siteMatchesByDomain[pageInfo.domain];
+      // Re-rank the domain snapshot for this page, without storing browsing paths.
+      const urlsById = new Map(allItems.map(item => [item.id, item.urls]));
+      const cached = siteMatchesByDomain[pageInfo.domain].filter(detect.isLoginSuggestion).map(item => ({ ...item, urls: urlsById.get(item.id) }));
+      siteMatches = detect.rankLoginMatchesForQuery(cached, "", "", pageInfo.url);
     }
     if (siteMatches.some(matchesVaultScope)) {
       listFilter = "suggestions";
@@ -795,6 +798,7 @@ function persistPopupSnapshot() {
       has_totp: Boolean(m.has_totp),
       brandIcon: brandIcon.forLogin({ ...m, sitePage: pageInfo.url }),
       _recentScore: Number(m._recentScore) || 0,
+      _recentAt: Number(m._recentAt) || 0,
     }));
     const domainKeys = Object.keys(siteMatchesByDomain);
     if (domainKeys.length > POPUP_SNAPSHOT_MAX_DOMAINS) {
@@ -1146,7 +1150,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
 
   siteMatches =
     matchRes && Array.isArray(matchRes.matches)
-      ? detect.rankLoginMatchesForQuery(matchRes.matches, "")
+      ? detect.rankLoginMatchesForQuery(matchRes.matches, "", "", pageInfo.url)
       : [];
 
   if (!statusState.browserAutofillOnly && !listFilterManuallyChosen) {
@@ -1166,13 +1170,9 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   let revealedOnFastPath = false;
   if (rightMode === "detail" && !editMode) {
     const visible = getVisibleList();
-    const topIsRecent =
-      listFilter === "suggestions" &&
-      !searchQuery.trim() &&
-      !userManuallySelected &&
-      visible[0] &&
-      siteMatches.some((m) => m.id === visible[0].id && (Number(m._recentScore) || 0) > 0);
-    const keepSelected = !topIsRecent && selectedId && visible.some((item) => item.id === selectedId);
+    const useTopSuggestion = listFilter === "suggestions" && !searchQuery.trim() &&
+      !userManuallySelected && siteMatches.some(item => item.id === visible[0]?.id);
+    const keepSelected = !useTopSuggestion && selectedId && visible.some((item) => item.id === selectedId);
     const first = keepSelected ? { id: selectedId } : visible[0];
     if (first) {
       selectedId = first.id;
@@ -1349,7 +1349,7 @@ function getVisibleList() {
   }
   if (out.length) return out;
   for (const fav of allItems.filter((item) => item.favorite && matchesVaultScope(item))) {
-    if (seen.has(fav.id)) continue;
+    if (seen.has(fav.id) || !(fav.kind === "identity" || fav.kind === "card" || detect.isLoginSuggestion(fav))) continue;
     seen.add(fav.id);
     out.push({
       id: fav.id,

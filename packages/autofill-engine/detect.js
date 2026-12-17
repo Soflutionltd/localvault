@@ -1774,12 +1774,69 @@
     return compareItemsAlphabetically(a, b);
   }
 
-  function compareRecentThenFavAlpha(a, b, preferredLower = "") {
+  // Older desktop hosts match by domain across all item types. Keep technical
+  // records in the vault and the explicit search, never in login suggestions.
+  function isLoginSuggestion(item) {
+    if (item?.kind !== "login") return false;
+    // Imported service credentials can carry a real email as the username.
+    const title = String(item.title || "").normalize("NFD").replace(/\p{M}/gu, "").replace(/[_-]+/g, " ");
+    if (/\b(?:mcp|api\s*(?:key|token|secret)|cle\s*api|(?:access|refresh|bearer)\s*token|client\s*secret|(?:private|secret|ssh)\s*key|service account)\b/i.test(title)) return false;
+    if (String(item.username || "").trim()) return true;
+    // Some imports stored API credentials as logins without an account name.
+    return !/\b(?:api|oauth2?|ssh|client[ _-]?secret|access[ _-]?token|private[ _-]?key)\b/i.test(item.title || "");
+  }
+
+  // Only rank logins already matched by the host. A path is never a grant to fill.
+  function loginPageScores(matches, pageUrl) {
+    const scores = new Map();
+    if (!pageUrl || matches.length < 2) return scores;
+    let page;
+    try {
+      page = new URL(pageUrl);
+    } catch {
+      return scores;
+    }
+    if (!/^https?:$/.test(page.protocol)) return scores;
+    const path = page.pathname.replace(/\/+$/, "");
+    const adminArea = /(?:^|\/)(?:admin|administrator|wp-admin)(?=\/|$)/i.exec(path);
+    if (!path) return scores;
+    for (const item of matches) {
+      // A role is only a hint when an older login has no specific saved page.
+      const role = String(item?.username || "").trim().split("@")[0];
+      let score = adminArea && (/^(?:admin|administrator)$/i.test(role) ||
+        /\b(?:admin|administrator|administrateur)\b/i.test(item?.title || "")) ? 1 : 0;
+      for (const value of Array.isArray(item?.urls) ? item.urls : []) {
+        let saved;
+        try {
+          saved = new URL(value);
+        } catch {
+          continue;
+        }
+        if (saved.origin !== page.origin) continue;
+        const savedPath = saved.pathname.replace(/\/+$/, "");
+        if (!savedPath) continue;
+        if (savedPath === path) {
+          score = 3;
+          break;
+        }
+        if (adminArea) {
+          const area = path.slice(0, adminArea.index + adminArea[0].length);
+          if (savedPath === area || savedPath.startsWith(area + "/")) score = 2;
+        }
+      }
+      scores.set(item, score);
+    }
+    return scores;
+  }
+
+  function compareRecentThenFavAlpha(a, b, preferredLower, pageScores) {
     if (preferredLower) {
       const aExact = String(a?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
       const bExact = String(b?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
       if (aExact !== bExact) return bExact - aExact;
     }
+    const pageDiff = (pageScores.get(b) || 0) - (pageScores.get(a) || 0);
+    if (pageDiff !== 0) return pageDiff;
     const scoreDiff = (Number(b && b._recentScore) || 0) - (Number(a && a._recentScore) || 0);
     if (scoreDiff !== 0) return scoreDiff;
     const atDiff = (Number(b && b._recentAt) || 0) - (Number(a && a._recentAt) || 0);
@@ -1935,12 +1992,13 @@
     return null;
   }
 
-  function rankLoginMatchesForQuery(matches, query, preferredUsername = "") {
+  function rankLoginMatchesForQuery(matches, query, preferredUsername = "", pageUrl = "") {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
     const preferredLower = String(preferredUsername || "").trim().toLowerCase();
+    const pageScores = loginPageScores(matches, pageUrl);
     if (!needle) {
-      return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower));
+      return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower, pageScores));
     }
 
     const scored = [];
@@ -1958,7 +2016,7 @@
       if (rank >= 0) scored.push({ item, rank, index });
     }
     scored.sort(
-      (a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item, preferredLower),
+      (a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item, preferredLower, pageScores),
     );
     return scored.map((entry) => entry.item);
   }
@@ -2195,6 +2253,7 @@
     extractRecoveryCodesFromCandidates,
     evaluatePasswordStrength,
     formatTotpDisplay,
+    isLoginSuggestion,
     rankLoginMatchesForQuery,
     matchDisplayedIdentityToEntry,
     registrableDomain,

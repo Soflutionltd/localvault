@@ -172,6 +172,7 @@ before(async () => {
       hasInlineSave() { return bannerHost.isConnected && !!bannerShadow.querySelector('[aria-haspopup]'); },
       open() { openSuggestionsForField(document.querySelector('#otp'), {userAsked:true, forceOpen:true}); },
       text() { return popupShadow.textContent; },
+      addresses() { return [...popupShadow.querySelectorAll('span')].map(node => node.textContent).filter(text => text.endsWith('@example.org')); },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
       badge(id) { openSuggestionsForField(document.getElementById(id), {quickFillIfSingle:true,userAsked:true,forceOpen:true}); },
@@ -894,6 +895,46 @@ test('quick sign-in keeps the primary login in place and hides technical entries
     assert.deepEqual(await run('return fieldMenu.header()'), before);
     assert.doesNotMatch(await run('return fieldMenu.banner()'), /Aucun identifiant/);
   } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('admin page puts the administrator first in both menus and keeps service logins searchable', async () => {
+  const items = [
+    ['Member', 'aaa'], ['Portal', 'admin'], ['Review · MCP · test', 'mcp-review'],
+    ['API key', 'api'], ['Clé API', 'service'], ['Access token', 'token'], ['Example API', 'member'],
+  ].map(([title,user],index) => ({
+    account_id:'demo', vault_id:'v', id:'user'+index, title, kind:'login',
+    username:user+'@example.org', has_password:true, favorite:index === 0,
+  }));
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}],
+    vaults:[{id:'v',name:'Test',account_id:'demo'}], items, preview:true};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    const check = await control.evaluate("return chrome.runtime.sendMessage({cmd:'matches',url:'https://portal.example.org',saveCheckUsername:'MCP-review@example.org'})");
+    assert.equal(check.excludedLoginExists, true);
+    assert.deepEqual(check.matches.map(item => item.id).sort(), ['user0','user1','user6']);
+    await page.evaluate("history.replaceState(null, '', '/admin/login')");
+    await run('fieldMenu.startLogin()');
+    for (let i=0; i<80 && !(await run('return fieldMenu.banner()')).includes('admin@example.org'); i++) await wait(35);
+    assert.match(await run('return fieldMenu.banner()'), /admin@example.org/);
+    assert.deepEqual(await run('return fieldMenu.addresses()'), ['admin@example.org','aaa@example.org','member@example.org']);
+    await run('fieldMenu.expand()');
+    assert.doesNotMatch(await run('return fieldMenu.banner()'), /MCP|API key|Clé API|Access token/);
+    await open('open');
+    await until("view.document.querySelector('.row-sub')?.textContent === 'admin@example.org'");
+    assert.equal(await popup("view.document.querySelectorAll('.list-row').length"), 3);
+    await popup(`(() => {
+      const input = view.document.querySelector('.search-input');
+      input.value = 'mcp-review';
+      input.dispatchEvent(new view.Event('input'));
+    })()`);
+    await until("view.document.querySelector('.row-title')?.textContent.includes('MCP')");
+  } finally {
+    await popup('view.close()');
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }

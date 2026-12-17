@@ -1595,6 +1595,7 @@ function isForeignFrame(rulesText = "") {
       loginEntries,
       activeQuery,
       preferredUsername,
+      location.href,
     );
     if (currentDetailedKind === "password") {
       const withPassword = rankedLogins.filter((item) => item.has_password !== false);
@@ -3258,7 +3259,7 @@ function isForeignFrame(rulesText = "") {
       if (candidate === activeSaveCandidate) dismissSaveFloatingBanner();
     }, Math.max(0, expiresAt - Date.now()));
 
-    sendRuntimeMessage({ cmd: "matches", url: targetUrl }, (matchRes) => {
+    sendRuntimeMessage({ cmd: "matches", url: targetUrl, saveCheckUsername: candidate.username }, (matchRes) => {
       if (candidate !== activeSaveCandidate) return;
       // Locked (the extension or LocalVault), not connected, or accounts still opening: what is
       // saved cannot be seen, so nothing is offered rather than a login that may already exist.
@@ -3267,6 +3268,7 @@ function isForeignFrame(rulesText = "") {
       const lockedAccounts = Array.isArray(matchRes?.locked_accounts) ? matchRes.locked_accounts : [];
       if (
         !matchRes ||
+        matchRes.excludedLoginExists ||
         !Array.isArray(matchRes.matches) ||
         matchRes.locked ||
         matchRes.browser_locked ||
@@ -5123,11 +5125,11 @@ function isForeignFrame(rulesText = "") {
       ? detectDisplayedPreferredUsername(refField, quickMatches)
       : "";
     quickPreferredUsername = preferredUsername;
-    const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername);
+    const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername, location.href);
     const top = ranked[0] || null;
     const alternatives = quickMatches.filter((item) => item.id !== top?.id);
     const getFilteredQuickMatches = () =>
-      detect.rankLoginMatchesForQuery(alternatives, quickSearchQuery, preferredUsername);
+      detect.rankLoginMatchesForQuery(alternatives, quickSearchQuery, preferredUsername, location.href);
     const pill = document.createElement("div");
     pill.style.cssText = [
       "display:flex",

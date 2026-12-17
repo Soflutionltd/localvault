@@ -554,6 +554,26 @@ test("compareItemsAlphabetically groups domain variants and sorts usernames asce
   );
 });
 
+test("login suggestions rank saved pages before role hints, favorites and recency", () => {
+  const origin = "https://portal.example.org";
+  const recent = { id: "recent", username: "aaa@example.org", favorite: true, _recentScore: 2, urls: [origin] };
+  const hint = { id: "hint", username: "admin@example.org", urls: [origin + "/login"] };
+  const area = { id: "area", username: "owner", urls: ["invalid", origin + "/admin/"] };
+  const exact = { id: "exact", username: "user", urls: [origin + "/admin/login/?from=home"] };
+  const rank = (items, path, query = "", preferred = "") =>
+    detect.rankLoginMatchesForQuery(items, query, preferred, origin + path).map(row => row.id);
+  const items = [recent, hint, area, exact];
+  assert.deepEqual(rank(items, "/admin/login?next=/other#test"), ["exact", "area", "hint", "recent"]);
+  assert.deepEqual(rank(items, "/admin/login", "aaa"), ["recent"]);
+  assert.equal(rank(items, "/admin/login", "", recent.username)[0], "recent");
+  for (const path of ["/", "/administer", "/public?next=/admin", "/login#admin"]) {
+    assert.equal(rank([recent, area, exact], path)[0], "recent");
+  }
+  const unrelated = {...recent, urls: ["https://other.example.org/admin/login", origin + "/administer", "http://portal.example.org/admin"]};
+  assert.equal(rank([unrelated, hint], "/admin/login")[0], "hint");
+  assert.equal(rank([recent, {...area, title:"Site Admin", urls:[]}], "/admin/login")[0], "area");
+});
+
 test("rankLoginMatchesForQuery puts active-tab and domain-recent logins first", () => {
   const entries = [
     { id: "alpha", title: "www.example.com", username: "aaa@example.com", _recentScore: 0, _recentAt: 0 },
