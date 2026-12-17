@@ -6814,14 +6814,18 @@ fn resolve_account_path(state: &AppState, account_id: &str, explicit: Option<&st
 }
 
 fn ordered_unlocked_account_ids(state: &AppState) -> Vec<String> {
-    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
-    let mut ids: Vec<String> = settings
+    // Passkey lookups can read account metadata while holding sessions. Never
+    // wait for sessions with settings held, including on the browser/MCP path.
+    let mut ids: Vec<String> = state
+        .settings
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
         .accounts
         .iter()
-        .filter(|acc| sessions.contains_key(&acc.id))
         .map(|acc| acc.id.clone())
         .collect();
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
+    ids.retain(|id| sessions.contains_key(id));
     for key in sessions.keys() {
         if !ids.contains(key) {
             ids.push(key.clone());
@@ -7347,7 +7351,6 @@ fn now_epoch_secs() -> u64 {
 }
 
 fn status(state: &AppState) -> Value {
-    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
     let current_settings = state
         .settings
         .lock()
@@ -7360,6 +7363,7 @@ fn status(state: &AppState) -> Value {
         .clone();
     let now = now_epoch_secs();
 
+    let sessions = state.sessions.lock().unwrap_or_else(|err| err.into_inner());
     let mut accounts_json = Vec::new();
     for acc in &current_settings.accounts {
         let session = sessions.get(&acc.id);
@@ -7412,6 +7416,9 @@ fn status(state: &AppState) -> Value {
         }));
     }
 
+    let unlocked = !sessions.is_empty();
+    drop(sessions);
+
     let primary = accounts_json.first().cloned().unwrap_or_else(|| {
         let path = primary_db_path();
         json!({
@@ -7428,7 +7435,7 @@ fn status(state: &AppState) -> Value {
     });
 
     json!({
-        "unlocked": !sessions.is_empty(),
+        "unlocked": unlocked,
         "path": primary["path"],
         "exists": primary["exists"],
         "touch_id": primary["touch_id"],
@@ -9458,6 +9465,39 @@ mod tests {
             agent_keys_memory: Mutex::new(HashMap::new()),
             locked_agent_reads: Mutex::new(Vec::new()),
             agent_guard: Default::default(),
+        }
+    }
+
+    #[test]
+    fn browser_account_order_does_not_deadlock_with_session_metadata() {
+        let state = std::sync::Arc::new(test_state(Settings::default()));
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (done, completed) = std::sync::mpsc::channel();
+        let mut readers = Vec::new();
+        for metadata in [true, false] {
+            let state = state.clone();
+            let start = start.clone();
+            let done = done.clone();
+            readers.push(std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..256 {
+                    if metadata {
+                        let _sessions = state.sessions.lock().unwrap();
+                        std::thread::yield_now();
+                        account_meta(&state, PRIMARY_ACCOUNT_ID);
+                    } else {
+                        assert!(ordered_unlocked_account_ids(&state).is_empty());
+                    }
+                }
+                done.send(()).unwrap();
+            }));
+        }
+        drop(done);
+        for _ in &readers {
+            completed.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        for reader in readers {
+            reader.join().unwrap();
         }
     }
 
