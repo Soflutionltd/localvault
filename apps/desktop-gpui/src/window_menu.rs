@@ -13,12 +13,10 @@ fn save_zoom(engine: Option<Engine>, step: ZoomStep) -> Result<u16, String> {
         settings.save()?;
         return Ok(settings.ui_zoom);
     };
-    let mut settings: Settings = serde_json::from_value(engine.run(Command::GetSettings)?)
-        .map_err(|err| format!("Réglages illisibles : {err}"))?;
-    let zoom = zoom_after(settings.ui_zoom, step);
-    settings.ui_zoom = zoom;
-    engine.run(Command::SaveSettings { settings: Box::new(settings) })?;
-    Ok(zoom)
+    let saved = localvault_gpui::settings_page::edit_settings(&engine, |settings| {
+        settings.ui_zoom = zoom_after(settings.ui_zoom, step);
+    })?;
+    Ok(saved.ui_zoom)
 }
 
 impl UnlockScreen {

@@ -115,9 +115,19 @@ const PANES: [PaneEntry; 14] = [
     entry(Pane::About, "À propos", glyphs::INFO, 0x0ea5e9),
 ];
 
-// Sidebar and Appearance edits share the same read-modify-write lock.
+// Group the read and write for all sidebar, collection and zoom changes. An older
+// snapshot must not overwrite a new vault order (or vice versa).
+static SAVING: Mutex<()> = Mutex::new(());
+
+pub fn edit_settings(engine: &Engine, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let _turn = SAVING.lock().unwrap_or_else(|err| err.into_inner());
+    let unreadable = |err: serde_json::Error| format!("Réglages illisibles : {err}");
+    let mut settings: Settings = serde_json::from_value(engine.run(Command::GetSettings)?).map_err(unreadable)?;
+    change(&mut settings);
+    serde_json::from_value(engine.run(Command::SaveSettings { settings: Box::new(settings) })?).map_err(unreadable)
+}
+
 pub(crate) fn save_patch(engine: &Engine, patch: &Value) -> Result<Value, String> {
-    static SAVING: Mutex<()> = Mutex::new(());
     let _turn = SAVING.lock().unwrap_or_else(|err| err.into_inner());
     let current = engine.run(Command::GetSettings)?;
     let settings = logic::merged(current, patch)?;

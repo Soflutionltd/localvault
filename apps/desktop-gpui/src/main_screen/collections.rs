@@ -2,8 +2,6 @@
 //! named group of vaults the main screen can be narrowed to. They live in the settings, which
 //! are written through the backend when there is one.
 
-use vault_desktop_engine::Command;
-
 use super::*;
 use crate::settings::VaultCollection;
 use crate::share_ui::{backdrop, button, switch_row};
@@ -131,13 +129,8 @@ pub(super) fn removed_from(settings: &mut Settings, id: &str) {
 /// Reads the settings, changes them and saves them, through the backend when there is one so
 /// that it keeps the same copy. Blocks: call it off the window's thread.
 fn write_settings(engine: Option<Engine>, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
-    let unreadable = |err: serde_json::Error| format!("Réglages illisibles : {err}");
     match engine {
-        Some(engine) => {
-            let mut settings: Settings = serde_json::from_value(engine.run(Command::GetSettings)?).map_err(unreadable)?;
-            change(&mut settings);
-            serde_json::from_value(engine.run(Command::SaveSettings { settings: Box::new(settings) })?).map_err(unreadable)
-        }
+        Some(engine) => crate::settings_page::edit_settings(&engine, change),
         None => {
             let mut settings = Settings::load();
             change(&mut settings);
