@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/src/rust/frb_generated.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class _Vault implements RustLibApi {
@@ -96,6 +97,18 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('code throttling is distinct from a network failure', (
+    tester,
+  ) async {
+    expect(deviceUnlockError('OTP_RATE_LIMIT'), contains('90 seconds'));
+    tester.binding.platformDispatcher.localeTestValue = const Locale(
+      'fr',
+      'FR',
+    );
+    addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
+    expect(deviceUnlockError('OTP_RATE_LIMIT'), contains('90 secondes'));
+  });
 
   testWidgets('a prior link asks directly for the code without a scan', (
     tester,

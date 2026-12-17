@@ -235,7 +235,7 @@ fn open_mobile_store(
         Ok(None) if !submitted => Err(NEW_DEVICE_NEEDS_TOTP.to_string()),
         Ok(None) => {
             refused();
-            record_two_factor_failure();
+            record_two_factor_failure(true);
             Err("Code 2FA incorrect ou déjà utilisé.".into())
         }
         Err(err) => {
@@ -1995,8 +1995,13 @@ pub fn move_totp_to_item(
 const TWO_FACTOR_MAX_FAILURES: usize = 5;
 const TWO_FACTOR_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-fn two_factor_failures() -> &'static Mutex<Vec<std::time::Instant>> {
-    static FAILURES: OnceLock<Mutex<Vec<std::time::Instant>>> = OnceLock::new();
+// The verifier accepts the preceding, current and next 30-second step.
+// Use a rolling window so a step boundary cannot give a code more guesses.
+const OTP_ACCEPTANCE_WINDOW: Duration = Duration::from_secs(3 * 30);
+const OTP_MAX_FAILURES: usize = 3;
+
+fn two_factor_failures() -> &'static Mutex<Vec<(std::time::Instant, bool)>> {
+    static FAILURES: OnceLock<Mutex<Vec<(std::time::Instant, bool)>>> = OnceLock::new();
     FAILURES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -2004,18 +2009,31 @@ fn check_two_factor_rate_limit() -> Result<(), String> {
     let mut failures = two_factor_failures()
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    failures.retain(|at| at.elapsed() < TWO_FACTOR_WINDOW);
+    check_attempt_window(&mut failures, std::time::Instant::now())
+}
+
+fn check_attempt_window(
+    failures: &mut Vec<(std::time::Instant, bool)>,
+    now: std::time::Instant,
+) -> Result<(), String> {
+    failures.retain(|(at, _)| now.duration_since(*at) < TWO_FACTOR_WINDOW);
     if failures.len() >= TWO_FACTOR_MAX_FAILURES {
         return Err("Trop d'essais. Réessayez dans 15 minutes.".into());
+    }
+    let recent = failures.iter().filter(|(at, otp)| {
+        *otp && now.duration_since(*at) < OTP_ACCEPTANCE_WINDOW
+    });
+    if recent.count() >= OTP_MAX_FAILURES {
+        return Err("OTP_RATE_LIMIT".into());
     }
     Ok(())
 }
 
-fn record_two_factor_failure() {
+fn record_two_factor_failure(otp: bool) {
     two_factor_failures()
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .push(std::time::Instant::now());
+        .push((std::time::Instant::now(), otp));
 }
 
 pub struct MobileTotpSetup {
@@ -2122,7 +2140,7 @@ pub fn confirm_synced_totp(
         return Err("SESSION_CHANGED".into());
     }.map_err(|_| "SYNC_FAILED")?;
     if !verified {
-        record_two_factor_failure();
+        record_two_factor_failure(true);
         return Err("Code 2FA incorrect ou déjà utilisé.".into());
     }
     drop(store);
@@ -2199,12 +2217,14 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
     check_two_factor_rate_limit()?;
     let current_password = Zeroizing::new(current_password);
     let secret = Zeroizing::new(secret);
+    let mut invalid_code = false;
     let outcome = with_store_mut(|store| {
         if !store.can_start_account_totp().map_err(|e| e.to_string())? {
             return Err("RECOVERY_REQUIRED".into());
         }
         store
             .enable_account_totp(&current_password, &secret, code.trim())
+            .inspect_err(|err| invalid_code = matches!(err, vault_core::Error::Totp(_)))
             .map(|_| ())
             .map_err(|e| match e {
                 vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
@@ -2213,7 +2233,7 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
             })
     });
     if outcome.is_err() {
-        record_two_factor_failure();
+        record_two_factor_failure(invalid_code);
     }
     outcome
 }
@@ -2229,9 +2249,11 @@ pub fn replace_account_totp(
     check_two_factor_rate_limit()?;
     let current_password = Zeroizing::new(current_password);
     let secret = Zeroizing::new(secret);
+    let mut invalid_code = false;
     let outcome = with_store_mut(|store| {
         store
             .replace_account_totp(&current_password, current_code.trim(), &secret, code.trim())
+            .inspect_err(|err| invalid_code = matches!(err, vault_core::Error::Totp(_)))
             .map(|_| ())
             .map_err(|e| match e {
                 vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
@@ -2240,7 +2262,7 @@ pub fn replace_account_totp(
             })
     });
     if outcome.is_err() {
-        record_two_factor_failure();
+        record_two_factor_failure(invalid_code);
     }
     outcome
 }
@@ -2288,11 +2310,11 @@ pub fn get_pairing_payload(
             if let Some(password) = &current_password
                 && !store.verify_master_password(password).map_err(|e| e.to_string())?
             {
-                record_two_factor_failure();
+                record_two_factor_failure(false);
                 return Err("Mot de passe incorrect.".into());
             }
             if !store.verify_account_totp(&code).map_err(|e| e.to_string())? {
-                record_two_factor_failure();
+                record_two_factor_failure(true);
                 return Err("Code 2FA incorrect ou déjà utilisé.".into());
             }
         }
@@ -3445,6 +3467,23 @@ fn to_summary(item: &Item) -> MobileItemSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn otp_window_survives_retries_and_preserves_the_longer_limit() {
+        let start = std::time::Instant::now();
+        let mut attempts = vec![(start, true), (start, true), (start, false)];
+        assert!(check_attempt_window(&mut attempts, start).is_ok());
+        attempts.push((start, true));
+        assert_eq!(
+            check_attempt_window(&mut attempts, start + Duration::from_secs(89)),
+            Err("OTP_RATE_LIMIT".into()),
+        );
+        assert!(check_attempt_window(&mut attempts, start + Duration::from_secs(90)).is_ok());
+        attempts.push((start + Duration::from_secs(90), true));
+        assert!(check_attempt_window(&mut attempts, start + Duration::from_secs(91)).is_err());
+        assert!(check_attempt_window(&mut attempts, start + TWO_FACTOR_WINDOW).is_ok());
+        assert_eq!(attempts.len(), 1);
+    }
 
     #[test]
     fn mobile_ffi_generates_password_and_unlocks_vault() {

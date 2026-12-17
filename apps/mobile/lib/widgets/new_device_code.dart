@@ -15,6 +15,9 @@ String deviceUnlockError(Object error) {
       ? raw.substring('AnyhowException('.length, raw.length - 1).trim()
       : raw;
   return switch (message) {
+    'OTP_RATE_LIMIT' => _french
+        ? 'Trop de codes incorrects. Attendez 90 secondes avant de réessayer.'
+        : 'Too many incorrect codes. Wait 90 seconds before trying again.',
     'mot de passe incorrect' || 'mot de passe trop court' =>
       _french ? 'Mot de passe incorrect.' : 'Incorrect password.',
     'Trop d\'essais. Réessayez dans 15 minutes.' =>
