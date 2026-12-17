@@ -157,6 +157,41 @@ async fn unknown_endpoint_is_refused() {
 }
 
 #[tokio::test]
+async fn regular_sync_recovers_a_legacy_phone_once_then_unlocks_offline() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let path = phone_dir.path().join("phone.db");
+    mac.store().lock().unwrap().ensure_personal_vault().unwrap();
+    phone.connect_with_pairing(&mac.pairing_payload().unwrap()).await.unwrap();
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture.execute("DELETE FROM own_device", []).unwrap();
+    drop(fixture);
+    phone.store().lock().unwrap().set_device_id("phone").unwrap();
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let code = vault_core::totp_now(&secret).unwrap().code.to_string();
+    mac.store().lock().unwrap().enable_account_totp(PASSWORD, &secret, &code).unwrap();
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    mac.shutdown().await;
+    let (source, sealed) = phone.linked_guard().await.unwrap();
+    {
+        let mut store = phone.store().lock().unwrap();
+        assert!(store.has_account_totp().unwrap().is_none());
+        assert!(!store.recover_legacy_guard(&source, &sealed, "invalid").unwrap());
+        assert!(!store.can_start_account_totp().unwrap());
+        assert!(store.recover_legacy_guard(&source, &sealed, &code).unwrap());
+    }
+    assert!(phone.linked_guard().await.is_err());
+    phone.shutdown().await;
+    drop(phone);
+    let reopened = Store::open_for_device(&path, PASSWORD, "phone", None).unwrap().unwrap();
+    assert!(reopened.has_account_totp().unwrap().is_some());
+    assert!(!reopened.needs_totp_on_this_device().unwrap());
+    assert!(Store::open_for_device(&path, PASSWORD, "new-phone", None).unwrap().is_none());
+}
+
+#[tokio::test]
 async fn legacy_guard_requires_known_mac_signed_personal_membership_and_live_code() {
     let mac_dir = tempfile::tempdir().unwrap();
     let phone_dir = tempfile::tempdir().unwrap();

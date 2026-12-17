@@ -189,6 +189,9 @@ struct Inner {
     guardian_dir: PathBuf,
     poke: Notify,
     change_tx: watch::Sender<u64>,
+    // Short-lived, encrypted reply for a phone which predates own_device.
+    // Never persist it or grant trust before the user proves the code.
+    linked_reply: watch::Sender<Option<(Instant, EndpointId, AccountGuardRecord)>>,
     sync_folder: Mutex<Option<PathBuf>>,
     auto_backup_enabled: AtomicBool,
     auto_backup_dirty: AtomicBool,
@@ -256,6 +259,7 @@ impl Node {
             guardian_dir,
             poke: Notify::new(),
             change_tx,
+            linked_reply: watch::channel(None).0,
             sync_folder: Mutex::new(opts.sync_folder),
             auto_backup_enabled: AtomicBool::new(opts.auto_backup),
             auto_backup_dirty: AtomicBool::new(needs_initial_backup),
@@ -604,11 +608,44 @@ impl Node {
 
     pub async fn linked_guard(&self) -> Result<(IdentityPublic, AccountGuardRecord)> {
         let (source, addr) = self.linked_source()?;
-        let (_, sealed) = tokio::time::timeout(
-            Duration::from_secs(8),
-            sync_one_unlocked(&self.inner, addr.clone()),
-        ).await.map_err(|_| net("Linked device did not respond"))??;
-        let guard = sealed.ok_or(Error::Untrusted)?;
+        let mut replies = self.inner.linked_reply.subscribe();
+        let recent = |reply: &Option<(Instant, EndpointId, AccountGuardRecord)>| {
+            reply.as_ref().and_then(|(at, id, record)| {
+                (*id == addr.id && at.elapsed() < Duration::from_secs(15)
+                    && record.signer_ed25519 == source.ed25519)
+                    .then(|| record.clone())
+            })
+        };
+        // A regular sync can finish before the UI opens or during the lookup.
+        // Consume its signed response instead of requiring a second round trip.
+        let cached = recent(&replies.borrow_and_update());
+        let guard = if let Some(record) = cached {
+            record
+        } else {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let fetch = async {
+                    let peer_id = addr.id.to_string();
+                    // Join an exchange already underway, but do not spend the
+                    // entire deadline on one that is stalled or backing off.
+                    let _flight = match try_acquire_in_flight(&self.inner, &peer_id) {
+                        Some(flight) => Some(flight),
+                        None => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            try_acquire_in_flight(&self.inner, &peer_id)
+                        }
+                    };
+                    let (_, sealed) = sync_one_unlocked(&self.inner, addr.clone()).await?;
+                    sealed.ok_or(Error::Untrusted)
+                };
+                tokio::select! {
+                    response = fetch => response,
+                    received = replies.wait_for(|reply| recent(reply).is_some()) => {
+                        let reply = received.map_err(|_| Error::Locked)?;
+                        recent(&reply).ok_or(Error::Untrusted)
+                    }
+                }
+            }).await.map_err(|_| net("Linked device did not respond"))??
+        };
         let (current, endpoint) = self.linked_source()?;
         if endpoint.id != addr.id || source.ed25519 != current.ed25519
             || source.x25519 != current.x25519
@@ -1021,9 +1058,20 @@ async fn exchange(
         ingest_gossip_peers(inner, &peer_hello.known_peers);
     }
     let ack = Ack { ok: report.is_ok() };
-    let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack, codec).await?;
+    let their_ack: Ack = roundtrip(&mut send, &mut recv, &ack, codec).await?;
     let _ = send.finish();
     let _ = lock_peers(inner).clear_present_token(&remote.to_string());
+    if report.is_ok() && their_ack.ok
+        && let Some(record) = &sealed
+        && record.enabled && record.signer_ed25519 == peer.ed25519
+    {
+        let store = lock_store(inner);
+        if matches!(store.has_account_totp(), Ok(None))
+            && store.validate_legacy_guard(&peer, record).is_ok()
+        {
+            inner.linked_reply.send_replace(Some((Instant::now(), remote, record.clone())));
+        }
+    }
     report.map(|applied| (applied, sealed))
 }
 
