@@ -186,12 +186,9 @@ impl UnlockScreen {
     pub(super) fn focus_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.entry.cancel_setup();
         self.entry.prompt = self.login_prompt();
-        if self.entry.prompt == Prompt::Touch {
-            window.blur(cx);
-            self.schedule_touch(window, cx);
-            return;
-        }
-        if matches!(self.target, Target::Demo(_)) && self.entry.form == Form::Login {
+        if self.entry.prompt == Prompt::Touch
+            || (matches!(self.target, Target::Demo(_)) && self.entry.form == Form::Login)
+        {
             self.schedule_touch(window, cx);
         }
         let field = if self.entry.form == Form::Verify { &self.code }
@@ -489,7 +486,9 @@ impl UnlockScreen {
         let email = self.email_needed();
         let invited = self.entry.invited.is_some();
         let link = |id: &'static str, label: &'static str| button(id, label, ButtonTone::Ghost, false).text_color(rgb(accent_color())).self_center();
-        let touch_first = login && !email && self.entry.prompt == Prompt::Touch && self.touch_ready();
+        let show_touch = login && !email
+            && matches!(self.entry.prompt, Prompt::Touch | Prompt::Fallback)
+            && self.touch_ready();
         if signup && self.entry.owner_invitation {
             body = body.child(description("Cette invitation de propriétaire nécessite un compte Organisation."));
         } else if signup {
@@ -517,26 +516,22 @@ impl UnlockScreen {
             }
             body = body.child(types).child(description("Ce choix est définitif. Vous pourrez partager des coffres dans les deux cas."));
         }
-        if touch_first || (login && matches!(self.target, Target::Demo(_))) {
+        if show_touch || (login && matches!(self.target, Target::Demo(_))) {
             body = body.child(self.touch_panel(cx));
         } else if login && matches!(self.target, Target::Empty) {
             body = body.child(description("Pour commencer, inscrivez-vous ou associez votre autre appareil."));
-        } else if login {
+        } else if login && email && !self.entry.alternate {
             body = body.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
-                .child(if email && !self.entry.alternate {
-                    "Saisissez votre adresse e-mail et votre mot de passe, puis confirmez la connexion avec votre 2FA."
-                } else if self.entry.prompt == Prompt::Required {
-                    "Vos réglages de sécurité exigent votre mot de passe."
-                } else { "Déverrouiller avec le mot de passe" }));
+                .child(tr("Enter your email and password, then complete two-factor authentication.")));
+        } else if login && self.entry.prompt == Prompt::Required {
+            body = body.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
+                .child(tr("Your security settings require your password.")));
         }
         if verifying {
             if let Some(data) = &self.entry.enrollment {
                 body = body.child(div().self_center().child(qr_box(&data.qr, 184.)))
                     .child(self.line(&self.code, window, cx));
             }
-        } else if touch_first {
-            body = body.child(link("use-password", "Utiliser le mot de passe")
-                .on_click(cx.listener(|this, _, window, cx| this.use_password(None, window, cx))));
         } else if !login || !matches!(self.target, Target::Empty) {
             if let Some(email) = &self.entry.invited {
                 body = body.child(description("Invitation reçue pour")).child(div().font_weight(FontWeight::SEMIBOLD).child(email.clone()));
@@ -560,15 +555,6 @@ impl UnlockScreen {
                         }
                     })))
                     .child(description("Si vous cochez cette case, votre mot de passe sera enregistré dans le trousseau de ce Mac après vérification."));
-            } else if login && self.entry.prompt == Prompt::Fallback && self.touch_ready() {
-                body = body.child(link("retry-touch", "Utiliser Touch ID")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.entry.manual_for = None;
-                        this.reset_inputs(window, cx);
-                        this.phase = Phase::Locked { error: None };
-                        this.focus_entry(window, cx);
-                        cx.notify();
-                    })));
             }
             if !login { body = body.child(self.line(&self.entry.confirm, window, cx)) }
             if signup {
@@ -595,7 +581,7 @@ impl UnlockScreen {
         if let Some(origin) = self.switch_origin().filter(|id| self.holds.contains_key(*id)) {
             let origin = origin.to_owned();
             if self.has_recovery_code {
-                body = body.child(link("switch-recover", "Mot de passe oublié ?")
+                body = body.child(link("switch-recover", tr("Forgot your password?"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_recovery(window, cx))));
             }
             return body.child(link("cancel-switch", "Annuler").on_click(cx.listener(move |this, _, window, cx| {
@@ -606,8 +592,8 @@ impl UnlockScreen {
         }
         if login && !invited {
             let signup = if matches!(self.target, Target::Empty) {
-                button("signup", "S’inscrire", ButtonTone::Primary, false)
-            } else { link("signup", "S’inscrire") };
+                button("signup", tr("Sign up"), ButtonTone::Primary, false)
+            } else { link("signup", tr("Sign up")) };
             body = body.child(signup.on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Signup, window, cx))));
             if matches!(self.target, Target::Empty) {
                 body = body.child(link("restore-file", "Restaurer mon coffre depuis une sauvegarde")
@@ -615,13 +601,13 @@ impl UnlockScreen {
                 body = body.child(link("pair", "J’ai déjà LocalVault sur un autre appareil")
                     .on_click(cx.listener(|this, _, window, cx| this.change_form(Form::Pair, window, cx))));
             } else if self.choices.len() > 1 && !email {
-                body = body.child(link("another", "Changer de compte").on_click(cx.listener(|this, _, window, cx| {
+                body = body.child(link("another", tr("Switch account")).on_click(cx.listener(|this, _, window, cx| {
                     this.entry.alternate = true;
                     this.change_form(Form::Login, window, cx);
                 })));
             }
             if self.has_recovery_code || (email && !self.choices.is_empty()) {
-                body = body.child(link("gate-recover", "Mot de passe oublié ?")
+                body = body.child(link("gate-recover", tr("Forgot your password?"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_recovery(window, cx))));
             }
         }
@@ -800,6 +786,52 @@ mod tests {
             screen.entry.clear(window, cx);
             assert!(screen.switch_origin().is_none());
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn remembered_account_shows_password_below_touch_id(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Account, Target, UnlockScreen};
+        use gpui_kit::*;
+        // Render without a running sync engine or a real Keychain entry.
+        const CHILD: &str = "LOCALVAULT_LOCK_LAYOUT_HOME";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let folder = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "entry::tests::remembered_account_shows_password_below_touch_id"])
+                .env(CHILD, folder.path()).env("HOME", folder.path()).status().unwrap();
+            assert!(status.success());
+            return;
+        };
+        let db_path = std::path::PathBuf::from(home).join(".localvault").join("vault.db");
+        assert_eq!(localvault_gpui::settings::primary_db_path(), db_path);
+        localvault_gpui::settings::Settings::default().save().unwrap();
+        let markers = db_path.with_file_name("gpui-touch");
+        std::fs::create_dir_all(&markers).unwrap();
+        std::fs::write(markers.join(format!("{}.enabled", hex::encode("team"))), b"1").unwrap();
+        localvault_gpui::device::remember_login(&db_path);
+        cx.update(gpui_kit::component::init);
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = saved.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| UnlockScreen::new(Target::Demo(db_path.clone()), window, cx));
+            screen.update(cx, |screen, _| {
+                screen.target = Target::Account(Account { id: "team".into(), name: "Team".into(), db_path });
+                screen.entry.prompt = super::Prompt::Touch;
+                assert!(screen.touch_ready());
+            });
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = saved.borrow().clone().unwrap();
+        cx.run_until_parked();
+        let password = cx.debug_bounds("entry-password").expect("password on a remembered account");
+        let slot = screen.read_with(cx, |screen, _| screen.touch_slot.get());
+        assert!(slot.size.width > px(0.));
+        assert!(password.origin.y >= slot.origin.y + slot.size.height);
+        screen.update_in(cx, |screen, window, cx| screen.use_password(None, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-password").is_some());
     }
 
     #[cfg(target_os = "macos")]

@@ -18,6 +18,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Root;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use localvault_gpui::language::tr;
 use vault_core::Store;
 use zeroize::Zeroizing;
 
@@ -158,10 +159,17 @@ struct UnlockScreen {
 
 impl UnlockScreen {
     fn new(target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Mot de passe"));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Password")));
         let subscription = cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::PressEnter { .. } => this.unlock(window, cx),
+                InputEvent::Change if (this.entry.prompt == Prompt::Touch || this.touch_active)
+                    && !this.password.read(cx).value().is_empty() => {
+                    // Manual input takes priority over a pending biometric result.
+                    this.stop_touch();
+                    this.prefer_password();
+                    cx.notify();
+                }
                 _ => cx.notify(),
             }
         });
@@ -609,6 +617,7 @@ impl UnlockScreen {
     /// Opens the vault with the password remembered in the Keychain, once Touch ID said yes.
     #[cfg(target_os = "macos")]
     fn open_remembered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_inputs(window, cx);
         self.phase = Phase::Opening;
         cx.notify();
         let generation = self.unlock_generation;
@@ -768,7 +777,7 @@ impl UnlockScreen {
         if self.engine.as_ref().is_some_and(Engine::agents_suspended)
             && (!self.holds.is_empty() || matches!(self.phase, Phase::Open(_)))
         {
-            self.lock_saying(Some(localvault_gpui::language::tr("Locked after unusual AI agent activity. Unlock to resume.")), window, cx);
+            self.lock_saying(Some(tr("Locked after unusual AI agent activity. Unlock to resume.")), window, cx);
             return;
         }
         if self.holds.is_empty() {
@@ -1114,11 +1123,11 @@ impl UnlockScreen {
                     .text_color(rgb(ink_color()))
                     .text_center()
                     .child(if self.entry.prompt == Prompt::Touch {
-                        "Posez votre doigt sur Touch ID pour déverrouiller LocalVault."
+                        tr("Rest your finger on Touch ID to unlock LocalVault.")
                     } else if self.touch_ready() {
-                        "Déverrouiller avec Touch ID ou le mot de passe"
+                        tr("Unlock with Touch ID or your password")
                     } else {
-                        "Déverrouiller avec le mot de passe"
+                        tr("Unlock with your password")
                     }),
             )
     }
@@ -1129,9 +1138,11 @@ impl UnlockScreen {
         let has_value = !self.password.read(cx).value().is_empty();
         let busy = matches!(self.phase, Phase::Opening);
         let mut field = div()
+            .debug_selector(|| "entry-password".into())
             .relative()
             .w_full()
             .h(px(44.))
+            .flex_none()
             .rounded(px(11.))
             .border_1()
             .border_color(if focused {
@@ -1330,7 +1341,7 @@ impl Render for UnlockScreen {
                 self.head("Confirmer la connexion", CONFIRM_LOGIN_INTRO)
             } else {
                 match self.entry.form {
-                    Form::Login => self.head("LocalVault", "Votre coffre-fort universel.")
+                    Form::Login => self.head("LocalVault", tr("Your universal vault."))
                         .when_some(self.switch_name(), |head, name| {
                             head.child(
                                 div()
@@ -1342,7 +1353,7 @@ impl Render for UnlockScreen {
                                     .child(name.to_owned()),
                             )
                         }),
-                    Form::Signup => self.head("S’inscrire", "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
+                    Form::Signup => self.head(tr("Sign up"), "Choisissez un mot de passe unique d’au moins 12 caractères avec lettres, chiffres et symboles."),
                     Form::Verify if self.enrolling_existing() => self.head("Activer la double authentification", "Scannez ce code QR avec une autre application d’authentification, puis saisissez le code à six chiffres pour déverrouiller votre compte."),
                     Form::Verify => self.head("Double authentification", "Scannez ce QR avec une autre application d’authentification. Saisissez les six chiffres affichés. Ce code est personnel, même si vous êtes invité."),
                     Form::Pair => self.head("Associer cet appareil", "Collez le code de votre autre appareil et choisissez un mot de passe local."),
@@ -1557,8 +1568,12 @@ mod tests {
         cx.run_until_parked();
         let slot = screen.read_with(cx, |screen, _| screen.touch_slot.get());
         assert!(slot.size.width > px(0.));
+        let password = cx.debug_bounds("entry-password").expect("visible password field");
+        assert!(password.origin.y >= slot.origin.y + slot.size.height);
+        assert!(password.size.height >= px(44.));
         cx.simulate_click(slot.center(), Modifiers::none());
         cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-password").is_some());
         let reached = screen.read_with(cx, |screen, _| {
             screen.touch_active || matches!(screen.phase, Phase::Locked { error: Some(_) })
         });
