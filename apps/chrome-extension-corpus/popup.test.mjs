@@ -166,6 +166,18 @@ before(async () => {
         return getFilteredPopupSuggestions().map(row => row.title);
       },
       hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
+      fieldLogos() {
+        return [...trackedFields.values()].filter(({btn}) => btn.isConnected).map(({btn}) => {
+          const logo = btn.querySelector('button:first-child > :first-child');
+          return !!logo && logo.getBoundingClientRect().width > 0 &&
+            (logo instanceof SVGElement ? logo.getBBox().width > 0 : logo.naturalWidth > 0);
+        });
+      },
+      breakImageLinks() {
+        for (const {btn} of trackedFields.values()) {
+          for (const image of btn.querySelectorAll('img')) image.src = 'data:image/png;base64,AA==';
+        }
+      },
       badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
       newPassword() { openSuggestionsForField(document.getElementById('new'), {quickFillIfSingle:true,userAsked:true}); },
       pickPassword(index) { chooseSuggestion(getFilteredPopupSuggestions()[index]); },
@@ -909,6 +921,20 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('field logos survive unavailable extension images on both login fields', async () => {
+  const page = await session.open('30-returned-login.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(35);
+    assert.equal(await run('return fieldMenu.badges()'), 2);
+    await run('fieldMenu.breakImageLinks()');
+    await wait(150);
+    assert.deepEqual(await run('return fieldMenu.fieldLogos()'), [true, true]);
+  } finally {
+    await page.close();
   }
 });
 

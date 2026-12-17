@@ -27,7 +27,6 @@ function isForeignFrame(rulesText = "") {
   if (!(document.documentElement instanceof HTMLElement)) return;
   let foreign = isForeignFrame("");
   const ACCENT = "#1A6DFF";
-  const ICON_URL = typeof ext.runtime.getURL === "function" ? ext.runtime.getURL("icons/icon-32.png") : "";
 
   let extensionContextAlive = true;
   /** @type {MutationObserver | null} */
@@ -541,6 +540,24 @@ function isForeignFrame(rulesText = "") {
     if (badgesHost.isConnected) badgesHost.remove();
   }
 
+  // Keep the mark self-contained even when extension images can't load.
+  function vaultMark(size, label = "") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 128 128");
+    svg.style.cssText = `display:block;width:${size}px;height:${size}px;flex:none;pointer-events:none;`;
+    if (label) {
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", label);
+    } else {
+      svg.setAttribute("aria-hidden", "true");
+    }
+    svg.innerHTML = '<rect x="10" y="10" width="108" height="108" rx="26" fill="#1c1917"/>' +
+      '<g fill="none" stroke="#e8d5ab"><rect x="31.5" y="29" width="65" height="70" rx="9" stroke-width="3.5"/>' +
+      '<circle cx="64" cy="59" r="8.5" stroke-width="5.5"/></g>' +
+      '<rect x="59.5" y="66" width="9" height="20" rx="2" fill="#e8d5ab"/>';
+    return svg;
+  }
+
   function createInlineBadgeButton(inputEl, kind, group) {
     const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const pill = document.createElement("div");
@@ -585,11 +602,7 @@ function isForeignFrame(rulesText = "") {
       "justify-content: center",
     ].join(";");
 
-    const img = document.createElement("img");
-    img.src = ICON_URL;
-    img.alt = "LocalVault";
-    img.style.cssText = "width:16px;height:16px;border-radius:4px;display:block;pointer-events:none;";
-    logoBtn.append(img);
+    logoBtn.append(vaultMark(16, "LocalVault"));
 
     const divider = document.createElement("span");
     divider.dataset.lvPillPart = "caret";
@@ -1897,13 +1910,7 @@ function isForeignFrame(rulesText = "") {
 
     const headLeft = document.createElement("span");
     headLeft.style.cssText = "display:inline-flex;align-items:center;gap:6px;min-width:0;";
-    if (ICON_URL) {
-      const headLogo = document.createElement("img");
-      headLogo.src = ICON_URL;
-      headLogo.alt = "LocalVault";
-      headLogo.style.cssText = "width:16px;height:16px;border-radius:4px;flex:0 0 auto;display:block;";
-      headLeft.append(headLogo);
-    }
+    headLeft.append(vaultMark(16, "LocalVault"));
     const headTitle = document.createElement("span");
     headTitle.textContent = emailPicker ? "LocalVault · " + emailLabel("more") : newPasswordMenu
       ? "LocalVault · Nouveau mot de passe"
@@ -3908,10 +3915,7 @@ function isForeignFrame(rulesText = "") {
 
     const head = document.createElement("div");
     head.style.cssText = "display:flex;align-items:center;gap:10px;";
-    const icon = document.createElement("img");
-    icon.src = ICON_URL;
-    icon.alt = "";
-    icon.style.cssText = "width:28px;height:28px;border-radius:8px;flex:0 0 auto;";
+    const icon = vaultMark(28);
     const titleWrap = document.createElement("div");
     titleWrap.style.cssText = "min-width:0;flex:1;";
     const heading = document.createElement("div");
@@ -4653,10 +4657,7 @@ function isForeignFrame(rulesText = "") {
 
     const head = document.createElement("div");
     head.style.cssText = "display:flex;align-items:center;gap:10px;";
-    const icon = document.createElement("img");
-    icon.src = ICON_URL;
-    icon.alt = "";
-    icon.style.cssText = "width:28px;height:28px;border-radius:8px;flex:0 0 auto;";
+    const icon = vaultMark(28);
     const titleWrap = document.createElement("div");
     titleWrap.style.cssText = "min-width:0;flex:1;";
     const heading = document.createElement("div");
@@ -5177,21 +5178,19 @@ function isForeignFrame(rulesText = "") {
       "overflow:hidden",
       `background:${dark ? "rgba(255,255,255,0.1)" : "rgba(26,109,255,0.08)"}`,
     ].join(";");
-    const img = document.createElement("img");
     const logoPath = globalThis.LocalVaultBrandIcon.forHost(location.hostname);
-    if (logoPath) {
-      wrap.style.background = "#fff";
-      img.src = ext.runtime.getURL(logoPath);
-    } else {
-      const link = document.querySelector('link[rel~="icon"]');
-      img.src = link instanceof HTMLLinkElement && link.href ? link.href : ICON_URL;
-    }
-    img.alt = "";
+    const link = document.querySelector('link[rel~="icon"]');
     const iconSize = logoPath ? size : Math.round(size * 0.72);
+    if (!logoPath && !(link instanceof HTMLLinkElement && link.href)) {
+      wrap.append(vaultMark(iconSize));
+      return wrap;
+    }
+    if (logoPath) wrap.style.background = "#fff";
+    const img = document.createElement("img");
+    img.alt = "";
     img.style.cssText = `width:${iconSize}px;height:${iconSize}px;object-fit:contain;`;
-    img.addEventListener("error", () => {
-      img.src = ICON_URL;
-    });
+    img.addEventListener("error", () => img.replaceWith(vaultMark(iconSize)), { once: true });
+    img.src = logoPath ? ext.runtime.getURL(logoPath) : link.href;
     wrap.append(img);
     return wrap;
   }
@@ -5326,12 +5325,12 @@ function isForeignFrame(rulesText = "") {
       closeQuickSignIn(true);
     });
 
-    const brandMark = document.createElement("img");
-    brandMark.src = ICON_URL;
-    brandMark.alt = "LocalVault";
-    brandMark.title = "LocalVault";
-    brandMark.style.cssText =
-      "width:18px;height:18px;border-radius:5px;display:block;flex:0 0 auto;opacity:0.92;";
+    const brandMark = vaultMark(18, "LocalVault");
+    const brandTitle = document.createElementNS(brandMark.namespaceURI, "title");
+    brandTitle.textContent = "LocalVault";
+    brandMark.prepend(brandTitle);
+    brandMark.style.pointerEvents = "auto";
+    brandMark.style.opacity = "0.92";
 
     const sep = document.createElement("span");
     sep.style.cssText = `width:1px;height:16px;background:${border};flex:0 0 auto;`;
