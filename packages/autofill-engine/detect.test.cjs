@@ -47,6 +47,40 @@ test("email login identifiers use the profile email while text usernames keep th
   assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "username" }), "username");
 });
 
+test("text login fields distinguish email-only prompts from aliases and mixed identifiers", () => {
+  const field = {type: "text", name: "username", autocomplete: "username webauthn"};
+  for (const hint of [{label: "E-mail *"}, {ariaLabel: "Adresse e‑mail"}, {inputMode: "email"},
+    {placeholder: "Business email"}, {id: "user_email"}, {name: "emailAddress"}]) {
+    const {identity} = detect.pickStructuredFields([{...field, ...hint}]);
+    assert.ok(identity.email, JSON.stringify(hint));
+    assert.equal(identity.username, undefined);
+  }
+  for (const label of ["Pseudo", "Email or Phone Number", "Identifiant ou e-mail", "Username / email"]) {
+    assert.equal(detect.classifyDetailedField({...field, label}), "username", label);
+  }
+});
+
+test("email hints do not expose an address as a public handle or overwrite a verification code", () => {
+  for (const autocomplete of ["username", "off"]) {
+    const handle = {type: "text", name: "username", autocomplete, inputMode: "email", placeholder: "Visible par tous les membres"};
+    assert.equal(detect.classifyDetailedField(handle), "username");
+  }
+  const code = {type: "text", name: "email_code", label: "Code", maxLength: 6};
+  assert.equal(detect.classifyDetailedField(code), "totp");
+  assert.equal(detect.classifyDetailedField({...code, deliveredCodeContext: true}), "ignore");
+});
+
+test("identity email ignores aliases and protected fields and preserves address casing", () => {
+  const identity = {username: "demo", custom_fields: [
+    {name: "E-mail", kind: "text", value: "  demo "},
+    {name: "Email", kind: "password", value: "hidden@example.org"},
+  ]};
+  assert.equal(detect.parseIdentityRecord(identity).email, "");
+  identity.custom_fields.push({name: "E-mail", kind: "text", value: "\u200B  Demo+Tag@example.org\u00a0 "});
+  assert.equal(detect.parseIdentityRecord(identity).email, "Demo+Tag@example.org");
+  assert.equal(detect.parseIdentityRecord({username: "  Team@example.org "}).email, "Team@example.org");
+});
+
 test("classifies login, password and totp fields", () => {
   const fields = [
     { type: "email", name: "user", autocomplete: "username" },

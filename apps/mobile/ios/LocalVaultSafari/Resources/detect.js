@@ -152,6 +152,26 @@
     );
   }
 
+  function isPublicHandle(handle) {
+    if (!handle) return false;
+    const hints = [handle.placeholder, handle.label, handle.ariaLabel].join(" ");
+    return /visible (?:par tous|to (?:all|everyone))|public (?:user ?name|handle)|pseudo public/i.test(hints);
+  }
+
+  // An email-only login can use autocomplete="username". Mixed identifiers
+  // and public handles must keep their original meaning.
+  function asksForEmail(field) {
+    if (isPublicHandle(field)) return false;
+    const prompt = norm([field.label, field.ariaLabel, field.placeholder].join(" "));
+    if (/\b(?:pseudo|nickname|user ?name|handle|identifiant|nom d.utilisateur|phone|telephone|mobile|code|otp|token)\b/.test(prompt)) {
+      return false;
+    }
+    if (/\b(?:e[-‐‑ ]?mail|courriel|adresse mail)\b/.test(prompt)) return true;
+    if (norm(field.inputMode || field.inputmode) === "email") return true;
+    return [field.name, field.id].some(hint =>
+      /^(?:(?:user|login|account|business|contact)[_-]?)?e[_-]?mail(?:[_-]?address)?$/.test(norm(hint)));
+  }
+
   function parseAutocompleteTokens(autocomplete) {
     return norm(autocomplete)
       .split(/\s+/)
@@ -213,7 +233,7 @@
         return field.maxLength === 1 ? "totp-digit" : "totp";
       case "username":
         // An email can be the login identifier, but a profile nickname is not an email.
-        return type === "email" ? "email" : "username";
+        return type === "email" || (type === "text" && asksForEmail(field)) ? "email" : "username";
       case "email":
         return "email";
       case "cc-name":
@@ -345,6 +365,7 @@
     }
 
     // 5. Email & Username
+    if (type === "text" && isPublicHandle(field)) return "username";
     if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
       return "email";
     }
@@ -813,8 +834,14 @@
       ["e-mail", "email", "mail", "client", "api", "fiscale", "siret", "siren"],
     );
     const rawItemUsername = String(item?.username || "").trim();
-    const emailFromFields = findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []);
-    const email = emailFromFields || (rawItemUsername.includes("@") ? rawItemUsername : "");
+    // Never use a display name, an alias or a protected field as a contact address.
+    const contactAddress = (value) => {
+      const address = String(value || "").replace(/^[\s\u200B]+|[\s\u200B]+$/g, "");
+      return /^[^\s@\u200B]+@[^\s@\u200B]+$/.test(address) ? address : "";
+    };
+    const contactFields = fields.filter(f => f && (!f.kind || f.kind === "text" || f.kind === "email") && contactAddress(f.value));
+    const emailFromFields = findCustomField(contactFields, ["e-mail", "email", "courriel", "mail"], []);
+    const email = contactAddress(emailFromFields) || contactAddress(rawItemUsername);
     const username =
       explicitUsername || (!rawItemUsername.includes("@") ? rawItemUsername : "");
     const tel = findCustomField(fields, ["telephone", "phone", "mobile", "portable", "tel"], []);
@@ -2241,6 +2268,7 @@
     classifyDetailedField,
     isPaymentFieldKind,
     isIdentityFieldKind,
+    isPublicHandle,
     detectFieldGroup,
     pickFields,
     pickStructuredFields,

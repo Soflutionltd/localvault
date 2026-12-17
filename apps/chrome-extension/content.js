@@ -437,12 +437,6 @@ function isForeignFrame(rulesText = "") {
       /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
   }
 
-  function isPublicHandle(handle) {
-    if (!handle) return false;
-    const hints = [handle.placeholder, handle.label, handle.ariaLabel].join(" ");
-    return /visible (?:par tous|to (?:all|everyone))|public (?:user ?name|handle)|pseudo public/i.test(hints);
-  }
-
   // Registration headings are often outside the form. Require a separate email, handle
   // and password owned by this form before using a nearby heading or a public handle hint.
   function isRegistrationWithHandle(target, controls) {
@@ -452,7 +446,7 @@ function isForeignFrame(rulesText = "") {
     const { identity, login } = detect.pickStructuredFields(owned);
     if (!identity.email || !identity.username || !login.password) return false;
     if (owned.some(c => c.autocomplete?.split(/\s+/).includes("current-password"))) return false;
-    if (isPublicHandle(identity.username) || login.newPasswords.length) return true;
+    if (detect.isPublicHandle(identity.username) || login.newPasswords.length) return true;
     if (hasLoginButton(form)) return false;
     const heading = form.parentElement?.querySelector(":scope > :is(h1, h2, [role=heading])");
     return detect.isSignup(form.innerText) ||
@@ -2858,7 +2852,7 @@ function isForeignFrame(rulesText = "") {
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
       const registration = isRegistrationWithHandle(field, controls);
-      if (registration || isPublicHandle(structured.identity.username)) {
+      if (registration || detect.isPublicHandle(structured.identity.username)) {
         // Only use a deliberately saved alias, never the account identifier or email.
         const fields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
         const alias = fields.find(c => c?.kind === "text" &&

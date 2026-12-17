@@ -1577,3 +1577,23 @@ test('identity fill isolates ungrouped fields and honors explicit form owners', 
     }
   });
 });
+
+test('identity fill uses the exact contact address for a text login labelled E-mail', async () => {
+  await withPasswordChoices(async ({run, values, fixture, set, page}) => {
+    fixture.items[0].username = 'sample';
+    fixture.items[0].custom_fields = [
+      {name:'Identifiant / Pseudo', kind:'text', value:'  sample'},
+      {name:'E-mail', kind:'text', value:'  Demo+Team@example.org\u00a0'},
+    ];
+    await set();
+    await page.evaluate('document.body.innerHTML = ' + JSON.stringify(
+      readFileSync(new URL('./pages/28-email-login-fr.html', import.meta.url), 'utf8')));
+    await run("fieldMenu.fillProfile('identifier')");
+    for (let i=0; i<60 && !(await values())[0]; i++) await wait(25);
+    assert.deepEqual(await values(), ['Demo+Team@example.org']);
+    await page.evaluate('document.body.innerHTML = \'<form><input id="alias" autocomplete="username" inputmode="email" placeholder="Visible par tous les membres"></form>\'');
+    await run("fieldMenu.fillProfile('alias')");
+    for (let i=0; i<60 && !(await values())[0]; i++) await wait(25);
+    assert.deepEqual(await values(), ['sample']);
+  });
+});
