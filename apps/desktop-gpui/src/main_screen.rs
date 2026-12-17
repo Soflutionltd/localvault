@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 mod account_scope;
 mod watch;
+mod vault_order;
 mod attachments;
 mod media;
 mod welcome;
@@ -659,6 +660,7 @@ pub struct MainScreen {
     /// The density of the list and the zoom the settings ask for.
     look: crate::look::Look,
     sidebar_categories: Vec<String>,
+    vault_order: vault_order::VaultOrder,
     /// The window that adds a two-factor link handed over by the system.
     otp_link: Option<system::OtpLinkModal>,
     /// The groups of vaults of the settings, and the one the screen is narrowed to.
@@ -805,6 +807,7 @@ impl MainScreen {
             all_accounts: false,
             look: crate::look::Look::of(&settings),
             sidebar_categories: settings.sidebar_categories.clone(),
+            vault_order: vault_order::VaultOrder::new(settings.sidebar_vault_order.clone()),
             otp_link: None,
             _appearance: appearance,
             _subscriptions: subscriptions,
@@ -1818,7 +1821,8 @@ impl MainScreen {
             .child(menu)
     }
 
-    fn sidebar(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = self.vault_layout(window, cx);
         let is = |nav: Nav| (!searching || nav == Nav::General) && self.nav == nav;
         let all = self.count(|_| true);
         let favorites = self.count(|item| item.favorite);
@@ -1920,7 +1924,7 @@ impl MainScreen {
                 cx,
             ));
 
-        let mut vaults = div().flex().flex_col().gap(px(2.)).child(
+        let mut vaults = div().flex_none().flex().flex_col().gap(px(2.)).child(
             div()
                 .h(px(34.))
                 .pb(px(4.))
@@ -1946,11 +1950,15 @@ impl MainScreen {
                 ).child(Self::nav_count(self.count(|item| self.in_general(item.vault_id)))),
             );
         }
-        for vault in self.vaults.iter().filter(|vault| self.collections.shows(vault.id)) {
-            let leading = match &vault.icon {
-                Some(image) => img(image.clone()).size(px(20.)).flex_none().into_any_element(),
-                None => icon(paths::LOCK, 15., secondary_color()).into_any_element(),
-            };
+        let mut list = self.vault_list(layout.len(), cx);
+        for (index, top, dragged) in layout {
+            let vault = &self.vaults[index];
+            if dragged {
+                list = list.child(div().absolute().top(top).left_0().right_0().h(px(34.))
+                    .rounded(px(8.)).bg(neutral_tint(HOVER_ALPHA)));
+                continue;
+            }
+            let leading = vault_order::leading(vault);
             let mut row = self.nav_item(
                 ("vault", vault.id.as_u128() as usize),
                 leading,
@@ -1965,8 +1973,10 @@ impl MainScreen {
             // The web build keeps 26 px at the right of every vault but Personal for the
             // "share" button that appears under the pointer.
             let (id, line) = (vault.id, SharedString::from(format!("vault-line-{}", vault.id)));
-            vaults = vaults.child(
+            list = list.child(
                 div()
+                    .absolute().top(top).left_0().right_0()
+                    .debug_selector(move || format!("vault-row-{index}"))
                     .group(line.clone())
                     .flex()
                     .items_center()
@@ -1975,7 +1985,7 @@ impl MainScreen {
                         if this.origins.vaults.contains_key(&id) { return; }
                         this.center.update(cx, |center, cx| center.open_vault_menu(id, event.position, window, cx));
                     }))
-                    .child(row.flex_1().min_w_0())
+                    .child(self.draggable_vault(row, vault, cx).flex_1().min_w_0())
                     .when(!vault.personal && !self.origins.vaults.contains_key(&vault.id), |row| {
                         row.child(
                             icon_button(("share-vault", vault.id.as_u128() as usize), SHARE_ICON, 13., secondary_color())
@@ -1989,7 +1999,7 @@ impl MainScreen {
                     }),
             );
         }
-        vaults = vaults.children(self.center.read(cx).new_vault_form());
+        vaults = vaults.child(list).children(self.center.read(cx).new_vault_form());
 
         // The tags in use, folded away until asked for; the section is empty without any.
         let known_tags = self.tags();
@@ -2080,6 +2090,7 @@ impl MainScreen {
             .child(
                 div()
                     .id("sidebar-scroll")
+                    .track_scroll(&self.vault_order.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -3599,6 +3610,10 @@ impl Render for MainScreen {
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.vault_order.cancel(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && !this.cancel_media(window, cx) && !this.cancel_transfer(window, cx) && !this.close_large_type(cx) {
                     if this.devices.is_none() && !this.center.read(cx).is_open() && this.welcome.take().is_some() {
                         cx.notify();
@@ -3616,7 +3631,7 @@ impl Render for MainScreen {
             .text_color(rgb(ink_color()))
             .when_some(self.tutorials, |root, guide| root.child(self.tutorial_page(guide, cx)))
             .when(self.tutorials.is_none(), |root| root
-                .child(self.sidebar(searching, cx))
+                .child(self.sidebar(searching, window, cx))
                 .child(
                     div()
                         .flex_1()

@@ -46,6 +46,15 @@ fn the_settings_of_an_open_account_go_through_the_backend() {
     assert!(!state.has_totp_guard && !state.has_recovery_code && !state.touch_id);
     assert_eq!(state.sync_folder, "");
 
+    // Older preferences have no vault order. It survives a fresh read and unrelated edits.
+    let before = engine.run(Command::GetSettings).unwrap();
+    assert_eq!(before["sidebar_vault_order"], json!([]));
+    let order = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+    localvault_gpui::settings_page::edit_settings(&engine, |settings| {
+        settings.sidebar_vault_order = order.to_vec();
+    }).unwrap();
+    assert_eq!(localvault_gpui::settings::Settings::load().sidebar_vault_order, order);
+
     // Each preset is saved as one change of the settings and recognised once read back, and it
     // leaves the other settings alone.
     for preset in &PRESETS {
@@ -54,6 +63,7 @@ fn the_settings_of_an_open_account_go_through_the_backend() {
         let read = engine.run(Command::GetSettings).unwrap();
         assert_eq!(detect_security_preset(&read), preset.label);
         assert_eq!(read["remote_relay_sync"], false);
+        assert_eq!(read["sidebar_vault_order"], json!(order));
     }
 
     // A value this window does not apply yet is kept all the same, where the shipped app reads it.

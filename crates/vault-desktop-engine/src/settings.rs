@@ -217,6 +217,9 @@ pub struct Settings {
     pub theme: String,
     #[serde(default = "default_sidebar_categories")]
     pub sidebar_categories: Vec<String>,
+    /// Local display preference only. Never changes the default vault for new items.
+    #[serde(default)]
+    pub sidebar_vault_order: Vec<uuid::Uuid>,
     #[serde(default = "default_theme")]
     pub language: String,
     #[serde(default = "default_density")]
@@ -350,6 +353,7 @@ impl Default for Settings {
             default_view: default_view(),
             theme: default_theme(),
             sidebar_categories: default_sidebar_categories(),
+            sidebar_vault_order: Vec::new(),
             language: default_theme(),
             density: default_density(),
             ui_zoom: default_ui_zoom(),
