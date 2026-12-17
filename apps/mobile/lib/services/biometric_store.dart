@@ -476,6 +476,12 @@ class BiometricStore {
   static Future<bool> backupSetupPending() async =>
       await _storage.read(key: _icloudAutoBackupKey) == 'pending';
 
+  // A stale onboarding marker must never turn a linked or restored vault
+  // into a new account. Preserve any explicit backup preference.
+  static Future<void> finishPendingBackupSetup() async {
+    if (await backupSetupPending()) await saveIcloudAutoBackup(false);
+  }
+
   /// Returns null until a destination has been explicitly selected.
   static Future<bool?> readIcloudAutoBackup({String accountId = 'primary'}) async {
     try {

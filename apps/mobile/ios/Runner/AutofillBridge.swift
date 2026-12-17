@@ -199,13 +199,10 @@ enum ICloudBackupChannel {
                         DispatchQueue.main.async { result(nil) }
                         return
                     }
+                    // Availability checks must not create backup folders. The vault
+                    // engine creates this directory only when configuring a backup.
                     let docs = root.appendingPathComponent("Documents", isDirectory: true)
-                    do {
-                        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
-                        DispatchQueue.main.async { result(docs.path) }
-                    } catch {
-                        DispatchQueue.main.async { result(nil) }
-                    }
+                    DispatchQueue.main.async { result(docs.path) }
                 }
             default:
                 result(FlutterMethodNotImplemented)

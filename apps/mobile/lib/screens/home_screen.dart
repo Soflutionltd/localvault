@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
@@ -10,6 +9,7 @@ import 'package:mobile/models/categories.dart';
 import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
+import 'package:mobile/screens/backup_setup_page.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
@@ -350,58 +350,59 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _offerBackupSetup() async {
     try {
-      final fresh = await BiometricStore.backupSetupPending();
-      if (!fresh && (!Platform.isIOS || await BiometricStore.readIcloudAutoBackup() != null)) return;
+      // Only local account creation sets pending. No preference is a normal
+      // state for paired, restored and pre-existing vaults.
+      if (!await BiometricStore.backupSetupPending() || !mounted || _locking) return;
+      final accounts = await listAccounts();
+      if (!mounted || _locking || !accounts.any((a) => a.active && a.isPrimary)) return;
+      final account = await accountTotpContext();
       if (!mounted || _locking) return;
-      if (fresh) {
-        final status = await currentStatus();
-        if (!mounted || _locking) return;
-        if (!status.hasRecoveryCode && !await _showRecoveryDialog()) return;
+      if (account.otherDevices != 0) {
+        await BiometricStore.finishPendingBackupSetup();
+        return;
       }
+      final status = await currentStatus();
       if (!mounted || _locking) return;
-      final choice = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          scrollable: true,
-          title: Text(_text('Back up your vaults', 'Sauvegarder vos coffres')),
-          content: Text(Theme.of(ctx).platform != TargetPlatform.iOS
-              ? _text('Keep your recovery code separate from your encrypted backup.',
-                  'Gardez le code de secours à part de votre sauvegarde chiffrée.')
-              : _text(
-            'Keep your recovery code separate. iCloud Drive keeps encrypted backups up to date. Files saves one encrypted copy.',
-            'Gardez le code de secours à part. iCloud Drive actualise les sauvegardes chiffrées. Fichiers enregistre une copie chiffrée unique.',
-          )),
-          actions: [
-            if (Theme.of(ctx).platform == TargetPlatform.iOS)
-              FilledButton(onPressed: () => Navigator.pop(ctx, 'icloud'),
-                  child: Text(_text('Automatic with iCloud Drive', 'Automatique avec iCloud Drive'))),
-            OutlinedButton(onPressed: () => Navigator.pop(ctx, 'files'),
-                child: Text(_text('Export to Files', 'Exporter vers Fichiers'))),
-            TextButton(onPressed: () => Navigator.pop(ctx, 'later'),
-                child: Text(_text('Later', 'Plus tard'))),
-          ],
-        ),
-      );
-      if (!mounted || _locking || choice == null) return;
-      if (choice == 'icloud') {
-        await _toggleIcloudAutoBackup(true);
-      } else if (choice == 'files') {
-        final bytes = await exportAutoBackupBytes();
-        if (!mounted || _locking) return;
-        final saved = await FilePicker.saveFile(
-          fileName: 'localvault-${DateTime.now().millisecondsSinceEpoch}.lvbk',
-          bytes: bytes,
+      var saved = false;
+      if (status.hasRecoveryCode) {
+        final confirmed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => const ResumeRecoveryPage()),
         );
-        if (saved == null) return;
-        await BiometricStore.saveIcloudAutoBackup(false);
-        _snack(_text('Encrypted backup saved.', 'Sauvegarde chiffrée enregistrée.'));
-      } else {
-        await BiometricStore.saveIcloudAutoBackup(false);
+        if (confirmed == null || !mounted || _locking) return;
+        saved = confirmed;
       }
+      if (!saved && !await _showRecoveryPage()) return;
+      if (!mounted || _locking) return;
+      // Leaving the optional destination page is equivalent to choosing later.
+      // Do not ask for recovery confirmation again after a normal unlock.
+      await BiometricStore.finishPendingBackupSetup();
+      if (!mounted || _locking) return;
+      final available = ICloudBackupBridge.getContainerPath().then((path) => path != null);
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => BackupSetupPage(
+          icloudAvailable: available,
+          choose: _chooseBackup,
+        )),
+      );
     } catch (err) {
       if (mounted && !_locking) _snack(deviceUnlockError(err));
     }
+  }
+
+  Future<bool> _chooseBackup(BackupChoice choice) async {
+    if (!mounted || _locking) return false;
+    if (choice == BackupChoice.icloud) return _toggleIcloudAutoBackup(true);
+    if (choice == BackupChoice.files) {
+      final bytes = await exportAutoBackupBytes();
+      if (!mounted || _locking) return false;
+      final saved = await FilePicker.saveFile(
+        fileName: 'localvault-${DateTime.now().millisecondsSinceEpoch}.lvbk',
+        bytes: bytes,
+      );
+      if (saved == null || !mounted || _locking) return false;
+      _snack(_text('Encrypted backup saved.', 'Sauvegarde chiffrée enregistrée.'));
+    }
+    return true;
   }
 
   Future<String?> _syncIcloudAutoBackupState(String accountId) async {
@@ -871,7 +872,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (mounted) setState(() => _lockPolicy = policy);
           },
           hasRecovery: _hasRecovery,
-          onCreateRecovery: _showRecoveryDialog,
+          onCreateRecovery: _showRecoveryPage,
           autoClearClipboard: _autoClearClipboard,
           onAutoClearClipboardChanged: (enabled) async {
             if (mounted) setState(() => _autoClearClipboard = enabled);
@@ -1610,46 +1611,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _showRecoveryDialog() async {
+  Future<bool> _showRecoveryPage() async {
     try {
       final code = await createRecoveryCode();
       if (!mounted || _locking) return false;
       setState(() => _hasRecovery = true);
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Code de récupération'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Conservez ce code hors ligne. Il permet de réinitialiser votre mot de passe sans perdre vos données.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              SelectableText(
-                code,
-                style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700, fontSize: 14),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                unawaited(BiometricStore.copySecretWithAutoClear(code));
-                _snack('Code copié.');
-              },
-              child: const Text('Copier'),
-            ),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('J\'ai noté')),
-          ],
-        ),
+      final saved = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => RecoveryCodePage(code: code)),
       );
-      return true;
+      return saved == true;
     } catch (err) {
-      _snack(err.toString());
+      if (mounted && !_locking) _snack(deviceUnlockError(err));
       return false;
     }
   }

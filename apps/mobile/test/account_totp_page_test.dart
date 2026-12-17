@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/account_totp_page.dart';
+import 'package:mobile/screens/backup_setup_page.dart';
 import 'package:mobile/screens/gate_screen.dart';
 import 'package:mobile/screens/home_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
@@ -40,6 +41,13 @@ class _Vault implements RustLibApi {
   bool canCreate = true;
   int setups = 0;
   int accountReads = 0;
+  int recoveryCodes = 0;
+
+  @override
+  Future<String> crateApiVaultCreateRecoveryCode() async {
+    recoveryCodes++;
+    return 'fixture';
+  }
 
   @override
   Future<List<MobileAccount>> crateApiVaultListAccounts() async {
@@ -63,7 +71,11 @@ class _Vault implements RustLibApi {
   Future<List<MobileVault>> crateApiVaultListVaults() async => [];
 
   @override
-  Future<MobileStatus> crateApiVaultCurrentStatus() async => status;
+  Future<MobileStatus> crateApiVaultCurrentStatus() async => existingRecovery
+      ? const MobileStatus(unlocked: true, path: '', vaultCount: 0, itemCount: 0, hasRecoveryCode: true)
+      : status;
+
+  bool existingRecovery = false;
 
   @override
   Future<List<MobileItemSummary>> crateApiVaultListItems({
@@ -157,6 +169,8 @@ void main() {
     vault.searches = 0;
     vault.setups = 0;
     vault.accountReads = 0;
+    vault.recoveryCodes = 0;
+    vault.existingRecovery = false;
     vault.restored = null;
     vault.accounts = [];
   });
@@ -250,6 +264,60 @@ void main() {
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     expect(deviceUnlockError('OTP_RATE_LIMIT'), contains('90 secondes'));
   });
+
+  for (final scenario in ['existing', 'linked', 'created', 'enabled', 'later', 'resume', 'replace']) {
+    testWidgets('backup setup after verification: $scenario', (tester) async {
+      vault.ready = true;
+      vault.enabled = true;
+      vault.otherDevices = scenario == 'linked' ? 1 : 0;
+      vault.existingRecovery = scenario == 'resume' || scenario == 'replace';
+      vault.accounts = [
+        const MobileAccount(
+          id: 'primary', name: 'Demo', email: '', color: 'emerald',
+          isPrimary: true, unlocked: true, active: true, vaultCount: 0, itemCount: 0,
+        ),
+      ];
+      const storage = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+      String? pref = switch (scenario) {
+        'linked' || 'created' || 'resume' || 'replace' => 'pending',
+        'enabled' => '1',
+        'later' => '0',
+        _ => null,
+      };
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.arguments['key'] != 'localvault_icloud_auto_backup_v1') return null;
+        if (call.method == 'write') pref = call.arguments['value'] as String;
+        return call.method == 'read' ? pref : null;
+      });
+      await tester.pumpWidget(MaterialApp(home: HomeScreen(onLocked: () => fail('unexpected lock'))));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      if (vault.existingRecovery) {
+        expect(find.byType(ResumeRecoveryPage), findsOneWidget);
+        expect(vault.recoveryCodes, 0);
+        await tester.tap(find.text(scenario == 'replace' ? 'Replace my code' : 'I saved my code'));
+        await tester.pumpAndSettle();
+      }
+      final needsCode = scenario == 'created' || scenario == 'replace';
+      if (needsCode) {
+        expect(find.byType(RecoveryCodePage), findsOneWidget);
+        await tester.tap(find.text('I saved my code'));
+        await tester.pumpAndSettle();
+      }
+      if (needsCode || scenario == 'resume') {
+        expect(pref, '0');
+        expect(find.byType(BackupSetupPage), findsOneWidget);
+        await tester.tap(find.text('Not now'));
+        await tester.pumpAndSettle();
+      }
+      expect(vault.recoveryCodes, needsCode ? 1 : 0);
+      expect(find.byType(RecoveryCodePage), findsNothing);
+      expect(find.byType(BackupSetupPage), findsNothing);
+      expect(pref, scenario == 'existing' ? null : scenario == 'enabled' ? '1' : '0');
+      expect(vault.accountReads, greaterThan(0));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('verification gates account loading and never assumes the Mac is locked', (tester) async {
     vault.canCreate = false;

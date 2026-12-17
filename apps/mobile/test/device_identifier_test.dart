@@ -36,6 +36,25 @@ void main() {
     });
   });
 
+  test('linking and restoring clear only an unfinished creation step', () async {
+    await BiometricStore.finishPendingBackupSetup();
+    expect(await BiometricStore.readIcloudAutoBackup(), isNull);
+    expect(calls, isNot(contains('write')));
+
+    await BiometricStore.startBackupSetup();
+    await BiometricStore.finishPendingBackupSetup();
+    expect(await BiometricStore.backupSetupPending(), isFalse);
+    expect(await BiometricStore.readIcloudAutoBackup(), isFalse);
+
+    for (final chosen in [true, false]) {
+      await BiometricStore.saveIcloudAutoBackup(chosen);
+      calls.clear();
+      await BiometricStore.finishPendingBackupSetup();
+      expect(calls, isNot(contains('write')));
+      expect(await BiometricStore.readIcloudAutoBackup(), chosen);
+    }
+  });
+
   test('iCloud choices and snapshot rotation are independent for each account', () async {
     const second = 'acc-0123-abcd';
     await BiometricStore.startBackupSetup();

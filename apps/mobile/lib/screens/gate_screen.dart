@@ -474,6 +474,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                                   ),
                                 );
                               }
+                              await BiometricStore.finishPendingBackupSetup();
                               if (ctx.mounted) {
                                 Navigator.pop(ctx, authMode == 'password' ? pass : newPw);
                               }
@@ -525,6 +526,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     });
     try {
       await identifyThisDevice();
+      await BiometricStore.finishPendingBackupSetup();
       await linkDeviceFromQr(
         path: widget.vaultPath,
         password: password,
