@@ -70,6 +70,9 @@ before(async () => {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
+        if (fixture.lockOnFrame && command.cmd === "matches" && command.url === "https://frame.example.org/") {
+          await setBrowserLocked(true);
+        }
         if (fixture.matchDelay && command.cmd === "matches") {
           const {reads = 0} = await chrome.storage.session.get("reads");
           await chrome.storage.session.set({reads: reads + 1});
@@ -734,6 +737,49 @@ test('a slow login lookup serves the badge, field and banner together', async (t
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a lock during frame lookup discards both the frame and parent matches', async () => {
+  const fixture = {lockOnFrame:true, accounts:[], vaults:[], items:[
+    {id:'private', kind:'login', username:'member@example.org', has_password:true},
+  ]};
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  try {
+    const reply = await page.inExtension('LocalVault',
+      "return chrome.runtime.sendMessage({cmd:'matches',url:'https://frame.example.org/'})", 8000);
+    assert.equal(reply.ok, false);
+    assert.deepEqual(reply.matches, []);
+    assert.equal(await control.evaluate("return chrome.storage.local.get('lv_browser_locked').then(entry => entry.lv_browser_locked)"), true);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a dismissed field and a disabled banner stay hidden when a slow search finishes', async () => {
+  const fixture = {matchDelay: 900, accounts:[], vaults:[], items:[
+    {id:'private', kind:'login', username:'member@example.org', has_password:true},
+  ]};
+  const prefs = await control.evaluate("return chrome.storage.local.get('lv_prefs')");
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.startLogin()');
+    for (let i=0; i<60 && !(await run('return fieldMenu.text()')); i++) await wait(25);
+    assert.ok(await run('return fieldMenu.text()'));
+    await run("document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    await control.evaluate('return chrome.storage.local.set({lv_prefs:{desktopIntegration:true,showQuickSignInBanner:false}})');
+    await wait(1200);
+    assert.deepEqual(await run('return [fieldMenu.text(),fieldMenu.banner()]'), ['', '']);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs'])");
+    await control.evaluate("return chrome.storage.local.set(" + JSON.stringify(prefs) + ")");
   }
 });
 

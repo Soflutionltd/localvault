@@ -182,6 +182,7 @@ function isForeignFrame(rulesText = "") {
   let quickDismissedKey = "";
   let suggestionDismissedKey = "";
   let quickCheckTimer = null;
+  let quickRequest = 0;
   let quickOpeningRetries = 0;
   let flowCheckTimer = null;
   const completedFlowSteps = new Set();
@@ -264,9 +265,9 @@ function isForeignFrame(rulesText = "") {
       // « Masquer sur cette page » or the excluded sites in the settings apply at once.
       const host = location.hostname.replace(/^www\./, "").toLowerCase();
       const nextExcluded = Array.isArray(prefs.excludedDomains) && prefs.excludedDomains.includes(host);
-      if (nextExcluded !== pageExcluded) {
+      if (nextExcluded !== pageExcluded || changes.lv_prefs.oldValue?.desktopIntegration !== prefs.desktopIntegration) {
         pageExcluded = nextExcluded;
-        if (pageExcluded) {
+        if (pageExcluded || !prefs.desktopIntegration) {
           closePopup();
           clearBadges();
         } else if (!foreign && prefs.desktopIntegration) {
@@ -277,9 +278,9 @@ function isForeignFrame(rulesText = "") {
         if (saveOffer || activeSaveCandidate) dismissSaveFloatingBanner();
       }
       // The quick sign-in bar follows its setting at once.
-      if (prefs.showQuickSignInBanner === false) {
-        if (quickHost.isConnected) closeQuickSignIn(false);
-      } else if (!pageExcluded) {
+      if (pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) {
+        closeQuickSignIn(false);
+      } else {
         scheduleQuickSignInCheck();
       }
     });
@@ -1000,16 +1001,18 @@ function isForeignFrame(rulesText = "") {
     // Ask once more, then close instead of claiming there is nothing for this site.
     const askExtension = (message, onAnswer) => {
       const generation = suggestionGeneration;
+      const request = loginRequest;
+      const stale = () => generation !== suggestionGeneration || request !== loginRequest;
       sendRuntimeMessage(message, (first) => {
-        if (generation !== suggestionGeneration) return;
+        if (stale()) return;
         if (first) {
           onAnswer(first);
           return;
         }
         setTimeout(() => {
-          if (generation !== suggestionGeneration) return;
+          if (stale()) return;
           sendRuntimeMessage(message, (second) => {
-            if (generation !== suggestionGeneration) return;
+            if (stale()) return;
             if (!second) {
               closePopup();
               return;
@@ -4829,6 +4832,9 @@ function isForeignFrame(rulesText = "") {
   });
 
   function closeQuickSignIn(rememberDismiss) {
+    quickRequest++;
+    clearTimeout(quickCheckTimer);
+    quickCheckTimer = null;
     quickAccountObserver.disconnect();
     quickAccountField = null;
     if (rememberDismiss) {
@@ -5224,6 +5230,7 @@ function isForeignFrame(rulesText = "") {
     }
     if (quickCheckTimer) clearTimeout(quickCheckTimer);
     const check = () => {
+      const request = ++quickRequest;
       quickCheckTimer = null;
       const pageKey = `${location.origin}${location.pathname}`;
       if (quickDismissedKey === pageKey) return;
@@ -5238,6 +5245,7 @@ function isForeignFrame(rulesText = "") {
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
       const lookupUrl = location.href;
       const render = (response) => {
+        if (request !== quickRequest || pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) return;
         if (!ctx.primaryField.isConnected || lookupUrl !== location.href || quickDismissedKey === pageKey ||
             (quickExpanded && quickHost.isConnected)) return;
         const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";

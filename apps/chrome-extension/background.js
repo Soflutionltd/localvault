@@ -1075,8 +1075,18 @@ async function cacheTabFaviconLocally(tabId, url) {
   }
 }
 
+// Match lookups may span multiple frames and asynchronous ranking. The
+// initial access decision must still apply after every asynchronous step.
+function watchMatchAccess() {
+  const lock = lockGeneration;
+  const scope = scopeGeneration;
+  return () => lock === lockGeneration && scope === scopeGeneration;
+}
+
 async function updateBadgeForTab(tabId, url) {
+  const current = watchMatchAccess();
   const browserLocked = await evaluateBrowserAutoLock();
+  if (!current()) return;
   if (browserLocked) {
     setActionLockIcon("browser_locked");
     return;
@@ -1087,6 +1097,7 @@ async function updateBadgeForTab(tabId, url) {
     return;
   }
   const prefs = await getPrefs();
+  if (!current()) return;
   if (!prefs.desktopIntegration) {
     setActionLockIcon("offline");
     return;
@@ -1107,6 +1118,7 @@ async function updateBadgeForTab(tabId, url) {
     url,
     vault_ids: prefs.enabledVaultIds,
   }, true);
+  if (!current()) return;
   if (!response || response.offline || response.hostMissing) {
     setActionLockIcon("offline");
     return;
@@ -1870,6 +1882,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   (async () => {
+    const current = message.cmd === "matches" ? watchMatchAccess() : null;
     const prefs = await getPrefs();
     if (message.cmd === "open-popup") {
       await openActionPopup(sender.tab || null).catch(() => {});
@@ -1901,7 +1914,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    const discardStaleMatches = () => {
+      if (!current || current()) return false;
+      sendResponse({ok: false, matches: []});
+      return true;
+    };
     const browserLocked = await evaluateBrowserAutoLock();
+    if (discardStaleMatches()) return;
 
     if (
       browserLocked &&
@@ -1997,6 +2016,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     const backgroundMatch = message.cmd === "matches" && !popup && sender.tab?.active === false;
     const response = await sendNative(command, backgroundMatch);
+    if (discardStaleMatches()) return;
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
@@ -2051,6 +2071,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const tabUrl = sender.tab?.url || "";
       if (tabUrl && frameUrl && baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
         const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl }, backgroundMatch);
+        if (discardStaleMatches()) return;
         if (tabRes && Array.isArray(tabRes.matches) && tabRes.matches.length > 0) {
           const seenIds = new Set(merged.map((m) => m && m.id).filter(Boolean));
           merged = [
@@ -2093,7 +2114,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
       }
     }
-    sendResponse(response);
+    if (!discardStaleMatches()) sendResponse(response);
   })();
   return true;
 });
