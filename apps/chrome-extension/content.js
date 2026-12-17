@@ -770,6 +770,12 @@ function isForeignFrame(rulesText = "") {
       btn.style.display = "none";
       return;
     }
+    // A filled expiry or CVV may occupy the entire input in a single card row.
+    const kind = trackedFields.get(inputEl)?.kind;
+    if (rect.width < 100 && inputEl.value && detect.isPaymentFieldKind(kind)) {
+      btn.style.display = "none";
+      return;
+    }
     const pillHeight = Math.min(24, Math.max(16, Math.round(rect.height - 2)));
     const compact = rect.width < 136 || rect.height < 22;
     const pillWidth = compact ? pillHeight : 42;
@@ -1617,13 +1623,25 @@ function isForeignFrame(rulesText = "") {
     let rect = input;
     let parent = field.parentElement;
     for (let depth = 0; parent && depth < 4 && parent !== document.body; depth++, parent = parent.parentElement) {
-      if (parent.matches("form,fieldset,[role=form]") ||
-          parent.querySelectorAll("input:not([type=hidden]),select,textarea,iframe").length !== 1) break;
+      if (parent.matches("form,fieldset,[role=form]")) break;
       const box = parent.getBoundingClientRect();
-      if (box.height > Math.max(86, input.height + 36) || box.width > input.width + 150 ||
-          box.width < input.width || box.left > input.left || box.right < input.right) break;
+      // Hosted fields often share a single clipped, bordered row. Use its
+      // outside edges, including when the active frame is the narrow CVV.
+      const fields = [...parent.querySelectorAll("input:not([type=hidden]),select,textarea,iframe")]
+        .filter(el => el.getClientRects().length);
+      const row = fields.length > 1 && fields.length <= 4 && fields.every(el => {
+        const part = el.getBoundingClientRect();
+        return part.top < input.bottom && part.bottom > input.top &&
+          (field instanceof HTMLIFrameElement
+            ? el instanceof HTMLIFrameElement && el.src && URL.canParse(el.src) && URL.canParse(field.src) &&
+              new URL(el.src).origin === new URL(field.src).origin
+            : el instanceof HTMLInputElement && detect.isPaymentFieldKind(detect.classifyDetailedField(describeElement(el))));
+      });
+      if ((fields.length !== 1 && !row) || box.height > Math.max(86, input.height + 36) ||
+          box.width > (row ? 680 : input.width + 150) || box.width < input.width ||
+          box.left > input.left || box.right < input.right || box.top > input.top || box.bottom < input.bottom) break;
       const style = getComputedStyle(parent);
-      if (parseFloat(style.borderLeftWidth) || style.boxShadow !== "none" || parseFloat(style.outlineWidth)) rect = box;
+      if (row || parseFloat(style.borderLeftWidth) || style.boxShadow !== "none" || parseFloat(style.outlineWidth)) rect = box;
     }
     return rect;
   }
@@ -1649,9 +1667,10 @@ function isForeignFrame(rulesText = "") {
     popupHost.style.removeProperty("--lv-payment-height");
     if (currentGroup === "card") {
       const space = openAbove ? aboveSpace : belowSpace;
-      popupHost.style.setProperty("--lv-payment-height", Math.min(window.innerHeight - 16, Math.max(154, space)) + "px");
-      popupHost.style.top = openAbove ? "auto" : Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 162)) + "px";
-      if (openAbove) popupHost.style.bottom = Math.max(8, Math.min(window.innerHeight - rect.top + 6, window.innerHeight - 162)) + "px";
+      if (space <= 0) return closePopup();
+      popupHost.style.setProperty("--lv-payment-height", space + "px");
+      popupHost.style.top = openAbove ? "auto" : (rect.bottom + 6) + "px";
+      if (openAbove) popupHost.style.bottom = (window.innerHeight - rect.top + 6) + "px";
     } else if (openAbove) {
       const estHeight = Math.min(420, Math.max(200, aboveSpace));
       popupHost.style.top = `${Math.max(8, rect.top - estHeight - 6)}px`;
@@ -2696,43 +2715,86 @@ function isForeignFrame(rulesText = "") {
     }, 1400);
   }
 
-  async function fillAriaCombobox(element, value, fieldKind) {
-    if (!isAriaCombobox(element) || !value) return false;
-    try {
-      element.click();
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      const controlledId = element.getAttribute("aria-controls") || element.getAttribute("aria-owns");
-      let listbox = controlledId ? document.getElementById(controlledId) : null;
-      if (!listbox) {
-        const listboxes = [...document.querySelectorAll('[role="listbox"]')].filter(isElementVisible);
-        listbox = listboxes[listboxes.length - 1] || null;
+  // Keep custom dropdowns out of credential and card-number detection.
+  function addressControls(scope) {
+    const controls = collectFormControls(scope);
+    if (window !== window.top && foreign) return controls;
+    for (const element of queryOpen(scope, '[role="combobox"],[aria-haspopup="listbox"]')) {
+      if (!isAriaCombobox(element) || !canChooseOption(element)) continue;
+      const desc = describeElement(element);
+      const labelledBy = element.getAttribute("aria-labelledby");
+      if (!desc.label && labelledBy) {
+        desc.label = labelledBy.split(/\s+/).map(id => element.getRootNode().getElementById(id)?.textContent || "").join(" ");
       }
-      const optionNodes = listbox
-        ? [...listbox.querySelectorAll('[role="option"], [role="menuitem"], [role="menuitemradio"]')]
-        : [];
-      if (!optionNodes.length) {
-        element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        return false;
-      }
-      const options = optionNodes.map((node, idx) => ({
-        value: String(idx),
-        text: (node.textContent || "").trim(),
-      }));
-      const matchedIdx = detect.matchSelectOption(options, value, fieldKind);
-      if (matchedIdx !== null) {
-        const targetNode = optionNodes[Number(matchedIdx)];
-        if (targetNode instanceof HTMLElement) {
-          targetNode.click();
-          highlightFilledControl(element);
-          await new Promise((resolve) => setTimeout(resolve, 40));
-          return true;
-        }
-      }
-      element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      return false;
-    } catch {
-      return false;
+      if (["country", "state"].includes(detect.classifyDetailedField(desc))) controls.push({ ...desc, element });
     }
+    return controls;
+  }
+
+  function canChooseOption(element) {
+    return element instanceof HTMLElement && element.isConnected && isElementVisible(element) &&
+      !element.closest('a[href],:disabled,[aria-disabled="true"],input[type=submit],input[type=image]') &&
+      !element.closest('button:not([type=button])');
+  }
+
+  async function fillAriaCombobox(element, value, fieldKind, active = () => true) {
+    if (!isAriaCombobox(element) || !value || !canChooseOption(element) || !active()) return false;
+    const root = element.getRootNode();
+    const owner = credentialForm(element);
+    const widget = element.parentElement;
+    const belongs = node => {
+      const form = credentialForm(node);
+      return (!form || form === owner) && (!node.hasAttribute("form") || (owner && node.form === owner));
+    };
+    // A portal outside the form must be explicitly linked. Without an ID,
+    // only consider a list opened beside this trigger in its own wrapper.
+    const visibleLists = () => !widget || widget.matches("body,html,form,[role=form]") ? []
+      : [...widget.querySelectorAll('[role="listbox"]')].filter(isElementVisible);
+    const previous = new Set(visibleLists());
+    let search = null;
+    const openedHere = element.getAttribute("aria-expanded") !== "true";
+    if (openedHere) element.click();
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      if (!active() || !canChooseOption(element)) return false;
+      const id = element.getAttribute("aria-controls") || element.getAttribute("aria-owns");
+      const lists = id ? [root.getElementById(id)].filter(isElementVisible)
+        : visibleLists().filter(list => !previous.has(list));
+      if (lists.length !== 1 || !belongs(lists[0]) || credentialForm(element) !== owner) continue;
+      const list = lists[0];
+      const options = [...list.querySelectorAll('[role="option"]')].filter(option =>
+        canChooseOption(option) && belongs(option) && option.closest('[role="listbox"]') === list);
+      const matches = options.filter(option => {
+        const text = option.getAttribute("aria-label") || option.textContent || "";
+        const code = option.getAttribute("data-value") || option.getAttribute("value") || "";
+        // Match a whole label or country alias, never a partial name.
+        return [text, code].some(label => label &&
+          detect.matchSelectOption([{ value: "", text: label.trim() }], value, fieldKind) !== null);
+      });
+      if (matches.length > 1) break;
+      if (!matches.length) {
+        // Some lists render countries only after the user filters them.
+        if (openedHere && !search && attempt >= 3 && fieldKind === "country") {
+          const inputs = [...list.querySelectorAll('input[type="search"],input[role="searchbox"]')].filter(input =>
+            ["text", "search"].includes(input.type) && !input.value && isFieldVisible(input) && belongs(input));
+          if (inputs.length === 1) {
+            search = inputs[0];
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, value);
+            search.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          }
+        }
+        continue;
+      }
+      matches[0].click();
+      highlightFilledControl(element);
+      return true;
+    }
+    if (search?.isConnected && search.value === value && active() && belongs(search)) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(search, "");
+      search.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    }
+    if (openedHere && active()) element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    return false;
   }
 
   // Pair adjacent fields only when the second one explicitly repeats the address.
@@ -2784,7 +2846,9 @@ function isForeignFrame(rulesText = "") {
         if (!group) return input === field;
         return !credentialForm(input) && composedClosest(input, groupSelector) === group;
       };
-      const controls = collectFormControls(scope).filter(control => belongs(control.element));
+      const access = suggestionGeneration;
+      const page = location.href;
+      const controls = addressControls(scope).filter(control => belongs(control.element));
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
       const registration = isRegistrationWithHandle(field, controls);
@@ -2817,7 +2881,9 @@ function isForeignFrame(rulesText = "") {
         highlightFilledControl(desc.element);
       }
       for (const task of comboboxQueue) {
-        await fillAriaCombobox(task.element, task.value, task.kind);
+        await fillAriaCombobox(task.element, task.value, task.kind, () =>
+          access === suggestionGeneration && page === location.href && !pageExcluded &&
+          prefs.desktopIntegration && belongs(task.element));
       }
 
       // Choosing contact details is not consent to use the profile's usual password.
@@ -2884,19 +2950,24 @@ function isForeignFrame(rulesText = "") {
 
   const deliveryLabel = /shipping|delivery|livraison|recipient|destinataire|versand|liefer|env[ií]o|spedizione|entrega|destinat[aá]rio/i;
   const billingLabel = /billing|facturation|rechnung|facturaci[oó]n|fatturazione|fatura[cç][aã]o/i;
-  function paymentControls(scope = null) {
-    const descriptors = collectFormControls(scope || document).filter(({ element }) =>
-      (element instanceof HTMLInputElement || element instanceof HTMLSelectElement) &&
+  function paymentControls(scope = null, hostedField = null) {
+    const descriptors = addressControls(scope || document).filter(({ element }) =>
       (!scope || belongsToPaymentScope(element, scope)) &&
       !element.readOnly && !element.matches(":disabled"));
     // A compact card form often labels only the country and postal code. Never
     // infer a whole address from an arbitrary form or an unrelated frame.
     const kinds = descriptors.map(desc => detect.classifyDetailedField(desc));
     const numberIndex = kinds.indexOf("cc-number");
-    const compactBilling = scope && scope !== document && window === window.top && numberIndex >= 0 &&
-      kinds.some(kind => ["cc-exp", "cc-exp-month", "cc-csc"].includes(kind)) &&
+    const hosted = hostedField instanceof HTMLIFrameElement && hostedField.isConnected &&
+      belongsToPaymentScope(hostedField, scope);
+    const anchor = hosted ? hostedField : descriptors[numberIndex]?.element;
+    // Some checkouts use a labelled section instead of a form. Never infer
+    // billing details across the entire page or from another payment section.
+    const section = scope === document ? anchor?.closest('section,fieldset,[role="group"]') : scope;
+    const compactBilling = section && window === window.top &&
+      (hosted || (numberIndex >= 0 && kinds.some(kind => ["cc-exp", "cc-exp-month", "cc-csc"].includes(kind)))) &&
       !kinds.some(kind => ["street-address", "address-line2", "city", "state"].includes(kind));
-    const billingKinds = new Set(["full-name", "street-address", "address-line2", "postal-code", "city", "state", "country"]);
+    const billingKinds = new Set(["given-name", "family-name", "full-name", "street-address", "address-line2", "postal-code", "city", "state", "country"]);
     const result = [];
     for (const [index, desc] of descriptors.entries()) {
       const el = desc.element;
@@ -2905,6 +2976,7 @@ function isForeignFrame(rulesText = "") {
           el.closest('[id*="shipping" i],[class*="shipping" i],[data-testid*="shipping" i]')) continue;
       const kind = kinds[index];
       if (detect.isPaymentFieldKind(kind)) {
+        if (desc.isCombobox) continue;
         result.push({ desc, kind, payment: true });
         continue;
       }
@@ -2922,7 +2994,9 @@ function isForeignFrame(rulesText = "") {
         if (billingLabel.test(section)) billing = true;
         if (parent.tagName === "FORM") break;
       }
-      if (shipping || (!billing && (!compactBilling || index <= numberIndex))) continue;
+      if (shipping || (scope === document && !section?.contains(el))) continue;
+      if (!billing && (!compactBilling || !section.contains(el) ||
+          !(anchor.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))) continue;
       const token = desc.autocomplete.split(/\s+/).pop();
       let key = token ? detect.classifyDetailedField({ ...desc, autocomplete: token }) : kind;
       if (!billingKinds.has(key)) {
@@ -2933,7 +3007,7 @@ function isForeignFrame(rulesText = "") {
         else if (/billing.?name|nom complet|full name/i.test(hint)) key = "full-name";
         else if (/address|adresse|street/i.test(hint) && !/mail/i.test(hint)) key = "street-address";
       }
-      if (!billing && (key !== "postal-code" && key !== "country")) continue;
+      if (!billing && !["given-name", "family-name", "postal-code", "country"].includes(key)) continue;
       if (billingKinds.has(key)) result.push({ desc, kind: key, payment: false, inferred: !billing });
     }
     return result.filter(entry => !entry.inferred || !result.some(other => other !== entry && other.kind === entry.kind));
@@ -2944,26 +3018,42 @@ function isForeignFrame(rulesText = "") {
   function applyPayment({ requestId, card, billing }) {
     if (!pendingPayment || pendingPayment.id !== requestId || pendingPayment.url !== location.href ||
         Date.now() - pendingPayment.time > 5000) return false;
-    const { scope, controls: original } = pendingPayment;
+    const { scope, controls: original, hostedField } = pendingPayment;
     pendingPayment = null;
     const generation = ++paymentGeneration;
     const page = location.href;
     const written = new WeakSet();
     let cardFilled = false;
+    const selectedKinds = new Set();
+    let selecting = false;
+    const access = suggestionGeneration;
+    const active = () => scope.isConnected && generation === paymentGeneration && page === location.href &&
+      access === suggestionGeneration && !pageExcluded && prefs.desktopIntegration &&
+      (!(foreign || hostedField) || prefs.allowPaymentIframes);
     function fill(initial) {
-      if (!scope.isConnected || generation !== paymentGeneration || page !== location.href || pageExcluded ||
-          !prefs.desktopIntegration || (foreign && !prefs.allowPaymentIframes)) return;
-      const controls = initial ? original : paymentControls(scope).filter(control => !control.payment);
+      if (!active()) return;
+      const controls = initial ? original : paymentControls(scope, hostedField).filter(control => !control.payment);
       // Country selection can replace all of the address controls.
       controls.sort((a, b) => Number(b.kind === "country") - Number(a.kind === "country"));
       for (const { desc, kind, payment } of controls) {
         const el = desc.element;
-        if (!el.isConnected || written.has(el) || !isFieldVisible(el) || !belongsToPaymentScope(el, scope) ||
+        if (!el.isConnected || written.has(el) || !(desc.isCombobox ? canChooseOption(el) : isFieldVisible(el)) || !belongsToPaymentScope(el, scope) ||
             !scope.contains(el.getRootNode().host || el)) continue;
         if (payment && detect.classifyDetailedField(describeElement(el)) !== kind) continue;
-        if (!payment && el.value.trim() && !(el instanceof HTMLSelectElement)) continue;
+        if (!payment && el instanceof HTMLInputElement && el.value.trim()) continue;
         const value = payment ? detect.formatCardValueForField(desc, card, kind) : billing[kind];
         if (!value) continue;
+        if (desc.isCombobox) {
+          if (selecting || selectedKinds.has(kind)) continue;
+          selecting = true;
+          selectedKinds.add(kind);
+          const attached = () => active() && belongsToPaymentScope(el, scope) && scope.contains(el);
+          void fillAriaCombobox(el, value, kind, attached).then(chosen => {
+            selecting = false;
+            if (chosen) fill(false);
+          });
+          continue;
+        }
         written.add(el);
         filledAt = Date.now();
         setControlValue(el, value, kind);
@@ -2974,7 +3064,7 @@ function isForeignFrame(rulesText = "") {
     }
     fill(true);
     // Only re-scan for billing fields revealed by the country or street, never new card fields.
-    if (Object.keys(billing).length && scope !== document) {
+    if (Object.keys(billing).length && (scope !== document || hostedField)) {
       for (const delay of [100, 400, 850]) setTimeout(() => fill(false), delay);
     }
     return cardFilled;
@@ -2985,7 +3075,7 @@ function isForeignFrame(rulesText = "") {
     isProgrammaticFill = true;
     try {
       if (element instanceof HTMLSelectElement) {
-        const options = [...element.options].map((o) => ({ value: o.value, text: o.textContent || "" }));
+        const options = [...element.options].filter(o => !o.matches(":disabled")).map((o) => ({ value: o.value, text: o.textContent || "" }));
         const matched = detect.matchSelectOption(options, value, fieldKind);
         if (matched !== null) {
           const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
@@ -5863,14 +5953,15 @@ function isForeignFrame(rulesText = "") {
         if (forms.size !== 1) return false;
         scope = [...forms][0];
       }
-      const controls = paymentControls(scope);
+      const hostedField = paymentAnchor && anchor instanceof HTMLIFrameElement ? anchor : null;
+      const controls = paymentControls(scope, hostedField);
       if (controls.length || window === window.top) {
         // Keep links to the original controls, not their previously entered values.
         for (const { desc } of controls) delete desc.value;
         setTimeout(() => {
           if (pendingPayment?.id === message.requestId) pendingPayment = null;
         }, 5000);
-        pendingPayment = { id: message.requestId, time: Date.now(), url: location.href, scope, controls };
+        pendingPayment = { id: message.requestId, time: Date.now(), url: location.href, scope, controls, hostedField };
         sendRuntimeMessage({ cmd: "payment-frame", requestId: message.requestId,
           origins: window === window.top ? paymentFrameOrigins(scope) : [],
           kinds: controls.filter(c => c.payment).map(c => c.kind), billing: controls.some(c => !c.payment) });

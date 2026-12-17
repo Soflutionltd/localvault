@@ -1336,9 +1336,17 @@ function billingData(item) {
 
 async function paymentBilling(item, card, active) {
   const data = billingData(item);
-  if (card.holder) data["full-name"] = card.holder;
+  const hasAddress = Object.keys(data).length > 0;
+  if (card.holder) {
+    const names = LocalVaultDetect.parseIdentityRecord({
+      custom_fields: [{ name: "Full name", value: card.holder, kind: "text" }],
+    });
+    for (const key of ["full-name", "given-name", "family-name"]) {
+      if (names[key]) data[key] = names[key];
+    }
+  }
   // Never combine a partial card address with another address from the holder's identity.
-  if (Object.keys(data).some(key => key !== "full-name") || !card.holder || !item.vault_id) return data;
+  if (hasAddress || !card.holder || !item.vault_id) return data;
   const normalize = value => String(value || "").normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
   const holder = normalize(card.holder);
   const profiles = await sendNative({ cmd: "autofill_profiles" });

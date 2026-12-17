@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><title>Payment details</title>
+<style>
+  body{width:475px;margin:60px auto;font:15px system-ui}
+  .row{display:flex;align-items:center;gap:4px;overflow:hidden;padding:0 6px;border:1px solid #ccc;border-radius:6px;height:36px}
+  iframe{height:28px;border:none;width:66px}
+  iframe:first-child{width:285px}
+  .details{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:24px}
+  input,button{display:block;width:200px;height:34px}
+  [role=listbox]{background:white;padding:8px;position:absolute}
+</style>
+<form>
+  <h2>Détails du paiement</h2>
+  <label>Numéro de carte</label>
+  <div class="row">
+    <iframe title="cc-number"></iframe>
+    <iframe title="cc-exp"></iframe>
+    <iframe title="cc-csc"></iframe>
+  </div>
+  <div class="details">
+    <label>Prénom<input id="first" data-lv-kind="given-name" data-lv-group="identity"></label>
+    <label>Nom de famille<input id="last" data-lv-kind="family-name" data-lv-group="identity"></label>
+    <div><label for="country">Pays *</label><button type="button" id="country" role="combobox" aria-controls="choices" aria-expanded="false"></button></div>
+    <label>Code postal<input id="postal" data-lv-kind="postal-code" data-lv-group="identity"></label>
+  </div>
+  <fieldset><legend>Livraison</legend><input autocomplete="given-name"><input autocomplete="postal-code"></fieldset>
+</form>
+<div role="listbox" id="choices" hidden>
+  <input type="search" placeholder="Rechercher...">
+  <div role="option">États-Unis</div><div role="option">Canada</div><div role="option">France</div>
+</div>
+<script>
+  const trigger = document.querySelector("#country");
+  const list = document.querySelector("#choices");
+  trigger.onclick = () => {
+    trigger.setAttribute("aria-expanded", "true");
+    setTimeout(() => { list.hidden = false; }, 120);
+  };
+  list.onclick = event => {
+    trigger.textContent = event.target.textContent;
+    trigger.setAttribute("aria-expanded", "false");
+    list.hidden = true;
+    document.querySelector("#postal").outerHTML = '<input id="postal" autocomplete="postal-code">';
+  };
+</script></html>

@@ -67,9 +67,13 @@ try {
   page.on("pageerror", error => console.error(error.message));
   const frame = name => '<iframe title="'+name+'" src="https://js.stripe.com/'+name+'"></iframe>';
   const compact = await readFile(new URL("pages/25-card-billing.html", import.meta.url), "utf8");
+  // Only attach provider URLs inside the intercepted browser session.
+  const hosted = (await readFile(new URL("pages/26-hosted-billing.html", import.meta.url), "utf8"))
+    .replaceAll(/<iframe title="(cc-number|cc-exp|cc-csc)"><\/iframe>/g, (_, name) => frame(name));
   await browser.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.protocol === "chrome-extension:") return route.continue();
+    if (url.pathname === "/hosted") return route.fulfill({ contentType:"text/html", body:hosted });
     if (url.pathname === "/compact") return route.fulfill({ contentType:"text/html", body:compact });
     if (url.pathname === "/distinct") return route.fulfill({ contentType: "text/html",
       body: '<form>'+frame("cc-number")+'</form><form>'+frame("cc-csc")+'</form>' });
@@ -159,6 +163,85 @@ try {
   assert.equal(await page.locator('[autocomplete="billing address-line1"]').inputValue(), "42 Example St");
   assert.equal(await page.locator('[autocomplete="address-level2"]').inputValue(), "Demo");
   assert.equal(await page.locator('[autocomplete="shipping address-line1"]').inputValue(), "");
+  await go("hosted");
+  await control("cc-number").click();
+  await ownCard.waitFor();
+  const row = await page.locator(".row").boundingBox();
+  const hostedBox = await menu.boundingBox();
+  if (process.env.LV_HOSTED_SCREENSHOT) await page.screenshot({path: process.env.LV_HOSTED_SCREENSHOT});
+  assert.ok(Math.abs(hostedBox.x - row.x) < 1 && hostedBox.y >= row.y + row.height + 5,
+    JSON.stringify({row, hostedBox}));
+  assert.equal(await page.frameLocator('[title="cc-number"]').locator("[data-popup]").count(), 0);
+  await ownCard.click();
+  await page.waitForFunction(() => document.querySelector("#country").textContent === "France" &&
+    document.querySelector("#postal").value === "01234");
+  assert.equal(await page.locator("#first").inputValue(), "Demo");
+  assert.equal(await page.locator("#last").inputValue(), "Example");
+  assert.equal(await control("cc-exp").inputValue(), "07/32");
+  assert.equal(await control("cc-csc").inputValue(), "123");
+  assert.deepEqual(await page.locator("fieldset input").evaluateAll(inputs => inputs.map(el => el.value)), ["", ""]);
+  assert.equal(await page.locator('[type="search"]').inputValue(), "");
+  assert.equal(await menu.count(), 0);
+  if (process.env.LV_DETAILS_SCREENSHOT) await page.screenshot({path: process.env.LV_DETAILS_SCREENSHOT});
+  await go("hosted");
+  await page.evaluate(() => {
+    document.querySelector("#first").value = "Existing";
+    const choices = document.querySelector("#choices");
+    choices.append(choices.lastElementChild.cloneNode(true));
+    document.querySelector("#country").onkeydown = event => {
+      if (event.key === "Escape") choices.hidden = true;
+    };
+  });
+  await control("cc-exp").click();
+  await ownCard.waitFor();
+  const expiryBox = await menu.boundingBox();
+  assert.equal(expiryBox.x, hostedBox.x);
+  assert.equal(expiryBox.y, hostedBox.y);
+  await ownCard.click();
+  await page.waitForFunction(() => document.querySelector("#postal").value === "01234");
+  await page.waitForFunction(() => document.querySelector("#country").getAttribute("aria-expanded") === "true" &&
+    document.querySelector("#choices").hidden);
+  assert.equal(await page.locator("#country").textContent(), "");
+  assert.equal(await page.locator("#first").inputValue(), "Existing");
+  // A country may be rendered only after searching. An unrelated billing
+  // section without a form owner must stay untouched through late re-renders.
+  await go("hosted");
+  await page.evaluate(() => {
+    const form = document.querySelector("form");
+    const section = document.createElement("section");
+    section.innerHTML = form.innerHTML;
+    form.replaceWith(section);
+    document.body.insertAdjacentHTML("beforeend", '<section><input id="outside" autocomplete="billing given-name"></section>');
+    const country = document.querySelector("#country");
+    const list = document.querySelector("#choices");
+    const search = list.querySelector("input");
+    const option = list.lastElementChild;
+    option.remove();
+    country.onclick = () => { list.hidden = false; };
+    search.oninput = () => { if (search.value === "France") list.append(option); };
+    list.onclick = event => { country.textContent = event.target.textContent; list.hidden = true; };
+  });
+  await control("cc-number").click();
+  await ownCard.click();
+  await page.waitForFunction(() => document.querySelector("#country").textContent === "France");
+  assert.equal(await page.locator("#first").inputValue(), "Demo");
+  assert.equal(await page.locator("#outside").inputValue(), "");
+  for (const linked of [true, false]) {
+    await go("hosted");
+    await page.evaluate(linked => {
+      const other = document.createElement("form");
+      document.body.append(other);
+      other.append(document.querySelector("#choices"));
+      if (!linked) document.querySelector("#country").removeAttribute("aria-controls");
+    }, linked);
+    await control("cc-number").click();
+    await ownCard.click();
+    await page.locator("#choices").waitFor();
+    await page.waitForTimeout(900);
+    assert.equal(await page.locator("#country").textContent(), "");
+    assert.equal(await page.locator("#choices input").inputValue(), "");
+    assert.equal(await page.locator("#first").inputValue(), "Demo");
+  }
   await go("two");
   const number = page.locator('[autocomplete="cc-number"]');
   await page.evaluate(() => {
