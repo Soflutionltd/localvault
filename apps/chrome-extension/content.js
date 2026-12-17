@@ -189,6 +189,7 @@ function isForeignFrame(rulesText = "") {
   let quickOpeningRetries = 0;
   let flowCheckTimer = null;
   const completedFlowSteps = new Set();
+  const pendingPasswordFields = new WeakSet();
 
   /** @type {Map<HTMLElement, { kind: string, group: string, btn: HTMLElement }>} */
   const trackedFields = new Map();
@@ -2547,7 +2548,9 @@ function isForeignFrame(rulesText = "") {
 
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign || isApiInput(field)) return;
+    if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
+      if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
       if (!item || item.ok === false) {
         closePopup();
         showSaveToast(
@@ -5697,14 +5700,17 @@ function isForeignFrame(rulesText = "") {
           structured.login.totp?.element || structured.login.totpDigits[0]?.element || null;
 
         if (pwEl && !pwEl.value) {
+          // A native lookup may still be filling this field when the page changes.
+          if (pendingPasswordFields.has(pwEl)) return;
+          // A reset or remounted field is not evidence that the site rejected
+          // this account. End the attempt without retrying or covering its own error.
+          if (flow.passwordDone) {
+            sendRuntimeMessage({ cmd: "clear-login-flow" });
+            return;
+          }
           const stepKey = `${flow.itemId}:password:${location.pathname}`;
           if (completedFlowSteps.has(stepKey)) return;
           completedFlowSteps.add(stepKey);
-          // Asked again after LocalVault filled it: refused, never filled and sent a second time.
-          if (flow.passwordDone) {
-            stopLoginFlow("LocalVault s'est arrêté : le site redemande le mot de passe. Vérifiez le compte, puis choisissez-le dans la liste.");
-            return;
-          }
           // The site may switch to another of the person's accounts between two pages.
           const shownEmail = detectDisplayedAccountEmail(pwEl);
           const flowUser = String(flow.username || "").trim().toLowerCase();

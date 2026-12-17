@@ -102,6 +102,7 @@ before(async () => {
         }
         if (command.cmd === "list_items" || command.cmd === "search") return {ok: true, items};
         if (command.cmd === "autofill_fill") {
+          if (fixture.fillDelay) await new Promise(resolve => setTimeout(resolve, fixture.fillDelay));
           const item = items.find(row => row.id === command.item_id);
           return {ok:true, username:item.username, password:item.password, totp:'123456'};
         }
@@ -166,6 +167,15 @@ before(async () => {
         return getFilteredPopupSuggestions().map(row => row.title);
       },
       hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
+      async returnToPassword(passwordDone = true) {
+        await sendRuntimeMessageAsync({cmd:'set-login-flow', itemId:'login', username:'demo@example.org',
+          url:location.href, passwordDone, autoSubmit:passwordDone});
+        scheduleLoginFlowCheck();
+      },
+      async flowActive() {
+        return !!(await sendRuntimeMessageAsync({cmd:'get-login-flow',url:location.href})).flow;
+      },
+      notice() { return bannerShadow.textContent; },
       fieldLogos() {
         return [...trackedFields.values()].filter(({btn}) => btn.isConnected).map(({btn}) => {
           const logo = btn.querySelector('button:first-child > :first-child');
@@ -935,6 +945,60 @@ test('field logos survive unavailable extension images on both login fields', as
     assert.deepEqual(await run('return fieldMenu.fieldLogos()'), [true, true]);
   } finally {
     await page.close();
+  }
+});
+
+test('a returned password field stops silently and still allows manual selection', async () => {
+  const item = {id:'login', kind:'login', username:'demo@example.org', password:'example', has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('30-returned-login.html?retry');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`window.submissions = 0;
+      document.querySelector('form').onsubmit = event => { event.preventDefault(); window.submissions++; };`);
+    for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(35);
+    await run('return fieldMenu.returnToPassword()');
+    for (let i=0; i<30 && await run('return fieldMenu.flowActive()'); i++) await wait(30);
+    assert.equal(await run('return fieldMenu.flowActive()'), false, 'stop the previous attempt');
+    assert.equal(await run('return fieldMenu.notice()'), '', 'an empty field cannot prove rejection');
+    await wait(350);
+    assert.deepEqual(await page.evaluate('[document.getElementById("password").value,window.submissions]'), ['',0]);
+    assert.equal(await run('return fieldMenu.badges()'), 2);
+    await run("fieldMenu.fillLogin('password')");
+    for (let i=0; i<50 && !await page.evaluate('document.getElementById("password").value'); i++) await wait(30);
+    assert.equal(await page.evaluate('document.getElementById("password").value'), item.password);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a returned password field on the same path also ends a two-step attempt', async () => {
+  const item = {id:'login', kind:'login', username:'demo@example.org', password:'example', has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item], fillDelay:550};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('30-returned-login.html?second-step');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate("document.querySelector('form').onsubmit = event => event.preventDefault()");
+    for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(35);
+    await run('return fieldMenu.returnToPassword(false)');
+    await wait(300);
+    await page.evaluate("document.querySelector('h1').textContent = 'S’identifier maintenant'");
+    const password = () => page.evaluate('document.getElementById("password").value');
+    for (let i=0; i<60 && !await password(); i++) await wait(35);
+    assert.equal(await password(), item.password);
+    assert.equal(await run('return fieldMenu.flowActive()'), true, 'waiting for a possible code');
+    await page.evaluate(`document.getElementById('password').value = '';
+      document.querySelector('h1').textContent = 'S’identifier à nouveau';`);
+    for (let i=0; i<40 && await run('return fieldMenu.flowActive()'); i++) await wait(35);
+    assert.equal(await run('return fieldMenu.flowActive()'), false, 'stop even without navigation');
+    assert.equal(await password(), '');
+    assert.equal(await run('return fieldMenu.notice()'), '');
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });
 
