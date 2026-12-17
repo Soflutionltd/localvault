@@ -136,6 +136,10 @@ before(async () => {
         if (mode === 'closed') await new Promise(resolve => setTimeout(resolve, 400));
         return { ok: false, unlocked: false, error: 'Annulé' };
       }
+      if (mode === 'stale-port' && command.cmd === 'status') {
+        await chrome.storage.local.set({ mode: 'cancel' });
+        return null;
+      }
       if (mode === 'slow') await new Promise(resolve => setTimeout(resolve, 2500));
       if (mode === 'offline') return { ok: false, offline: true, connection_error: 'missing' };
       if (mode === 'denied') {
@@ -357,6 +361,32 @@ test('an interrupted link is not reported as a closed or uninstalled app', async
   assert.deepEqual(await calls(), []);
   await open('denied');
   await until("view.document.body.innerText.includes('Connexion refusée')");
+  assert.deepEqual(await calls(), []);
+});
+
+test('a stale port on opening recovers before the only Touch ID attempt', async () => {
+  await open('stale-port');
+  await until("view.document.activeElement?.type === 'password'");
+  assert.deepEqual(await calls(), [true]);
+});
+
+test('an interrupted link has no lock icon and reconnects to the password form', async () => {
+  await open('unreachable');
+  await until("view.document.body.innerText.includes('interrompue')");
+  assert.equal(await popup("view.document.querySelector('.brand-btn img').src.endsWith('/icon-32.png')"), true);
+  assert.equal(await popup("!!view.document.querySelector('input[type=password]')"), false);
+  assert.deepEqual(await calls(), []);
+  await control.evaluate("return chrome.storage.local.set({mode: 'password'})");
+  await until("view.document.activeElement?.type === 'password'");
+  assert.equal(await popup("view.document.querySelector('.brand-btn img').src.endsWith('/icon-locked-32.png')"), true);
+  assert.deepEqual(await calls(), []);
+});
+
+test('an interrupted link recovers to an already open desktop without a prompt', async () => {
+  await open('unreachable');
+  await until("view.document.body.innerText.includes('interrompue')");
+  await control.evaluate("return chrome.storage.local.set({mode: 'open', lv_browser_locked: false})");
+  await until("view.document.querySelector('#left-pane')");
   assert.deepEqual(await calls(), []);
 });
 

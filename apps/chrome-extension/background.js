@@ -54,7 +54,7 @@ function setActionLockIcon(state) {
   if (changed) {
     lastActionLockState = normalized;
     chrome.action
-      .setIcon({ path: normalized === "unlocked" ? ICON_UNLOCKED : ICON_LOCKED })
+      .setIcon({ path: normalized === "locked" || normalized === "browser_locked" ? ICON_LOCKED : ICON_UNLOCKED })
       .catch(() => {});
     const title =
       normalized === "unlocked"

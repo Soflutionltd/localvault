@@ -965,7 +965,7 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
   draw();
 }
 
-async function loadState(preloadedSession = null, openingStatus = null) {
+async function loadState(preloadedSession = null, openingStatus = null, polledStatus = null) {
   const currentLoadSeq = ++loadSeq;
   let session = preloadedSession;
   if (!session) {
@@ -1004,7 +1004,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   try {
     // The unlock screen needs only a fresh status. Preferences and the
     // browser's password-manager settings belong to the unlocked view.
-    status = await (openingStatus || send({ cmd: "status" }));
+    status = polledStatus || await (openingStatus || send({ cmd: "status" }));
     if (status?.unlocked) {
       [scopeRes, prefsRes, overrideRes] = await Promise.all([
         ext.storage.local.get("lv_suggestion_scope"),
@@ -1410,6 +1410,11 @@ function renderLockButtonWithMenu() {
   return lockBtn;
 }
 
+function showLockIcon() {
+  return !statusState.loading && !statusState.unlocked && !statusState.hostMissing &&
+    !statusState.offline && statusState.exists;
+}
+
 function renderTopbar() {
   const bar = el("header", "", "topbar");
 
@@ -1418,7 +1423,7 @@ function renderTopbar() {
   brandBtn.title = statusState.unlocked ? "Comptes et coffres" : "Paramètres LocalVault";
   brandBtn.setAttribute("aria-label", brandBtn.title);
   const img = document.createElement("img");
-  img.src = statusState.loading || statusState.unlocked ? "icons/icon-32.png" : "icons/icon-locked-32.png";
+  img.src = showLockIcon() ? "icons/icon-locked-32.png" : "icons/icon-32.png";
   img.alt = "LocalVault";
   brandBtn.append(img);
   const chev = el("span", "", "brand-chevrons");
@@ -3198,12 +3203,9 @@ function startUnlockWatch() {
           statusState.connectionError = reason;
           draw();
         }
-      } else if (next.unlocked) {
-        stopUnlockWatch();
-        await loadState();
-        draw();
-      } else if (statusState.offline) {
-        await loadState();
+      } else if (next.unlocked || statusState.offline || statusState.hostMissing) {
+        // Use the live reply once. Polling must never launch a new Touch ID prompt.
+        await loadState(null, null, next);
         draw();
       }
     } catch {
@@ -3329,8 +3331,7 @@ function renderOffline(container) {
   const card = el("div", "", "offline-card");
 
   const brandIcon = document.createElement("img");
-  const isLockedScreen = !statusState.loading && !statusState.hostMissing && !statusState.offline;
-  brandIcon.src = isLockedScreen ? "icons/icon-locked-128.png" : "icons/icon-128.png";
+  brandIcon.src = showLockIcon() ? "icons/icon-locked-128.png" : "icons/icon-128.png";
   brandIcon.alt = "LocalVault";
   brandIcon.className = "unlock-logo";
   card.append(brandIcon);
@@ -4005,7 +4006,20 @@ function draw() {
 
 // Render before any browser IPC, even on a cold service-worker start.
 draw();
-const openingStatus = send({ cmd: "status", opening: true });
+const openingStatus = readOpeningStatus();
+
+async function readOpeningStatus() {
+  // A stale native port may disconnect on first use after a desktop restart.
+  // Retry only that quick status read, never a refusal or an unlock request.
+  const started = performance.now();
+  const first = await send({ cmd: "status", opening: true });
+  if (!first?.offline || first.connection_error !== "unreachable" || first.hostMissing ||
+      performance.now() - started > 1000) return first;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const next = await send({ cmd: "status" });
+  return first.resume_password && next ? { ...next, resume_password: true } : next;
+}
+
 Promise.all([
   resolveActiveTabInfo(),
   ext.storage?.session
