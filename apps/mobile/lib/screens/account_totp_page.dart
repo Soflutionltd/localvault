@@ -231,14 +231,21 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
         if (!mounted || qr == null || qr.isEmpty) return;
       }
       if (!mounted) return;
-      final code = await showDialog<String>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const NewDeviceCodeDialog(recovering: true),
-      );
-      if (!mounted || code == null) return;
-      await confirmSyncedTotp(code: code, pairingQr: qr, recoveryId: recoveryId);
-      if (mounted && await accountTotpReady()) _close();
+      if (await accountTotpReady()) {
+        if (mounted) _close();
+        return;
+      }
+      if (!mounted || _closed || ModalRoute.of(context)?.isCurrent != true) return;
+      final confirmed = await verifyDeviceCode(context, (code) async {
+        // A linked proof is consumed on each attempt, even for an invalid code.
+        if (linked && recoveryId == null && !await accountTotpEnabled()) {
+          recoveryId = await prepareLinkedTotp().timeout(const Duration(seconds: 10));
+        }
+        final proof = recoveryId;
+        recoveryId = null;
+        await confirmSyncedTotp(code: code, pairingQr: qr, recoveryId: proof);
+      });
+      if (confirmed && mounted && await accountTotpReady()) _close();
     } catch (err) {
       if (!mounted) return;
       final message = err is TimeoutException ? 'SYNC_FAILED' : deviceUnlockError(err);

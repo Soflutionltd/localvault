@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/account_totp_page.dart';
+import 'package:mobile/screens/gate_screen.dart';
 import 'package:mobile/screens/home_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/src/rust/frb_generated.dart';
@@ -11,6 +12,30 @@ import 'package:mobile/widgets/new_device_code.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class _Vault implements RustLibApi {
+  final List<String?> attempts = [];
+  String? device;
+
+  @override
+  Future<bool> crateApiVaultVaultExists({required String path}) async => true;
+
+  @override
+  Future<bool> crateApiVaultHasRecoveryCodeOnDisk({required String path}) async => false;
+
+  @override
+  Future<void> crateApiVaultSetDeviceId({required String deviceId}) async {
+    device = deviceId;
+  }
+
+  @override
+  Future<MobileStatus> crateApiVaultUnlockOrCreate({
+    required String path, required String password, required String deviceName,
+    required bool create, String? totpCode,
+  }) async {
+    attempts.add(totpCode);
+    if (!ready && totpCode != '012345') throw StateError(newDeviceNeedsTotp);
+    return status;
+  }
+
   bool enabled = false;
   bool canCreate = true;
   int setups = 0;
@@ -119,6 +144,8 @@ void main() {
   setUpAll(() => RustLib.initMock(api: vault));
   setUp(() {
     vault.linked = null;
+    vault.attempts.clear();
+    vault.device = null;
     vault.preparations = 0;
     vault.confirmedId = null;
     vault.scannedQr = null;
@@ -139,6 +166,51 @@ void main() {
       const MaterialApp(home: AccountTotpPage(mandatory: true)),
     );
     await tester.pumpAndSettle();
+  }
+
+  for (final trusted in [true, false]) {
+    testWidgets('biometric unlock respects device trust ($trusted)', (tester) async {
+      vault.ready = trusted;
+      var prompts = 0;
+      var opened = 0;
+      const storage = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+      const auth = MethodChannel('plugins.flutter.io/local_auth');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(auth, (call) async {
+        if (call.method == 'authenticate') prompts++;
+        return call.method == 'isDeviceSupported' || call.method == 'authenticate';
+      });
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method != 'read') return null;
+        return switch (call.arguments['key']) {
+          'localvault_master_secret_v1' => 'fixture',
+          'localvault_device_id_v1' => 'a' * 64,
+          _ => null,
+        };
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: GateScreen(vaultPath: 'fixture', onUnlocked: () => opened++),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      expect(prompts, 1);
+      expect(vault.device, 'a' * 64);
+      expect(vault.attempts, [null]);
+      expect(find.byType(AlertDialog), findsNothing);
+      if (!trusted) {
+        expect(opened, 0);
+        expect(find.byType(NewDeviceCodePage), findsOneWidget);
+        await tester.enterText(find.byType(TextField), '012345');
+        await tester.pumpAndSettle();
+        expect(vault.attempts, [null, '012345']);
+      }
+      expect(opened, 1);
+      expect(find.byType(NewDeviceCodePage), findsNothing);
+      expect(vault.preparations, 0);
+      expect(vault.searches, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
   }
 
   testWidgets('new phone-only accounts present an authenticator key without a peer lookup', (tester) async {
@@ -242,7 +314,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(AccountTotpPage), findsNothing);
-    expect(find.byType(NewDeviceCodeDialog), findsNothing);
+    expect(find.byType(NewDeviceCodePage), findsNothing);
     expect(await verified, isTrue);
     expect(vault.preparations, 0);
     expect(vault.searches, 0);
@@ -276,7 +348,7 @@ void main() {
     expect(vault.searches, 0);
     expect(vault.ready, isFalse);
     await tester.enterText(find.byType(TextField), '123456');
-    await tester.tap(find.text('Open'));
+    expect(find.byType(AlertDialog), findsNothing);
     await tester.pumpAndSettle();
     expect(vault.confirmedId, 'session');
     expect(vault.scannedQr, isNull);
@@ -307,7 +379,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TextField), findsOneWidget);
       await tester.enterText(find.byType(TextField), '000000');
-      await tester.tap(find.text('Open'));
+      expect(find.byType(AlertDialog), findsNothing);
       await tester.pumpAndSettle();
       expect(vault.confirmedId, 'fresh');
       expect(vault.ready, isFalse);

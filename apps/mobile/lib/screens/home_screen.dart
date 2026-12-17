@@ -129,7 +129,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (!mounted || _locking) return false;
         final confirmed = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
-            fullscreenDialog: true,
             builder: (_) => AccountTotpPage(mandatory: true, freshAccount: fresh),
           ),
         );

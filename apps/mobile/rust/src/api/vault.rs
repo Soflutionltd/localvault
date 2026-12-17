@@ -3795,6 +3795,23 @@ mod tests {
         assert_eq!(primary_items[0].title, "Compte Mac");
 
         lock_vault().unwrap();
+
+        // Face ID releases the local password, never a substitute for device trust.
+        let reopen = || unlock_or_create(
+            linked_db.display().to_string(),
+            "mot-de-passe-iphone".into(),
+            "iPhone Test".into(),
+            false,
+            None,
+        );
+        set_device_id("another-iphone-identifier".into()).unwrap();
+        assert_eq!(reopen().err().as_deref(), Some(NEW_DEVICE_NEEDS_TOTP));
+        assert!(current_status().is_err());
+        set_device_id("test-iphone-identifier".into()).unwrap();
+        assert!(reopen().unwrap().unlocked);
+        assert!(account_totp_ready().unwrap());
+        assert_eq!(list_autofill_entries().unwrap().len(), 1);
+        lock_vault().unwrap();
         rt.block_on(mac_node.shutdown());
     }
 

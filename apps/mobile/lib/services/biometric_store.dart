@@ -183,6 +183,7 @@ class BiometricStore {
 
   static const _deviceIdKey = 'localvault_device_id_v1';
   static String? _deviceId;
+  static Future<String>? _deviceIdRead;
 
   /// A random identifier for this phone, kept in its keychain for this device only: a vault
   /// copied to another phone does not find it, and the account's 2FA code is asked there.
@@ -193,6 +194,11 @@ class BiometricStore {
   static Future<String> deviceIdentifier() async {
     final cached = _deviceId;
     if (cached != null) return cached;
+    // Concurrent unlocks must never enroll different identifiers.
+    return _deviceIdRead ??= _loadDeviceIdentifier().whenComplete(() => _deviceIdRead = null);
+  }
+
+  static Future<String> _loadDeviceIdentifier() async {
     final existing = await _storage.read(key: _deviceIdKey);
     if (existing != null && existing.length >= 32) return _deviceId = existing;
     final keychainReady = !Platform.isIOS || await _storage.isCupertinoProtectedDataAvailable() != false;
@@ -206,6 +212,9 @@ class BiometricStore {
     // A plain write: `_writeSafely` deletes before it retries, which would erase an identifier
     // that exists but could not be read.
     await _storage.write(key: _deviceIdKey, value: fresh);
+    if (await _storage.read(key: _deviceIdKey) != fresh) {
+      throw StateError('DEVICE_ID_UNAVAILABLE');
+    }
     return _deviceId = fresh;
   }
 

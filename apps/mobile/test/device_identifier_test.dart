@@ -82,4 +82,18 @@ void main() {
     await expectLater(BiometricStore.deviceIdentifier(), throwsA(isA<PlatformException>()));
     expect(calls, isNot(contains('delete')));
   });
+
+  test('simultaneous unlocks enroll one persistent identifier', () async {
+    final ids = await Future.wait(List.generate(3, (_) => BiometricStore.deviceIdentifier()));
+    expect(ids.toSet(), hasLength(1));
+    expect(kept[key], ids.first);
+    expect(calls.where((method) => method == 'write'), hasLength(1));
+  });
+
+  test('a lost first write cannot enroll temporary device trust', () async {
+    override = (call) => call.method == 'write' ? #absent : null;
+    await expectLater(BiometricStore.deviceIdentifier(), throwsStateError);
+    override = null;
+    expect(await BiometricStore.deviceIdentifier(), kept[key]);
+  });
 }
