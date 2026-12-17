@@ -13,6 +13,8 @@ import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/settings_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
+import 'package:mobile/services/transfer_key.dart';
+import 'package:mobile/widgets/transfer_picker.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/utils/item_search.dart';
@@ -86,9 +88,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     _refreshAll();
     _startSyncWatch();
-    unawaited(_enforceAccountTotp());
-    unawaited(_autoUnlockSavedSecondaryAccounts());
-    unawaited(_drainCredentialExchange());
+    unawaited(_prepareTransfer());
   }
 
   @override
@@ -164,44 +164,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  Future<void> _prepareTransfer() async {
+    await _enforceAccountTotp();
+    if (!mounted) return;
+    await _autoUnlockSavedSecondaryAccounts();
+    if (mounted) await _drainCredentialExchange();
+  }
+
   bool _credentialExchangeBusy = false;
 
+  bool get _french => WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
+
   Future<void> _drainCredentialExchange() async {
-    if (!mounted || _credentialExchangeBusy) return;
+    if (_credentialExchangeBusy || !mounted || _accountTotpPageOpen) return;
     _credentialExchangeBusy = true;
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
-      if (err != null && err.isNotEmpty && mounted) {
-        _snack(err);
-      }
-      while (true) {
+      if (err != null && err.isNotEmpty && mounted) _snack(err);
+      while (mounted) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
-        final report = await importCxfJson(jsonPayload: payload);
+        if (!await accountTotpEnabled()) return;
+        final List<TransferKey> keys;
+        try {
+          keys = TransferKey.read(payload);
+        } on FormatException {
+          await CredentialExchangeBridge.ackPendingPayload();
+          if (mounted) {
+            _snack(_french
+                ? 'Transfert incomplet. Les originaux restent dans le gestionnaire source.'
+                : 'Incomplete transfer. The originals remain in the source app.');
+          }
+          continue;
+        }
+        final accounts = await listAccounts();
+        final active = accounts.where((account) => account.active).firstOrNull;
+        final vaults = (await listVaults()).where((vault) =>
+          const {'owner', 'editor', 'admin', 'manager', 'coowner'}.contains(vault.role)).toList();
+        if (!mounted || active == null || !active.unlocked || _accountTotpPageOpen) return;
+        final selection = await chooseTransfer(context, keys, active.name, vaults);
+        if (!mounted) return;
+        if (selection == null) {
+          await CredentialExchangeBridge.ackPendingPayload();
+          continue;
+        }
+        final (:key, :target) = selection;
+        final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
+        if (!mounted || current?.id != active.id || _accountTotpPageOpen) return;
+        final report = await importCxfJson(jsonPayload: key?.selectedPayload() ?? payload, targetVaultId: target);
         await CredentialExchangeBridge.ackPendingPayload();
         if (!mounted) return;
         await _refreshAll(silent: true);
-        unawaited(syncNow().catchError((_) => 0));
-        final parts = <String>[
-          if (report.passkeysImported > BigInt.zero)
-            '${report.passkeysImported} passkey(s) importée(s)',
-          if (report.itemsUpdated > BigInt.zero)
-            '${report.itemsUpdated} fiche(s) enrichie(s)',
-          if (report.itemsCreated > BigInt.zero)
-            '${report.itemsCreated} nouvelle(s) fiche(s)',
-          if (report.passkeysSkipped > BigInt.zero)
-            '${report.passkeysSkipped} déjà présente(s)',
-        ];
-        _snack(
-          parts.isEmpty
-              ? 'Transfert depuis ${report.exporter} terminé (aucune nouveauté).'
-              : '${report.exporter} : ${parts.join(' · ')}.',
-        );
+        if (!mounted) return;
+        final summary = _french
+          ? 'Clés ajoutées ${report.passkeysImported} · Déjà présentes ${report.passkeysSkipped} · Fiches créées ${report.itemsCreated} · Complétées ${report.itemsUpdated}'
+          : 'Passkeys added ${report.passkeysImported} · Already saved ${report.passkeysSkipped} · Entries created ${report.itemsCreated} · Updated ${report.itemsUpdated}';
+        _snack(summary);
+        unawaited(_syncTransfer());
       }
-    } catch (err) {
-      if (mounted) _snack('Import des passkeys impossible : $err');
+    } catch (_) {
+      if (mounted) _snack(_french ? 'Transfert interrompu. Vérifiez les fiches en double et le coffre choisi.' : 'Transfer interrupted. Check for duplicate logins and verify the destination vault.');
     } finally {
       _credentialExchangeBusy = false;
+    }
+  }
+
+  Future<void> _syncTransfer() async {
+    try {
+      if (await syncNow() > 0) return;
+    } catch (_) {
+      // The local import is already committed. Do not retry the import.
+    }
+    if (mounted) {
+      _snack(_french ? 'Enregistré sur cet iPhone. Vérifiez que le Mac est jumelé et que LocalVault est ouvert.' :
+      'Saved on this iPhone. Check that the Mac is paired and LocalVault is open.');
     }
   }
 
@@ -1308,30 +1344,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final confirm = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Importer depuis 1Password (.1pux)'),
-          content: Column(
+          title: Text(_french ? 'Importer depuis 1Password' : 'Import from 1Password'),
+          content: SingleChildScrollView(child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Coffres détectés : ${preview.vaults.length}'),
-              Text('Éléments actifs : ${preview.totalItems}'),
-              if (preview.totalArchived > BigInt.zero) Text('Éléments archivés : ${preview.totalArchived}'),
+              Text(_french ? 'Coffres détectés ${preview.vaults.length}' : 'Vaults found ${preview.vaults.length}'),
+              Text(_french ? 'Total des fiches ${preview.totalItems}' : 'Total entries ${preview.totalItems}'),
+              if (preview.totalArchived > BigInt.zero)
+                Text(_french ? 'Fiches archivées ${preview.totalArchived}' : 'Archived entries ${preview.totalArchived}'),
+              Text(_french
+                  ? 'Les exports de 1Password sur ordinateur ne contiennent pas les clés d’accès. Transférez-les ensuite depuis 1Password sur cet iPhone.'
+                  : 'Desktop exports from 1Password omit passkeys. Transfer them next from 1Password on this iPhone.'),
               if (preview.attachmentsSkipped.isNotEmpty)
-                Text('Pièces jointes ignorées : ${preview.attachmentsSkipped.length}'),
+                Text(_french ? 'Pièces jointes ignorées ${preview.attachmentsSkipped.length}' : 'Skipped attachments ${preview.attachmentsSkipped.length}'),
             ],
-          ),
+          )),
           actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Importer')),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(_french ? 'Annuler' : 'Cancel')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(_french ? 'Importer' : 'Import')),
           ],
         ),
       );
       if (confirm != true) return;
       final report = await import1Pux(path: filePath, preserveVaults: true);
-      _snack('${report.imported} élément(s) importé(s), ${report.vaultsCreated.length} coffre(s) créé(s).');
+      _snack(_french
+          ? 'Fiches créées ${report.imported}. Conservez le fichier pour vérifier les correspondances.'
+          : 'Entries created ${report.imported}. Keep the file to review matches.');
+      unawaited(_syncTransfer());
       await _refreshAll();
     } catch (err) {
-      _snack('Import impossible : $err');
+      _snack(_french ? 'Vérifiez le fichier 1Password et les coffres de destination.' : 'Check your 1Password file and destination vaults.');
     }
   }
 
@@ -1339,20 +1382,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Importer vos passkeys'),
-        content: const Text(
-          'Depuis 1Password sur iOS 26+ : ouvrez 1Password > Réglages > Avancé > Exporter > choisissez LocalVault. '
-          'Toutes vos passkeys et leurs dates de création seront fusionnées automatiquement sur vos fiches existantes.\n\n'
-          'Vous pouvez aussi importer un fichier FIDO CXF (.cxf / .json).',
-        ),
+        title: Text(_french ? 'Transférer des clés d’accès' : 'Transfer passkeys'),
+        content: Text(_french
+            ? 'Sur iOS 26 ou plus récent, ouvrez 1Password, puis Réglages > Avancé > Démarrer l’exportation. Choisissez LocalVault, puis sélectionnez la clé et son coffre. Vous pouvez aussi importer un fichier CXF.'
+            : 'On iOS 26 or later, open 1Password and go to Settings > Advanced > Start Export. Choose LocalVault, then select the passkey and its vault. You can also import a CXF file.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop('close'),
-            child: const Text('Fermer'),
+            child: Text(_french ? 'Fermer' : 'Close'),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop('file'),
-            child: const Text('Choisir un fichier .cxf'),
+            child: Text(_french ? 'Choisir un fichier CXF' : 'Choose a CXF file'),
           ),
         ],
       ),
@@ -1367,12 +1408,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final report = await importCxfFile(path: filePath);
       await _refreshAll();
-      unawaited(syncNow().catchError((_) => 0));
-      _snack(
-        '${report.passkeysImported} passkey(s) importée(s) · ${report.itemsUpdated} fiche(s) enrichie(s).',
-      );
-    } catch (err) {
-      _snack('Import CXF impossible : $err');
+      unawaited(_syncTransfer());
+      _snack(_french
+          ? 'Clés ajoutées ${report.passkeysImported} · Fiches complétées ${report.itemsUpdated}'
+          : 'Passkeys added ${report.passkeysImported} · Entries updated ${report.itemsUpdated}');
+    } catch (_) {
+      _snack(_french ? 'Vérifiez le fichier CXF et les coffres de destination.' : 'Check your CXF file and destination vaults.');
     }
   }
 

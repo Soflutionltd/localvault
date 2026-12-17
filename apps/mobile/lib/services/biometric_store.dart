@@ -833,18 +833,12 @@ class CredentialExchangeBridge {
 
   static Future<String?> peekPendingPayload() async {
     if (!Platform.isIOS) return null;
-    try {
-      return await _channel.invokeMethod<String>('peekPendingPayload');
-    } catch (_) {
-      return null;
-    }
+    return _channel.invokeMethod<String>('peekPendingPayload');
   }
 
   static Future<void> ackPendingPayload() async {
     if (!Platform.isIOS) return;
-    try {
-      await _channel.invokeMethod<void>('ackPendingPayload');
-    } catch (_) {}
+    await _channel.invokeMethod<void>('ackPendingPayload');
   }
 
   static Future<String?> consumeLastError() async {
