@@ -707,13 +707,15 @@ class AutofillBridge {
     }
   }
 
-  static Future<int> syncFromVault() async {
+  static Future<int> syncFromVault({bool Function()? isCurrent}) async {
     if (!Platform.isIOS) return 0;
     try {
+      if (!await accountTotpReady() || isCurrent?.call() == false) return 0;
       // First import any passkeys newly registered via the iOS Credential Provider Extension
       final pendingCxf = await _channel.invokeMethod<String>('peekPendingPasskeysCxf');
       if (pendingCxf != null && pendingCxf.isNotEmpty) {
         // Native sync only retires keys that are present in the vault readback.
+        if (isCurrent?.call() == false) return 0;
         await importCxfJson(jsonPayload: pendingCxf);
       }
 
@@ -737,6 +739,7 @@ class AutofillBridge {
             };
           })
           .toList();
+      if (isCurrent?.call() == false) return 0;
       final count = await _channel.invokeMethod<int>('syncEntries', {'entries': payload});
 
       final passkeys = await listAutofillPasskeys();
@@ -754,6 +757,7 @@ class AutofillBridge {
                 'sign_count': pk.signCount,
               })
           .toList();
+      if (isCurrent?.call() == false) return 0;
       await _channel.invokeMethod<int>('syncPasskeys', {'passkeys': passkeyPayload});
 
       final profiles = await listAutofillProfiles();
@@ -775,6 +779,7 @@ class AutofillBridge {
                     .toList(),
               })
           .toList();
+      if (isCurrent?.call() == false) return 0;
       await _channel.invokeMethod<int>('syncProfiles', {'profiles': profilePayload});
       return count ?? entries.length;
     } catch (_) {

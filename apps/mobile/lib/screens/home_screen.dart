@@ -88,9 +88,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (mounted) _snack(credentialTransferError(msg));
       },
     );
-    _refreshAll();
-    _startSyncWatch();
-    unawaited(_prepareTransfer());
+    unawaited(_openAccount());
   }
 
   @override
@@ -111,30 +109,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool _accountTotpPageOpen = false;
 
-  /// Every account needs its two-factor code: an account without one shows the page that sets it
-  /// up, and it cannot be closed before.
-  Future<void> _enforceAccountTotp() async {
-    if (_accountTotpPageOpen || !mounted) return;
-    final bool enabled;
-    try {
-      enabled = await accountTotpReady();
-    } catch (_) {
-      // The vault locked meanwhile: the check runs again at the next unlock.
-      return;
-    }
-    if (enabled || !mounted) return;
+  bool _accountVerified = false;
+  int _accountGeneration = 0;
+
+  /// Do not load items or publish them to AutoFill while verification is pending.
+  Future<bool> _enforceAccountTotp() async {
+    if (_accountTotpPageOpen || !mounted || _locking) return false;
     _accountTotpPageOpen = true;
     try {
-      await Navigator.of(context).push<bool>(
-        MaterialPageRoute(
-          fullscreenDialog: true,
-          builder: (_) => const AccountTotpPage(mandatory: true),
-        ),
-      );
+      if (!await accountTotpReady()) {
+        if (!mounted || _locking) return false;
+        // A previously configured folder may carry this device's signed factor.
+        // Never block a local code prompt on iCloud or enable a backup here.
+        if (!_icloudInitialized) unawaited(_resumeVerificationSync(_accountGeneration));
+        final confirmed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => const AccountTotpPage(mandatory: true),
+          ),
+        );
+        if (!mounted || _locking) return false;
+        if (confirmed != true || !await accountTotpReady()) {
+          await _lockNow();
+          return false;
+        }
+      }
+      if (!mounted || _locking) return false;
+      return true;
+    } catch (_) {
+      await _lockNow();
+      return false;
     } finally {
       _accountTotpPageOpen = false;
     }
-    if (mounted) await _refreshAll(silent: true);
   }
 
   bool _locking = false;
@@ -144,6 +151,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final accounts = await listAccounts();
       if (!mounted || _locking) return;
       final activeBefore = accounts.where((a) => a.active).firstOrNull?.id;
+      if (activeBefore == null) return;
       var unlockedAny = false;
       for (final acc in accounts) {
         if (!mounted || _locking) return;
@@ -162,20 +170,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (!mounted || _locking) return;
       if (unlockedAny) {
-        if (activeBefore != null) {
-          try {
-            await setActiveAccount(accountId: activeBefore);
-          } catch (_) {}
-        }
-        if (mounted && !_locking) await _refreshAll(silent: true);
+        await setActiveAccount(accountId: activeBefore);
+        if (!await accountTotpReady()) await _lockNow();
       }
-    } catch (_) {}
+    } catch (_) {
+      await _lockNow();
+    }
   }
 
-  Future<void> _prepareTransfer() async {
-    await _enforceAccountTotp();
-    if (!mounted) return;
+  Future<void> _openAccount() async {
+    _lockPolicy = await BiometricStore.readLockPolicy();
+    if (!mounted || _locking) return;
+    if (!await _enforceAccountTotp() || !mounted || _locking) return;
+    // Opening a secondary temporarily changes the active session in Rust.
+    // Restore the verified account before allowing refreshes or imports.
     await _autoUnlockSavedSecondaryAccounts();
+    if (!mounted || _locking) return;
+    setState(() => _accountVerified = true);
+    _startSyncWatch();
+    await _refreshAll();
     if (mounted) await _drainCredentialExchange();
   }
 
@@ -184,7 +197,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool get _french => WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
 
   Future<void> _drainCredentialExchange() async {
-    if (_credentialExchangeBusy || !mounted || _accountTotpPageOpen) return;
+    if (_credentialExchangeBusy || !mounted || !_accountVerified || _accountTotpPageOpen || _locking) return;
     _credentialExchangeBusy = true;
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
@@ -314,6 +327,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _resumeVerificationSync(int generation) async {
+    bool pending() => mounted && !_locking && !_accountVerified && generation == _accountGeneration;
+    try {
+      if (await BiometricStore.readIcloudAutoBackup() != true || !pending()) return;
+      final path = await ICloudBackupBridge.getContainerPath();
+      if (path == null || !pending() || await getSyncFolder() == path || !pending()) return;
+      await setSyncFolder(path: path);
+    } catch (err) {
+      if (pending()) _snack(deviceUnlockError(err));
+    }
+  }
+
   Future<String?> _syncIcloudAutoBackupState() async {
     final containerPath = await ICloudBackupBridge.getContainerPath();
     if (containerPath == null) return null;
@@ -378,6 +403,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshAll({bool silent = false}) async {
+    final generation = _accountGeneration;
+    bool isCurrent() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
+    if (!isCurrent()) return;
     if (!silent) setState(() => _loading = true);
     try {
       // Phase 1: fast core data so Accueil & Éléments render immediately without waiting on audit/backups.
@@ -394,6 +422,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final sortMode = await BiometricStore.readItemSortMode();
       final itemUsage = await BiometricStore.readItemUsageMap();
       final rev = await syncRevision();
+      if (!isCurrent()) return;
       _lastSyncRevision = rev;
 
       final activeAcc = accounts.where((a) => a.active).firstOrNull ??
@@ -408,7 +437,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       }
 
-      if (!mounted) return;
       setState(() {
         _accounts = accounts;
         _vaults = vaults;
@@ -423,7 +451,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _loading = false;
       });
 
-      unawaited(AutofillBridge.syncFromVault());
+      unawaited(AutofillBridge.syncFromVault(isCurrent: isCurrent));
 
       // Phase 2: security score and device preferences. Peer and backup lists load in Settings.
       final audit = await securityAudit();
@@ -438,10 +466,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           bioSupported && bioPref != false && await BiometricStore.hasSavedSecret();
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
+      if (!isCurrent()) return;
       final icloudPath = await _syncIcloudAutoBackupState();
       final autoBackupEnabled = await getAutoBackupEnabled();
 
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _icloudBackupPath = icloudPath;
         _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
@@ -457,7 +486,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _autofillEnabled = enabled;
       });
     } catch (err) {
-      if (mounted) {
+      if (isCurrent()) {
         setState(() => _loading = false);
         if (!silent) _snack('Erreur de chargement : $err');
       }
@@ -888,18 +917,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openAddAccountSheet() async {
+    if (!_accountVerified || _locking) return;
+    _suspendAccount();
     final added = await showModalBottomSheet<MobileAccount>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      enableDrag: false,
+      showDragHandle: false,
       builder: (_) => AddAccountSheet(
         biometricLabel: _biometricLabel,
       ),
     );
-    if (added == null || !mounted) return;
-    setState(_resetFiltersAndSearch);
-    await _refreshAll();
-    _snack('Compte « ${added.name} » ouvert.');
+    if (added == null) {
+      await _resumePreviousAccount();
+      return;
+    }
+    if (await _loadChangedAccount() && mounted) {
+      _snack('Compte « ${added.name} » ouvert.');
+    }
   }
 
   Future<void> _editAccountProfileDialog(MobileAccount account) async {
@@ -998,7 +1033,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _suspendAccount() {
+    setState(() {
+      _accountGeneration++;
+      _accountVerified = false;
+    });
+  }
+
+  Future<void> _resumePreviousAccount() async {
+    if (!mounted || _locking) return;
+    final previous = _activeAccount;
+    if (previous == null) {
+      await _lockNow();
+      return;
+    }
+    try {
+      await setActiveAccount(accountId: previous.id);
+      if (!await accountTotpReady()) {
+        await _lockNow();
+        return;
+      }
+      if (mounted && !_locking) setState(() => _accountVerified = true);
+    } catch (_) {
+      await _lockNow();
+    }
+  }
+
+  Future<bool> _loadChangedAccount() async {
+    if (!mounted || _locking) return false;
+    final generation = ++_accountGeneration;
+    setState(() {
+      _accountVerified = false;
+      _resetFiltersAndSearch();
+      _accounts = [];
+      _vaults = [];
+      _allItems = [];
+      _filteredItems = [];
+      _audit = null;
+    });
+    if (!await _enforceAccountTotp() || !mounted || _locking || generation != _accountGeneration) {
+      return false;
+    }
+    setState(() => _accountVerified = true);
+    await _refreshAll();
+    return mounted && !_locking && generation == _accountGeneration;
+  }
+
   Future<void> _switchToAccount(MobileAccount account) async {
+    if (!_accountVerified || _locking) return;
+    _suspendAccount();
     try {
       if (account.unlocked) {
         await setActiveAccount(accountId: account.id);
@@ -1016,106 +1099,112 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } catch (_) {}
         }
         if (!unlocked) {
+          if (!mounted || _locking) return;
           final ok = await _promptUnlockAccount(account);
-          if (!ok) return;
+          if (!ok) {
+            await _resumePreviousAccount();
+            return;
+          }
         }
       }
-      if (!mounted) return;
-      setState(_resetFiltersAndSearch);
-      await _refreshAll();
-      _snack('Compte « ${account.name} » actif.');
-      await _enforceAccountTotp();
+      if (await _loadChangedAccount() && mounted) {
+        _snack('Compte « ${account.name} » actif.');
+      }
     } catch (err) {
-      if (mounted) _snack('Impossible d\'ouvrir ce compte : $err');
+      await _resumePreviousAccount();
+      if (mounted && !_locking) _snack('Impossible d\'ouvrir ce compte : $err');
     }
   }
 
   Future<bool> _promptUnlockAccount(MobileAccount account) async {
-    final passCtrl = TextEditingController();
+    var password = '';
     var remember = true;
     String? errMsg;
     var busy = false;
-    final result = await showDialog<bool>(
+    final unlocked = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text('Déverrouiller ${account.name}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: passCtrl,
-                autofocus: true,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Mot de passe',
-                  border: OutlineInputBorder(),
+        builder: (ctx, setLocal) => PopScope(
+          canPop: !busy,
+          child: AlertDialog(
+            title: Text('Déverrouiller ${account.name}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  onChanged: (value) => password = value,
+                  autofocus: true,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Mot de passe',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('Mémoriser avec $_biometricLabel', style: const TextStyle(fontSize: 13.5)),
-                value: remember,
-                onChanged: busy ? null : (v) => setLocal(() => remember = v),
-              ),
-              if (errMsg != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  errMsg!,
-                  style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12.5),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Mémoriser avec $_biometricLabel', style: const TextStyle(fontSize: 13.5)),
+                  value: remember,
+                  onChanged: busy ? null : (v) => setLocal(() => remember = v),
                 ),
+                if (errMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errMsg!,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12.5),
+                  ),
+                ],
               ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+                child: const Text('Annuler'),
+              ),
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final pw = password;
+                        if (pw.isEmpty) return;
+                        setLocal(() {
+                          busy = true;
+                          errMsg = null;
+                        });
+                        try {
+                          await withNewDeviceCode(
+                            ctx,
+                            (totpCode) => unlockSecondaryAccount(
+                              accountId: account.id,
+                              password: pw,
+                              deviceName: BiometricStore.deviceDisplayName(),
+                              totpCode: totpCode,
+                            ),
+                          );
+                          if (remember) {
+                            try {
+                              await BiometricStore.saveAccountSecret(account.id, pw);
+                            } catch (_) {}
+                          }
+                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                        } catch (err) {
+                          if (!ctx.mounted) return;
+                          setLocal(() {
+                            busy = false;
+                            errMsg = deviceUnlockError(err);
+                          });
+                        }
+                      },
+                child: const Text('Déverrouiller'),
+              ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
-              child: const Text('Annuler'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final pw = passCtrl.text;
-                      if (pw.isEmpty) return;
-                      setLocal(() {
-                        busy = true;
-                        errMsg = null;
-                      });
-                      try {
-                        await withNewDeviceCode(
-                          ctx,
-                          (totpCode) => unlockSecondaryAccount(
-                            accountId: account.id,
-                            password: pw,
-                            deviceName: BiometricStore.deviceDisplayName(),
-                            totpCode: totpCode,
-                          ),
-                        );
-                        if (remember) {
-                          try {
-                            await BiometricStore.saveAccountSecret(account.id, pw);
-                          } catch (_) {}
-                        }
-                        if (ctx.mounted) Navigator.of(ctx).pop(true);
-                      } catch (err) {
-                        if (!ctx.mounted) return;
-                        setLocal(() {
-                          busy = false;
-                          errMsg = deviceUnlockError(err);
-                        });
-                      }
-                    },
-              child: const Text('Déverrouiller'),
-            ),
-          ],
         ),
       ),
     );
-    passCtrl.dispose();
-    return result == true;
+    return unlocked == true;
   }
 
   Future<void> _confirmRemoveSecondaryAccount(MobileAccount account) async {
@@ -1148,9 +1237,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await removeSecondaryAccount(accountId: account.id);
       await BiometricStore.clearAccountSecret(account.id);
       if (!mounted) return;
-      setState(_resetFiltersAndSearch);
-      await _refreshAll();
-      _snack('Compte « ${account.name} » retiré.');
+      if (await _loadChangedAccount() && mounted) {
+        _snack('Compte « ${account.name} » retiré.');
+      }
     } catch (err) {
       if (mounted) _snack('Impossible de retirer ce compte : $err');
     }
@@ -1216,8 +1305,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             await _editAccountProfileDialog(acc);
                           } else if (action == 'lock') {
                             await lockSecondaryAccount(accountId: acc.id);
-                            await _refreshAll();
-                            _snack('Compte « ${acc.name} » verrouillé.');
+                            if (await _loadChangedAccount() && mounted) {
+                              _snack('Compte « ${acc.name} » verrouillé.');
+                            }
                           } else if (action == 'remove') {
                             await _confirmRemoveSecondaryAccount(acc);
                           }
@@ -2546,6 +2636,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (!_accountVerified) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     final activePage = switch (_tab) {
       0 => _buildHomeTab(),
       1 => _buildItemsTab(),

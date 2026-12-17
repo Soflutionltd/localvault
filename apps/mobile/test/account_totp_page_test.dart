@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/account_totp_page.dart';
+import 'package:mobile/screens/home_screen.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/src/rust/frb_generated.dart';
 import 'package:mobile/widgets/new_device_code.dart';
@@ -12,6 +14,44 @@ class _Vault implements RustLibApi {
   bool enabled = false;
   bool canCreate = true;
   int setups = 0;
+  int accountReads = 0;
+
+  @override
+  Future<List<MobileAccount>> crateApiVaultListAccounts() async {
+    accountReads++;
+    return accounts;
+  }
+
+  List<MobileAccount> accounts = [];
+  String? restored;
+  static const status = MobileStatus(
+    unlocked: true, path: '', vaultCount: 0, itemCount: 0, hasRecoveryCode: false,
+  );
+
+  @override
+  Future<MobileStatus> crateApiVaultSetActiveAccount({required String accountId}) async {
+    restored = accountId;
+    return status;
+  }
+
+  @override
+  Future<List<MobileVault>> crateApiVaultListVaults() async => [];
+
+  @override
+  Future<MobileStatus> crateApiVaultCurrentStatus() async => status;
+
+  @override
+  Future<List<MobileItemSummary>> crateApiVaultListItems({
+    String? vaultId, required String section,
+  }) async => [];
+
+  @override
+  Future<BigInt> crateApiVaultSyncRevision() async => BigInt.zero;
+
+  // Keep the background audit pending while the account changes.
+  @override
+  Future<MobileSecurityAudit> crateApiVaultSecurityAudit() => Completer<MobileSecurityAudit>().future;
+
   int searches = 0;
   int otherDevices = 0;
   Completer<int>? pending;
@@ -89,6 +129,9 @@ void main() {
     vault.canCreate = true;
     vault.searches = 0;
     vault.setups = 0;
+    vault.accountReads = 0;
+    vault.restored = null;
+    vault.accounts = [];
   });
 
   Future<void> start(WidgetTester tester) async {
@@ -108,6 +151,86 @@ void main() {
     );
     addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     expect(deviceUnlockError('OTP_RATE_LIMIT'), contains('90 secondes'));
+  });
+
+  testWidgets('verification gates account loading and never assumes the Mac is locked', (tester) async {
+    vault.canCreate = false;
+    const storage = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(storage, (call) async => null);
+    await tester.pumpWidget(MaterialApp(home: HomeScreen(onLocked: () {})));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.byType(AccountTotpPage), findsOneWidget);
+    expect(find.textContaining('No response.'), findsOneWidget);
+    expect(find.textContaining('Unlock LocalVault on your Mac'), findsNothing);
+    expect(vault.accountReads, 0);
+    expect(vault.setups, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('cancelling an unlock rechecks the previous account before showing items', (tester) async {
+    vault.enabled = true;
+    vault.ready = true;
+    vault.canCreate = false;
+    vault.accounts = [
+      for (final primary in [true, false])
+        MobileAccount(
+          id: primary ? 'primary' : 'secondary', name: primary ? 'Demo' : 'Other',
+          email: '', color: 'emerald', isPrimary: primary, unlocked: primary,
+          active: primary, vaultCount: 0, itemCount: 0,
+        ),
+    ];
+    const storage = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(storage, (call) async => null);
+    var locked = false;
+    await tester.pumpWidget(MaterialApp(home: HomeScreen(onLocked: () => locked = true)));
+    await tester.pumpAndSettle();
+    final other = find.widgetWithText(ChoiceChip, 'Other');
+    await tester.ensureVisible(other);
+    await tester.pumpAndSettle();
+    await tester.tap(other);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Déverrouiller Other'), findsOneWidget);
+    expect(other, findsNothing);
+    vault.ready = false;
+    await tester.tap(find.text('Annuler'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(vault.restored, 'primary');
+    expect(locked, isTrue);
+    expect(other, findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('an already verified device opens locally even with other devices', (tester) async {
+    vault.canCreate = false;
+    vault.enabled = true;
+    vault.ready = true;
+    vault.otherDevices = 2;
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final verified = navigator.push<bool>(
+      MaterialPageRoute(builder: (_) => const AccountTotpPage(mandatory: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountTotpPage), findsNothing);
+    expect(find.byType(NewDeviceCodeDialog), findsNothing);
+    expect(await verified, isTrue);
+    expect(vault.preparations, 0);
+    expect(vault.searches, 0);
+  });
+
+  testWidgets('a local factor with peers prompts for a code without any network wait', (tester) async {
+    vault.enabled = true;
+    vault.canCreate = false;
+    vault.otherDevices = 2;
+    await start(tester);
+    expect(find.text('6-digit code'), findsOneWidget);
+    expect(vault.searches, 0);
+    expect(vault.preparations, 0);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('a prior link asks directly for the code without a scan', (

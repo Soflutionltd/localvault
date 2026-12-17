@@ -60,10 +60,10 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
       // A late background sync may deliver only the guard, with no item revision.
       _watch ??= Timer.periodic(const Duration(seconds: 3), (_) => _checkLateSync());
       // Older phones can prove a previous pairing from the signed personal vault.
-      if (account.otherDevices == 0 && !account.canCreate) {
+      if (!account.canCreate && (account.otherDevices == 0 || await accountTotpEnabled())) {
         await _refreshProtection();
         if (mounted && !_closed && ModalRoute.of(context)?.isCurrent == true &&
-            _context?.otherDevices == 0 && _context?.canCreate == false) {
+            (_synced || (_context?.otherDevices == 0 && _context?.canCreate == false))) {
           await _verifyExisting(linked: !_synced);
         }
       } else {
@@ -99,12 +99,11 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
       return;
     }
     if (enabled) {
-      if (_synced) return;
       final ready = await accountTotpReady();
       if (!mounted || _closed || _busy || ModalRoute.of(context)?.isCurrent != true) return;
       if (ready) {
         _close();
-      } else {
+      } else if (!_synced) {
         _showSynced();
       }
       return;
@@ -173,8 +172,8 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     } on TimeoutException {
       if (mounted && !_closed && !_busy && !_synced && _context?.otherDevices != 0) {
         setState(() => _error = _text(
-          'No response yet. Unlock LocalVault on your other device and try again.',
-          'Aucune réponse. Déverrouillez LocalVault sur l’autre appareil et réessayez.',
+          'No response yet. Check the connection on both devices and try again.',
+          'Aucune réponse. Vérifiez la connexion des deux appareils et réessayez.',
         ));
       }
     } catch (err) {
@@ -242,7 +241,14 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
           'Could not verify the previous link and two-factor setup. Check the Mac and account.',
           'Impossible de vérifier le lien antérieur et la double authentification. Vérifiez le Mac et le compte.',
         ),
-        'SYNC_FAILED' => _text('No response. Unlock LocalVault on your Mac and try again.', 'Aucune réponse. Déverrouillez LocalVault sur votre Mac et réessayez.'),
+        'SYNC_FAILED' => _text(
+          'No response. Check the connection on both devices and make sure the same account is open in LocalVault. Then try again.',
+          'Aucune réponse. Vérifiez la connexion des deux appareils et assurez-vous que le même compte est ouvert dans LocalVault. Puis réessayez.',
+        ),
+        'PROTECTION_UNAVAILABLE' => _text(
+          'Could not verify the two-factor settings for this account. Check that both devices are up to date.',
+          'Impossible de vérifier les réglages de double authentification de ce compte. Vérifiez que les deux appareils sont à jour.',
+        ),
         'SESSION_CHANGED' => _text('The account changed. Unlock it again.', 'Le compte a changé. Déverrouillez-le à nouveau.'),
         _ => message,
       });
@@ -422,8 +428,8 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                 ))
               else if (legacyLink)
                 Text(_text(
-                  'Keep LocalVault unlocked on your Mac while this phone retrieves your existing two-factor settings. Then enter your 6-digit code.',
-                  'Laissez LocalVault déverrouillé sur votre Mac pendant que ce téléphone récupère vos réglages de double authentification. Saisissez ensuite votre code à 6 chiffres.',
+                  'This phone still needs to verify your existing two-factor settings with a linked device. Then enter your 6-digit code.',
+                  'Ce téléphone doit encore vérifier vos réglages de double authentification auprès d’un appareil déjà lié. Saisissez ensuite votre code à 6 chiffres.',
                 ))
               else
                 Text(

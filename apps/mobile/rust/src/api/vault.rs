@@ -1843,6 +1843,9 @@ pub fn import_cxf_json(
         None => None,
     };
     with_store_mut(|store| {
+        if !device_ready(store)? {
+            return Err("DEVICE_PROOF_REQUIRED".into());
+        }
         let report = store
             .import_cxf_json(&json_payload, target_vid)
             .map_err(|e| e.to_string())?;
@@ -2071,7 +2074,8 @@ pub fn prepare_linked_totp() -> Result<String, String> {
     };
     let (source, sealed) = shared_runtime()?.block_on(node.linked_guard()).map_err(|err| match err {
         vault_sync::SyncError::Untrusted => "NOT_LINKED",
-        _ => "SYNC_FAILED",
+        vault_sync::SyncError::Net(_) => "SYNC_FAILED",
+        _ => "PROTECTION_UNAVAILABLE",
     })?;
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("SESSION_CHANGED")?;
@@ -2395,11 +2399,15 @@ pub fn set_sync_folder(path: String) -> Result<u32, String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Some(dir)
     };
-    active.node.set_sync_folder(folder.clone());
+    let node = active.node.clone();
+    node.set_sync_folder(folder.clone());
+    // The local unlock and second-factor checks need the session mutex too.
+    // The sync can wait for several offline devices and only needs its node.
+    drop(guard);
     if folder.is_some() {
         let rt = shared_runtime()?;
         let reports = rt
-            .block_on(active.node.sync_now())
+            .block_on(node.sync_now())
             .map_err(|e| e.to_string())?;
         let applied: u64 = reports.iter().map(|r| r.applied_ops).sum();
         return Ok(applied as u32);
@@ -3143,7 +3151,7 @@ pub fn refresh_tfa_directory() -> Result<u32, String> {
 }
 
 pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
-    with_all_unlocked_stores(|stores| {
+    with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
         for store in stores {
             let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -3210,7 +3218,7 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
 }
 
 pub fn list_autofill_passkeys() -> Result<Vec<MobileAutofillPasskey>, String> {
-    with_all_unlocked_stores(|stores| {
+    with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
         for store in stores {
             let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -3256,7 +3264,7 @@ pub struct MobileAutofillProfile {
 }
 
 pub fn list_autofill_profiles() -> Result<Vec<MobileAutofillProfile>, String> {
-    with_all_unlocked_stores(|stores| {
+    with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
         for store in stores {
             let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -3403,7 +3411,7 @@ fn with_store<T>(run: impl FnOnce(&Store, &Path) -> Result<T, String>) -> Result
     run(&store, &active.path)
 }
 
-fn with_all_unlocked_stores<T>(
+fn with_verified_autofill_stores<T>(
     run: impl FnOnce(&[std::sync::MutexGuard<'_, Store>]) -> Result<T, String>,
 ) -> Result<T, String> {
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -3412,12 +3420,10 @@ fn with_all_unlocked_stores<T>(
     }
     let mut locked = Vec::with_capacity(guard.sessions.len());
     for sess in guard.sessions.values() {
-        locked.push(
-            sess.node
-                .store()
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()),
-        );
+        let store = sess.node.store().lock().unwrap_or_else(|err| err.into_inner());
+        if device_ready(&store)? {
+            locked.push(store);
+        }
     }
     run(&locked)
 }
@@ -3583,6 +3589,9 @@ mod tests {
                 },
             )
             .unwrap();
+        let secret = vault_core::generate_totp_secret().unwrap();
+        let code = vault_core::totp_now(&secret).unwrap().code.to_string();
+        mac_store.enable_account_totp("mac-pass-strong", &secret, &code).unwrap();
         let mut mac_opts = NodeOptions::new("MacBook Test", mac_dir.path().join("peers.db"));
         mac_opts.auto_sync = false;
         let mac_node = rt.block_on(Node::bind(mac_store, mac_opts)).unwrap();
@@ -3612,6 +3621,8 @@ mod tests {
         assert_eq!(audit.total_logins, 1);
         assert_eq!(audit.no_totp_ids.len(), 1);
 
+        assert!(list_autofill_entries().unwrap().is_empty());
+        confirm_synced_totp(code, None, None).unwrap();
         let autofill = list_autofill_entries().unwrap();
         assert_eq!(autofill.len(), 1);
         assert_eq!(autofill[0].domain, "mac.test");
@@ -3651,7 +3662,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list_items(None, "all".into()).unwrap().len(), 1);
-        // Autofill aggregates both unlocked accounts
+        // An open secondary without device verification must not reach AutoFill.
+        let verified = list_autofill_entries().unwrap();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].domain, "mac.test");
+        let setup = begin_account_totp().unwrap();
+        let code = vault_core::totp_now(&setup.secret).unwrap().code.to_string();
+        enable_account_totp("second-pass-1234".into(), setup.secret, code).unwrap();
+        // AutoFill aggregates both verified accounts.
         assert_eq!(list_autofill_entries().unwrap().len(), 2);
 
         // Switch back to primary account

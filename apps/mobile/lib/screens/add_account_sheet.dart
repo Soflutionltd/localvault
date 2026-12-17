@@ -197,6 +197,13 @@ class _AddAccountSheetState extends State<AddAccountSheet> {
     final scheme = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
+    return PopScope(
+      canPop: !_busy,
+      child: _accountForm(scheme, bottomInset),
+    );
+  }
+
+  Widget _accountForm(ColorScheme scheme, double bottomInset) {
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
       child: SafeArea(

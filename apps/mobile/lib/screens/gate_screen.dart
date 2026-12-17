@@ -234,7 +234,6 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
 
   Future<void> _beginPostOnboarding(String password) async {
     _freshMasterPassword = password;
-    await AutofillBridge.syncFromVault();
     final done = await BiometricStore.isPostSetupDone();
     if (!mounted) return;
     if (done) {
@@ -595,7 +594,6 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
           // Do not block vault unlock if Keychain storage is momentarily unavailable.
         }
       }
-      await AutofillBridge.syncFromVault();
       _passwordCtrl.clear();
       if (mounted) widget.onUnlocked();
     } catch (err) {
@@ -629,7 +627,6 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
               totpCode: totpCode,
             ),
           );
-          await AutofillBridge.syncFromVault();
           if (mounted) widget.onUnlocked();
           return;
         case BiometricAuthOutcome.canceled:
@@ -695,7 +692,6 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       if (_biometricSaved || (_biometricAvailable && bioPref != false)) {
         await BiometricStore.saveSecret(newPw);
       }
-      await AutofillBridge.syncFromVault();
       _recoveryCtrl.clear();
       _passwordCtrl.clear();
       _confirmCtrl.clear();
