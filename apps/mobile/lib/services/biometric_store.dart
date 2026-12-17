@@ -713,11 +713,8 @@ class AutofillBridge {
       // First import any passkeys newly registered via the iOS Credential Provider Extension
       final pendingCxf = await _channel.invokeMethod<String>('peekPendingPasskeysCxf');
       if (pendingCxf != null && pendingCxf.isNotEmpty) {
-        final report = await importCxfJson(jsonPayload: pendingCxf);
-        if (report.itemsDeferred == BigInt.zero &&
-            report.passkeysImported + report.passkeysSkipped > BigInt.zero) {
-          await _channel.invokeMethod<void>('clearPendingPasskeys');
-        }
+        // Native sync only retires keys that are present in the vault readback.
+        await importCxfJson(jsonPayload: pendingCxf);
       }
 
       final entries = await listAutofillEntries();

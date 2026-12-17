@@ -89,9 +89,6 @@ enum AutofillChannel {
                         result(json)
                     }
                 }
-            case "clearPendingPasskeys":
-                AutofillSharedStore.clearPendingPasskeys()
-                result(nil)
             case "syncProfiles":
                 guard
                     let args = call.arguments as? [String: Any],
