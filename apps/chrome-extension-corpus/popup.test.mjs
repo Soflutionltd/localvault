@@ -223,6 +223,35 @@ async function calls() {
   return control.evaluate("return chrome.storage.local.get('calls').then(data => data.calls)");
 }
 
+test('settings link to Lobby Suite and ship a scannable iPhone code without the desktop app', async () => {
+  const url = await control.evaluate("return chrome.runtime.getURL('options.html')");
+  const page = await session.open(url);
+  try {
+    const links = await page.evaluate(`
+      const image = document.querySelector('.mobile-download img');
+      await image.decode();
+      const script = document.createElement('script');
+      script.src = chrome.runtime.getURL('vendor/jsQR.js');
+      await new Promise((resolve, reject) => {
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.append(script);
+      });
+      const canvas = document.createElement('canvas');
+      const width = canvas.width = image.width;
+      const height = canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0, width, height);
+      const code = jsQR(ctx.getImageData(0, 0, width, height).data, width, height);
+      return [...Array.from(document.querySelectorAll('.downloads a'), link => link.href), code?.data];
+    `);
+    assert.deepEqual(links, ['https://lobby.antoinep-templates.workers.dev/apps/localvault',
+      'https://apps.apple.com/app/id6846352307', 'https://apps.apple.com/app/id6846352307']);
+  } finally {
+    await page.close();
+  }
+});
+
 test('the popup renders before a slow host replies', async (t) => {
   const elapsed = await open('slow');
   assert.ok(elapsed < 2000, 'loading UI after ' + elapsed + ' ms');
