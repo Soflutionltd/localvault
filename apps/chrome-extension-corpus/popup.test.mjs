@@ -142,6 +142,9 @@ before(async () => {
     };
   `);
   // Only expose the closed field popup in the disposable test copy.
+  writeFileSync(file('options.js'), readFileSync(file('options.js'), 'utf8').replace(
+    'async function load() {', 'async function load() { await new Promise(resolve => { window.resumeSettings = resolve; });',
+  ));
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
     globalThis.fieldMenu = {
@@ -227,6 +230,11 @@ test('settings link to Lobby Suite and ship a scannable iPhone code without the 
   const url = await control.evaluate("return chrome.runtime.getURL('options.html')");
   const page = await session.open(url);
   try {
+    assert.equal(await page.evaluate(`
+      document.querySelectorAll('.nav-item')[1].click();
+      return !location.hash && !document.querySelector('input, select, .nav-item:enabled')
+        && !!document.querySelector('.desktop-download a');
+    `), true);
     const links = await page.evaluate(`
       const image = document.querySelector('.mobile-download img');
       await image.decode();
@@ -247,6 +255,14 @@ test('settings link to Lobby Suite and ship a scannable iPhone code without the 
     `);
     assert.deepEqual(links, ['https://lobby.antoinep-templates.workers.dev/apps/localvault',
       'https://apps.apple.com/app/id6846352307', 'https://apps.apple.com/app/id6846352307']);
+    assert.equal(await page.evaluate(`
+      window.resumeSettings();
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (document.querySelector('.nav-item:enabled') && document.querySelector('input')) return true;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      return false;
+    `), true);
   } finally {
     await page.close();
   }

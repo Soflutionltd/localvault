@@ -61,8 +61,9 @@ function send(message) {
 }
 
 async function savePrefs(patch) {
-  prefs = { ...prefs, ...patch };
-  const res = await send({ cmd: "set-prefs", prefs });
+  if (loading) return;
+  const res = await send({ cmd: "set-prefs", prefs: patch });
+  if (res?.ok) prefs = { ...prefs, ...res.prefs };
   if (res && res.browserOverride) {
     browserOverride = res.browserOverride;
   }
@@ -577,6 +578,7 @@ function draw() {
   for (const [id, label, iconChar, colorClass] of sections) {
     const btn = el("button", "", `nav-item${activeSection === id ? " active" : ""}`);
     btn.type = "button";
+    btn.disabled = loading;
     btn.append(el("span", iconChar, `nav-icon ${colorClass}`), el("span", label));
     btn.addEventListener("click", () => {
       activeSection = id;
