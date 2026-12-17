@@ -5183,11 +5183,12 @@ function isForeignFrame(rulesText = "") {
   }
 
   function watchQuickTarget(field, visible = true) {
+    // A lookup can rediscover the same field mid-fade, before transitionend.
+    quickTargetVisible = Boolean(field) && visible;
     if (quickTarget === field) return;
     quickVisibilityObserver.disconnect();
     quickIntersectionObserver?.disconnect();
     quickTarget = field;
-    quickTargetVisible = Boolean(field) && visible;
     if (!field) return;
     quickIntersectionObserver?.observe(field);
     for (let node = field; node; node = composedParent(node)) {

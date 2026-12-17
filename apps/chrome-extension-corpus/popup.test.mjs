@@ -202,6 +202,20 @@ before(async () => {
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
       hasBanner() { return quickHost.isConnected; },
+      moveDuringFade() {
+        const panel = document.getElementById('signin');
+        const matches = quickMatches.slice();
+        panel.style.opacity = '0';
+        checkQuickTarget();
+        const hidden = !quickHost.isConnected;
+        // A field lookup completes mid-fade, before transitionend updates visibility.
+        panel.style.opacity = '0.8';
+        scheduleQuickSignInCheck({matches});
+        const visible = quickHost.isConnected;
+        panel.style.transform = 'translateX(120vw)';
+        checkQuickTarget();
+        return [hidden, visible, !quickHost.isConnected];
+      },
       hasLoginTarget() { return !!findPreferredField("login"); },
       tryApiFill() { fillPasswordValue(document.getElementById("key"), "example"); },
       hasSaveCandidate() { return !!lastTypedSaveCandidate; },
@@ -1153,6 +1167,10 @@ test('quick sign-in follows the visible challenge when a dashboard hides its log
     assert.equal(await banner(), false);
     await page.evaluate("document.body.classList.remove('connected')");
     await expectBanner(true, 'a visible login inside the dashboard is still allowed');
+    assert.deepEqual(await run('return fieldMenu.moveDuringFade()'), [true, true, true],
+      'a mid-fade login lookup must not keep the banner over an offscreen panel');
+    await page.evaluate("document.getElementById('signin').removeAttribute('style')");
+    await expectBanner(true, 'visible again after a mid-fade move');
     await page.evaluate("document.getElementById('signin').hidden = true");
     await expectBanner(false, 'hidden form');
   } finally {
