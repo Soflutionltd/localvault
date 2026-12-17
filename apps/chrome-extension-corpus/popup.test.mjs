@@ -167,6 +167,8 @@ before(async () => {
         return getFilteredPopupSuggestions().map(row => row.title);
       },
       hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
+      openUsername() { openSuggestionsForField(document.querySelector('[name=username]'), {userAsked:true,forceOpen:true}); },
+      fillCode() { revealAndFillLogin('login', document.getElementById('otp'), true, {autoAdvanceTotp:true}); },
       async returnToPassword(passwordDone = true) {
         await sendRuntimeMessageAsync({cmd:'set-login-flow', itemId:'login', username:'demo@example.org',
           url:location.href, passwordDone, autoSubmit:passwordDone});
@@ -957,6 +959,83 @@ test('e-mail recovery never offers an authenticator code', () => withCodeChallen
   assert.equal(await run('return fieldMenu.badges()'), 0);
   assert.equal(await run('return fieldMenu.text()'), '');
 }));
+
+test('manual code entry closes the default suggestion and leaves Enter to the site', () => withCodeChallenge(async (page,run) => {
+  await page.evaluate("document.querySelector('p').textContent = 'Code de votre application d’authentification'");
+  await page.focus('#otp');
+  await run('fieldMenu.open()');
+  for (let i=0; i<60 && !(await run('return fieldMenu.text()')).includes('member@example.org'); i++) await wait(30);
+  assert.match(await run('return fieldMenu.text()'), /member@example/);
+  const allowed = await page.evaluate(`const field = document.getElementById('otp');
+    field.value = '654321';
+    field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste'}));
+    return field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
+  assert.equal(allowed, true);
+  await wait(300);
+  assert.equal(await run('return fieldMenu.text()'), '');
+  assert.equal(await page.evaluate("document.getElementById('otp').value"), '654321');
+}));
+
+test('manual entry wins over a delayed code and its confirmation', () => withCodeChallenge(async (page,run) => {
+  await page.evaluate("document.querySelector('p').textContent = 'Code de votre application d’authentification'");
+  await run('fieldMenu.fillCode()');
+  await wait(90);
+  await page.evaluate(`const field = document.getElementById('otp');
+    field.value = '135790';
+    field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));`);
+  await wait(800);
+  assert.deepEqual(await page.evaluate("[document.getElementById('otp').value, window.submissions]"), ['135790',0]);
+}, 420));
+
+test('manual code edits cancel an already scheduled confirmation', () => withCodeChallenge(async (page,run) => {
+  await page.evaluate(`document.querySelector('p').textContent = 'Code de votre application d’authentification';
+    const button = document.querySelector('button');
+    button.disabled = true;`);
+  await run('fieldMenu.fillCode()');
+  const code = () => page.evaluate("document.getElementById('otp').value");
+  for (let i=0; i<60 && !(await code()); i++) await wait(30);
+  assert.equal(await code(), '123456', 'explicit selection still fills an authenticator code');
+  await page.evaluate(`const field = document.getElementById('otp');
+    field.value = '765432';
+    field.dispatchEvent(new InputEvent('input',{bubbles:true}));
+    document.querySelector('button').disabled = false;`);
+  await wait(320);
+  assert.deepEqual(await page.evaluate("[document.getElementById('otp').value, window.submissions]"), ['765432',0]);
+}));
+
+test('typed login keeps Enter unless the user navigates the suggestions', async () => {
+  const item = {id:'login', title:'Example', kind:'login', username:'demo@example.org', password:'example', has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('30-returned-login.html?manual');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate("document.querySelector('form').onsubmit = event => event.preventDefault()");
+    for (const navigate of [false,true]) {
+      await page.focus('[name=username]');
+      await run('fieldMenu.openUsername()');
+      for (let i=0; i<60 && !(await run('return fieldMenu.text()')).includes(item.username); i++) await wait(30);
+      assert.match(await run('return fieldMenu.text()'), /demo@example/);
+      await page.evaluate(`const field = document.querySelector('[name=username]');
+        field.value = 'demo';
+        field.dispatchEvent(new InputEvent('input',{bubbles:true}));
+        field.blur();`);
+      await page.focus('[name=username]');
+      for (let i=0; i<60 && !(await run('return fieldMenu.text()')).includes(item.username); i++) await wait(30);
+      assert.match(await run('return fieldMenu.text()'), /demo@example/);
+      const allowed = await page.evaluate(`const field = document.querySelector('[name=username]');
+        const press = key => field.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+        if (${navigate}) press('ArrowDown');
+        return press('Enter');`);
+      assert.equal(allowed, !navigate);
+      await wait(300);
+      assert.equal(await page.evaluate("document.getElementById('password').value"), navigate ? item.password : '');
+    }
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
 
 test('field logos survive unavailable extension images on both login fields', async () => {
   const page = await session.open('30-returned-login.html');

@@ -154,6 +154,9 @@ function isForeignFrame(rulesText = "") {
 
   /** @type {HTMLInputElement | HTMLSelectElement | null} */
   let currentField = null;
+  const manuallyEdited = new WeakSet();
+  let fieldEdited = false;
+  let inputRevision = 0;
   let currentGroup = "login";
   let currentDetailedKind = "ignore";
   let activeIndex = 0;
@@ -979,6 +982,11 @@ function isForeignFrame(rulesText = "") {
     const quickFillIfSingle = Boolean(options.quickFillIfSingle);
     const forceOpen = Boolean(options.forceOpen);
     const userAsked = Boolean(options.userAsked);
+    if (group === "totp" && !userAsked && controls.some(control =>
+      control.value && ["totp", "totp-digit"].includes(detect.classifyDetailedField(control)))) {
+      closePopup();
+      return;
+    }
 
     if (group === "card" && window !== window.top) {
       if (!prefs.allowPaymentIframes) return;
@@ -991,6 +999,7 @@ function isForeignFrame(rulesText = "") {
     const lookup = ++loginRequest;
     paymentAnchor = options.paymentAnchor || null;
     currentField = target;
+    fieldEdited = manuallyEdited.has(target) || (group === "totp" && Boolean(target.value));
     currentDetailedKind = detailedKind;
     currentGroup = group;
     popupSearchQuery = "";
@@ -2548,9 +2557,12 @@ function isForeignFrame(rulesText = "") {
 
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign || isApiInput(field)) return;
+    const requestedAt = inputRevision;
     if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
       if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
+      if (totpStep && (requestedAt !== inputRevision || !field?.isConnected ||
+          !["totp", "totp-digit"].includes(detect.classifyDetailedField(describeElement(field))))) return;
       if (!item || item.ok === false) {
         closePopup();
         showSaveToast(
@@ -2618,11 +2630,7 @@ function isForeignFrame(rulesText = "") {
               : `Aucun mot de passe enregistré pour « ${itemLabel} » dans LocalVault.`,
           );
         }
-        if (structured.login.totp && item.totp) {
-          setControlValue(structured.login.totp.element, item.totp);
-          highlightFilledControl(structured.login.totp.element);
-          filledTotp = true;
-        } else if (structured.login.totpDigits.length >= 6 && item.totp) {
+        if (item.totp && requestedAt === inputRevision && !hasEnteredCode(structured.login)) {
           filledTotp = fillTotpIntoStructured(structured, item.totp);
         }
       }
@@ -2676,6 +2684,10 @@ function isForeignFrame(rulesText = "") {
         }
       }
     });
+  }
+
+  function hasEnteredCode(login) {
+    return Boolean(login.totp?.element.value || login.totpDigits.some(control => control.element.value));
   }
 
   function fillTotpIntoStructured(structured, code) {
@@ -4828,11 +4840,12 @@ function isForeignFrame(rulesText = "") {
 
   function maybeAutoAdvanceTotp(totpEl) {
     if (foreign || !(totpEl instanceof Element)) return;
+    const requestedAt = inputRevision;
     const domain = detect.localProject(location.href) || (rules.length >= 1000
       ? detect.registrableDomain(location.hostname, rules)
       : location.hostname.toLowerCase().replace(/^www\./, ""));
     sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
-      if (enabled === true) {
+      if (enabled === true && requestedAt === inputRevision) {
         autoAdvanceTotpConfirmation(totpEl);
       }
     });
@@ -4840,6 +4853,7 @@ function isForeignFrame(rulesText = "") {
 
   function autoAdvanceTotpConfirmation(totpEl) {
     if (foreign || !(totpEl instanceof Element)) return;
+    const requestedAt = inputRevision;
     const root = resolveTotpConfirmRoot(totpEl);
     const html = root instanceof HTMLElement ? root.innerHTML : "";
     if (detect.hasCaptcha(html)) return;
@@ -4853,7 +4867,7 @@ function isForeignFrame(rulesText = "") {
     const tryClick = () => {
       attempts += 1;
       if (root instanceof Element && !root.isConnected) return;
-      if (!totpEl.isConnected) return;
+      if (!totpEl.isConnected || requestedAt !== inputRevision) return;
       const btn = findTotpConfirmButton(root, { allowDisabled: false });
       if (btn instanceof HTMLElement && btn.isConnected) {
         btn.click();
@@ -4887,15 +4901,16 @@ function isForeignFrame(rulesText = "") {
       const structured = detect.pickStructuredFields(controls);
       const totpEl =
         structured.login.totp?.element || structured.login.totpDigits[0]?.element || null;
-      if (!totpEl || totpEl.value) return;
+      if (!totpEl || hasEnteredCode(structured.login)) return;
 
+      const requestedAt = inputRevision;
       pending.inFlight = true;
       scanAndPlaceIcons();
       sendRuntimeMessage({ cmd: "autofill_fill", itemId: pending.itemId }, (item) => {
         const freshCode = (item && item.ok !== false && item.totp) || pending.fallbackCode || "";
         pendingOtpConfirmation = null;
         sendRuntimeMessage({ cmd: "clear-login-flow" });
-        if (!freshCode) return;
+        if (!freshCode || requestedAt !== inputRevision) return;
 
         const latestControls = collectFormControls(document);
         const latestStructured = detect.pickStructuredFields(latestControls);
@@ -4903,7 +4918,7 @@ function isForeignFrame(rulesText = "") {
           latestStructured.login.totp?.element ||
           latestStructured.login.totpDigits[0]?.element ||
           null;
-        if (!targetEl || targetEl.value) return;
+        if (!targetEl || hasEnteredCode(latestStructured.login)) return;
 
         if (fillTotpIntoStructured(latestStructured, freshCode)) {
           filledAt = Date.now();
@@ -5729,7 +5744,7 @@ function isForeignFrame(rulesText = "") {
           });
           return;
         }
-        if (totpEl && !totpEl.value) {
+        if (totpEl && !hasEnteredCode(structured.login)) {
           if (pendingOtpConfirmation || hasOtpSetupOnPage()) return;
           if (!accountMatches(detectDisplayedAccountEmail(totpEl), flow.username)) {
             sendRuntimeMessage({ cmd: "clear-login-flow" });
@@ -5775,9 +5790,22 @@ function isForeignFrame(rulesText = "") {
     "input",
     (event) => {
       if (foreign || pageExcluded || !prefs.desktopIntegration) return;
-      if (Date.now() - filledAt < 1200) return;
       const target = event.composedPath()[0] || event.target;
-      if (!(target instanceof HTMLInputElement)) return;
+      if (!(target instanceof HTMLInputElement) || event.target === popupHost || event.target === quickHost) return;
+      // A typed or pasted code takes precedence over any pending lookup,
+      // including a confirmation scheduled before this edit.
+      if (!isProgrammaticFill) {
+        inputRevision++;
+        manuallyEdited.add(target);
+        if (target === currentField) {
+          fieldEdited = true;
+          if (currentGroup === "totp") {
+            closePopup();
+            return;
+          }
+        }
+      }
+      if (Date.now() - filledAt < 1200) return;
       if (target.type === "password") return;
 
       const detailedKind = detect.classifyDetailedField(target);
@@ -6093,6 +6121,12 @@ function isForeignFrame(rulesText = "") {
     }
     if (event.target === popupHost || ((emailPicker || currentGroup === "card") && !event.isTrusted)) return;
     if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
+    if (event.isComposing || (event.key !== "Escape" && event.composedPath()[0] !== currentField)) return;
+    if (event.key === "Enter" && fieldEdited) {
+      closePopup();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") fieldEdited = false;
     handlePopupKey(event.key, () => event.preventDefault());
   });
 
