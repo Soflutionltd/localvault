@@ -66,6 +66,17 @@ pub(super) fn show(window: &mut Window, cx: &mut App) {
     cx.set_activation_policy(ActivationPolicy::Regular);
     cx.activate(true);
     window.activate_window();
+    // Returning from accessory mode can show an active app with no key window.
+    // Repair that single transition, never take focus from another app or dialog.
+    #[cfg(target_os = "macos")]
+    window.on_next_frame(|window, _| {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let Some(native) = native_window(window) else { return };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        if app.isActive() && app.keyWindow().is_none() && native.isVisible() && !native.isMiniaturized() {
+            native.makeKeyWindow();
+        }
+    });
 }
 
 impl UnlockScreen {
@@ -116,7 +127,7 @@ impl UnlockScreen {
             while let Ok(action) = events.recv().await {
                 if this.update_in(cx, |this, window, cx| match action {
                     Action::LeftClick if this.tray.menu_on_click => {}
-                    Action::Open | Action::LeftClick => show(window, cx),
+                    Action::Open | Action::LeftClick => this.show_window(window, cx),
                     Action::Lock => this.lock(window, cx),
                     Action::Quit => cx.quit(),
                 }).is_err() {
@@ -136,7 +147,7 @@ impl UnlockScreen {
         if !hidden {
             cx.activate(true);
         } else if self.may_close(window, cx) {
-            show(window, cx);
+            self.show_window(window, cx);
         }
     }
 }

@@ -76,9 +76,9 @@ mod keychain {
     }
 }
 
-/// The NSWindow behind a GPUI window, as `macos_embedded_touch` expects it.
+/// The NSWindow backing this GPUI window, retrieved on the main thread.
 #[cfg(target_os = "macos")]
-fn ns_window_ptr(window: &Window) -> Option<*mut std::ffi::c_void> {
+fn native_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2_app_kit::NSView;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
@@ -86,8 +86,22 @@ fn ns_window_ptr(window: &Window) -> Option<*mut std::ffi::c_void> {
     };
     // SAFETY: GPUI hands out the live NSView of this window, and this runs on the main thread.
     let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
-    let ns_window = view.window()?;
+    view.window()
+}
+
+#[cfg(target_os = "macos")]
+fn ns_window_ptr(window: &Window) -> Option<*mut std::ffi::c_void> {
+    let ns_window = native_window(window)?;
     Some(objc2::rc::Retained::as_ptr(&ns_window) as *mut std::ffi::c_void)
+}
+
+// AppKit can still be bringing the window forward after GPUI reports activation.
+#[cfg(target_os = "macos")]
+fn touch_window_ready(window: &Window) -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
+    let Some(native) = native_window(window) else { return false };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    app.isActive() && native.isKeyWindow() && native.isVisible() && !native.isMiniaturized()
 }
 
 enum Phase {
@@ -151,6 +165,8 @@ struct UnlockScreen {
     touch_slot: Rc<Cell<Bounds<Pixels>>>,
     /// True while the native Touch ID view is mounted and waiting for a finger (it shows red).
     touch_active: bool,
+    #[cfg(target_os = "macos")]
+    pending_touch: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
     _activation: Subscription,
     _appearance: Subscription,
@@ -191,7 +207,7 @@ impl UnlockScreen {
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.auto_touch(window, cx);
+                this.schedule_touch(window, cx);
             } else {
                 this.stop_touch();
                 cx.notify();
@@ -235,6 +251,8 @@ impl UnlockScreen {
             )),
             touch_slot: Rc::new(Cell::new(Bounds::default())),
             touch_active: false,
+            #[cfg(target_os = "macos")]
+            pending_touch: None,
             _subscriptions: [subscription, code_subscription],
             _activation: activation,
             _appearance: appearance,
@@ -552,8 +570,14 @@ impl UnlockScreen {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(40))
                 .await;
-            this.update_in(cx, |this, window, _| {
+            this.update_in(cx, |this, window, cx| {
                 if !this.touch_active || macos_embedded_touch::current_generation() != generation {
+                    return;
+                }
+                // Losing focus during layout is not a request for password fallback.
+                if !touch_window_ready(window) {
+                    this.stop_touch();
+                    cx.notify();
                     return;
                 }
                 if let Some(ns_window) = ns_window_ptr(window) {
@@ -588,25 +612,21 @@ impl UnlockScreen {
         .detach();
     }
 
-    /// Starts Touch ID on its own when the window is in front and a password is remembered for it.
-    fn auto_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        if window.is_window_active()
-            && !self.engine.as_ref().is_some_and(Engine::agents_suspended)
+    #[cfg(target_os = "macos")]
+    fn can_auto_touch(&self, cx: &App) -> bool {
+        !self.touch_active
             && matches!(self.phase, Phase::Locked { .. })
+            && !self.form_active()
             && self.awaiting_code.is_none()
             && self.recovery.is_none()
-            && self.touch_slot.get().size.width > px(0.)
+            && self.password.read(cx).value().is_empty()
             && (self.entry.prompt == Prompt::Touch || matches!(self.target, Target::Demo(_)))
-            && self.touch_ready()
-        {
-            self.start_touch(window, cx);
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (window, cx);
+            && !self.engine.as_ref().is_some_and(Engine::agents_suspended)
     }
 
     fn stop_touch(&mut self) {
+        #[cfg(target_os = "macos")]
+        { self.pending_touch = None; }
         if self.touch_active {
             self.touch_active = false;
             macos_embedded_touch::next_generation();
@@ -829,15 +849,48 @@ impl UnlockScreen {
         cx.notify();
     }
 
-    fn schedule_touch(&self, window: &mut Window, cx: &mut Context<Self>) {
-        // Wait until the fingerprint slot has been laid out.
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(150))
-                .await;
-            this.update_in(cx, |this, window, cx| this.auto_touch(window, cx))
-        })
-        .detach();
+    // Wait for both the AppKit activation and the first layout. A new show request
+    // replaces the pending wait. Never retry an authentication or a user cancellation.
+    #[cfg(target_os = "macos")]
+    fn schedule_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wait_for_touch(window, cx, touch_window_ready);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wait_for_touch(&mut self, window: &mut Window, cx: &mut Context<Self>, ready: impl Fn(&Window) -> bool + 'static) {
+        if !self.can_auto_touch(cx) {
+            return;
+        }
+        self.pending_touch = Some(cx.spawn_in(window, async move |this, cx| {
+            for delay in [16, 32, 48, 80, 120, 160, 240, 320] {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                let waiting = this.update_in(cx, |this, window, cx| {
+                    if !this.can_auto_touch(cx) {
+                        return false;
+                    }
+                    let size = this.touch_slot.get().size;
+                    if size.width <= px(0.) || size.height <= px(0.) || !ready(window) {
+                        return true;
+                    }
+                    if this.touch_ready() {
+                        this.start_touch(window, cx);
+                    }
+                    false
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn schedule_touch(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn show_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        tray::show(window, cx);
+        // Showing an already active window does not produce an activation event.
+        self.schedule_touch(window, cx);
     }
 
     /// Switch views without retaining the old screen, its draft or any revealed password.
@@ -1234,7 +1287,7 @@ impl UnlockScreen {
                 // The entries reload from the vault's own changes.
                 _ => {}
             },
-            request => serve(request, window, cx),
+            request => serve(self, request, window, cx),
         }
     }
 
@@ -1297,7 +1350,7 @@ impl UnlockScreen {
     }
 }
 
-fn serve(request: Request, window: &mut Window, cx: &mut App) {
+fn serve(screen: &mut UnlockScreen, request: Request, window: &mut Window, cx: &mut Context<UnlockScreen>) {
     // A panel answers later: its choice goes back to the backend off the window's thread.
     fn answer(chosen: PathChosen, picked: impl Future<Output = Option<PathBuf>> + 'static, cx: &mut App) {
         cx.spawn(async move |_| chosen(picked.await)).detach();
@@ -1310,7 +1363,7 @@ fn serve(request: Request, window: &mut Window, cx: &mut App) {
         // Events are followed by the screen that holds the account.
         Request::Event(..) | Request::MenuBar { .. } => {}
         Request::Task(task) => task(),
-        Request::ShowWindow => tray::show(window, cx),
+        Request::ShowWindow => screen.show_window(window, cx),
         Request::PickFile(_, chosen) => {
             let picked = open_panel(true, cx);
             answer(chosen, picked, cx);
@@ -1489,9 +1542,13 @@ fn main() {
     let hidden = matches!(target, Target::Account(_)) && requests.is_empty()
         && std::env::args_os().any(|arg| arg == localvault_gpui::login::HIDDEN);
     app.on_open_urls(move |urls| incoming::send(&sender, urls));
-    app.on_reopen(|cx| {
-        if let Some(window) = cx.windows().first() {
-            window.update(cx, |_, window, cx| tray::show(window, cx)).ok();
+    let gate = Rc::new(std::cell::OnceCell::<(WeakEntity<UnlockScreen>, AnyWindowHandle)>::new());
+    let reopen = gate.clone();
+    app.on_reopen(move |cx| {
+        if let Some((screen, window)) = reopen.get() {
+            window.update(cx, |_, window, cx| {
+                screen.update(cx, |screen, cx| screen.show_window(window, cx)).ok();
+            }).ok();
         }
     });
     app.run(move |cx| {
@@ -1514,6 +1571,7 @@ fn main() {
         };
         cx.open_window(options, move |window, cx| {
             let screen = cx.new(|cx| UnlockScreen::new(target, window, cx));
+            gate.get_or_init(|| (screen.downgrade(), window.window_handle()));
             UnlockScreen::install_menu(&screen, window, cx);
             screen.update(cx, |screen, cx| {
                 screen.install_tray(hidden, window, cx);
@@ -1547,6 +1605,62 @@ mod tests {
         cx.simulate_click(slot.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| assert!(screen.read(cx).password.focus_handle(cx).is_focused(window)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn delayed_activation_waits_without_a_click_and_stops_on_manual_input(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Phase, Prompt, Target, UnlockScreen};
+        use gpui_kit::*;
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        cx.update(gpui_kit::component::init);
+        let dir = tempfile::tempdir().unwrap();
+        let target = Target::Demo(dir.path().join("vault.db"));
+        let (screen, cx) = cx.add_window_view(move |window, cx| UnlockScreen::new(target, window, cx));
+        cx.run_until_parked();
+        let advance = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        };
+        // No Touch ID marker or real keychain in this fixture.
+        let probes = Rc::new(Cell::new(0));
+        let schedule = |cx: &mut VisualTestContext| {
+            let count = probes.clone();
+            screen.update_in(cx, |screen, window, cx| {
+                screen.wait_for_touch(window, cx, move |_| {
+                    count.set(count.get() + 1);
+                    count.get() >= 3
+                });
+            });
+        };
+        schedule(cx);
+        schedule(cx);
+        for _ in 0..5 { advance(cx); }
+        assert_eq!(probes.get(), 3);
+        screen.read_with(cx, |s, _| {
+            assert!(matches!(s.phase, Phase::Locked { error: None }));
+            assert!(!s.touch_active);
+        });
+        probes.set(0);
+        schedule(cx);
+        cx.run_until_parked();
+        screen.update(cx, |s, _| s.stop_touch());
+        advance(cx);
+        assert_eq!(probes.get(), 0);
+
+        schedule(cx);
+        screen.update_in(cx, |s, window, cx| {
+            s.entry.prompt = Prompt::Touch;
+            s.password.update(cx, |input, cx| input.set_value("typing", window, cx));
+        });
+        advance(cx);
+        assert_eq!(probes.get(), 0);
+        screen.read_with(cx, |s, cx| {
+            assert!(!s.can_auto_touch(cx));
+            assert_eq!(s.password.read(cx).value().as_ref(), "typing");
+        });
     }
 
     #[cfg(target_os = "macos")]

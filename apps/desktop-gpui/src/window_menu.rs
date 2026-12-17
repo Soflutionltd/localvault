@@ -122,7 +122,7 @@ impl UnlockScreen {
             MenuCommand::Minimize => window.minimize_window(),
             MenuCommand::ZoomWindow => window.zoom_window(),
             MenuCommand::Fullscreen => window.toggle_fullscreen(),
-            MenuCommand::ShowWindow => tray::show(window, cx),
+            MenuCommand::ShowWindow => self.show_window(window, cx),
             MenuCommand::Account(id) => {
                 if let Phase::Open(screen) = &self.phase {
                     if !screen.read(cx).busy_with_form(cx) {
