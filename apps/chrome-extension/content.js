@@ -6214,6 +6214,7 @@ function isForeignFrame(rulesText = "") {
       if (!targetEl && digits) {
         const isPlainCodeInput = (el) => {
           if (!(el instanceof HTMLInputElement) || !isFieldVisible(el)) return false;
+          if (describeElement(el).deliveredCodeContext) return false;
           const t = (el.type || "text").toLowerCase();
           if (t !== "text" && t !== "tel" && t !== "number") return false;
           if ((el.getAttribute("role") || "").toLowerCase() === "searchbox") return false;

@@ -934,6 +934,30 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   }
 });
 
+async function withCodeChallenge(callback, delay = 0) {
+  const item = {id:'login', name:'Demo', kind:'login', username:'member@example.org', has_totp:true};
+  const fixture = {accounts:[], vaults:[], items:[item], fillDelay:delay};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('31-recovery.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`window.submissions = 0;
+      document.querySelector('form').onsubmit = event => { event.preventDefault(); window.submissions++; };`);
+    await run('return fieldMenu.badges()');
+    await callback(page,run);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+}
+
+test('e-mail recovery never offers an authenticator code', () => withCodeChallenge(async (page,run) => {
+  await run('fieldMenu.open()');
+  await wait(450);
+  assert.equal(await run('return fieldMenu.badges()'), 0);
+  assert.equal(await run('return fieldMenu.text()'), '');
+}));
+
 test('field logos survive unavailable extension images on both login fields', async () => {
   const page = await session.open('30-returned-login.html');
   const run = code => page.inExtension('LocalVault',code,8000);

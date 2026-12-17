@@ -1090,6 +1090,21 @@ test("does not offer stored 2FA codes for a code sent by SMS or e-mail", () => {
   );
 });
 
+test("inbox and recovery instructions are distinct from authenticator codes", () => {
+  for (const prompt of [
+    "Consultez vos e-mails pour trouver un code de vérification.",
+    "Vérifiez votre boîte de réception pour obtenir le code.",
+    "Check your email for a verification code.",
+    "Check your inbox for the 6-digit code.",
+    "Saisissez le code de récupération.",
+    "Enter your backup code.",
+  ]) assert.equal(detect.hasDeliveredCodeContext(prompt), true, prompt);
+  assert.equal(detect.hasDeliveredCodeContext("Email or phone. Enter the code."), false);
+  assert.equal(detect.hasDeliveredCodeContext("Code à 6 chiffres. Utiliser un code de secours"), false);
+  assert.equal(detect.hasDeliveredCodeContext("6-digit code. Use a backup code instead"), false);
+  assert.equal(detect.hasDeliveredCodeContext("Enter a code from your authenticator app or use a backup code."), false);
+});
+
 test("reads an authenticator code typed into a number field as a 2FA code, not a phone number", () => {
   assert.equal(detect.classifyDetailedField({ type: "tel", name: "totpPin", id: "totpPin", label: "Enter code" }), "totp");
   assert.equal(detect.classifyDetailedField({ type: "tel", label: "Code", totpModalContext: true }), "totp");

@@ -1261,7 +1261,7 @@
    * of an authenticator app (which the vault can stand in for).
    */
   function hasDeliveredCodeContext(text) {
-    const cleaned = norm(text);
+    const cleaned = norm(text).replace(/[\u2010-\u2015]/g, "-").replace(/\s+/g, " ");
     if (!cleaned) return false;
     if (
       /(authenticator|application d.?authentification|appli d.?authentification|authentication app|authenticator app|code de l.?application|code from (your|the) app|totp)/.test(
@@ -1270,6 +1270,12 @@
     ) {
       return false;
     }
+    // A recovery screen can ask the user to check their inbox without
+    // saying that a code has been sent. A bare e-mail label isn't enough.
+    if (/\b(?:consultez|verifiez|regardez|ouvrez) (?:vos|votre|les?) (?:e-?mails?|courriels?|boite (?:de reception|mail))\b/.test(cleaned) ||
+        /\b(?:check|open|look in) (?:your |the )?(?:e-?mails?|inbox)\b/.test(cleaned) ||
+        /\b(?:saisissez|entrez|tapez) (?:un|le|votre) code de (?:recuperation|secours)\b/.test(cleaned) ||
+        /\b(?:enter|type) (?:a |the |your )?(?:recovery|backup) code\b/.test(cleaned)) return true;
     return /(^|\b)(sms|texto|text message|appel vocal|voice call|m.?appeler|call me|par e-?mail|by e-?mail|via e-?mail|nous venons de vous envoyer|nous vous avons envoye|we (just )?sent|we.?ve sent|has been sent|a ete envoye)(\b|$)/.test(
       cleaned,
     );
