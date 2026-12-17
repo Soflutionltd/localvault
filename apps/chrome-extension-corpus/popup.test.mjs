@@ -155,6 +155,14 @@ before(async () => {
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
     globalThis.fieldMenu = {
+      moreEmails() { showEmailPicker(); },
+      hasMoreEmails() { return !!popupShadow.querySelector("[data-lv-emails]"); },
+      filterEmails(query) {
+        const input = popupShadow.querySelector("input[data-lv-popup-search]");
+        input.value = query;
+        input.dispatchEvent(new Event('input'));
+        return getFilteredPopupSuggestions().map(row => row.title);
+      },
       hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
       badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
       newPassword() { openSuggestionsForField(document.getElementById('new'), {quickFillIfSingle:true,userAsked:true}); },
@@ -957,6 +965,53 @@ test('global search is immediate from site suggestions and all items, even acros
     await popup("view.close()");
     await page.close();
     await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs'])");
+  }
+});
+
+test('other email addresses are scoped, deduplicated and only fill the selected field', async () => {
+  const account = {id:'demo',name:'Demo',unlocked:true};
+  const login = {account_id:'demo',vault_id:'v',kind:'login',title:'Private service',username:'demo@example.org',id:'site'};
+  const fixture = {accounts:[account],vaults:[{id:'v',name:'Test',account_id:'demo'}],siteItems:[login],
+    profiles:[{id:'person',kind:'identity',vault_id:'v',subtitle:'Example · Demo@example.org'}],
+    items:[login, {...login,id:'other',username:'other@example.net'},
+      ...[{archived:true},{deleted:true},{autofill_only:true},{vault_id:'excluded'},{kind:'card'}]
+        .map((extra,i)=>({...login,id:'skip'+i,username:'skip'+i+'@example.org',...extra}))]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open',
+    lv_browser_enrolled:true,lv_browser_locked:false,lv_prefs:{enabledVaultIds:['v']}})`);
+  const page = await session.open('24-email-confirmation.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`document.body.innerHTML='<form><label>Email address<input type=email id=contact></label><input type=password id=password value=unchanged><input type=email id=second></form>';
+      window.submitted = false;
+      document.querySelector("form").onsubmit=e=>{e.preventDefault();window.submitted=true;};`);
+    await page.focus("#contact");
+    for (let i=0;i<80 && !await run("return fieldMenu.hasMoreEmails()");i++) await wait(25);
+    assert.ok(await run("return fieldMenu.hasMoreEmails()"));
+    await run("fieldMenu.moreEmails()");
+    for (let i=0;i<80 && !(await run("return fieldMenu.text()")).includes("other@example.net");i++) await wait(25);
+    assert.deepEqual(await run("return fieldMenu.filterEmails('')"),['Demo@example.org','other@example.net']);
+    assert.doesNotMatch(await run("return fieldMenu.text()"), /Private service|skip/);
+    assert.deepEqual(await run("return fieldMenu.filterEmails('OTHER')"),['other@example.net']);
+    await run("fieldMenu.choose()");
+    for (let i=0;i<80 && !await page.evaluate("return document.getElementById('contact').value");i++) await wait(25);
+    assert.deepEqual(await page.evaluate("return [...document.querySelectorAll('input')].map(el=>el.value)"),['other@example.net','unchanged','']);
+    assert.equal(await page.evaluate('return window.submitted'),false);
+    await run("fieldMenu.password()");
+    await wait(250);
+    assert.equal(await run("return fieldMenu.hasMoreEmails()"),false);
+    await page.focus("#second");
+    for (let i=0;i<80 && !await run("return fieldMenu.hasMoreEmails()");i++) await wait(25);
+    assert.ok(await run("return fieldMenu.hasMoreEmails()"));
+    await run("fieldMenu.moreEmails()");
+    for (let i=0;i<80 && !(await run("return fieldMenu.text()")).includes("other@example.net");i++) await wait(25);
+    assert.match(await run("return fieldMenu.text()"), /other@example.net/);
+    await control.evaluate("return chrome.storage.local.set({lv_browser_locked:true})");
+    for (let i=0;i<80 && await run("return fieldMenu.text()");i++) await wait(25);
+    assert.equal(await run("return fieldMenu.text()"),'');
+    assert.equal(await page.evaluate("return document.getElementById('second').value"),'');
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs','lv_browser_locked'])");
   }
 });
 

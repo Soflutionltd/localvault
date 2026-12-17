@@ -1075,8 +1075,38 @@ async function cacheTabFaviconLocally(tabId, url) {
   }
 }
 
-// Match lookups may span multiple frames and asynchronous ranking. The
-// initial access decision must still apply after every asynchronous step.
+// Only send addresses to the field menu. Item titles, URLs, cards and secrets
+// must stay out of this cross-site picker, including when a legacy host replies.
+async function savedEmailAddresses(current) {
+  const [profiles, catalog] = await Promise.all([
+    sendNative({cmd: "autofill_profiles", id: Date.now()}),
+    sendNative({cmd: "list_items", id: Date.now() + 1}),
+  ]);
+  if (!current() || !Array.isArray(profiles?.identities) || !Array.isArray(catalog?.items) ||
+      [profiles, catalog].some(reply => reply.ok === false || reply.locked || reply.offline)) {
+    return {ok: false};
+  }
+  const unique = new Map();
+  function add(row, value) {
+    if (row.archived || row.deleted || row.autofill_only || typeof value !== "string") return;
+    const address = value.trim();
+    const key = address.toLowerCase();
+    if (address.length <= 254 && /^[^\s@<>·]+@[^\s@<>·]+\.[^\s@<>·]+$/u.test(address) && !unique.has(key)) {
+      unique.set(key, address);
+    }
+  }
+  for (const profile of profiles.identities) {
+    if (profile.kind !== "identity") continue;
+    // Desktop renders the contact as either "Name · address" or "address".
+    add(profile, profile.subtitle?.split(" · ").at(-1));
+  }
+  for (const item of catalog.items) {
+    if (item.kind === "identity" || item.kind === "login") add(item, item.username);
+  }
+  return {ok: true, addresses: [...unique.values()]};
+}
+
+// The initial access decision must still apply after every asynchronous step.
 function watchMatchAccess() {
   const lock = lockGeneration;
   const scope = scopeGeneration;
@@ -1882,7 +1912,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   (async () => {
-    const current = message.cmd === "matches" ? watchMatchAccess() : null;
+    const current = ["matches", "email-choices", "search", "list_items"].includes(message.cmd)
+      ? watchMatchAccess() : null;
     const prefs = await getPrefs();
     if (message.cmd === "open-popup") {
       await openActionPopup(sender.tab || null).catch(() => {});
@@ -1945,6 +1976,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!prefs.desktopIntegration && message.cmd !== "status") {
       setActionLockIcon("offline");
       sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée dans les paramètres." });
+      return;
+    }
+
+    if (message.cmd === "email-choices") {
+      if (!sender.tab?.active || !sender.origin || sender.origin === "null" ||
+          !/^https?:\/\//i.test(sender.tab.url || "") || sender.origin !== new URL(sender.tab.url).origin) {
+        sendResponse({ok: false});
+        return;
+      }
+      const choices = await savedEmailAddresses(current);
+      if (!discardStaleMatches()) sendResponse(choices);
       return;
     }
 

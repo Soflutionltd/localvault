@@ -167,6 +167,7 @@ function isForeignFrame(rulesText = "") {
   let popupSearchQuery = "";
   let fieldTypedQuery = "";
   let popupViewMode = "list";
+  let emailPicker = null;
   let popupGeneratedPassword = "";
   let newPasswordMenu = false;
   let popupPreferIdentitiesFirst = false;
@@ -842,6 +843,13 @@ function isForeignFrame(rulesText = "") {
   let identityRequest = 0;
   let loginRequest = 0;
   const cardLocale = ["en", "fr", "es", "it", "de", "pt"].indexOf((ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0]);
+  const emailText = {
+    more: ["More email addresses", "Autres adresses e-mail", "Más direcciones de correo", "Altri indirizzi e-mail", "Weitere E-Mail-Adressen", "Outros endereços de e-mail"],
+    search: ["Search email addresses", "Rechercher une adresse e-mail", "Buscar una dirección de correo", "Cerca un indirizzo e-mail", "E-Mail-Adresse suchen", "Pesquisar um endereço de e-mail"],
+    empty: ["No matching email addresses.", "Aucune adresse correspondante.", "No hay direcciones coincidentes.", "Nessun indirizzo corrispondente.", "Keine passende E-Mail-Adresse.", "Nenhum endereço correspondente."],
+    back: ["Back", "Retour", "Volver", "Indietro", "Zurück", "Voltar"],
+  };
+  const emailLabel = key => emailText[key][Math.max(0, cardLocale)];
   const accountText = {
     loading: [
       "Looking for accounts…", "Recherche de comptes…", "Buscando cuentas…",
@@ -934,6 +942,7 @@ function isForeignFrame(rulesText = "") {
       sendRuntimeMessage({ cmd: "payment-menu", token, quickFillIfSingle, forceOpen, userAsked });
       return;
     }
+    emailPicker = null;
     const lookup = ++loginRequest;
     paymentAnchor = options.paymentAnchor || null;
     currentField = target;
@@ -1101,7 +1110,7 @@ function isForeignFrame(rulesText = "") {
       closePopup();
       suggestions = [];
       const request = ++identityRequest;
-      const active = () => request === identityRequest && currentField === target &&
+      const active = () => !emailPicker && request === identityRequest && currentField === target &&
         target.isConnected && currentGroup === group;
       const loadIdentities = (attempt) => {
         if (!active()) return;
@@ -1143,7 +1152,7 @@ function isForeignFrame(rulesText = "") {
     const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
     const lookupUrl = location.href;
-    const active = () => lookup === loginRequest && currentField === target && target.isConnected &&
+    const active = () => !emailPicker && lookup === loginRequest && currentField === target && target.isConnected &&
       currentGroup === group && location.href === lookupUrl && !pageExcluded && prefs.desktopIntegration;
     const loading = window.setTimeout(() => {
       if (!active() || popupHost.isConnected || (!userAsked && target.getRootNode().activeElement !== target)) return;
@@ -1276,6 +1285,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function closePopup() {
+    emailPicker = null;
     loginRequest++;
     identityRequest++;
     cardRequest++;
@@ -1497,7 +1507,65 @@ function isForeignFrame(rulesText = "") {
     return matched?.username ? String(matched.username) : "";
   }
 
+  function canOfferEmails(field) {
+    return !foreign && !pageExcluded && prefs.desktopIntegration && !hostStatus.browser_autofill_only &&
+      !newPasswordMenu && field instanceof HTMLInputElement && field.isConnected &&
+      !field.disabled && !field.readOnly && ["email", "text"].includes(field.type) &&
+      (field.type === "email" || detect.classifyDetailedField(describeElement(field)) === "email");
+  }
+
+  function showEmailPicker() {
+    if (!canOfferEmails(currentField)) return;
+    const picker = {field: currentField, url: location.href, addresses: [], note: accountText.loading,
+      previousQuery: popupSearchQuery, previousIndex: activeIndex};
+    emailPicker = picker;
+    activeIndex = 0;
+    popupSearchQuery = "";
+    paintPopup();
+    popupShadow.querySelector("[data-lv-popup-search]")?.focus({preventScroll: true});
+    sendRuntimeMessage({cmd: "email-choices"}, reply => {
+      if (picker !== emailPicker) return;
+      if (!emailPickerActive(picker) || reply?.locked) return closePopup();
+      picker.note = reply?.ok ? "" : accountText.unavailable;
+      picker.addresses = reply?.addresses || [];
+      paintPopup();
+    });
+  }
+
+  function emailPickerActive(picker) {
+    return picker === emailPicker && popupHost.isConnected && picker.url === location.href &&
+      currentField === picker.field && canOfferEmails(picker.field) && picker.field.getClientRects().length > 0;
+  }
+
+  function chooseEmail(address) {
+    const picker = emailPicker;
+    if (!picker || picker.busy || !emailPickerActive(picker) || !picker.addresses.includes(address)) return;
+    const previousValue = picker.field.value;
+    picker.busy = true;
+    // The vault may have locked or the address may have been removed since the menu opened.
+    sendRuntimeMessage({cmd: "email-choices"}, reply => {
+      if (picker !== emailPicker) return;
+      if (!emailPickerActive(picker) || picker.field.value !== previousValue || reply?.locked) return closePopup();
+      if (!reply?.ok || !reply.addresses?.includes(address)) {
+        picker.busy = false;
+        picker.addresses = reply?.addresses || [];
+        picker.note = reply?.ok ? "" : accountText.unavailable;
+        paintPopup();
+        return;
+      }
+      closePopup();
+      filledAt = Date.now();
+      setControlValue(picker.field, address, "email");
+      highlightFilledControl(picker.field);
+    });
+  }
+
   function getFilteredPopupSuggestions() {
+    if (emailPicker) {
+      const term = popupSearchQuery.trim().toLowerCase();
+      return emailPicker.addresses.filter(address => address.toLowerCase().includes(term))
+        .map(address => ({_type: "email", title: address}));
+    }
     const activeQuery = popupSearchQuery.trim()
       ? popupSearchQuery
       : currentDetailedKind === "username" || currentDetailedKind === "email"
@@ -1792,7 +1860,7 @@ function isForeignFrame(rulesText = "") {
       headLeft.append(headLogo);
     }
     const headTitle = document.createElement("span");
-    headTitle.textContent = newPasswordMenu
+    headTitle.textContent = emailPicker ? "LocalVault · " + emailLabel("more") : newPasswordMenu
       ? "LocalVault · Nouveau mot de passe"
       : popupPreferIdentitiesFirst ? labelMap.identity : labelMap[currentGroup] || "LocalVault";
     headTitle.style.cssText = `color:${fg};font-weight:700;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
@@ -1855,13 +1923,14 @@ function isForeignFrame(rulesText = "") {
       });
     };
 
-    if (!newPasswordMenu && currentGroup === "login" && suggestions.length >= 3) {
+    if (emailPicker || (!newPasswordMenu && currentGroup === "login" && suggestions.length >= 3)) {
       const searchWrap = document.createElement("div");
       searchWrap.style.cssText = "padding:7px 8px 4px;flex:0 0 auto;";
       const searchInput = document.createElement("input");
       searchInput.type = "search";
       searchInput.dataset.lvPopupSearch = "1";
-      searchInput.placeholder = "Filtrer les comptes…";
+      searchInput.placeholder = emailPicker ? emailLabel("search") : "Filtrer les comptes…";
+      searchInput.setAttribute("aria-label", searchInput.placeholder);
       searchInput.value = popupSearchQuery;
       searchInput.style.cssText = [
         "width:100%",
@@ -1881,7 +1950,7 @@ function isForeignFrame(rulesText = "") {
         paintPopup();
       });
       searchInput.addEventListener("keydown", (event) => {
-        if (currentGroup === "card" && !event.isTrusted) return;
+        if ((emailPicker || currentGroup === "card") && !event.isTrusted) return;
         const visible = getFilteredPopupSuggestions();
         if (event.key === "ArrowDown") {
           event.preventDefault();
@@ -1922,7 +1991,7 @@ function isForeignFrame(rulesText = "") {
 
     if (!visibleSuggestions.length) {
       const empty = document.createElement("div");
-      empty.textContent = suggestionsError
+      empty.textContent = emailPicker ? emailPicker.note || emailLabel("empty") : suggestionsError
         ? suggestionsError
         : popupSearchQuery.trim() || fieldTypedQuery.trim()
           ? "Aucun identifiant correspondant."
@@ -2035,7 +2104,7 @@ function isForeignFrame(rulesText = "") {
         `color:${isSelected ? "#ffffff" : fg}`,
       ].join(";");
 
-      const badge = buildRichEntryIcon(entry, isSelected);
+      const badge = entry._type === "email" ? null : buildRichEntryIcon(entry, isSelected);
 
       const meta = document.createElement("div");
       meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;";
@@ -2052,8 +2121,14 @@ function isForeignFrame(rulesText = "") {
           : entry.subtitle || (entry._type === "card" ? entry.brand || "Carte" : "Identité");
       detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
-      meta.append(title, detail);
-      row.append(badge, meta);
+      meta.append(title);
+      if (badge) {
+        meta.append(detail);
+        row.append(badge);
+      } else {
+        row.title = entry.title;
+      }
+      row.append(meta);
 
       let statusTag = null;
       let statusTone = "";
@@ -2079,7 +2154,7 @@ function isForeignFrame(rulesText = "") {
         row.append(otpTag);
       }
 
-      const starEl = badge.querySelector("span[title='Favori']");
+      const starEl = badge?.querySelector("span[title='Favori']");
       rowRefs.push({
         row,
         detail,
@@ -2096,7 +2171,7 @@ function isForeignFrame(rulesText = "") {
         }
       });
       row.addEventListener("mousedown", (event) => {
-        if (event.button !== 0 || ((newPasswordMenu || entry._type === "card") && !event.isTrusted)) return;
+        if (event.button !== 0 || ((newPasswordMenu || entry._type === "card" || entry._type === "email") && !event.isTrusted)) return;
         event.preventDefault();
         chooseSuggestion(entry);
       });
@@ -2104,7 +2179,7 @@ function isForeignFrame(rulesText = "") {
     });
 
     // A locked account hides its logins, not the suggestions of the open ones: say so under them.
-    if (visibleSuggestions.length && suggestionsError) {
+    if (!emailPicker && visibleSuggestions.length && suggestionsError) {
       const note = document.createElement("div");
       note.textContent = suggestionsError;
       note.style.cssText = `font-size:11.5px;line-height:1.35;color:${sub};padding:8px 9px 4px;`;
@@ -2145,11 +2220,35 @@ function isForeignFrame(rulesText = "") {
       '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg><span>Outils</span>';
     toolsBtn.addEventListener("mousedown", (event) => {
       event.preventDefault();
+      if (emailPicker) {
+        popupSearchQuery = emailPicker.previousQuery;
+        emailPicker = null;
+      }
       popupViewMode = "tools";
       paintPopup();
     });
 
-    // The header already names LocalVault: the footer only holds the tools.
+    if (emailPicker || canOfferEmails(currentField)) {
+      const more = toolsBtn.cloneNode(false);
+      more.style.marginRight = "auto";
+      more.style.minWidth = "24px";
+      more.style.justifyContent = "center";
+      more.title = emailLabel(emailPicker ? "back" : "more");
+      more.setAttribute("aria-label", more.title);
+      more.textContent = emailPicker ? "‹ " + more.title : "+";
+      if (!emailPicker) more.style.fontSize = "15px";
+      more.dataset.lvEmails = "1";
+      more.addEventListener("mousedown", event => event.preventDefault());
+      more.addEventListener("click", event => {
+        if (!event.isTrusted) return;
+        if (!emailPicker) return showEmailPicker();
+        popupSearchQuery = emailPicker.previousQuery;
+        activeIndex = emailPicker.previousIndex;
+        emailPicker = null;
+        paintPopup();
+      });
+      footer.append(more);
+    }
     footer.append(toolsBtn);
     popup.append(footer);
 
@@ -2169,6 +2268,8 @@ function isForeignFrame(rulesText = "") {
 
   function chooseSuggestion(entry) {
     if (!currentField) return;
+    if (entry._type === "email") return chooseEmail(entry.title);
+    if (emailPicker) return;
     if (entry._type === "generate") return fillGeneratedPassword();
     if (entry._type === "usual-password") {
       const field = currentField;
@@ -5700,7 +5801,7 @@ function isForeignFrame(rulesText = "") {
       } else dismissChildMenu();
       return;
     }
-    if (event.target === popupHost || (currentGroup === "card" && !event.isTrusted)) return;
+    if (event.target === popupHost || ((emailPicker || currentGroup === "card") && !event.isTrusted)) return;
     if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
     handlePopupKey(event.key, () => event.preventDefault());
   });
