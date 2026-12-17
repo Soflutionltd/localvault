@@ -52,6 +52,7 @@ function isForeignFrame(rulesText = "") {
       quickVisibilityObserver.disconnect();
       quickIntersectionObserver?.disconnect();
       quickAccountObserver.disconnect();
+      saveErrorObserver.disconnect();
       quickHost.remove();
     } catch {}
   }
@@ -3238,7 +3239,7 @@ function isForeignFrame(rulesText = "") {
 
   function hasVisibleLoginError(submittedUrl = "") {
     const errorPattern =
-      /(mot de passe.*(incorrect|erron[eé]|invalide|faux)|incorrect password|wrong password|invalid password|invalid credentials|identifiant.*incorrect|couldn['’]t sign you in|[eé]chec de connexion|password you['’]?ve entered is incorrect|bad credentials|authentication failed)/i;
+      /(mot de passe.*(incorrect|erron[eé]|invalide|faux)|pas le bon mot de passe|mot de passe (?:que vous avez saisi )?n['’]est pas (?:correct|valide)|incorrect password|wrong password|invalid password|password (?:is incorrect|isn['’]t correct)|invalid credentials|identifiant.*incorrect|couldn['’]t sign you in|[eé]chec de connexion|password you['’]?ve entered is incorrect|bad credentials|authentication failed)/i;
     const alerts = document.querySelectorAll(
       '[role="alert"], [aria-live="assertive"], [aria-invalid="true"], [data-testid*="error" i], .error, [class*="error" i]',
     );
@@ -3282,7 +3283,15 @@ function isForeignFrame(rulesText = "") {
     });
   }
 
+  // A redirect or a slow response can report rejection after the submit timer.
+  const saveErrorObserver = new MutationObserver(() => {
+    if (activeSaveCandidate?.submitted && !saveOffer?.saving && hasVisibleLoginError()) {
+      dismissSaveFloatingBanner();
+    }
+  });
+
   function dismissSaveFloatingBanner(clearPending = true) {
+    saveErrorObserver.disconnect();
     clearTimeout(saveExpiryTimer);
     if (savePort) {
       try { savePort.postMessage({type:"close"}); } catch {}
@@ -3351,6 +3360,15 @@ function isForeignFrame(rulesText = "") {
     if (saveOffer?.inline && !otpQrBannerActive) bannerHost.remove();
     saveOffer = null;
     activeSaveCandidate = candidate;
+    saveErrorObserver.disconnect();
+    if (candidate.submitted) {
+      if (hasVisibleLoginError()) return dismissSaveFloatingBanner();
+      if (document.body && document.querySelector('input[type="password"]')) {
+        saveErrorObserver.observe(document.body, {
+          subtree: true, childList: true, characterData: true, attributeFilter: ["aria-invalid", "hidden"],
+        });
+      }
+    }
     clearTimeout(saveExpiryTimer);
     const expiresAt = candidate.expiresAt || Date.now() + 180_000;
     saveExpiryTimer = setTimeout(() => {
@@ -3530,6 +3548,7 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (event.type !== "save") return;
+    if (offer.submitted && hasVisibleLoginError()) return dismissSaveFloatingBanner();
     const payload = event.payload;
     if (payload.vaultId && vaults.length && !vaults.some(v => v.id === payload.vaultId)) return;
     const password = payload.password ?? draftPassword(offer);

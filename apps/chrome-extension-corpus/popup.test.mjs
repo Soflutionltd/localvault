@@ -1480,6 +1480,47 @@ async function withSavePopup(testBody) {
   }
 }
 
+async function submitTestLogin(run) {
+  await run(`const form = document.querySelector('form');
+    form.onsubmit = event => event.preventDefault();
+    form.elements.email.value = 'member@example.org';
+    form.elements.password.value = 'Test-Entry';
+    form.requestSubmit();`);
+}
+
+async function expectPendingSave(expected) {
+  for (let attempt = 0; attempt < 75; attempt++) {
+    const pending = await control.evaluate("return chrome.storage.session.get('pendingSave').then(value => !!value.pendingSave)");
+    if (pending === expected) return;
+    await wait(40);
+  }
+  assert.fail(expected ? 'Submission not captured' : 'Unexpected pending save');
+}
+
+test('save popup discards rejected submissions after navigation', async () => {
+  await withSavePopup(async ({run}) => {
+    await submitTestLogin(run);
+    await expectPendingSave(true);
+    await run("setTimeout(() => location.replace('33-rejected-login.html'), 10)");
+    await expectPendingSave(false);
+    assert.equal(await popup('!!view.document.querySelector("#save-view")'), null);
+  });
+});
+
+test('save popup closes on a delayed password rejection', async () => {
+  await withSavePopup(async ({run, trigger}) => {
+    await submitTestLogin(run);
+    await until(trigger);
+    await wait(1250);
+    await expectPendingSave(true);
+    await until(trigger);
+    await run(`document.querySelector('[name=password]').setAttribute('aria-invalid', 'true')`);
+    await expectPendingSave(false);
+    for (let attempt = 0; attempt < 50 && await popup('true'); attempt++) await wait(30);
+    assert.equal(await popup('true'), null);
+  });
+});
+
 test('save popup groups writable vaults below the trigger and saves the last submitted value', async () => {
   await withSavePopup(async ({run, root, trigger, click, saved}) => {
     await run(`document.querySelector('[name=email]').value='test@example.org';
