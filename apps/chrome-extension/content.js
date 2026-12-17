@@ -3237,12 +3237,12 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
+  const loginErrorSelector = '[role="alert"], [aria-live="assertive"], [aria-invalid="true"], [data-testid*="error" i], .error, [class*="error" i]';
+
   function hasVisibleLoginError(submittedUrl = "") {
     const errorPattern =
       /(mot de passe.*(incorrect|erron[eé]|invalide|faux)|pas le bon mot de passe|mot de passe (?:que vous avez saisi )?n['’]est pas (?:correct|valide)|incorrect password|wrong password|invalid password|password (?:is incorrect|isn['’]t correct)|invalid credentials|identifiant.*incorrect|couldn['’]t sign you in|[eé]chec de connexion|password you['’]?ve entered is incorrect|bad credentials|authentication failed)/i;
-    const alerts = document.querySelectorAll(
-      '[role="alert"], [aria-live="assertive"], [aria-invalid="true"], [data-testid*="error" i], .error, [class*="error" i]',
-    );
+    const alerts = document.querySelectorAll(loginErrorSelector);
     for (const el of alerts) {
       if (!(el instanceof HTMLElement) || !isElementVisible(el)) continue;
       if (el.getAttribute("aria-invalid") === "true" && el instanceof HTMLInputElement) {
@@ -3278,14 +3278,30 @@ function isForeignFrame(rulesText = "") {
   }
 
   // A redirect or a slow response can report rejection after the submit timer.
-  const saveErrorObserver = new MutationObserver(() => {
-    if (activeSaveCandidate?.submitted && !saveOffer?.saving && hasVisibleLoginError()) {
-      dismissSaveFloatingBanner();
-    }
+  let saveErrorFrame = 0;
+  const saveErrorObserver = new MutationObserver(records => {
+    if (saveErrorFrame || !activeSaveCandidate?.submitted || saveOffer?.saving) return;
+    // Ignore unrelated animations on the signed-in page.
+    const relevant = records.some(record => {
+      const node = record.target instanceof Element ? record.target : record.target.parentElement;
+      return node?.closest(loginErrorSelector + ', form, [role="dialog"]') ||
+        (record.type === "attributes" && node?.querySelector(loginErrorSelector + ', input[type="password"]')) ||
+        [...record.addedNodes].some(child => child instanceof Element &&
+          (child.matches(loginErrorSelector) || child.querySelector(loginErrorSelector + ', input[type="password"]')));
+    });
+    if (!relevant) return;
+    saveErrorFrame = requestAnimationFrame(() => {
+      saveErrorFrame = 0;
+      if (activeSaveCandidate?.submitted && !saveOffer?.saving && hasVisibleLoginError()) {
+        dismissSaveFloatingBanner();
+      }
+    });
   });
 
   function dismissSaveFloatingBanner(clearPending = true) {
     saveErrorObserver.disconnect();
+    cancelAnimationFrame(saveErrorFrame);
+    saveErrorFrame = 0;
     clearTimeout(saveExpiryTimer);
     if (savePort) {
       try { savePort.postMessage({type:"close"}); } catch {}
@@ -3357,9 +3373,10 @@ function isForeignFrame(rulesText = "") {
     saveErrorObserver.disconnect();
     if (candidate.submitted) {
       if (hasVisibleLoginError()) return dismissSaveFloatingBanner();
-      if (document.body && document.querySelector('input[type="password"]')) {
+      if (document.body) {
         saveErrorObserver.observe(document.body, {
-          subtree: true, childList: true, characterData: true, attributeFilter: ["aria-invalid", "hidden"],
+          subtree: true, childList: true, characterData: true,
+          attributeFilter: ["aria-invalid", "hidden", "class", "style"],
         });
       }
     }

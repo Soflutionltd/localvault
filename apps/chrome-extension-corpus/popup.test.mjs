@@ -1521,6 +1521,22 @@ test('save popup closes on a delayed password rejection', async () => {
   });
 });
 
+test('save popup catches a rejection mounted late and revealed by a CSS change', async () => {
+  await withSavePopup(async ({run, trigger}) => {
+    await submitTestLogin(run);
+    await run("document.querySelector('form').remove()");
+    await until(trigger);
+    await run(`document.body.insertAdjacentHTML('beforeend',
+      '<form style="display:none"><p role="alert">Incorrect password</p></form>')`);
+    await wait(100);
+    await expectPendingSave(true);
+    await run("document.querySelector('form').style.display = 'block'");
+    await expectPendingSave(false);
+    for (let attempt = 0; attempt < 50 && await popup('true'); attempt++) await wait(30);
+    assert.equal(await popup('true'), null);
+  });
+});
+
 async function setupLoginHistory(fixture, items, preview = true) {
   fixture.preview = preview;
   fixture.lockedAccounts = ['Studio'];
