@@ -839,8 +839,13 @@ function isForeignFrame(rulesText = "") {
   let paymentSource = null;
   let cardRequest = 0;
   let identityRequest = 0;
+  let loginRequest = 0;
   const cardLocale = ["en", "fr", "es", "it", "de", "pt"].indexOf((ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0]);
   const accountText = {
+    loading: [
+      "Looking for accounts…", "Recherche de comptes…", "Buscando cuentas…",
+      "Ricerca di account…", "Konten werden gesucht…", "A procurar contas…",
+    ][Math.max(0, cardLocale)],
     opening: [
       "Opening your accounts…", "Ouverture de vos comptes…", "Abriendo sus cuentas…",
       "Apertura degli account…", "Konten werden geöffnet…", "A abrir as suas contas…",
@@ -928,6 +933,7 @@ function isForeignFrame(rulesText = "") {
       sendRuntimeMessage({ cmd: "payment-menu", token, quickFillIfSingle, forceOpen, userAsked });
       return;
     }
+    const lookup = ++loginRequest;
     paymentAnchor = options.paymentAnchor || null;
     currentField = target;
     currentDetailedKind = detailedKind;
@@ -1133,8 +1139,19 @@ function isForeignFrame(rulesText = "") {
       controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
     const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
 
-    askExtension({ cmd: "matches", url: location.href }, (response) => {
-      if (currentField !== target || !target.isConnected || currentGroup !== group) return;
+    const lookupUrl = location.href;
+    const active = () => lookup === loginRequest && currentField === target && target.isConnected &&
+      currentGroup === group && location.href === lookupUrl && !pageExcluded && prefs.desktopIntegration;
+    const loading = window.setTimeout(() => {
+      if (!active() || popupHost.isConnected || (!userAsked && target.getRootNode().activeElement !== target)) return;
+      suggestions = [];
+      suggestionsError = accountText.loading;
+      placePopup(target);
+      paintPopup();
+    }, 140);
+    askExtension({ cmd: "matches", url: lookupUrl }, (response) => {
+      window.clearTimeout(loading);
+      if (!active()) return;
       if (isLockedResponse(response)) {
         handleLockedFieldResponse(response);
         return;
@@ -1150,7 +1167,7 @@ function isForeignFrame(rulesText = "") {
         placePopup(target);
         paintPopup();
         window.setTimeout(() => {
-          if (currentField !== target || !target.isConnected) return;
+          if (!active()) return;
           openSuggestionsForField(target, { ...options, forceOpen: true, openingRetries: openingRetries + 1 });
         }, 500);
         return;
@@ -1161,13 +1178,13 @@ function isForeignFrame(rulesText = "") {
           ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
           : "";
       // LocalVault was unlocked after the page loaded: the quick sign-in bar shows up now.
-      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck();
+      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck(response);
       const loginSuggestions = list
         .filter((item) => group !== "totp" || item.has_totp)
         .map((item) => ({ ...item, _type: "login" }));
 
       const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true) => {
-        if (currentField !== target || !target.isConnected || currentGroup !== group) return;
+        if (!active()) return;
         suggestions = combinedSuggestions;
         activeIndex = 0;
         const visible = getFilteredPopupSuggestions();
@@ -1191,6 +1208,7 @@ function isForeignFrame(rulesText = "") {
         (detailedKind === "email" || detailedKind === "username");
       if (hasIdentitySiblings || signupIdentities) {
         askExtension({ cmd: "autofill_profiles" }, (profileResponse) => {
+          if (!active()) return;
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities
@@ -1253,6 +1271,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function closePopup() {
+    loginRequest++;
     identityRequest++;
     cardRequest++;
     notifyPaymentMenu(false);
@@ -5193,7 +5212,7 @@ function isForeignFrame(rulesText = "") {
     requestAnimationFrame(() => searchInput.focus());
   }
 
-  function scheduleQuickSignInCheck() {
+  function scheduleQuickSignInCheck(fieldResult = null) {
     if (
       foreign ||
       window !== window.top ||
@@ -5204,7 +5223,7 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (quickCheckTimer) clearTimeout(quickCheckTimer);
-    quickCheckTimer = setTimeout(() => {
+    const check = () => {
       quickCheckTimer = null;
       const pageKey = `${location.origin}${location.pathname}`;
       if (quickDismissedKey === pageKey) return;
@@ -5217,8 +5236,10 @@ function isForeignFrame(rulesText = "") {
       }
       const nextTyped =
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
-      sendRuntimeMessage({ cmd: "matches", url: location.href }, (response) => {
-        if (!ctx.primaryField.isConnected) return;
+      const lookupUrl = location.href;
+      const render = (response) => {
+        if (!ctx.primaryField.isConnected || lookupUrl !== location.href || quickDismissedKey === pageKey ||
+            (quickExpanded && quickHost.isConnected)) return;
         const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";
         quickAccountObserver.disconnect();
         quickAccountField = ctx.passwordField;
@@ -5252,8 +5273,12 @@ function isForeignFrame(rulesText = "") {
         quickTypedQuery = nextTyped;
         quickPreferredUsername = nextPreferred;
         if (!same) paintQuickSignIn();
-      });
-    }, 260);
+      };
+      if (fieldResult) render(fieldResult);
+      else sendRuntimeMessage({ cmd: "matches", url: lookupUrl }, render);
+    };
+    if (fieldResult) check();
+    else quickCheckTimer = setTimeout(check, 260);
   }
 
   /** Ends a multi-page sign-in without filling anything, and says why. @param {string} reason */

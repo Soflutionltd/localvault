@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { startTestSession } from 'rocketwright/testing';
 
 // Run the real action popup and service worker. Never connect to a real vault.
@@ -69,6 +70,11 @@ before(async () => {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
+        if (fixture.matchDelay && command.cmd === "matches") {
+          const {reads = 0} = await chrome.storage.session.get("reads");
+          await chrome.storage.session.set({reads: reads + 1});
+          await new Promise(resolve => setTimeout(resolve, fixture.matchDelay));
+        }
         if (command.cmd === "autofill_profiles") {
           if (fixture.opening) {
             await chrome.storage.local.set({fixture:{...fixture,opening:false}});
@@ -218,6 +224,9 @@ test('the popup renders before a slow host replies', async (t) => {
   t.diagnostic('Loading UI after ' + elapsed + ' ms');
   assert.equal(await popup('view.lightweightBoot'), true);
   await wait(100);
+  assert.equal(await popup("!!view.document.querySelector('#left-pane')"), false);
+  await wait(950);
+  assert.doesNotMatch(await popup("view.document.body.innerText"), /Autoriser|autorisation/i);
   assert.equal(await popup("!!view.document.querySelector('#left-pane')"), false);
   await popup('view.close()');
 });
@@ -654,6 +663,77 @@ test('Google logins use one bundled icon across domains, generic titles and cach
     await popup('view.close()');
     await page.close();
     await control.evaluate("return chrome.storage.local.remove(['fixture', 'iconTab'])");
+  }
+});
+
+test('foreground searches pass badges without crossing writes or sharing stale results', async () => {
+  const source = readFileSync(new URL('../chrome-extension/background.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function queueNative(');
+  const end = source.indexOf('\n}', start) + 2;
+  assert.ok(start > 0 && end > start);
+  const nativeQueue = [];
+  const worker = {nativeQueue, nativeInFlight:null, scopeGeneration:0, lockGeneration:0, nextNativeReqId:1,
+    structuredClone, setTimeout(){}, NATIVE_QUEUE_WAIT_MS:30000, pumpNativeQueue(){}};
+  runInNewContext(source.slice(start, end), worker);
+  const request = (url, background = false, account = 'one') =>
+    worker.queueNative({cmd:'matches', url, scope_account_id:account, vault_ids:['v']}, background);
+  const initial = request('active', true);
+  worker.nativeInFlight = nativeQueue.shift();
+  worker.queueNative({cmd:'status'});
+  const joined = request('active');
+  assert.deepEqual(nativeQueue.map(entry => entry.command.cmd), ['status']);
+  nativeQueue.shift().resolve({ok:true});
+  worker.nativeInFlight.resolve({matches:[{id:'one'}]});
+  worker.nativeInFlight = null;
+  (await initial).matches[0].id = 'changed';
+  assert.equal((await joined).matches[0].id, 'one');
+  request('active');
+  worker.queueNative({cmd:'save'});
+  request('badge', true);
+  request('active', true);
+  request('active');
+  request('other');
+  request('active', false, 'two');
+  worker.scopeGeneration++;
+  request('active');
+  worker.lockGeneration++;
+  request('active');
+  assert.deepEqual(nativeQueue.map(({command}) => command.url || command.cmd),
+    ['active', 'save', 'active', 'other', 'active', 'active', 'active', 'badge']);
+  for (const entry of nativeQueue) entry.resolve({ok:false});
+});
+
+test('a slow login lookup serves the badge, field and banner together', async (t) => {
+  const fixture = {matchDelay: 550, accounts:[], vaults:[], items:[
+    {account_id:'demo', vault_id:'v', id:'login', title:'Example', kind:'login',
+      username:'member@example.org', has_password:true, has_totp:true},
+  ]};
+  await control.evaluate("return chrome.storage.session.remove('reads')");
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    const start = Date.now();
+    await run('fieldMenu.startLogin(); fieldMenu.startLogin()');
+    let menuAt, accountAt, bannerAt;
+    while (Date.now() - start < 6000) {
+      const [menu, banner] = await run('return [fieldMenu.text(), fieldMenu.banner()]');
+      if (menu) menuAt ??= Date.now() - start;
+      if (menu.includes('member@example.org')) accountAt ??= Date.now() - start;
+      if (banner.includes('member@example.org')) bannerAt ??= Date.now() - start;
+      if (accountAt && bannerAt) break;
+      await wait(20);
+    }
+    await wait(360);
+    const reads = await control.evaluate("return chrome.storage.session.get('reads').then(entry => entry.reads)");
+    t.diagnostic(JSON.stringify({menuAt, accountAt, bannerAt, reads}));
+    assert.ok(accountAt && bannerAt);
+    assert.ok(menuAt < accountAt);
+    assert.equal(reads, 1);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });
 

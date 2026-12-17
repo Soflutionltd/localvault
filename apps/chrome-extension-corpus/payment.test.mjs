@@ -29,7 +29,7 @@ try {
       "Postal code": "12345", Country: "France", Password: "NEVER_FILL" }) },
   };
   const answers = { cards: [card, { ...card, id: "second", subtitle: "Visa •••• 7777", last4: "7777" }], identities: [person] };
-  await writeFile(worker, source.replace("function queueNative(command) {", `
+  await writeFile(worker, source.replace("function queueNative(command, backgroundMatch = false) {", `
     async function queueNative(command) {
       if (command.cmd === "reveal" && globalThis.dropReveal) {
         globalThis.dropReveal = false;

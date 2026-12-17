@@ -672,9 +672,10 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   }).catch(() => {});
 });
 
-async function sendNative(command) {
+async function sendNative(command, backgroundMatch = false) {
   if (!scopedCommands.has(command.cmd)) return queueNative(command);
   const generation = scopeGeneration;
+  const lock = lockGeneration;
   const empty = { ok: false, matches: [], items: [], identities: [], cards: [], error: "Coffre indisponible." };
   try {
     const stored = await chrome.storage.local.get([SCOPE_KEY, "lv_prefs"]);
@@ -690,9 +691,10 @@ async function sendNative(command) {
           (enabled.length && !enabled.includes(vaultId))) return empty;
       ids = [vaultId];
     }
-    if (generation !== scopeGeneration) return empty;
-    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId });
-    if (generation !== scopeGeneration) return empty;
+    const stale = () => generation !== scopeGeneration || (command.cmd === "matches" && lock !== lockGeneration);
+    if (stale()) return empty;
+    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
+    if (stale()) return empty;
     if (ids.length && answer) {
       for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
         if (Array.isArray(answer[key])) {
@@ -733,7 +735,32 @@ function requestTouch(command) {
   });
 }
 
-function queueNative(command) {
+function queueNative(command, backgroundMatch = false) {
+  // Only live, identical lookups may join across a pending read-only status.
+  // Never cross writes or locks, cache replies or share per-tab ranking mutations.
+  let matchKey;
+  let index = nativeQueue.length;
+  if (command.cmd === "matches") {
+    const fields = Object.keys(command).filter(key => key !== "id" && command[key] !== undefined).sort();
+    matchKey = JSON.stringify([scopeGeneration, lockGeneration, fields.map(key => [key, command[key]])]);
+    let first = index;
+    while (first && nativeQueue[first - 1].command.cmd === "matches") first--;
+    if (!backgroundMatch) {
+      while (index > first && nativeQueue[index - 1].backgroundMatch) index--;
+    }
+    const waiting = nativeQueue.find((entry, pos) => pos >= first && entry.matchKey === matchKey);
+    const canJoin = nativeInFlight?.matchKey === matchKey && nativeQueue.slice(0, first).every(({ command }) =>
+      command.cmd === "status" && !command.account_id && !command.scope_account_id);
+    const shared = waiting || (canJoin ? nativeInFlight : null);
+    if (shared) {
+      if (waiting?.backgroundMatch && !backgroundMatch) {
+        waiting.backgroundMatch = false;
+        nativeQueue.splice(nativeQueue.indexOf(waiting), 1);
+        nativeQueue.splice(index, 0, waiting);
+      }
+      return new Promise(resolve => shared.followers.push(answer => resolve(structuredClone(answer))));
+    }
+  }
   // Many tabs can ask for the same status on startup. Only join requests which
   // have not yet been sent, so a later check never reuses a stale lock state.
   if (command.cmd === "status" && !command.account_id && !command.scope_account_id) {
@@ -753,6 +780,8 @@ function queueNative(command) {
     const entry = {
       id,
       command: payload,
+      matchKey,
+      backgroundMatch: Boolean(matchKey && backgroundMatch),
       followers: [],
       resolve(answer) {
         resolve(answer);
@@ -769,8 +798,7 @@ function queueNative(command) {
     }, NATIVE_QUEUE_WAIT_MS);
     // A user waiting for a card should not wait for badge searches in other tabs.
     // Keep the relative order of writes, locks and all other privileged requests.
-    let index = nativeQueue.length;
-    if (["status", "autofill_profiles", "reveal"].includes(command.cmd)) {
+    if (["status", "autofill_profiles", "reveal", "autofill_fill", "totp"].includes(command.cmd)) {
       while (index && nativeQueue[index - 1].command.cmd === "matches") index--;
     }
     nativeQueue.splice(index, 0, entry);
@@ -1078,7 +1106,7 @@ async function updateBadgeForTab(tabId, url) {
     cmd: "matches",
     url,
     vault_ids: prefs.enabledVaultIds,
-  });
+  }, true);
   if (!response || response.offline || response.hostMissing) {
     setActionLockIcon("offline");
     return;
@@ -1087,8 +1115,10 @@ async function updateBadgeForTab(tabId, url) {
     setActionLockIcon("locked");
     return;
   }
-  setActionLockIcon("unlocked");
-  cacheTabFaviconLocally(tabId, url).catch(() => {});
+  if (response.ok !== false) {
+    setActionLockIcon("unlocked");
+    cacheTabFaviconLocally(tabId, url).catch(() => {});
+  }
   if (response && response.browser_show_badge === false) {
     clearAllTabBadges();
     return;
@@ -1965,7 +1995,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       return;
     }
-    const response = await sendNative(command);
+    const backgroundMatch = message.cmd === "matches" && !popup && sender.tab?.active === false;
+    const response = await sendNative(command, backgroundMatch);
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
@@ -2019,7 +2050,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const frameUrl = message.url || "";
       const tabUrl = sender.tab?.url || "";
       if (tabUrl && frameUrl && baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
-        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl });
+        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl }, backgroundMatch);
         if (tabRes && Array.isArray(tabRes.matches) && tabRes.matches.length > 0) {
           const seenIds = new Set(merged.map((m) => m && m.id).filter(Boolean));
           merged = [

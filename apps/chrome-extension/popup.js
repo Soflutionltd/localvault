@@ -7,7 +7,6 @@ let statusState = {
   ok: false,
   unlocked: false,
   loading: true,
-  pendingApproval: false,
   hostMissing: false,
   offline: false,
   exists: true,
@@ -924,13 +923,6 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   if (!wasHydrated) {
     statusState.loading = true;
   }
-  statusState.pendingApproval = false;
-  const approvalHintTimer = setTimeout(() => {
-    if (statusState.loading) {
-      statusState.pendingApproval = true;
-      draw();
-    }
-  }, 900);
 
   let status = null;
   let scopeRes = null;
@@ -949,8 +941,6 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     }
   } catch (err) {
     status = { ok: false, offline: true, error: String(err && err.message ? err.message : err) };
-  } finally {
-    clearTimeout(approvalHintTimer);
   }
   if (currentLoadSeq !== loadSeq) return;
   if (scopeRes) {
@@ -988,7 +978,6 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     ok: unlocked,
     unlocked,
     loading: false,
-    pendingApproval: false,
     hostMissing: Boolean(status && status.hostMissing),
     offline: Boolean(status && status.offline),
     connectionError: status?.connection_error || "",
@@ -1355,7 +1344,7 @@ function renderTopbar() {
   brandBtn.title = statusState.unlocked ? "Comptes et coffres" : "Paramètres LocalVault";
   brandBtn.setAttribute("aria-label", brandBtn.title);
   const img = document.createElement("img");
-  img.src = statusState.unlocked ? "icons/icon-32.png" : "icons/icon-locked-32.png";
+  img.src = statusState.loading || statusState.unlocked ? "icons/icon-32.png" : "icons/icon-locked-32.png";
   img.alt = "LocalVault";
   brandBtn.append(img);
   const chev = el("span", "", "brand-chevrons");
@@ -3270,16 +3259,13 @@ function renderOffline(container) {
   card.append(brandIcon);
 
   if (statusState.loading) {
-    card.append(
-      el("h2", "Connexion à LocalVault…"),
-      el(
-        "p",
-        statusState.pendingApproval
-          ? "Si LocalVault demande une autorisation en haut de la fenêtre sur votre ordinateur, cliquez sur « Autoriser ». La connexion se fera automatiquement."
-          : "Liaison avec LocalVault sur votre ordinateur…",
-        "note",
-      ),
-    );
+    const checking = {
+      en: "Checking vault status…", fr: "Vérification de l’état du coffre…",
+      es: "Comprobando el estado de la bóveda…", it: "Verifica dello stato della cassaforte…",
+      de: "Tresorstatus wird geprüft…", pt: "A verificar o estado do cofre…",
+    };
+    const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+    card.append(el("h2", checking[language] || checking.en));
   } else if (statusState.hostMissing) {
     const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(
