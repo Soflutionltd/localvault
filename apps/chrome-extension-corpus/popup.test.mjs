@@ -175,6 +175,10 @@ before(async () => {
       addresses() { return [...popupShadow.querySelectorAll('span')].map(node => node.textContent).filter(text => text.endsWith('@example.org')); },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
+      hasBanner() { return quickHost.isConnected; },
+      hasLoginTarget() { return !!findPreferredField("login"); },
+      tryApiFill() { fillPasswordValue(document.getElementById("key"), "example"); },
+      hasSaveCandidate() { return !!lastTypedSaveCandidate; },
       badge(id) { openSuggestionsForField(document.getElementById(id), {quickFillIfSingle:true,userAsked:true,forceOpen:true}); },
       fillProfile(id) { revealAndFillIdentity('profile', document.getElementById(id)); },
       fillLogin(id) { revealAndFillLogin('login', document.getElementById(id), false); },
@@ -900,6 +904,53 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   }
 });
 
+test('quick sign-in leaves a signed-in workspace and never targets a masked API key', async () => {
+  const items = ['person', 'other'].map(id => ({
+    account_id:'demo', vault_id:'v', id, title:'Example', kind:'login',
+    username:id+'@example.org', has_password:true,
+  }));
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}], vaults:[{id:'v',name:'Test',account_id:'demo'}], items};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  const banner = () => run('return fieldMenu.hasBanner()');
+  try {
+    await run('fieldMenu.startLogin()');
+    for (let i=0; i<80 && !(await banner()); i++) await wait(35);
+    assert.ok(await banner());
+    await run('fieldMenu.expand()');
+    await page.evaluate(`history.replaceState(null, '', '/dashboard/settings?tab=ai');
+      document.body.innerHTML = '<nav><button>Se déconnecter</button></nav>' +
+        '<button>Se connecter avec un fournisseur</button><form>' +
+        '<label><span>Clé API</span><input id="key" type="password" placeholder="sk-ant-…" autocomplete="off"></label>' +
+        '<button disabled>Connecter</button></form>';
+      document.getElementById('key').focus();`);
+    await wait(600);
+    assert.equal(await banner(), false);
+    assert.equal(await run('return fieldMenu.badges()'), 0);
+    assert.equal(await run('return fieldMenu.hasLoginTarget()'), false);
+    await run('fieldMenu.tryApiFill()');
+    assert.equal(await page.evaluate("return document.getElementById('key').value"), "");
+    await page.evaluate(`const key = document.getElementById('key');
+      key.value = 'sample';
+      key.dispatchEvent(new Event('input',{bubbles:true}));`);
+    assert.equal(await run('return fieldMenu.hasSaveCandidate()'), false);
+    await page.evaluate(`document.querySelector('nav').remove();`);
+    await wait(500);
+    assert.equal(await banner(), false);
+    await page.evaluate(`document.body.innerHTML = '<a href="/logout">Sign out</a>' +
+      '<form><label>Password<input type="password"></label><button>Save</button></form>';`);
+    await wait(500);
+    assert.equal(await banner(), false);
+    await page.evaluate(`document.querySelector('form button').textContent = 'Sign in';`);
+    for (let i=0; i<80 && !(await banner()); i++) await wait(35);
+    assert.ok(await banner());
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
 test('admin page puts the administrator first in both menus and keeps service logins searchable', async () => {
   const items = [
     ['Member', 'aaa'], ['Portal', 'admin'], ['Review · MCP · test', 'mcp-review'],
@@ -1185,6 +1236,19 @@ test('save popup reuses the open window, replaces a generated password and reads
     await run("document.querySelector('[name=password]').value = 'Final-03'");
     await click('Enregistrer');
     assert.deepEqual(await saved(), {vault:'b', password:'Final-03'});
+  });
+});
+
+test('a password draft never reads a key from a repurposed input', async () => {
+  await withSavePopup(async ({run, trigger, click, saved}) => {
+    await run("fieldMenu.generate('First-01')");
+    await until(trigger);
+    await run(`const field = document.querySelector('[name=password]');
+      field.name = 'apiKey';
+      field.value = 'sample';
+      field.dispatchEvent(new Event('input',{bubbles:true}));`);
+    await click('Enregistrer');
+    assert.equal((await saved())?.password, 'First-01');
   });
 });
 

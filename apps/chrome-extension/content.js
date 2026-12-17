@@ -2409,6 +2409,10 @@ function isForeignFrame(rulesText = "") {
     return "";
   }
 
+  function isApiInput(element) {
+    return element instanceof HTMLInputElement && detect.isApiCredentialField(describeElement(element));
+  }
+
   function collectPasswordInputsInScope(scope, controls) {
     const seen = new Set();
     const out = [];
@@ -2418,7 +2422,7 @@ function isForeignFrame(rulesText = "") {
       out.push(el);
     };
     for (const input of scope.querySelectorAll('input[type="password"]')) {
-      pushIfValid(input);
+      if (!isApiInput(input)) pushIfValid(input);
     }
     const list = Array.isArray(controls) ? controls : collectFormControls(scope);
     for (const desc of list) {
@@ -2436,6 +2440,7 @@ function isForeignFrame(rulesText = "") {
    * @param {{ offerSave?: "now" | "once-sent" | "never" }} [options]
    */
   function fillPasswordValue(targetField, passwordValue, { offerSave = "now" } = {}) {
+    if (isApiInput(targetField)) return;
     const form = credentialForm(targetField);
     const scope = form || targetField.getRootNode();
     const passwords = form
@@ -2509,7 +2514,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
-    if (foreign) return;
+    if (foreign || isApiInput(field)) return;
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
       if (!item || item.ok === false) {
         closePopup();
@@ -2519,7 +2524,7 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       // Recheck after the asynchronous host call, including remembered OTPs.
-      if (!field?.isConnected) return;
+      if (!field?.isConnected || isApiInput(field)) return;
       if (
         (totpStep || field.type === "password") &&
         !accountMatches(detectDisplayedAccountEmail(field), item.username)
@@ -3383,12 +3388,18 @@ function isForeignFrame(rulesText = "") {
     return destination.vaultId;
   }
 
+  // A single-page app can repurpose the same masked input for a service key.
+  // In that case the draft still belongs to the original password.
+  function draftPassword(offer) {
+    const { candidate } = offer.model;
+    const field = sourceFields.get(candidate);
+    return !offer.submitted && field?.isConnected && !isApiInput(field) ? field.value : candidate.password;
+  }
+
   function postOffer() {
     if (!savePort || !saveOffer || saveOffer.saving) return false;
     try {
-      const {candidate} = saveOffer.model;
-      const field = sourceFields.get(candidate);
-      if (!saveOffer.submitted && field?.isConnected) candidate.password = field.value;
+      saveOffer.model.candidate.password = draftPassword(saveOffer);
       savePort.postMessage({type:"offer", id:saveOffer.id, model:saveOffer.model});
       saveOffer.presented = true;
       if (bannerShadow.firstChild === saveOffer.inline) bannerHost.remove();
@@ -3428,11 +3439,7 @@ function isForeignFrame(rulesText = "") {
     if (event.type !== "save") return;
     const payload = event.payload;
     if (payload.vaultId && vaults.length && !vaults.some(v => v.id === payload.vaultId)) return;
-    const field = sourceFields.get(candidate);
-    // Once submitted, a site can clear or replace the field. Only a live, unsubmitted
-    // draft should read the original control again. An explicit editor change wins.
-    const live = !offer.submitted && field?.isConnected ? field.value : candidate.password;
-    const password = payload.password ?? live;
+    const password = payload.password ?? draftPassword(offer);
     if (!password && !candidate.passwordless) return;
     offer.saving = true;
     sendRuntimeMessage({...payload, cmd:"save", url:cleanLoginUrl(candidate.url), password}, (res) => {
@@ -4990,6 +4997,15 @@ function isForeignFrame(rulesText = "") {
     });
   }
 
+  function hasVisibleSignOut() {
+    const signOut = /^(?:se déconnecter|déconnexion|log ?out|sign ?out)$/i;
+    for (const control of document.querySelectorAll('button, a[href], [role="button"], [role="menuitem"], input[type="submit"]')) {
+      const label = control.getAttribute("aria-label") || (control instanceof HTMLInputElement ? control.value : control.textContent);
+      if (signOut.test((label || "").trim()) && isElementVisible(control)) return true;
+    }
+    return false;
+  }
+
   function detectLoginPageContext() {
     if (foreign) return null;
     const activeModal = findActivePasswordModal(currentField);
@@ -5002,7 +5018,10 @@ function isForeignFrame(rulesText = "") {
 
     // Avoid triggering on signup / registration / reset password pages
     const primaryField = pw || user;
-    const root = activeModal || primaryField.form || document.body;
+    const form = credentialForm(primaryField);
+    const root = activeModal || form || document.body;
+    // Keep an explicit sign-in challenge available inside an account area.
+    if (!activeModal && !(form && hasLoginButton(form)) && hasVisibleSignOut()) return null;
     const rootText = (root?.innerText || "").slice(0, 2000);
     if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)), controls)) return null;
     if (!pw && detect.isSignup(rootText)) return null;
@@ -5046,7 +5065,7 @@ function isForeignFrame(rulesText = "") {
 
   function triggerQuickSignIn(item) {
     const ctx = detectLoginPageContext();
-    const target = ctx?.primaryField || findPreferredField("login");
+    const target = ctx?.primaryField;
     if (!target || (ctx?.passwordField && !accountMatches(detectDisplayedAccountEmail(ctx.passwordField), item.username))) {
       closeQuickSignIn(false);
       return;
@@ -5428,20 +5447,19 @@ function isForeignFrame(rulesText = "") {
       const request = ++quickRequest;
       quickCheckTimer = null;
       const pageKey = `${location.origin}${location.pathname}`;
-      if (quickDismissedKey === pageKey) return;
-      if (quickExpanded && quickHost.isConnected) return;
-
       const ctx = detectLoginPageContext();
-      if (!ctx) {
+      if (!ctx || quickDismissedKey === pageKey) {
         if (quickHost.isConnected) closeQuickSignIn(false);
+        quickMatches = [];
         return;
       }
+      if (quickExpanded && quickHost.isConnected) return;
       const nextTyped =
         ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
       const lookupUrl = location.href;
       const render = (response) => {
         if (request !== quickRequest || pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) return;
-        if (!ctx.primaryField.isConnected || lookupUrl !== location.href || quickDismissedKey === pageKey ||
+        if (!ctx.primaryField.isConnected || isApiInput(ctx.primaryField) || lookupUrl !== location.href || quickDismissedKey === pageKey ||
             (quickExpanded && quickHost.isConnected)) return;
         const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";
         quickAccountObserver.disconnect();
@@ -5648,7 +5666,7 @@ function isForeignFrame(rulesText = "") {
       if (foreign) return null;
       const root = scope || document;
       const passwords = queryOpen(root, 'input[type="password"]').filter(
-        el => el instanceof HTMLInputElement && el.value.length > 0 && isFieldVisible(el) &&
+        el => el instanceof HTMLInputElement && el.value.length > 0 && isFieldVisible(el) && !isApiInput(el) &&
           (root === document || credentialForm(el) === root),
       );
       if (!passwords.length) return null;
@@ -5682,7 +5700,7 @@ function isForeignFrame(rulesText = "") {
       const field = sourceFields.get(last);
       if (!field || !last || Date.now() - last.capturedAt > 60_000 || last.submitted) return null;
       if (scope !== document && field.form !== scope) return null;
-      if (field.isConnected && !field.value) return null;
+      if (field.isConnected && (isApiInput(field) || !field.value)) return null;
       if (field.isConnected) last.password = field.value;
       return last;
     }
@@ -5777,7 +5795,7 @@ function isForeignFrame(rulesText = "") {
               url: location.href,
             });
           }
-        } else if (target.type === "password") {
+        } else if (target.type === "password" && detailedKind !== "ignore") {
           if (!isProgrammaticFill) loginAutofilledAt = 0;
           lastTypedSaveCandidate = captureCurrentCredentials(credentialForm(target) || document);
           if (target === sourceFields.get(activeSaveCandidate) && saveOffer) {
@@ -5852,7 +5870,7 @@ function isForeignFrame(rulesText = "") {
         if (event.key !== "Enter") return;
         const target = event.composedPath()[0] || event.target;
         if (!(target instanceof HTMLInputElement)) return;
-        if (target.type === "password" && target.value) {
+        if (target.type === "password" && target.value && !isApiInput(target)) {
           const candidate = captureCurrentCredentials(credentialForm(target) || document);
           if (candidate) {
             lastTypedSaveCandidate = candidate;
@@ -5874,6 +5892,7 @@ function isForeignFrame(rulesText = "") {
         Date.now() - lastTypedSaveCandidate.capturedAt < 60_000
       ) {
         const field = sourceFields.get(lastTypedSaveCandidate);
+        if (field?.isConnected && isApiInput(field)) return;
         if (field?.isConnected) lastTypedSaveCandidate.password = field.value;
         commitSaveCandidate(lastTypedSaveCandidate, false);
       }
@@ -6113,7 +6132,7 @@ function isForeignFrame(rulesText = "") {
     if (
       currentField &&
       currentField.isConnected &&
-      isFieldVisible(currentField) &&
+      isFieldVisible(currentField) && !isApiInput(currentField) &&
       (!activeModal || composedContains(activeModal, currentField))
     ) {
       return currentField;

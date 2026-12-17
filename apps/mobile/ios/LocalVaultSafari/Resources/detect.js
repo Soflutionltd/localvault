@@ -170,11 +170,22 @@
     return kind;
   }
 
+  // Masked service credentials are not account passwords. Only inspect the
+  // field's own hints, never its value or a key mentioned elsewhere on the page.
+  function isApiCredentialField(field) {
+    if (!field || !["password", "text", ""].includes(norm(field.type || ""))) return false;
+    if (/^sk-(?:(?:ant|proj|or-v1|live|test)-)?(?:…|\.{3}|$)/i.test(String(field.placeholder || "").trim())) return true;
+    return [field.name, field.id, field.label, field.ariaLabel, field.placeholder, field.dataTestId].some(hint =>
+      hint && /\b(?:api\s*(?:key|token|secret)|cle\s*api|(?:access|refresh|bearer)\s*token|client\s*secret|jeton d['’]acces)\b/.test(
+        norm(hint).replace(/[_-]+/g, " "),
+      ));
+  }
+
   function classifyDetailedFieldIgnoringDelivery(field) {
     if (!field) return "ignore";
     const tag = norm(field.tagName || "input");
     const type = norm(field.type || (tag === "select" ? "select" : "text"));
-    if (tag !== "select" && IGNORED_TYPES.has(type)) return "ignore";
+    if (tag !== "select" && (IGNORED_TYPES.has(type) || isApiCredentialField(field))) return "ignore";
 
     const tokens = parseAutocompleteTokens(field.autocomplete);
     const autoToken = tokens[tokens.length - 1] || "";
@@ -2253,6 +2264,7 @@
     extractRecoveryCodesFromCandidates,
     evaluatePasswordStrength,
     formatTotpDisplay,
+    isApiCredentialField,
     isLoginSuggestion,
     rankLoginMatchesForQuery,
     matchDisplayedIdentityToEntry,

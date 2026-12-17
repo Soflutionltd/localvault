@@ -11,6 +11,20 @@ github.io
 !www.ck
 `;
 
+test("masked API keys never take part in credential pairing", () => {
+  for (const hints of [{label:"Clé API"}, {ariaLabel:"API key"}, {name:"apiKey"}, {id:"access_token"},
+    {name:"client-secret"}, {placeholder:"sk-ant-…"}, {placeholder:"sk-..."}, {placeholder:"sk-…"}]) {
+    const key = {type:"password", autocomplete:"off", ...hints};
+    assert.equal(detect.classifyDetailedField(key), "ignore");
+    assert.equal(detect.classifyDetailedField({...key, type:"text"}), "ignore");
+    const password = {type:"password", autocomplete:"current-password", name:"password"};
+    assert.equal(detect.pickStructuredFields([key,password]).login.password, password);
+    assert.equal(detect.pickFields([key]).password, null);
+  }
+  assert.equal(detect.classifyDetailedField({type:"password", label:"Account password", autocomplete:"off"}), "password");
+  assert.equal(detect.classifyDetailedField({type:"text", name:"token", autocomplete:"one-time-code"}), "totp");
+});
+
 test("tells a sign-in-with-another-service button from a login submit", () => {
   for (const label of ["Se connecter avec OpenRouter", "Continue with Google", "Sign in with Apple", "Connexion via Microsoft"]) {
     assert.equal(detect.isThirdPartySignInLabel(label), true, label);
