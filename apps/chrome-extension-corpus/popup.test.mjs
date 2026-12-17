@@ -69,7 +69,13 @@ before(async () => {
       const {fixture} = await chrome.storage.local.get("fixture");
       if (fixture) {
         const {accounts, vaults, items} = fixture;
-        if (command.cmd === "autofill_profiles") return {ok:true, identities:fixture.profiles || [], cards:[]};
+        if (command.cmd === "autofill_profiles") {
+          if (fixture.opening) {
+            await chrome.storage.local.set({fixture:{...fixture,opening:false}});
+            return {ok:true,identities:[],cards:[],accounts_opening:true};
+          }
+          return {ok:true, identities:fixture.profiles || [], cards:[]};
+        }
         if (command.cmd === "save") {
           await chrome.storage.session.set({savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
@@ -139,6 +145,7 @@ before(async () => {
       text() { return popupShadow.textContent; },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
+      badge(id) { openSuggestionsForField(document.getElementById(id), {quickFillIfSingle:true,userAsked:true,forceOpen:true}); },
       fillProfile(id) { revealAndFillIdentity('profile', document.getElementById(id)); },
       fillLogin(id) { revealAndFillLogin('login', document.getElementById(id), false); },
       startLogin() {
@@ -1027,6 +1034,89 @@ test('new password stays within a composed form and requires a separate choice f
     for (let i=0;i<60 && !(await values())[1];i++) await wait(25);
     assert.deepEqual(await values(), ['new@example.org',' Test secret 5 ','']);
     assert.equal(await page.evaluate("return document.getElementById('host').shadowRoot.querySelector('input').value"),' Test secret 5 ');
+  });
+});
+
+test('registration with a separate public username suggests identities and a new password', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.opening = true;
+    fixture.items[0].username = 'private-name';
+    fixture.items[0].custom_fields = [{name:'E-mail',kind:'text',value:'demo@example.org'}];
+    fixture.items[0].custom_fields.push({name:'Ville',kind:'text',value:'Lyon'});
+    fixture.items.push({id:'login',kind:'login',title:'Existing login',account_id:'one',vault_id:'v',
+      username:'existing@example.org',has_password:true});
+    await set();
+    await page.evaluate(`document.body.innerHTML = \`
+      <h1>Inscription 100% gratuite</h1>
+      <form>
+        <label>E-mail<input type="email" name="email" placeholder="Par ex. johndoe@example.com"></label>
+        <label>Nom d'utilisateur<input name="username" placeholder="Visible par tous les membres"></label>
+        <label>Mot de passe<input name="password" type="password" placeholder="Longueur minimale : 6 caractères"></label>
+        <label>Emplacement<input name="location" placeholder="Entrez votre ville"></label>
+        <label>Âge<input type="number" name="age"></label>
+        <button>Continuer</button>
+      </form>\`;
+      document.querySelector('form').addEventListener('focusin',event => event.stopPropagation());`);
+    const focus = async (name, expected) => {
+      await page.evaluate("document.getElementsByName('" + name + "')[0].focus()");
+      for (let i=0;i<60 && !expected.test(await run('return fieldMenu.text()'));i++) await wait(25);
+      assert.match(await run('return fieldMenu.text()'), expected);
+    };
+    await focus('email', /Camille/);
+    assert.match(await run('return fieldMenu.text()'), /Identités/);
+    assert.doesNotMatch(await run('return fieldMenu.text()'), /Existing login/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','','','Lyon','']);
+    fixture.opening = false;
+    fixture.items[0].custom_fields.push({name:'Identifiant / Pseudo',kind:'text',value:'skyline'});
+    await page.evaluate("document.querySelector('h1').remove()");
+    await set();
+    await focus('username', /Camille/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[1];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','skyline','','Lyon','']);
+    await focus('password', /Générer un mot de passe fort/);
+    await run('fieldMenu.choose()');
+    assert.equal((await values())[2].length,20);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'),false);
+  });
+});
+
+test('the city badge on registration waits for consent and protects a public handle beside a login link', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.profiles = fixture.profiles.slice(0,1);
+    fixture.items[0].username = 'private-name';
+    fixture.items[0].custom_fields = [{name:'Ville',kind:'text',value:'Lyon'},
+      {name:'E-mail',kind:'text',value:'demo@example.org'},
+      {name:'Pseudo',kind:'text',value:'private@example.org'}];
+    await set();
+    await page.evaluate(`document.body.innerHTML =
+      '<form><input type="email"><input name="username" placeholder="Visible par tous les membres">' +
+      '<input type="password"><input id="city" autocomplete="address-level2">' +
+      '<button>Continuer</button><button type="button">Se connecter</button></form>';`);
+    await run("fieldMenu.badge('city')");
+    for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /Camille/);
+    assert.deepEqual(await values(), ['','','','']);
+    await run("fieldMenu.choose()");
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','','','Lyon']);
+  });
+});
+
+test('a sign-in next to a registration heading keeps its existing login menu', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items.push({id:'login',kind:'login',title:'Existing login',account_id:'one',vault_id:'v',
+      username:'existing@example.org',has_password:true});
+    await set();
+    await page.evaluate(`document.body.innerHTML =
+      '<h1>Inscription</h1><form><input type="email"><input name="username">' +
+      '<input type="password" autocomplete="current-password"><button>Se connecter</button></form>';
+      document.querySelector('input[type=password]').focus();`);
+    for (let i=0;i<60 && !/existing@example.org/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /existing@example.org/);
+    assert.doesNotMatch(await run('return fieldMenu.text()'), /Générer un mot de passe fort/);
   });
 });
 

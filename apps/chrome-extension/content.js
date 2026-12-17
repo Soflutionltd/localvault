@@ -429,17 +429,44 @@ function isForeignFrame(rulesText = "") {
     return { detailedKind, group, controls };
   }
 
-  function isNewPasswordContext(target, detailedKind) {
+  function hasLoginButton(root) {
+    const buttons = root.querySelectorAll('button, input[type="submit"]');
+    return Array.from(buttons).some(button =>
+      /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
+  }
+
+  function isPublicHandle(handle) {
+    if (!handle) return false;
+    const hints = [handle.placeholder, handle.label, handle.ariaLabel].join(" ");
+    return /visible (?:par tous|to (?:all|everyone))|public (?:user ?name|handle)|pseudo public/i.test(hints);
+  }
+
+  // Registration headings are often outside the form. Require a separate email, handle
+  // and password owned by this form before using a nearby heading or a public handle hint.
+  function isRegistrationWithHandle(target, controls) {
+    const form = credentialForm(target);
+    if (!form) return false;
+    const owned = (controls || collectFormControls(form)).filter(c => credentialForm(c.element) === form);
+    const { identity, login } = detect.pickStructuredFields(owned);
+    if (!identity.email || !identity.username || !login.password) return false;
+    if (owned.some(c => c.autocomplete?.split(/\s+/).includes("current-password"))) return false;
+    if (isPublicHandle(identity.username) || login.newPasswords.length) return true;
+    if (hasLoginButton(form)) return false;
+    const heading = form.parentElement?.querySelector(":scope > :is(h1, h2, [role=heading])");
+    return detect.isSignup(form.innerText) ||
+      Boolean(heading && (heading.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        detect.isSignup(heading.innerText));
+  }
+
+  function isNewPasswordContext(target, detailedKind, controls) {
     if (detailedKind === "new-password") return true;
     if (!(target instanceof HTMLInputElement) || target.type !== "password") return false;
     if (target.autocomplete.split(/\s+/).includes("current-password")) return false;
     const root = credentialForm(target) || document.body;
     // A login often links to registration in the same form.
     if (root.querySelector('input[autocomplete="new-password"]')) return false;
-    const buttons = root.querySelectorAll('button, input[type="submit"]');
-    const hasLoginSubmit = Array.from(buttons).some(button =>
-      /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
-    return detect.isSignupContext({ text: root.innerText || "", hasLoginSubmit });
+    return detect.isSignupContext({ text: root.innerText || "", hasLoginSubmit: hasLoginButton(root) }) ||
+      isRegistrationWithHandle(target, controls);
   }
 
   function scheduleScan() {
@@ -811,7 +838,22 @@ function isForeignFrame(rulesText = "") {
   let paymentAnchor = null;
   let paymentSource = null;
   let cardRequest = 0;
+  let identityRequest = 0;
   const cardLocale = ["en", "fr", "es", "it", "de", "pt"].indexOf((ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0]);
+  const accountText = {
+    opening: [
+      "Opening your accounts…", "Ouverture de vos comptes…", "Abriendo sus cuentas…",
+      "Apertura degli account…", "Konten werden geöffnet…", "A abrir as suas contas…",
+    ][Math.max(0, cardLocale)],
+    unavailable: [
+      "LocalVault did not respond. Try again shortly.",
+      "LocalVault n'a pas répondu. Réessayez dans un instant.",
+      "LocalVault no ha respondido. Vuelva a intentarlo en unos instantes.",
+      "LocalVault non ha risposto. Riprovi tra poco.",
+      "LocalVault hat nicht geantwortet. Versuchen Sie es gleich noch einmal.",
+      "O LocalVault não respondeu. Tente novamente dentro de instantes.",
+    ][Math.max(0, cardLocale)],
+  };
   const cardText = {
     incomplete: ["Could not fill the card. Check the form and try again.", "Remplissage impossible. Vérifiez le formulaire et réessayez.", "No se pudo rellenar la tarjeta. Revise el formulario e inténtelo de nuevo.", "Impossibile compilare i dati della carta. Verifichi il modulo e riprovi.", "Kartendaten konnten nicht ausgefüllt werden. Prüfen Sie das Formular und versuchen Sie es erneut.", "Não foi possível preencher o cartão. Verifique o formulário e tente novamente."][Math.max(0, cardLocale)],
     loading: ["Loading cards…","Chargement des cartes…","Cargando tarjetas…","Caricamento carte…","Karten werden geladen…","A carregar cartões…"][Math.max(0, cardLocale)],
@@ -864,10 +906,13 @@ function isForeignFrame(rulesText = "") {
 
   function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
-    const { detailedKind, group, controls } = options.paymentAnchor
+    const { detailedKind, group: detectedGroup, controls } = options.paymentAnchor
       ? { detailedKind: "cc-number", group: "card", controls: [] }
       : getFieldContext(target);
-    if (detailedKind === "ignore" || group === "ignore") return;
+    if (detailedKind === "ignore" || detectedGroup === "ignore") return;
+    const registration = !foreign && (detectedGroup === "identity" || detailedKind === "email" || detailedKind === "username") &&
+      isRegistrationWithHandle(target, controls);
+    const group = registration ? "identity" : detectedGroup;
 
     // Cross-origin frame policy: strictly payment fields only!
     if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(detailedKind))) return;
@@ -891,7 +936,7 @@ function isForeignFrame(rulesText = "") {
     popupViewMode = "list";
     popupGeneratedPassword = "";
     popupPreferIdentitiesFirst = false;
-    newPasswordMenu = !foreign && isNewPasswordContext(target, detailedKind);
+    newPasswordMenu = !foreign && isNewPasswordContext(target, detailedKind, controls);
 
     if (!foreign && group === "totp" && !forceOpen) {
       const hasPendingConfirm = Boolean(
@@ -1043,26 +1088,35 @@ function isForeignFrame(rulesText = "") {
     }
 
     if (group === "identity") {
-      askExtension({ cmd: "autofill_profiles" }, (response) => {
-        if (isLockedResponse(response)) {
-          handleLockedFieldResponse(response);
-          return;
-        }
-        const ids = response && Array.isArray(response.identities) ? response.identities : [];
-        suggestions = ids.map((id) => ({ ...id, _type: "identity" }));
-        suggestionsError = "";
-        activeIndex = 0;
-        if (quickFillIfSingle && suggestions.length === 1) {
-          chooseSuggestion(suggestions[0]);
-          return;
-        }
-        if (!suggestions.length && !forceOpen) {
-          closePopup();
-          return;
-        }
-        placePopup(target);
-        paintPopup();
-      });
+      // Do not let Enter select a previous field's login while the profiles load.
+      closePopup();
+      suggestions = [];
+      const request = ++identityRequest;
+      const active = () => request === identityRequest && currentField === target &&
+        target.isConnected && currentGroup === group;
+      const loadIdentities = (attempt) => {
+        if (!active()) return;
+        askExtension({ cmd: "autofill_profiles" }, response => {
+          if (!active()) return;
+          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          const failed = !Array.isArray(response.identities) || response.ok === false || response.offline;
+          const ids = failed ? [] : response.identities;
+          const opening = !ids.length && !failed && response.accounts_opening && attempt < 10;
+          suggestions = ids.map(id => ({ ...id, _type: "identity" }));
+          suggestionsError = opening ? accountText.opening
+            : !ids.length && (failed || response.profiles_unavailable || response.accounts_opening)
+              ? accountText.unavailable : "";
+          activeIndex = 0;
+          if (opening) window.setTimeout(() => loadIdentities(attempt + 1), 500);
+          if (!registration && !attempt && quickFillIfSingle && suggestions.length === 1) {
+            return chooseSuggestion(suggestions[0]);
+          }
+          if (!suggestions.length && !suggestionsError && !forceOpen) return closePopup();
+          placePopup(target);
+          paintPopup();
+        });
+      };
+      loadIdentities(0);
       return;
     }
 
@@ -1092,7 +1146,7 @@ function isForeignFrame(rulesText = "") {
       const openingRetries = Number(options.openingRetries || 0);
       if (list.length === 0 && response?.accounts_opening === true && openingRetries < 20) {
         suggestions = [];
-        suggestionsError = "Ouverture de vos comptes…";
+        suggestionsError = accountText.opening;
         placePopup(target);
         paintPopup();
         window.setTimeout(() => {
@@ -1102,7 +1156,7 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       suggestionsError = !Array.isArray(response?.matches)
-        ? String(response?.error || "").trim() || "LocalVault n'a pas répondu. Réessayez dans un instant."
+        ? String(response?.error || "").trim() || accountText.unavailable
         : list.length === 0 && lockedAccounts.length > 0
           ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
           : "";
@@ -1199,6 +1253,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function closePopup() {
+    identityRequest++;
     cardRequest++;
     notifyPaymentMenu(false);
     paymentAnchor = null;
@@ -2139,7 +2194,7 @@ function isForeignFrame(rulesText = "") {
   function fillGeneratedPassword() {
     if (!currentField) return;
     const generated = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true });
-    fillPasswordValue(currentField, generated);
+    fillPasswordValue(currentField, generated, { offerSave: isRegistrationWithHandle(currentField) ? "once-sent" : "now" });
     closePopup();
   }
 
@@ -2607,6 +2662,17 @@ function isForeignFrame(rulesText = "") {
       const controls = collectFormControls(scope).filter(control => belongs(control.element));
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
+      const registration = isRegistrationWithHandle(field, controls);
+      if (registration || isPublicHandle(structured.identity.username)) {
+        // Only use a deliberately saved alias, never the account identifier or email.
+        const fields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
+        const alias = fields.find(c => c?.kind === "text" &&
+          /^(pseudo|identifiant \/ pseudo|alias|handle|nickname|username|nom d['’]utilisateur)$/i.test(String(c.name || "").trim()));
+        const handle = String(alias?.value || "").trim();
+        const privateNames = [record["full-name"], record["given-name"], record["family-name"]];
+        record.username = handle.includes("@") || privateNames.some(name => name?.toLowerCase() === handle.toLowerCase())
+          ? "" : handle;
+      }
       const selectedEmail = controls.find(control => control.element === field && detect.classifyDetailedField(control) === "email");
       if (selectedEmail) structured.identity.email = selectedEmail;
 
@@ -2655,7 +2721,7 @@ function isForeignFrame(rulesText = "") {
           getFieldContext(field).group === "login"
             ? { username: filledName, url: location.href, at: Date.now(), form: field.form || null, field }
             : null;
-        if (!record.password && !changesPassword && !hostStatus.browser_autofill_only &&
+        if (!registration && !record.password && !changesPassword && !hostStatus.browser_autofill_only &&
             isSignupForm && allPasswordsEmpty && credentialForm(field)) {
           const generated = detect.generateSmartPassword({
             mode: "random",
@@ -4721,7 +4787,7 @@ function isForeignFrame(rulesText = "") {
     const primaryField = pw || user;
     const root = activeModal || primaryField.form || document.body;
     const rootText = (root?.innerText || "").slice(0, 2000);
-    if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)))) return null;
+    if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)), controls)) return null;
     if (!pw && detect.isSignup(rootText)) return null;
 
     // If only username/email is visible (multi-step login), require a login/next submit control
@@ -5264,7 +5330,7 @@ function isForeignFrame(rulesText = "") {
     }, 140);
   }
 
-  // Event listeners
+  // Listen during capture so validation widgets cannot swallow the field focus.
   document.addEventListener("focusin", (event) => {
     if (isProgrammaticFill) return;
     if (event.composedPath()[0] !== event.target) scheduleScan();
@@ -5278,7 +5344,7 @@ function isForeignFrame(rulesText = "") {
         paintQuickSignIn();
       }
     }
-  });
+  }, true);
 
   document.addEventListener(
     "input",
