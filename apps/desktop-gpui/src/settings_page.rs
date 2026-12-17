@@ -115,6 +115,15 @@ const PANES: [PaneEntry; 14] = [
     entry(Pane::About, "À propos", glyphs::INFO, 0x0ea5e9),
 ];
 
+// Sidebar and Appearance edits share the same read-modify-write lock.
+pub(crate) fn save_patch(engine: &Engine, patch: &Value) -> Result<Value, String> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _turn = SAVING.lock().unwrap_or_else(|err| err.into_inner());
+    let current = engine.run(Command::GetSettings)?;
+    let settings = logic::merged(current, patch)?;
+    engine.run(Command::SaveSettings { settings: Box::new(settings) })
+}
+
 const NO_ENGINE: &str = "Les réglages ne peuvent pas être enregistrés : le moteur n'est pas démarré.";
 
 /// One value a list of choices can save.
@@ -661,9 +670,6 @@ pub struct SettingsPage {
     focus: FocusHandle,
     /// Where the open pane is scrolled to: a pane opens at its top.
     scroll: ScrollHandle,
-    /// Held from the reading of the settings to their writing, so two changes made one after
-    /// the other never save over each other.
-    saving: Arc<Mutex<()>>,
     _watch: Vec<Subscription>,
 }
 
@@ -793,7 +799,6 @@ impl SettingsPage {
             manual_extension: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            saving: Arc::default(),
             _watch: watch,
         };
         page.load(window, cx);
@@ -1096,13 +1101,7 @@ impl SettingsPage {
         };
         let retention_changed = patch.get("activity_retention_days").is_some();
         let backup_changed = patch.get("auto_backup_enabled").is_some();
-        let turn = self.saving.clone();
-        let saving = cx.background_spawn(async move {
-            let _turn = turn.lock().unwrap_or_else(|err| err.into_inner());
-            let current = engine.run(Command::GetSettings)?;
-            let settings = logic::merged(current, &patch)?;
-            engine.run(Command::SaveSettings { settings: Box::new(settings) })
-        });
+        let saving = cx.background_spawn(async move { save_patch(&engine, &patch) });
         cx.spawn_in(window, async move |this, cx| {
             let saved = saving.await;
             this.update_in(cx, |this, window, cx| {

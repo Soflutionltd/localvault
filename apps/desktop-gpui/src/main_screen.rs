@@ -443,7 +443,8 @@ impl SortMode {
 /// The menu open over the screen, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popover {
-    Tags,
+    Sidebar(Option<Template>),
+    AddShortcut,
     Alerts(Uuid),
     Categories,
     Sort,
@@ -652,7 +653,7 @@ pub struct MainScreen {
     popover: Option<Popover>,
     tags_open: bool,
     tags_hidden: bool,
-    tags_position: Point<Pixels>,
+    sidebar_position: Point<Pixels>,
     /// A window opens on the account that was just unlocked.
     all_accounts: bool,
     /// The density of the list and the zoom the settings ask for.
@@ -785,7 +786,7 @@ impl MainScreen {
             origins: Default::default(),
             sessions: HashMap::new(),
             tags_hidden: snapshot.account_id.as_deref().is_some_and(|id| Self::hidden_tags_path(id).is_file()),
-            tags_position: point(px(0.), px(0.)),
+            sidebar_position: point(px(0.), px(0.)),
             account_id: snapshot.account_id,
             devices: None,
             accounts: None,
@@ -1555,7 +1556,7 @@ impl MainScreen {
         }
         self.account_rows = account_scope::rows(self.account_id.as_deref(), &settings);
         self.look = crate::look::Look::of(&settings);
-        self.sidebar_categories.clone_from(&settings.sidebar_categories);
+        self.apply_shortcuts(settings.sidebar_categories.clone(), window, cx);
         self.markdown_notes = settings.markdown_notes;
         self.check_health = settings.check_password_health;
         self.load_icons(settings.show_website_icons, cx);
@@ -1740,6 +1741,83 @@ impl MainScreen {
         cx.notify();
     }
 
+    fn set_shortcut(&mut self, kind: Template, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popover(cx);
+        let patch = serde_json::json!({"sidebar_categories": {kind.key(): pinned}});
+        let Some(engine) = self.engine.clone() else {
+            // The demo window has no backend and must never write the device settings.
+            let current = Settings { sidebar_categories: self.sidebar_categories.clone(), ..Settings::default() };
+            match crate::settings_page::logic::merged(serde_json::json!(current), &patch) {
+                Ok(settings) => self.apply_shortcuts(settings.sidebar_categories, window, cx),
+                Err(message) => self.show_toast(message.into(), cx),
+            }
+            return;
+        };
+        let saving = cx.background_spawn(async move { crate::settings_page::save_patch(&engine, &patch) });
+        cx.spawn_in(window, async move |this, cx| {
+            let saved = saving.await;
+            this.update_in(cx, |this, window, cx| match saved {
+                Ok(_) => this.apply_shortcuts(Settings::load().sidebar_categories, window, cx),
+                Err(message) => this.show_toast(message.into(), cx),
+            }).ok();
+        }).detach();
+    }
+
+    fn apply_shortcuts(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let removed_active = self.nav == Nav::All && self.category.is_some_and(|kind| {
+            self.is_pinned(kind) && !keys.iter().any(|key| key == kind.key())
+        });
+        self.sidebar_categories = keys;
+        if removed_active {
+            self.select_nav(Nav::All, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn sidebar_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tr = crate::language::tr;
+        let size = window.viewport_size();
+        let choosing = self.popover == Some(Popover::AddShortcut);
+        let width = px(290.).min(size.width - px(16.));
+        let height = px(if choosing { 408. } else { 132. }).min(size.height - px(16.));
+        let left = self.sidebar_position.x.min(size.width - width - px(8.)).max(px(8.));
+        let top = self.sidebar_position.y.min(size.height - height - px(8.)).max(px(8.));
+        let mut menu = Self::column_popover("sidebar-menu").left(left).top(top).w(width).max_h(height);
+        let available = || ALL.into_iter().filter(|kind| !self.is_pinned(*kind));
+        if choosing {
+            for kind in available() {
+                menu = menu.child(Self::column_popover_item((ElementId::from("pin"), kind.key()))
+                    .debug_selector(|| format!("pin-{}", kind.key()))
+                    .child(kind.art(17.))
+                    .child(kind.shortcut_label())
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(kind, true, window, cx))));
+            }
+        } else {
+            if let Some(Popover::Sidebar(Some(kind))) = self.popover {
+                menu = menu.child(Self::column_popover_item("unpin")
+                    .debug_selector(|| "unpin".to_string())
+                    .child(icon(paths::MINUS_CIRCLE, 14., secondary_color()))
+                    .child(tr("Remove from sidebar"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_shortcut(kind, false, window, cx))));
+            }
+            if available().next().is_some() {
+                menu = menu.child(Self::column_popover_item("add-section")
+                    .debug_selector(|| "add-section".to_string())
+                    .child(icon(paths::PLUS, 14., secondary_color()))
+                    .child(div().flex_1().child(tr("Add a section")))
+                    .child(icon(paths::CHEVRON_RIGHT, 12., tertiary_color()))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::AddShortcut, cx))));
+            }
+            menu = menu.child(Self::column_popover_item("sidebar-tags-change")
+                .child(if self.tags_hidden { tr("Show tags") } else { tr("Hide tags") })
+                .on_click(cx.listener(|this, _, window, cx| this.set_tags_hidden(!this.tags_hidden, window, cx))));
+        }
+        div().absolute().inset_0().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_popover(cx)))
+            .child(menu)
+    }
+
     fn sidebar(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let is = |nav: Nav| (!searching || nav == Nav::General) && self.nav == nav;
         let all = self.count(|_| true);
@@ -1790,7 +1868,20 @@ impl MainScreen {
                     Nav::All,
                     cx,
                 )
-                .child(Self::nav_count(all)),
+                .debug_selector(|| "nav-all".to_string())
+                .gap(px(4.))
+                .pr(px(2.))
+                .child(Self::nav_count(all))
+                .when(ALL.into_iter().any(|kind| !self.is_pinned(kind)), |row| row.child(
+                    icon_button("add-shortcut", paths::PLUS, 14., secondary_color())
+                        .size(px(22.))
+                        .debug_selector(|| "add-shortcut".to_string())
+                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.sidebar_position = event.position();
+                            this.toggle_popover(Popover::AddShortcut, cx);
+                        })),
+                )),
             )
             .children(crate::templates::ALL.into_iter().filter(|kind| self.is_pinned(*kind)).map(|kind| {
                 Self::nav_row(
@@ -1799,6 +1890,13 @@ impl MainScreen {
                     kind.shortcut_label().into(),
                     is(Nav::All) && self.category == Some(kind),
                 )
+                .debug_selector(|| format!("shortcut-{}", kind.key()))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.sidebar_position = event.position;
+                    this.popover = Some(Popover::Sidebar(Some(kind)));
+                    cx.notify();
+                }))
                 .child(Self::nav_count(self.count(|item| item.template == kind)))
                 .on_click(cx.listener(move |this, _, window, cx| this.select_scope(Nav::All, Some(kind), window, cx)))
             }))
@@ -1964,8 +2062,8 @@ impl MainScreen {
             .flex_col()
             .bg(rgba_hex(crate::ui::sidebar_color(), 0.86))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.tags_position = event.position;
-                this.popover = Some(Popover::Tags);
+                this.sidebar_position = event.position;
+                this.popover = Some(Popover::Sidebar(None));
                 cx.notify();
             }))
             .border_r_1()
@@ -3544,15 +3642,8 @@ impl Render for MainScreen {
                 )
             )
             .when(self.popover == Some(Popover::Account), |root| root.child(self.account_menu(cx)))
-            .when(self.popover == Some(Popover::Tags), |root| {
-                let top = self.tags_position.y.min(window.viewport_size().height - px(62.)).max(px(8.));
-                root.child(div().absolute().inset_0().occlude()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| this.close_popover(cx)))
-                    .child(Self::column_popover("sidebar-tags-menu").left(self.tags_position.x).top(top).w(px(196.))
-                        .child(Self::column_popover_item("sidebar-tags-change")
-                            .child(if self.tags_hidden { "Afficher les tags" } else { "Désactiver les tags" })
-                            .on_click(cx.listener(|this, _, window, cx| this.set_tags_hidden(!this.tags_hidden, window, cx))))))
+            .when(matches!(self.popover, Some(Popover::Sidebar(_) | Popover::AddShortcut)), |root| {
+                root.child(self.sidebar_menu(window, cx))
             })
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Media(form) => root.child(self.media_layer(form, cx)),
@@ -4025,6 +4116,41 @@ mod tests {
                 titles
             })
         };
+        // A shortcut changes the filter only. Both ways to pin a section share the same list.
+        let click = |cx: &mut gpui_kit::VisualTestContext, name: &'static str| {
+            let at = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let right_click = |cx: &mut gpui_kit::VisualTestContext, name: &'static str| {
+            let at = cx.debug_bounds(name).expect(name).center();
+            cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+            cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+        };
+        screen.update(cx, |screen, cx| {
+            screen.sidebar_categories = vec!["card".into()];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "shortcut-card");
+        assert!(titles(cx).len() < 8);
+        right_click(cx, "shortcut-card");
+        click(cx, "unpin");
+        assert!(cx.debug_bounds("shortcut-card").is_none());
+        assert_eq!(titles(cx).len(), 8);
+        right_click(cx, "nav-all");
+        click(cx, "add-section");
+        click(cx, "pin-card");
+        click(cx, "shortcut-card");
+        let filtered = titles(cx);
+        click(cx, "add-shortcut");
+        assert!(cx.debug_bounds("pin-card").is_none());
+        assert_eq!(titles(cx), filtered);
+        click(cx, "pin-password");
+        assert!(cx.debug_bounds("shortcut-password").is_some());
+        assert_eq!(titles(cx), filtered);
+        click(cx, "nav-all");
         assert_eq!(titles(cx).len(), 8);
         screen.update_in(cx, |screen, window, cx| {
             use super::{ItemKind, Template};

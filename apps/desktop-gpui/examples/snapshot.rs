@@ -74,7 +74,8 @@ pub(super) fn run() {
         }
     }
     let cards = std::env::args().nth(2).as_deref() == Some("--cards");
-    if insights || cards {
+    let shortcuts = std::env::args().nth(2).as_deref() == Some("--shortcuts");
+    if insights || cards || shortcuts {
         localvault_gpui::language::apply("fr");
     }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
@@ -149,6 +150,19 @@ pub(super) fn run() {
         click(&mut cx, 116., 69.);
         click(&mut cx, 90., 301.);
         shoot(&mut cx, "collections.png");
+        return;
+    }
+    if shortcuts {
+        shoot(&mut cx, "sidebar.png");
+        click(&mut cx, 207., 121.);
+        shoot(&mut cx, "sidebar-add.png");
+        click(&mut cx, 550., 260.);
+        cx.simulate_event(window.into(), MouseDownEvent {
+            button: MouseButton::Right,
+            position: point(px(105.), px(157.)),
+            ..Default::default()
+        });
+        shoot(&mut cx, "sidebar-remove.png");
         return;
     }
     if cards {
