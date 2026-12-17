@@ -75,6 +75,71 @@ let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
 let searchSeq = 0;
+let searchTimer;
+let searchPending = false;
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  searchSeq++;
+  searchPending = false;
+  searchQuery = "";
+  searchResults = [];
+}
+
+// Render authorized summaries immediately. The desktop can also match tags and
+// rank partial matches, so merge its answer after typing pauses.
+function catalogMatches(query) {
+  const terms = query.toLowerCase().split(/\s+/);
+  return allItems.filter(item => {
+    if (!matchesVaultScope(item) || item.archived || item.deleted) return false;
+    const text = [item.title, item.username, ...(item.urls || []), ...(item.tags || [])].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
+function updateGlobalSearch(value) {
+  clearTimeout(searchTimer);
+  const seq = ++searchSeq;
+  searchQuery = value;
+  const query = value.trim();
+  listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
+  showFilterMenu = false;
+  searchPending = Boolean(query);
+  searchResults = query ? catalogMatches(query) : [];
+  if (!query) {
+    syncSelectionAfterSearch(seq);
+    return;
+  }
+  // Do not request details for every intermediate keystroke.
+  if (!isUserEditingRightPane() && rightMode === "detail" &&
+      !searchResults.some(item => item.id === selectedId)) {
+    selectSeq++;
+    selectedId = null;
+    selectedDetail = null;
+  }
+  if (isUserEditingRightPane()) refreshLeftPaneOnly();
+  else renderPanesOnly();
+  searchTimer = setTimeout(async () => {
+    if (seq !== searchSeq || !statusState.unlocked || statusState.browserAutofillOnly) return;
+    const response = await send({cmd: "search", query});
+    if (seq !== searchSeq || !statusState.unlocked || statusState.browserAutofillOnly) return;
+    searchPending = false;
+    if (response?.locked || response?.browser_locked) {
+      clearSearch();
+      await loadState();
+      return;
+    }
+    if (response?.ok === false || !Array.isArray(response?.items)) {
+      searchResults = [];
+      await syncSelectionAfterSearch(seq);
+      return;
+    }
+    const ranked = response.items.filter(item => matchesVaultScope(item) && !item.archived && !item.deleted);
+    const ids = new Set(ranked.map(item => item.id));
+    searchResults = [...ranked, ...catalogMatches(query).filter(item => !ids.has(item.id))];
+    await syncSelectionAfterSearch(seq);
+  }, 140);
+}
 let activeTabId = null;
 let userManuallySelected = false;
 let listFilter = "favorites"; // favorites | suggestions | all | identities | cards
@@ -859,6 +924,9 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
       ? itemsRes.items.slice().sort(compareExtensionItemsAlpha)
       : [];
   deriveProfilesFromAllItems(allItems);
+  if (searchQuery.trim() && !statusState.browserAutofillOnly) {
+    updateGlobalSearch(searchQuery);
+  }
   snapshotRevision = typeof targetRevision === "number" ? targetRevision : snapshotRevision;
   snapshotAllItemsComplete = !statusState.browserAutofillOnly;
   snapshotVaultFilterKey = vaultFilterKey;
@@ -919,6 +987,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     rightMode = "create";
   }
 
+  const wasAutofillOnly = statusState.browserAutofillOnly;
   const wasHydrated = hydratedFromSnapshot && statusState.unlocked;
   if (!wasHydrated) {
     statusState.loading = true;
@@ -1015,6 +1084,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   }
 
   if (statusState.browserAutofillOnly) {
+    if (!wasAutofillOnly) clearSearch();
     listFilter = "suggestions";
     if (rightMode === "create" || rightMode === "generator") {
       rightMode = "detail";
@@ -1025,6 +1095,8 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   if (!generatedPassword) regenPassword();
 
   if (!statusState.unlocked) {
+    clearSearch();
+    selectSeq++;
     allVaults = [];
     allAccounts = [];
     activeAccountScopeId = null;
@@ -1187,8 +1259,9 @@ function scopeFilterKey() {
 }
 
 function matchesVaultScope(item) {
+  if (!isVaultEnabled(item.vault_id)) return false;
   if (!activeVaultScopeId) return true;
-  return item.vault_id === activeVaultScopeId && isVaultEnabled(item.vault_id) &&
+  return item.vault_id === activeVaultScopeId &&
     (!item.account_id || item.account_id === activeAccountScopeId);
 }
 
@@ -1416,19 +1489,7 @@ function renderTopbar() {
   input.placeholder = "Rechercher dans LocalVault";
   input.value = searchQuery;
   input.disabled = !statusState.unlocked;
-  input.addEventListener("input", async () => {
-    const seq = ++searchSeq;
-    searchQuery = input.value;
-    const trimmed = searchQuery.trim();
-    if (trimmed) {
-      const res = await send({ cmd: "search", query: trimmed });
-      if (seq !== searchSeq) return;
-      searchResults = res && Array.isArray(res.items) ? res.items : [];
-    } else {
-      searchResults = [];
-    }
-    await syncSelectionAfterSearch(seq);
-  });
+  input.addEventListener("input", () => updateGlobalSearch(input.value));
   searchBox.append(input);
 
   const genBtn = el("button", "", `icon-btn${rightMode === "generator" ? " active" : ""}`);
@@ -1476,7 +1537,7 @@ function renderLeftPane(left) {
       const k = entry.kind || "login";
       countsByKind.set(k, (countsByKind.get(k) || 0) + 1);
     }
-    const activeMeta = popupFilterMeta(listFilter);
+    const activeMeta = popupFilterMeta(searchQuery.trim() ? "all" : listFilter);
     const triggerWrap = el("div", "", "filter-menu-wrap");
     const trigger = el("button", "", `filter-trigger${showFilterMenu ? " open" : ""}`);
     trigger.type = "button";
@@ -1504,7 +1565,7 @@ function renderLeftPane(left) {
       popover.addEventListener("click", (event) => event.stopPropagation());
 
       const addFilterOption = (opt) => {
-        const isCurrent =
+        const isCurrent = searchQuery.trim() ? opt.id === "all" :
           listFilter === opt.id ||
           (listFilter === "identities" && opt.id === "identity") ||
           (listFilter === "cards" && opt.id === "card");
@@ -1523,19 +1584,22 @@ function renderLeftPane(left) {
           btn.append(chk);
         }
         btn.addEventListener("click", () => {
+          if (opt.id !== "all" && searchQuery) {
+            clearSearch();
+            document.querySelector(".search-input").value = "";
+          }
           listFilter = opt.id;
           listFilterManuallyChosen = true;
           listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
           showFilterMenu = false;
-          searchQuery = "";
           rightMode = "detail";
+          selectSeq++;
+          selectedId = null;
+          selectedDetail = null;
+          renderPanesOnly();
           const nextList = getVisibleList();
           if (nextList[0]) {
             selectItem(nextList[0].id, true).catch(() => {});
-          } else {
-            selectedId = null;
-            selectedDetail = null;
-            renderPanesOnly();
           }
         });
         popover.append(btn);
@@ -1580,9 +1644,13 @@ function renderLeftPane(left) {
   const scroll = el("div", "", "list-scroll");
 
   const items = getVisibleList();
-  if (!items.length) {
+  if (!items.length && searchPending) {
+    const progress = document.createElement("progress");
+    progress.setAttribute("aria-label", document.querySelector(".search-input").placeholder);
+    scroll.append(progress);
+  } else if (!items.length) {
     const emptyMsg =
-      listFilter === "favorites"
+      listFilter === "favorites" && !searchQuery.trim()
         ? "Aucun favori pour le moment."
         : "Aucun élément correspondant.";
     scroll.append(el("p", emptyMsg, "note"));
@@ -3470,12 +3538,14 @@ function renderOffline(container) {
 
 async function syncSelectionAfterSearch(seq) {
   if (seq !== searchSeq) return;
+  if (isUserEditingRightPane()) return refreshLeftPaneOnly();
   if (rightMode !== "detail" || !statusState.unlocked) {
     renderPanesOnly();
     return;
   }
   const visible = getVisibleList();
   if (!visible.length) {
+    selectSeq++;
     selectedId = null;
     selectedDetail = null;
     renderPanesOnly();
@@ -3486,10 +3556,7 @@ async function syncSelectionAfterSearch(seq) {
     selectedId = firstId;
     selectedDetail = null;
     renderPanesOnly();
-    await selectItem(firstId, false);
-    if (seq === searchSeq && selectedId === firstId) {
-      renderPanesOnly();
-    }
+    await selectItem(firstId, true, { allowInterruptEdit: false });
     return;
   }
   renderPanesOnly();
@@ -3526,9 +3593,15 @@ async function saveVaultFilterSelection() {
   }
   const normalized =
     draftEnabledVaultIds.size === allVaults.length ? [] : [...draftEnabledVaultIds];
+  const saved = await send({ cmd: "set-prefs", prefs: { enabledVaultIds: normalized } });
+  if (!saved?.ok) {
+    showToast("Impossible de mémoriser le coffre.");
+    return;
+  }
   enabledVaultIds = normalized;
-  await send({ cmd: "set-prefs", prefs: { enabledVaultIds: normalized } });
   editingVaultFilter = false;
+  resetVaultSelection();
+  draw();
   await loadState();
   draw();
   showToast("Filtre des coffres enregistré");
@@ -3542,12 +3615,21 @@ async function applyDrawerScopeSelection(accountId, vaultId = null) {
     showToast("Impossible de mémoriser le coffre.");
     return;
   }
+  activeAccountScopeId = accountId;
+  activeVaultScopeId = vaultId;
+  resetVaultSelection();
+  showAccountsDrawer = false;
+  rightMode = "detail";
+  draw();
+  await loadState();
+  draw();
+}
+
+function resetVaultSelection() {
   // Old requests and cached site suggestions belong to the previous selection.
   loadSeq++;
   selectSeq++;
-  searchSeq++;
-  activeAccountScopeId = accountId;
-  activeVaultScopeId = vaultId;
+  clearSearch();
   selectedId = null;
   selectedDetail = null;
   siteMatches = [];
@@ -3555,17 +3637,10 @@ async function applyDrawerScopeSelection(accountId, vaultId = null) {
   allItems = [];
   identities = [];
   cards = [];
-  searchResults = [];
-  searchQuery = "";
   snapshotRevision = null;
   snapshotAllItemsComplete = false;
   hydratedFromSnapshot = false;
   clearPopupSnapshot();
-  showAccountsDrawer = false;
-  rightMode = "detail";
-  draw();
-  await loadState();
-  draw();
 }
 
 function renderAccountsDrawer() {
@@ -3884,8 +3959,14 @@ function draw() {
     iconController = new AbortController();
     iconDownloads.clear();
   }
+  const focusedSearch = root.querySelector(".search-input:focus");
   root.replaceChildren();
   root.append(renderTopbar());
+  if (focusedSearch && statusState.unlocked) {
+    const next = root.querySelector(".search-input");
+    next.focus({preventScroll: true});
+    next.setSelectionRange(focusedSearch.selectionStart, focusedSearch.selectionEnd);
+  }
 
   if (!statusState.unlocked) {
     showAccountsDrawer = false;

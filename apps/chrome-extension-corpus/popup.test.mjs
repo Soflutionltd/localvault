@@ -92,7 +92,14 @@ before(async () => {
         }
         // An older host may ignore request filters. Never return an unrelated suggestion.
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
-        if (command.cmd === "matches") return {ok: true, matches: items, requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "matches") return {ok: true, matches: fixture.siteItems || items, requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "list_items" && fixture.globalSearch) {
+          await new Promise(resolve => setTimeout(resolve, 450));
+        }
+        if (command.cmd === "search" && fixture.globalSearch) {
+          await new Promise(resolve => setTimeout(resolve, 300));
+          return {ok:true, items:items.filter(row => row.username.includes(command.query))};
+        }
         if (command.cmd === "list_items" || command.cmd === "search") return {ok: true, items};
         if (command.cmd === "autofill_fill") {
           const item = items.find(row => row.id === command.item_id);
@@ -881,6 +888,75 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('global search is immediate from site suggestions and all items, even across a filter switch', async () => {
+  const site = {id:'here', account_id:'demo', vault_id:'v', kind:'login', title:'Site', username:'here@example.org'};
+  const other = {...site, id:'other', vault_id:'second', title:'Elsewhere', username:'rare@example.net'};
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}],
+    vaults:[{id:'v',name:'Test',account_id:'demo'},{id:'second',name:'Other',account_id:'demo'}],
+    items:[site,other], siteItems:[site], globalSearch:true, preview:true};
+  const page = await session.open('22-admin-icon.html');
+  const type = value => popup(`(() => {
+    const input = view.document.querySelector(".search-input");
+    input.focus();
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new view.Event("input"));
+    return Array.from(view.document.querySelectorAll(".row-title"), row=>row.textContent);
+  })()`);
+  const rows = () => popup("Array.from(view.document.querySelectorAll('.row-title'), row=>row.textContent)");
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await open('open');
+    await until("view.document.querySelector('.filter-trigger-label')?.textContent === 'Suggestions' && view.document.querySelector('.row-title')");
+    await until("view.document.querySelector('.row-title')?.textContent === 'Site' && view.document.querySelector('.detail-avatar')");
+    // Site logins can render before the catalog arrives. At cold start, switch
+    // views immediately and apply the pending query when the catalog is ready.
+    const initialRows = await type('rare');
+    assert.ok(await popup("!!view.document.querySelector('.list-scroll progress, .row-title')"));
+    assert.ok(initialRows.every(title => title === 'Elsewhere'));
+    assert.equal(await popup("view.document.querySelector('.filter-trigger-label').textContent"), 'Tous les éléments');
+    await until("view.getVaultById('second') && view.document.querySelector('.row-title')?.textContent === 'Elsewhere'");
+    assert.deepEqual(await type(''), ['Site']);
+    assert.equal(await popup("view.document.querySelector('.filter-trigger-label').textContent"), 'Suggestions');
+    // Once loaded the matching row must appear in the same input event.
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    await popup("view.document.querySelector('.filter-trigger').click()");
+    await popup("Array.from(view.document.querySelectorAll('.filter-option')).find(node=>node.textContent.includes('Tous les éléments')).click()");
+    assert.equal(await popup("view.document.querySelector('.search-input').value"),'rare');
+    assert.deepEqual(await rows(), ['Elsewhere']);
+    await wait(180);
+    assert.deepEqual(await type('here@'), ['Site']);
+    await wait(750);
+    assert.deepEqual(await rows(), ['Site']);
+    assert.deepEqual((await type('')).sort(), ['Elsewhere','Site']);
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    assert.deepEqual(await type('nomatch'), []);
+    assert.deepEqual((await type('')).sort(), ['Elsewhere','Site']);
+    await wait(500);
+    assert.deepEqual((await rows()).sort(), ['Elsewhere','Site']);
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    await popup("view.document.querySelector('.filter-trigger').click()");
+    await popup("Array.from(view.document.querySelectorAll('.filter-option')).find(node=>node.textContent.includes('Favoris')).click()");
+    assert.equal(await popup("view.document.querySelector('.search-input').value"),'');
+    assert.deepEqual(await rows(), []);
+    assert.deepEqual(await type('rare'), ['Elsewhere']);
+    await until("view.document.querySelector('#right-pane')?.textContent.includes('Elsewhere')");
+    const click = selector => popup(`view.document.querySelector('${selector}').click()`);
+    await click('.brand-btn');
+    await click('.drawer-edit-btn');
+    await popup("Array.from(view.document.querySelectorAll('.drawer-vault-row')).find(row=>row.textContent.includes('Other')).querySelector('input').click()");
+    await click('.drawer-save-btn');
+    await until("view.document.querySelector('.search-input').value === '' && !view.document.querySelector('.drawer-save-btn')");
+    assert.deepEqual(await type('rare'), []);
+    await wait(750);
+    assert.deepEqual(await rows(), []);
+    assert.equal(await popup("view.document.querySelector('#right-pane').textContent.includes('Elsewhere')"),false);
+  } finally {
+    await popup("view.close()");
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove(['fixture','lv_prefs'])");
   }
 });
 
