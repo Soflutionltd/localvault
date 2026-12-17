@@ -1137,6 +1137,47 @@ async function projectAllowsLogin(tabUrl, itemId, current) {
     site?.matches?.some(item => item.id === itemId && LocalVaultDetect.isLoginSuggestion(item));
 }
 
+// Keep the comparison aligned with the desktop's effective_login_password for
+// imported logins. A populated primary password always supersedes older fields.
+function savedLoginPassword(item) {
+  if (item.password) return item.password;
+  const fields = Array.isArray(item.custom_fields) ? item.custom_fields.filter(field =>
+    field?.kind === "password" && typeof field.value === "string" && field.value &&
+    !/cl[ée] api|api key|jeton|token/i.test(field.name)) : [];
+  const web = fields.find(field => /^formulaire web$/i.test(field.section));
+  const named = fields.find(field => /^pass$|password|mot de passe/i.test(field.name) &&
+    !/cvv|cvc|pin|secours|recovery|backup|wi-fi|wifi/i.test(field.name));
+  return web?.value || named?.value || "";
+}
+
+// Only return a comparison outcome to the tab, never other saved secrets.
+// A failed read is not evidence that the submitted password has changed.
+async function compareSavedLogin(matches, username, password, current) {
+  let complete = true;
+  let reads = 0;
+  for (const match of matches) {
+    if (!current()) return {complete:false};
+    if (match.autofill_only || match.has_password === false) continue;
+    const savedUsername = String(match.username || "").trim().toLowerCase();
+    if (username && username !== savedUsername) continue;
+    // Bound the number of reads even on sites with many matching logins.
+    if (++reads > 12) return {complete:false};
+    const item = await sendNative({cmd:"reveal", item_id:match.id});
+    if (!current() || item?.locked || item?.browser_locked) return {complete:false};
+    if (!item || item.ok === false || item.kind !== "login" || item.autofill_only ||
+        item.item_id !== match.id || item.vault_id !== match.vault_id ||
+        (match.account_id && item.account_id !== match.account_id) ||
+        String(item.username || "").trim().toLowerCase() !== savedUsername) {
+      complete = false;
+      continue;
+    }
+    const savedPassword = savedLoginPassword(item);
+    if (savedPassword === password) return {complete:true, matchedId:match.id};
+    if (!savedPassword && match.has_password) complete = false;
+  }
+  return {complete};
+}
+
 // The initial access decision must still apply after every asynchronous step.
 function watchMatchAccess() {
   const lock = lockGeneration;
@@ -2208,7 +2249,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const excludedLoginExists = Boolean(candidate) && merged.some(item =>
         item?.kind === "login" && String(item.username || "").trim().toLowerCase() === candidate &&
         !LocalVaultDetect.isLoginSuggestion(item));
-      if (!discardStaleMatches()) sendResponse({ ...response, matches, excludedLoginExists });
+      let saveCheck;
+      if (message.saveCheckPassword && !excludedLoginExists && !response.accounts_opening &&
+          !response.locked && !response.browser_locked && response.ok !== false &&
+          /^https?:\/\//i.test(frameUrl) && sender.tab?.url && sender.origin && sender.origin !== "null" &&
+          sender.origin === new URL(sender.tab.url).origin && sender.origin === new URL(frameUrl).origin) {
+        saveCheck = await compareSavedLogin(matches, candidate, message.saveCheckPassword, current);
+      }
+      if (!discardStaleMatches()) sendResponse({ ...response, matches, excludedLoginExists, saveCheck });
       return;
     }
     if (

@@ -92,7 +92,7 @@ before(async () => {
         }
         // An older host may ignore request filters. Never return an unrelated suggestion.
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
-        if (command.cmd === "matches") return {ok: true, matches: fixture.siteItems || items, requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "matches") return {ok: true, matches: fixture.siteItems || items, locked_accounts: fixture.lockedAccounts || [], requested: command.vault_ids, scope: command.scope_account_id};
         if (command.cmd === "list_items" && fixture.globalSearch) {
           await new Promise(resolve => setTimeout(resolve, 450));
         }
@@ -1517,6 +1517,78 @@ test('save popup closes on a delayed password rejection', async () => {
     await run(`document.querySelector('[name=password]').setAttribute('aria-invalid', 'true')`);
     await expectPendingSave(false);
     for (let attempt = 0; attempt < 50 && await popup('true'); attempt++) await wait(30);
+    assert.equal(await popup('true'), null);
+  });
+});
+
+async function setupLoginHistory(fixture, items, preview = true) {
+  fixture.preview = preview;
+  fixture.lockedAccounts = ['Studio'];
+  fixture.items = items.map((item, index) => ({
+    account_id:'one', vault_id:'p', id:'login-' + index, kind:'login', title:'Site',
+    username:'member@example.org', has_password:true, ...item,
+  }));
+  fixture.siteItems = fixture.items.map(({password, custom_fields, ...summary}) => summary);
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+}
+
+test('save popup stays silent for an imported login among duplicate addresses and a locked account', async () => {
+  await withSavePopup(async ({run, fixture}) => {
+    await setupLoginHistory(fixture, [
+      {password:'Outdated'},
+      {password:'', username:'Member@example.org', custom_fields:[
+        {kind:'password', name:'Token', section:'Formulaire web', value:'Other'},
+        {kind:'password', name:'session_key_field', section:'Formulaire web', value:'Test-Entry'},
+      ]},
+    ]);
+    await submitTestLogin(run);
+    await expectPendingSave(true);
+    await expectPendingSave(false);
+    assert.equal(await popup('true'), null);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+  });
+});
+
+test('save popup recognizes an existing password retyped on a reset without an email field', async () => {
+  await withSavePopup(async ({run, fixture}) => {
+    await setupLoginHistory(fixture, [
+      {password:'Outdated'},
+      {password:'Test-Entry'},
+    ]);
+    await run(`const form = document.querySelector('form');
+      form.onsubmit = event => event.preventDefault();
+      form.elements.email.remove();
+      form.elements.password.autocomplete = 'new-password';
+      form.elements.password.value = 'Test-Entry';
+      form.requestSubmit();`);
+    await expectPendingSave(true);
+    await expectPendingSave(false);
+    assert.equal(await popup('true'), null);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+  });
+});
+
+test('save popup still offers the right update when another user has the submitted password', async () => {
+  await withSavePopup(async ({run, fixture, root, click, saved}) => {
+    await setupLoginHistory(fixture, [
+      {password:'Outdated', custom_fields:[{name:'Password',kind:'password',value:'Test-Entry'}]},
+      {password:'Test-Entry', username:'other@example.org'},
+      {password:'Test-Entry', username:''},
+    ]);
+    await submitTestLogin(run);
+    await until(root + '?.textContent.includes("Mettre à jour")');
+    assert.match(await popup(root + '.textContent'), /Studio.*verrouillé/);
+    await click('Mettre à jour');
+    assert.deepEqual(await saved(), {vault:'p',password:'Test-Entry'});
+  });
+});
+
+test('save popup never interprets a failed lookup as a changed password', async () => {
+  await withSavePopup(async ({run, fixture}) => {
+    await setupLoginHistory(fixture, [{password:'Test-Entry'}], false);
+    await submitTestLogin(run);
+    await expectPendingSave(true);
+    await expectPendingSave(false);
     assert.equal(await popup('true'), null);
   });
 });

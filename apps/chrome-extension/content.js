@@ -3277,12 +3277,6 @@ function isForeignFrame(rulesText = "") {
     return detect.matchDisplayedIdentityToEntry(matches, collectDisplayedIdentityTexts(currentField));
   }
 
-  function revealItemAsync(itemId) {
-    return new Promise((resolve) => {
-      sendRuntimeMessage({ cmd: "reveal", itemId }, (res) => resolve(res || null));
-    });
-  }
-
   // A redirect or a slow response can report rejection after the submit timer.
   const saveErrorObserver = new MutationObserver(() => {
     if (activeSaveCandidate?.submitted && !saveOffer?.saving && hasVisibleLoginError()) {
@@ -3375,7 +3369,9 @@ function isForeignFrame(rulesText = "") {
       if (candidate === activeSaveCandidate) dismissSaveFloatingBanner();
     }, Math.max(0, expiresAt - Date.now()));
 
-    sendRuntimeMessage({ cmd: "matches", url: targetUrl, saveCheckUsername: candidate.username }, (matchRes) => {
+    sendRuntimeMessage({
+      cmd: "matches", url: targetUrl, saveCheckUsername: candidate.username, saveCheckPassword: candidate.password,
+    }, (matchRes) => {
       if (candidate !== activeSaveCandidate) return;
       // Locked (the extension or LocalVault), not connected, or accounts still opening: what is
       // saved cannot be seen, so nothing is offered rather than a login that may already exist.
@@ -3383,7 +3379,7 @@ function isForeignFrame(rulesText = "") {
       // and says which account could not be checked.
       const lockedAccounts = Array.isArray(matchRes?.locked_accounts) ? matchRes.locked_accounts : [];
       if (
-        !matchRes ||
+        !matchRes || matchRes.ok === false ||
         matchRes.excludedLoginExists ||
         !Array.isArray(matchRes.matches) ||
         matchRes.locked ||
@@ -3392,6 +3388,15 @@ function isForeignFrame(rulesText = "") {
       ) {
         dismissSaveFloatingBanner(false);
         return;
+      }
+      const currentHost = location.hostname.toLowerCase().replace(/^www\./, "");
+      if (candidate.password) {
+        const matchedId = matchRes.saveCheck?.matchedId;
+        if (matchedId) {
+          lastFilledLogin = {itemId:matchedId, host:currentHost, at:Date.now()};
+          sendRuntimeMessage({cmd:"record-item-usage", itemId:matchedId, url:location.href});
+        }
+        if (matchedId || !matchRes.saveCheck?.complete) return dismissSaveFloatingBanner();
       }
       const lockedNote = lockedAccounts.length
         ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés" : "est verrouillé"} : LocalVault ne peut pas vérifier si cet identifiant y existe déjà.`
@@ -3414,14 +3419,11 @@ function isForeignFrame(rulesText = "") {
             (!hasVaultMetadata || !m.vault_id || writableVaultIds.has(m.vault_id)),
         );
 
-        const exactMatch = writableMatches.find(
-          (m) =>
-            m.username &&
-            candidate.username &&
-            m.username.toLowerCase() === candidate.username.toLowerCase(),
+        const username = (candidate.username || "").trim().toLowerCase();
+        const exactMatch = username && writableMatches.find(
+          m => m.username && m.username.trim().toLowerCase() === username,
         );
 
-        const currentHost = location.hostname.toLowerCase().replace(/^www\./, "");
         const recentFilled =
           !candidate.username &&
           lastFilledLogin &&
@@ -3444,38 +3446,7 @@ function isForeignFrame(rulesText = "") {
           return;
         }
 
-        const toCheck = [];
-        if (inferredMatch) toCheck.push(inferredMatch);
-        for (const m of writableMatches) {
-          if (toCheck.length >= 12) break;
-          if (!toCheck.some((x) => x.id === m.id)) toCheck.push(m);
-        }
-
-        Promise.all(toCheck.map((m) => revealItemAsync(m.id))).then((revealedList) => {
-          if (candidate !== activeSaveCandidate) return;
-          const matchedIdx = revealedList.findIndex(
-            (r) => r && r.ok !== false && r.password === candidate.password,
-          );
-          if (matchedIdx >= 0) {
-            const matchedItem = toCheck[matchedIdx];
-            if (matchedItem && matchedItem.id) {
-              lastFilledLogin = {
-                itemId: matchedItem.id,
-                host: currentHost,
-                at: Date.now(),
-              };
-              sendRuntimeMessage({
-                cmd: "record-item-usage",
-                itemId: matchedItem.id,
-                url: location.href,
-              });
-            }
-            // Exact password already saved for this site / equivalent domain: stay silent
-            dismissSaveFloatingBanner(true);
-            return;
-          }
-          showSaveFloatingBanner(candidate, inferredMatch, vaults, writableMatches, lockedNote);
-        });
+        showSaveFloatingBanner(candidate, inferredMatch, vaults, writableMatches, lockedNote);
       });
     });
   }
