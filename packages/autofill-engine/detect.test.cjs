@@ -47,6 +47,28 @@ test("classifies login, password and totp fields", () => {
   assert.equal(detect.classifyField(fields[3]), "ignore");
 });
 
+test("fills a combined French name in given-name then family-name order", () => {
+  const identity = detect.parseIdentityRecord({ custom_fields: [
+    { name: "Prénom", value: "Anne Marie", kind: "text" },
+    { name: "Nom", value: "Du Pré", kind: "text" },
+  ] });
+  for (const field of [
+    { label: "Nom et prénom *", name: "name" },
+    { placeholder: "Prénom et nom" },
+    { ariaLabel: "NOM / PRÉNOM" },
+    { label: "Prénom Nom" },
+    { name: "nom_prenom" },
+    { id: "prenom-nom" },
+  ]) {
+    const kind = detect.classifyDetailedField(field);
+    assert.equal(kind, "full-name");
+    assert.equal(identity[kind], "Anne Marie Du Pré");
+  }
+  assert.equal(detect.classifyDetailedField({ id: "nom", label: "Prénom" }), "given-name");
+  assert.equal(detect.classifyDetailedField({ autocomplete: "family-name", label: "Nom et prénom" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ label: "Nom de l’entreprise" }), "organization");
+});
+
 test("classifies French & English identity fields without confusing prenom and nom", () => {
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Prénom", name: "first_name" }), "given-name");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom", name: "last_name" }), "family-name");

@@ -342,6 +342,13 @@
     }
 
     // 6. Identity & address fields (careful ordering so "prenom" never matches "nom")
+    // Match within a single hint, so an id of "nom" and a label of "Prénom"
+    // cannot combine into a full-name request across attribute boundaries.
+    if (/prenom/.test(blob) && [field.label, field.ariaLabel, field.placeholder, field.name, field.id].some(hint =>
+      hint && /\b(?:nom (?:et )?prenom|prenom (?:et )?nom)\b/.test(norm(hint).replace(/[\s&,+/_-]+/g, " "))
+    )) {
+      return "full-name";
+    }
     if (
       /(^|\b)(first.?name|firstname|fname|given.?name|prenom|vorname|nombre)(\b|$)/.test(blob)
     ) {
