@@ -49,36 +49,36 @@ async fn main() {
             let slot = &mut client;
             let secret = &key;
             async move {
-                if slot.is_none() {
-                    let connected = IpcClient::connect(&socket_path(), secret)
-                        .await
-                        .map_err(|err| {
-                            format!(
-                                "LocalVault desktop app is unreachable or denied MCP access ({err}). Open LocalVault, unlock it, and enable MCP in Settings > Développeur."
-                            )
-                        })?;
-                    *slot = Some(connected);
-                }
-                let first_try = if let Some(active) = slot.as_mut() {
-                    active.call(&request).await
-                } else {
-                    unreachable!()
-                };
-                match first_try {
-                    Ok(reply) => Ok(reply),
-                    Err(_) => {
-                        *slot = None;
-                        let mut reconnected = IpcClient::connect(&socket_path(), secret)
-                            .await
-                            .map_err(|err| format!("LocalVault connection lost ({err})"))?;
-                        let reply = reconnected
-                            .call(&request)
-                            .await
-                            .map_err(|err| format!("LocalVault IPC error ({err})"))?;
-                        *slot = Some(reconnected);
-                        Ok(reply)
+                let budget = request_budget(&request);
+                let mut connection = slot.take();
+                let exchange = async {
+                    let mut reused = connection.is_some();
+                    loop {
+                        if connection.is_none() {
+                            let path = socket_path();
+                            #[cfg(target_os = "macos")]
+                            if !path.exists() {
+                                start_local_service().await?;
+                            }
+                            connection = Some(IpcClient::connect(&path, secret).await
+                                .map_err(|error| format!("LocalVault connection failed ({error})"))?);
+                        }
+                        let active = connection.as_mut().ok_or("Missing LocalVault session")?;
+                        match active.call(&request).await {
+                            Ok(reply) => return Ok(reply),
+                            Err(vault_native_host::IpcError::Io(_)) if reused && replay_safe(&request) => {
+                                // A stale connection can be replaced once for reads only.
+                                connection = None;
+                                reused = false;
+                            }
+                            Err(error) => return Err(format!("LocalVault IPC error ({error}). Verify the outcome before retrying.")),
+                        }
                     }
-                }
+                };
+                // A late frame must never become the next request's reply.
+                let reply = bounded_exchange(budget, exchange).await?;
+                *slot = connection;
+                Ok(reply)
             }
         })
         .await;
@@ -96,4 +96,90 @@ async fn write_line(stdout: &mut tokio::io::Stdout, value: &Value) -> std::io::R
     line.push('\n');
     stdout.write_all(line.as_bytes()).await?;
     stdout.flush().await
+}
+
+fn replay_safe(request: &Value) -> bool {
+    matches!(
+        request["cmd"].as_str(),
+        Some("vaults" | "list_items" | "search" | "mcp_get_attachment")
+    )
+}
+
+fn request_budget(request: &Value) -> std::time::Duration {
+    // The local attachment receiver closes its stream after ten seconds.
+    std::time::Duration::from_secs(match request["cmd"].as_str() {
+        Some("mcp_get_attachment") => 8,
+        Some("vaults" | "list_items" | "search") => 15,
+        _ => 100,
+    })
+}
+
+async fn bounded_exchange(
+    budget: std::time::Duration,
+    operation: impl std::future::Future<Output = Result<Value, String>>,
+) -> Result<Value, String> {
+    tokio::time::timeout(budget, operation).await.map_err(|_| {
+        "LocalVault did not respond. Session dropped. Verify the outcome before retrying."
+            .to_owned()
+    })?
+}
+
+#[cfg(target_os = "macos")]
+async fn start_local_service() -> Result<(), String> {
+    tokio::task::spawn_blocking(|| {
+        let app = "/Applications/LocalVault.app";
+        let requirement = r#"-R=anchor apple generic and certificate leaf[subject.OU] = TB8CC687M3 and identifier "com.localvault.desktop""#;
+        let run = |program: &str, args: &[&str]| {
+            std::process::Command::new(program).args(args)
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                .status().is_ok_and(|status| status.success())
+        };
+        if !run("/usr/bin/codesign", &["--verify", "--strict", requirement, app]) {
+            return Err("Cannot verify the installed LocalVault app".to_owned());
+        }
+        if !run("/usr/bin/open", &["-gj", app]) {
+            return Err("Could not start the LocalVault service".to_owned());
+        }
+        Ok(())
+    }).await.map_err(|_| "LocalVault startup failed".to_owned())??;
+    for _ in 0..30 {
+        if socket_path().exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err("LocalVault service unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stalled_exchange_expires_and_next_one_completes() {
+        let budget = std::time::Duration::from_millis(20);
+        assert!(
+            bounded_exchange(budget, std::future::pending())
+                .await
+                .is_err()
+        );
+        let reply = bounded_exchange(budget, async { Ok(json!(42)) }).await;
+        assert_eq!(reply, Ok(json!(42)));
+    }
+
+    #[test]
+    fn only_known_reads_are_replayable() {
+        let attachment = json!({"cmd":"mcp_get_attachment"});
+        assert!(replay_safe(&attachment));
+        assert!(request_budget(&attachment) < std::time::Duration::from_secs(10));
+        for cmd in [
+            "mcp_set_password",
+            "mcp_create_item",
+            "mcp_delete_item",
+            "reveal",
+            "unknown",
+        ] {
+            assert!(!replay_safe(&json!({"cmd":cmd})));
+        }
+    }
 }
