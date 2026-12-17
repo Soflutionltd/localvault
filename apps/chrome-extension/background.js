@@ -467,6 +467,8 @@ async function annotateAndSortMatches(matches, url, tabId) {
 }
 
 function baseHost(urlStr) {
+  const project = LocalVaultDetect.localProject(urlStr);
+  if (project) return project;
   try {
     const h = new URL(urlStr).hostname.toLowerCase().replace(/^www\./, "");
     const parts = h.split(".");
@@ -686,6 +688,10 @@ async function sendNative(command, backgroundMatch = false) {
     if (stale()) return empty;
     const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
     if (stale()) return empty;
+    if (command.cmd === "matches" && Array.isArray(answer?.matches)) {
+      const project = LocalVaultDetect.localProject(command.url);
+      if (project) answer.matches = answer.matches.filter(item => LocalVaultDetect.matchesProject(item, project));
+    }
     if (ids.length && answer) {
       for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
         if (Array.isArray(answer[key])) {
@@ -1066,6 +1072,33 @@ async function cacheTabFaviconLocally(tabId, url) {
   }
 }
 
+// Return matching summaries only. Passwords and codes stay with the native
+// domain-checked fill, including when a legacy host returns extra fields.
+async function searchQuickLogins(query, current) {
+  const terms = String(query || "").trim().toLowerCase().split(/\s+/);
+  if (!terms[0]) return {ok: true, items: []};
+  const catalog = await sendNative({cmd: "list_items", id: Date.now()});
+  if (!current() || !Array.isArray(catalog?.items) || catalog.ok === false ||
+      catalog.locked || catalog.offline) return {ok: false};
+  const items = [];
+  for (const row of catalog.items) {
+    if (!LocalVaultDetect.isLoginSuggestion(row) || !row.username?.trim() || row.autofill_only ||
+        row.archived || row.deleted || !row.id) continue;
+    const hosts = [];
+    for (const url of row.urls || []) {
+      try {
+        const site = new URL(url.includes("://") ? url : "https://" + url);
+        if (/^https?:$/.test(site.protocol)) hosts.push(site.host);
+      } catch { /* Ignore malformed imported URLs. */ }
+    }
+    const text = [row.title, row.username, ...hosts].join(" ").toLowerCase();
+    if (terms.every(term => text.includes(term))) {
+      items.push({id: row.id, username: row.username.trim(), title: row.title, host: hosts[0] || ""});
+    }
+  }
+  return {ok: true, items};
+}
+
 // Only send addresses to the field menu. Item titles, URLs, cards and secrets
 // must stay out of this cross-site picker, including when a legacy host replies.
 async function savedEmailAddresses(current) {
@@ -1095,6 +1128,13 @@ async function savedEmailAddresses(current) {
     if (item.kind === "identity" || LocalVaultDetect.isLoginSuggestion(item)) add(item, item.username);
   }
   return {ok: true, addresses: [...unique.values()]};
+}
+
+async function projectAllowsLogin(tabUrl, itemId, current) {
+  if (!itemId || !current()) return false;
+  const site = await sendNative({cmd: "matches", url: tabUrl, id: Date.now()});
+  return current() && site?.ok !== false && !site?.locked &&
+    site?.matches?.some(item => item.id === itemId && LocalVaultDetect.isLoginSuggestion(item));
 }
 
 // The initial access decision must still apply after every asynchronous step.
@@ -1369,7 +1409,7 @@ async function fillPayment(tab, itemId) {
   const prefs = await getPrefs();
   const origin = paymentOrigin(tab.url);
   const fail = { ok: false, error: "Aucun champ compatible détecté sur cette page." };
-  if (!origin || !prefs.desktopIntegration || prefs.excludedDomains.includes(baseHost(tab.url))) return fail;
+  if (!origin || !prefs.desktopIntegration || prefs.excludedDomains.includes(new URL(tab.url).hostname.replace(/^www\./, ""))) return fail;
   const requestId = crypto.randomUUID();
   const frames = new Map();
   // The frame bindings expire five seconds after probing. Never release a late
@@ -1721,6 +1761,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "autofill_fill") {
+    const current = watchMatchAccess();
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
@@ -1739,6 +1780,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!tabUrl) tabUrl = activeTab?.url || "";
         if (!tabId) tabId = activeTab?.id || null;
       }
+      // Recheck even for manual picks, cached suggestions and multi-step fills.
+      const project = LocalVaultDetect.localProject(tabUrl);
+      if (project) {
+        if ((sender.tab && sender.origin !== project) ||
+            !(await projectAllowsLogin(tabUrl, message.itemId, current))) {
+          sendResponse({ok: false});
+          return;
+        }
+      }
       const response = await sendNative({
         id: Date.now(),
         cmd: "autofill_fill",
@@ -1746,6 +1796,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         tab_url: tabUrl,
         vault_ids: prefs.enabledVaultIds,
       });
+      if (!current()) return sendResponse({ok: false});
       if (response && response.ok !== false && message.itemId) {
         recordItemUsage(message.itemId, tabUrl, tabId).catch(() => {});
       }
@@ -1755,6 +1806,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "fill-totp-tab") {
+    const current = watchMatchAccess();
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
@@ -1766,16 +1818,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
       }
-      if (message.itemId && tab.url) {
-        recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
+      const project = LocalVaultDetect.localProject(tab.url);
+      if (!current() || !tab.url || (project && !(await projectAllowsLogin(tab.url, message.itemId, current)))) {
+        sendResponse({ok: false, filled: false});
+        return;
       }
+      if (message.itemId) recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
       chrome.tabs.sendMessage(
         tab.id,
-        { cmd: "fill-totp-code", code: message.code },
+        { cmd: "fill-totp-code", code: message.code, origin: new URL(tab.url).origin },
         { frameId: 0 },
         (reply) => {
           if (!chrome.runtime.lastError && reply && reply.filled) {
             sendResponse(reply);
+            return;
+          }
+          if (project || !current()) {
+            sendResponse({ok: false, filled: false});
             return;
           }
           chrome.tabs.sendMessage(
@@ -1911,7 +1970,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   (async () => {
-    const current = ["matches", "email-choices", "search", "list_items"].includes(message.cmd)
+    const current = ["matches", "email-choices", "quick-logins", "search", "list_items"].includes(message.cmd)
       ? watchMatchAccess() : null;
     const prefs = await getPrefs();
     if (message.cmd === "open-popup") {
@@ -1975,6 +2034,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!prefs.desktopIntegration && message.cmd !== "status") {
       setActionLockIcon("offline");
       sendResponse({ ok: false, offline: true, error: "Intégration desktop désactivée dans les paramètres." });
+      return;
+    }
+
+    if (message.cmd === "quick-logins") {
+      if (sender.frameId !== 0 || !sender.tab?.active || !/^https?:\/\//i.test(sender.tab.url || "") ||
+          sender.origin !== new URL(sender.tab.url).origin || message.url !== sender.url ||
+          prefs.excludedDomains.includes(new URL(sender.tab.url).hostname.replace(/^www\./, ""))) {
+        sendResponse({ok: false});
+        return;
+      }
+      const result = await searchQuickLogins(message.query, current);
+      if (!discardStaleMatches()) sendResponse(result);
       return;
     }
 
@@ -2110,7 +2181,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       let merged = response.matches;
       const frameUrl = message.url || "";
       const tabUrl = sender.tab?.url || "";
-      if (tabUrl && frameUrl && baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
+      if (tabUrl && frameUrl && !LocalVaultDetect.localProject(tabUrl) && !LocalVaultDetect.localProject(frameUrl) &&
+          baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
         const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl }, backgroundMatch);
         if (discardStaleMatches()) return;
         if (tabRes && Array.isArray(tabRes.matches) && tabRes.matches.length > 0) {

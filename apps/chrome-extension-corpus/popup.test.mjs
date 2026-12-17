@@ -153,7 +153,9 @@ before(async () => {
     'async function load() {', 'async function load() { await new Promise(resolve => { window.resumeSettings = resolve; });',
   ));
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
-  writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8').replace(hook, hook + `
+  writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8')
+    .replace('ext.i18n?.getUILanguage?.()', '(location.search === "?quick-fr" ? "fr-FR" : ext.i18n?.getUILanguage?.())')
+    .replace(hook, hook + `
     globalThis.fieldMenu = {
       moreEmails() { showEmailPicker(); },
       hasMoreEmails() { return !!popupShadow.querySelector("[data-lv-emails]"); },
@@ -687,6 +689,12 @@ test('Google password step restricts both the field and the quick sign-in banner
     await check(null);
     await run(`document.querySelector('[role=link]').setAttribute('aria-label', 'Selected account: demo1@example.org');`);
     await check('demo1@example.org');
+    // Expanding the banner intentionally closes the field menu.
+    await run('fieldMenu.expand()');
+    await run('fieldMenu.search("demo8")');
+    await wait(200);
+    assert.doesNotMatch(await run('return fieldMenu.banner()'), /demo8@example.org/);
+    await run('fieldMenu.expand()');
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
@@ -876,7 +884,7 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
     vaults:[{id:'v', name:'Test', account_id:'demo'}], items};
   await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
-  const page = await session.open('22-admin-icon.html');
+  const page = await session.open('22-admin-icon.html?quick-fr');
   const run = code => page.inExtension('LocalVault', code, 8000);
   try {
     await run('fieldMenu.startLogin()');
@@ -1596,4 +1604,73 @@ test('identity fill uses the exact contact address for a text login labelled E-m
     for (let i=0; i<60 && !(await values())[0]; i++) await wait(25);
     assert.deepEqual(await values(), ['sample']);
   });
+});
+
+test('one localhost login still expands and manual search never grants another port password access', async () => {
+  const probe = await session.open('22-admin-icon.html');
+  const login = new URL(probe.url());
+  await probe.close();
+  login.hostname = 'localhost';
+  const other = new URL(login);
+  other.port = String(Number(login.port) === 5173 ? 5174 : 5173);
+  const primary = {account_id:'demo', vault_id:'v', id:'local', kind:'login', title:'This project',
+    username:'one@example.org', urls:[login.href], has_password:true};
+  const second = {...primary, id:'other', title:'Second project', username:'two@example.net', urls:[other.href], favorite:true};
+  const external = {...primary, id:'external', title:'External account', username:'team@example.net',
+    urls:['https://external.example.org/login?private=hidden']};
+  const items = [primary, second, external, ...[{archived:true}, {deleted:true}, {autofill_only:true}, {kind:'api'},
+    {title:'MCP service'}].map((flags, index) => ({...external, id:'blocked'+index, username:'blocked@example.net', ...flags}))];
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}], vaults:[{id:'v', name:'Test', account_id:'demo'}],
+    siteItems:[primary, second], items, globalSearch:true};
+  await control.evaluate('return chrome.storage.local.set(' + JSON.stringify({
+    fixture, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false,
+  }) + ')');
+  const page = await session.open(login.href);
+  const run = code => page.inExtension('LocalVault',code,8000);
+  const banner = () => run('return fieldMenu.banner()');
+  const waitFor = async pattern => {
+    for (let i=0;i<80 && !pattern.test(await banner());i++) await wait(35);
+    assert.match(await banner(), pattern);
+  };
+  try {
+    await run('fieldMenu.startLogin()');
+    await waitFor(/one@example.org/);
+    assert.doesNotMatch(await banner(), /two@example.net/);
+    assert.doesNotMatch(await run('return fieldMenu.text()'), /two@example.net/);
+    const before = await run('return fieldMenu.header()');
+    await run('fieldMenu.expand()');
+    assert.deepEqual(await run('return fieldMenu.header()'), before);
+    assert.doesNotMatch(await banner(), /two@example.net|team@example.net/);
+    await run('fieldMenu.search("example.net")');
+    await waitFor(/team@example.net/);
+    assert.match(await banner(), /two@example.net/);
+    assert.doesNotMatch(await banner(), /blocked|private=hidden|MCP/);
+    // A site can target the shadow host, but must not drive the picker.
+    await page.evaluate('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, composed:true}))');
+    assert.match(await banner(), /team@example.net/);
+    await run('fieldMenu.search("Second project")');
+    await wait(175);
+    await run('fieldMenu.search("external.example.org")');
+    await waitFor(/team@example.net/);
+    assert.doesNotMatch(await banner(), /two@example.net/);
+    assert.deepEqual(await page.evaluate("return [...document.querySelectorAll('input')].map(e=>e.value)"), ['', '']);
+    const refused = await run('return chrome.runtime.sendMessage({cmd:"autofill_fill", itemId:"other"}).then(reply=>reply.ok)');
+    assert.equal(refused, false);
+    const otpAllowed = await control.evaluate('const [tab] = await chrome.tabs.query({active:true,currentWindow:true}); ' +
+      'return chrome.runtime.sendMessage({cmd:"fill-totp-tab", tabId:tab.id, itemId:"other", code:"000000"}).then(reply=>reply.ok)');
+    assert.equal(otpAllowed, false);
+    const matched = await run('return chrome.runtime.sendMessage({cmd:"autofill_fill", itemId:"local"}).then(reply=>reply.ok)');
+    assert.equal(matched, true);
+    await run('fieldMenu.search("")');
+    assert.doesNotMatch(await banner(), /team@example.net/);
+    await run('fieldMenu.search("Second project")');
+    await waitFor(/two@example.net/);
+    await control.evaluate('return chrome.storage.local.set({lv_browser_locked:true})');
+    for (let i=0;i<50 && (await run('return fieldMenu.hasBanner()'));i++) await wait(25);
+    assert.equal(await run('return fieldMenu.hasBanner()'), false);
+  } finally {
+    await page.close();
+    await control.evaluate('return chrome.storage.local.remove("fixture")');
+    await control.evaluate('return chrome.storage.local.set({lv_browser_locked:false})');
+  }
 });

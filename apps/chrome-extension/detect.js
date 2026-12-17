@@ -1812,6 +1812,24 @@
     return compareItemsAlphabetically(a, b);
   }
 
+  // The desktop matches by hostname. Local development servers on the same
+  // machine must also agree on the scheme and effective port.
+  function localProject(url) {
+    if (!url) return "";
+    try {
+      const raw = String(url).trim();
+      const page = new URL(raw.includes("://") ? raw : "http://" + raw);
+      return /^https?:$/.test(page.protocol) && /(?:^|\.)localhost\.?$/.test(page.hostname)
+        ? page.origin : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function matchesProject(item, project) {
+    return !project || (Array.isArray(item?.urls) && item.urls.some(url => localProject(url) === project));
+  }
+
   // Older desktop hosts match by domain across all item types. Keep technical
   // records in the vault and the explicit search, never in login suggestions.
   function isLoginSuggestion(item) {
@@ -2293,6 +2311,8 @@
     evaluatePasswordStrength,
     formatTotpDisplay,
     isApiCredentialField,
+    localProject,
+    matchesProject,
     isLoginSuggestion,
     rankLoginMatchesForQuery,
     matchDisplayedIdentityToEntry,

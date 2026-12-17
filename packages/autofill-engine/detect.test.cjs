@@ -1124,3 +1124,18 @@ test("webauthn is a modifier of the preceding autocomplete token", () => {
   assert.equal(detect.classifyDetailedField(field), "username");
   assert.equal(detect.classifyDetailedField({...field, type:"password", autocomplete:"new-password webauthn"}), "new-password");
 });
+
+test("localhost suggestions require a matching project, including the default port", () => {
+  const project = detect.localProject("http://localhost:5173/login");
+  const matches = (...urls) => detect.matchesProject({urls}, project);
+  assert.equal(project, "http://localhost:5173");
+  assert.ok(matches("http://localhost:3000", "http://localhost:5173/admin"));
+  assert.ok(matches("localhost:5173/account"));
+  for (const other of ["localhost", "http://localhost:51730", "https://localhost:5173",
+    "http://example.org/localhost:5173", "http://localhost:5173@example.org", "http://app.localhost:5173"]) {
+    assert.equal(matches(other), false);
+  }
+  assert.equal(matches(), false);
+  assert.equal(detect.localProject("http://localhost:80"), detect.localProject("http://localhost"));
+  assert.equal(detect.localProject("https://example.org:5173"), "");
+});

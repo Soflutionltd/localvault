@@ -44,6 +44,11 @@
     },
     {
       "matches": ["<all_urls>"],
+      "js": ["quick-guard.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["<all_urls>"],
       "js": ["vendor/jsQR.js", "detect.js", "fields.js", "site-brands.js", "vault-art.js", "vault-icons.js", "save-prompt.js", "content.js"],
       "run_at": "document_idle",
       "all_frames": true

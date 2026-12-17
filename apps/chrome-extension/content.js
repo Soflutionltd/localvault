@@ -88,7 +88,7 @@ function isForeignFrame(rulesText = "") {
             return;
           }
           callback(generation !== suggestionGeneration &&
-            ["matches", "autofill_profiles", "search", "autofill_fill", "reveal"].includes(message.cmd) ? null : res);
+            ["matches", "quick-logins", "autofill_profiles", "search", "autofill_fill", "reveal"].includes(message.cmd) ? null : res);
         });
       } else {
         ext.runtime.sendMessage(message, () => {
@@ -850,6 +850,33 @@ function isForeignFrame(rulesText = "") {
     back: ["Back", "Retour", "Volver", "Indietro", "Zurück", "Voltar"],
   };
   const emailLabel = key => emailText[key][Math.max(0, cardLocale)];
+  const quickText = {
+    signIn: ["Sign in", "Connexion", "Iniciar sesión", "Accedi", "Anmelden", "Iniciar sessão"],
+    showAll: ["Show all", "Voir tout", "Ver todo", "Mostra tutto", "Alle anzeigen", "Ver tudo"],
+    alternative: ["Other login", "Autre identifiant", "Otro inicio de sesión", "Altro accesso",
+      "Anderer Zugang", "Outro acesso"],
+    alternatives: ["Other logins", "Autres identifiants", "Otros inicios de sesión", "Altri accessi",
+      "Andere Zugänge", "Outros acessos"],
+    search: ["Search all logins", "Rechercher dans tous les identifiants", "Buscar en todos los inicios de sesión",
+      "Cerca in tutti gli accessi", "Alle Anmeldedaten durchsuchen", "Pesquisar em todos os acessos"],
+    other: ["Username only", "Identifiant seul", "Solo usuario", "Solo nome utente", "Nur Benutzername", "Só utilizador"],
+    confirm: ["Fill only the username on {site}?", "Remplir uniquement l’identifiant sur {site} ?",
+      "¿Rellenar solo el usuario en {site}?", "Inserire solo il nome utente su {site}?",
+      "Auf {site} nur den Benutzernamen eintragen?", "Preencher apenas o utilizador em {site}?"],
+    collapse: ["Hide other logins", "Masquer les autres identifiants", "Ocultar otros inicios de sesión",
+      "Nascondi gli altri accessi", "Andere Anmeldedaten ausblenden", "Ocultar os outros acessos"],
+    local: ["Search logins", "Rechercher un identifiant", "Buscar inicios de sesión",
+      "Cerca accessi", "Anmeldedaten suchen", "Pesquisar acessos"],
+    empty: ["No matching logins.", "Aucun identifiant correspondant.", "No hay coincidencias.",
+      "Nessun accesso corrispondente.", "Keine passenden Anmeldedaten.", "Nenhum acesso correspondente."],
+    hint: ["Type a name, email or site.", "Saisissez un nom, une adresse e-mail ou un site.",
+      "Escribe un nombre, correo o sitio.", "Digita un nome, un indirizzo e-mail o un sito.",
+      "Name, E-Mail oder Website eingeben.", "Escreva um nome, e-mail ou site."],
+    keys: ["↑ ↓ Navigate  ·  ↵ Select  ·  Esc Collapse", "↑ ↓ Parcourir  ·  ↵ Sélectionner  ·  Échap Réduire",
+      "↑ ↓ Navegar  ·  ↵ Seleccionar  ·  Esc Contraer", "↑ ↓ Scorri  ·  ↵ Seleziona  ·  Esc Riduci",
+      "↑ ↓ Navigieren  ·  ↵ Auswählen  ·  Esc Zuklappen", "↑ ↓ Navegar  ·  ↵ Selecionar  ·  Esc Recolher"],
+  };
+  const quickLabel = key => quickText[key][Math.max(0, cardLocale)];
   const accountText = {
     loading: [
       "Looking for accounts…", "Recherche de comptes…", "Buscando cuentas…",
@@ -4793,10 +4820,9 @@ function isForeignFrame(rulesText = "") {
 
   function maybeAutoAdvanceTotp(totpEl) {
     if (foreign || !(totpEl instanceof Element)) return;
-    const domain =
-      rules.length >= 1000
-        ? detect.registrableDomain(location.hostname, rules)
-        : location.hostname.toLowerCase().replace(/^www\./, "");
+    const domain = detect.localProject(location.href) || (rules.length >= 1000
+      ? detect.registrableDomain(location.hostname, rules)
+      : location.hostname.toLowerCase().replace(/^www\./, ""));
     sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
       if (enabled === true) {
         autoAdvanceTotpConfirmation(totpEl);
@@ -4982,10 +5008,9 @@ function isForeignFrame(rulesText = "") {
       executeSubmit(true);
       return;
     }
-    const domain =
-      rules.length >= 1000
-        ? detect.registrableDomain(location.hostname, rules)
-        : location.hostname.toLowerCase().replace(/^www\./, "");
+    const domain = detect.localProject(location.href) || (rules.length >= 1000
+      ? detect.registrableDomain(location.hostname, rules)
+      : location.hostname.toLowerCase().replace(/^www\./, ""));
     sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
       executeSubmit(enabled === true);
     });
@@ -5141,8 +5166,24 @@ function isForeignFrame(rulesText = "") {
     const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername, location.href);
     const top = ranked[0] || null;
     const alternatives = quickMatches.filter((item) => item.id !== top?.id);
-    const getFilteredQuickMatches = () =>
-      detect.rankLoginMatchesForQuery(alternatives, quickSearchQuery, preferredUsername, location.href);
+    const globalSearch = !hostStatus.browser_autofill_only && ctx?.usernameField && quickAccountEmail === "";
+    const siteIds = new Set(quickMatches.map(item => item.id));
+    let extraLogins = [];
+    let searchNote = "";
+    const getFilteredQuickMatches = () => {
+      // Keep the primary account pinned. A fixed-account step can only search
+      // the logins permitted for that account, even with a single suggestion.
+      const candidates = !globalSearch && !alternatives.length ? quickMatches : alternatives;
+      const local = detect.rankLoginMatchesForQuery(candidates, quickSearchQuery, preferredUsername, location.href);
+      const shown = new Set(local.map(item => item.id));
+      for (const item of extraLogins) {
+        if (item.id !== top?.id && !shown.has(item.id)) {
+          local.push(item);
+          shown.add(item.id);
+        }
+      }
+      return local;
+    };
     const pill = document.createElement("div");
     pill.style.cssText = [
       "display:flex",
@@ -5170,7 +5211,7 @@ function isForeignFrame(rulesText = "") {
 
     const actionBtn = document.createElement("button");
     actionBtn.type = "button";
-    actionBtn.textContent = top ? "Connexion" : "Voir tout";
+    actionBtn.textContent = quickLabel(top ? "signIn" : "showAll");
     actionBtn.style.cssText = [
       "border:0",
       "border-radius:999px",
@@ -5230,13 +5271,14 @@ function isForeignFrame(rulesText = "") {
     pill.append(buildQuickSiteIcon(dark, 30), meta, actionBtn, sep, brandMark, dismissBtn);
     wrap.append(pill);
 
-    if (alternatives.length && (top || quickExpanded)) {
+    if (quickMatches.length) {
       const moreTab = document.createElement("button");
       moreTab.type = "button";
       moreTab.setAttribute("aria-expanded", String(quickExpanded));
       moreTab.textContent = quickExpanded
-        ? "Masquer les autres identifiants ▴"
-        : `${alternatives.length === 1 ? "Autre identifiant" : "Autres identifiants"} (${alternatives.length}) ▾`;
+        ? quickLabel("collapse") + " ▴"
+        : !alternatives.length ? quickLabel(globalSearch ? "search" : "local") + " ▾"
+        : `${quickLabel(alternatives.length === 1 ? "alternative" : "alternatives")} (${alternatives.length}) ▾`;
       moreTab.style.cssText = [
         `background:${bg}`,
         `color:${sub}`,
@@ -5272,8 +5314,9 @@ function isForeignFrame(rulesText = "") {
     const searchInput = document.createElement("input");
     searchInput.type = "text";
     searchInput.dataset.lvQuickSearch = "1";
-    searchInput.placeholder = "Rechercher un identifiant…";
-    searchInput.setAttribute("aria-label", "Rechercher un identifiant");
+    const searchLabel = quickLabel(globalSearch ? "search" : "local");
+    searchInput.placeholder = searchLabel + "…";
+    searchInput.setAttribute("aria-label", searchLabel);
     searchInput.value = quickSearchQuery;
     searchInput.style.cssText = [
       "flex:1",
@@ -5307,6 +5350,37 @@ function isForeignFrame(rulesText = "") {
       });
     };
 
+    const pageUrl = location.href;
+    const generation = suggestionGeneration;
+    let lookup = 0;
+    let searchTimer;
+    const active = () => quickExpanded && searchInput.isConnected && generation === suggestionGeneration &&
+      pageUrl === location.href && !pageExcluded && prefs.desktopIntegration;
+    const search = () => sendRuntimeMessageAsync({cmd: "quick-logins", query: quickSearchQuery, url: pageUrl});
+
+    const chooseLogin = async (item, event) => {
+      if (!event.isTrusted || !active()) return;
+      if (siteIds.has(item.id)) return triggerQuickSignIn(item);
+      if (!extraLogins.includes(item) || !document.hasFocus()) return;
+      const field = ctx.usernameField;
+      const request = ++lookup;
+      if (!window.confirm(quickLabel("confirm").replace("{site}", location.origin) + "\n" + item.username)) return;
+      const reply = await search();
+      if (!active() || lookup !== request || !document.hasFocus()) return;
+      const target = detectLoginPageContext();
+      if (!reply.ok || !reply.items?.some(row => row.id === item.id && row.username === item.username) ||
+          target?.usernameField !== field || !isFieldVisible(field) || field.readOnly || field.disabled ||
+          (target.passwordField && !accountMatches(detectDisplayedAccountEmail(target.passwordField), item.username))) {
+        closeQuickSignIn(false);
+        return;
+      }
+      lastFilledLogin = null;
+      remembered = null;
+      closeQuickSignIn(true);
+      setControlValue(field, item.username);
+      highlightFilledControl(field);
+    };
+
     const renderListRows = () => {
       const prevQuickScroll = listEl.scrollTop;
       const filtered = getFilteredQuickMatches();
@@ -5316,7 +5390,8 @@ function isForeignFrame(rulesText = "") {
 
       if (!filtered.length) {
         const empty = document.createElement("div");
-        empty.textContent = "Aucun identifiant correspondant.";
+        empty.textContent = searchNote || (!quickSearchQuery.trim() && globalSearch
+          ? quickLabel("hint") : quickLabel("empty"));
         empty.style.cssText = `padding:14px 10px;text-align:center;color:${sub};font-size:12.5px;`;
         listEl.append(empty);
         return;
@@ -5344,7 +5419,8 @@ function isForeignFrame(rulesText = "") {
         const meta = document.createElement("div");
         meta.style.cssText = "min-width:0;flex:1;display:flex;flex-direction:column;gap:1px;";
         const title = document.createElement("span");
-        title.textContent = item.title || location.hostname;
+        const otherSite = !siteIds.has(item.id);
+        title.textContent = otherSite ? [item.title, item.host].filter(Boolean).join(" · ") : item.title || location.hostname;
         title.style.cssText =
           "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
         const subline = document.createElement("span");
@@ -5352,7 +5428,14 @@ function isForeignFrame(rulesText = "") {
         subline.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
         meta.append(title, subline);
 
-        row.append(buildQuickSiteIcon(dark, 28), meta);
+        if (otherSite) {
+          const label = document.createElement("span");
+          label.textContent = quickLabel("other");
+          label.style.cssText = "font-size:11px;white-space:nowrap;font-weight:600;";
+          row.append(meta, label);
+        } else {
+          row.append(buildQuickSiteIcon(dark, 28), meta);
+        }
 
         if (item.has_totp) {
           const otpBadge = document.createElement("span");
@@ -5370,7 +5453,7 @@ function isForeignFrame(rulesText = "") {
         });
         row.addEventListener("click", (event) => {
           event.stopPropagation();
-          triggerQuickSignIn(item);
+          chooseLogin(item, event);
         });
         listEl.append(row);
       });
@@ -5379,13 +5462,31 @@ function isForeignFrame(rulesText = "") {
       }
     };
 
-    searchInput.addEventListener("input", () => {
+    const onQuickInput = () => {
       quickSearchQuery = searchInput.value;
       quickActiveIndex = 0;
       listEl.scrollTop = 0;
+      clearTimeout(searchTimer);
+      const request = ++lookup;
+      extraLogins = [];
+      searchNote = "";
       renderListRows();
-    });
-    searchInput.addEventListener("keydown", (event) => {
+      if (!globalSearch || !quickSearchQuery.trim()) return;
+      searchTimer = setTimeout(async () => {
+        if (!active() || request !== lookup) return;
+        searchNote = accountText.loading;
+        renderListRows();
+        const reply = await search();
+        if (!active() || request !== lookup) return;
+        if (reply.locked) return closeQuickSignIn(false);
+        searchNote = reply.ok ? "" : accountText.unavailable;
+        extraLogins = reply.ok ? reply.items || [] : [];
+        renderListRows();
+      }, 100);
+    };
+    const onQuickKey = (event) => {
+      event.stopPropagation();
+      if (event.isComposing) return;
       const filtered = getFilteredQuickMatches();
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -5397,7 +5498,7 @@ function isForeignFrame(rulesText = "") {
         applyQuickSelectionInPlace(true);
       } else if (event.key === "Enter" && filtered[quickActiveIndex]) {
         event.preventDefault();
-        triggerQuickSignIn(filtered[quickActiveIndex]);
+        chooseLogin(filtered[quickActiveIndex], event);
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -5405,13 +5506,15 @@ function isForeignFrame(rulesText = "") {
         paintQuickSignIn();
         quickShadow.querySelector("[aria-expanded]")?.focus();
       }
-    });
+    };
 
+    searchInput.addEventListener("input", onQuickInput);
+    searchInput.addEventListener("keydown", onQuickKey);
     renderListRows();
     panel.append(listEl);
 
     const footer = document.createElement("div");
-    footer.textContent = "↑ ↓ Sélectionner  ·  ↵ Connexion  ·  Échap Réduire";
+    footer.textContent = quickLabel("keys");
     footer.style.cssText = [
       `border-top:1px solid ${border}`,
       "padding:7px 12px",
@@ -5422,6 +5525,7 @@ function isForeignFrame(rulesText = "") {
 
     wrap.append(panel);
     quickShadow.replaceChildren(wrap);
+    globalThis.localVaultQuickGuard(quickHost, searchInput, onQuickInput, onQuickKey);
     if (!quickHost.isConnected) document.documentElement.append(quickHost);
     requestAnimationFrame(() => searchInput.focus());
   }
@@ -6020,6 +6124,8 @@ function isForeignFrame(rulesText = "") {
     }
 
     if (message.cmd === "fill-totp-code") {
+      if ((message.origin && message.origin !== location.origin) ||
+          (detect.localProject(location.href) && message.origin !== location.origin)) return false;
       if (message.subFrameOnly && window === window.top) return false;
       const digits = String(message.code || "").replace(/\D/g, "");
       let targetEl = digits ? fillTotpOnPageAndGetTarget(digits) : null;

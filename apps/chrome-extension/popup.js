@@ -708,7 +708,7 @@ async function resolveActiveTabInfo() {
     const parsed = new URL(tab.url);
     pageInfo = {
       url: tab.url,
-      domain: parsed.hostname.replace(/^www\./, ""),
+      domain: detect.localProject(parsed.href) || parsed.hostname.replace(/^www\./, ""),
       title: tab.title || parsed.hostname,
       iconUrl: tab.favIconUrl || "",
       incognito: Boolean(tab.incognito),
@@ -1349,6 +1349,7 @@ function getVisibleList() {
   }
   if (out.length) return out;
   for (const fav of allItems.filter((item) => item.favorite && matchesVaultScope(item))) {
+    if (fav.kind === "login" && !detect.matchesProject(fav, detect.localProject(pageInfo.url))) continue;
     if (seen.has(fav.id) || !(fav.kind === "identity" || fav.kind === "card" || detect.isLoginSuggestion(fav))) continue;
     seen.add(fav.id);
     out.push({
@@ -2207,6 +2208,14 @@ function appendPasskeyRow(card, pk) {
         const res = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: item.totp, itemId: item.id });
         if (res && res.filled) {
           window.close();
+        } else if (!res || res.ok === false) {
+          const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+          const failed = {
+            en: "Cannot fill on this page.", fr: "Remplissage impossible sur cette page.",
+            es: "No se puede rellenar en esta página.", it: "Compilazione non disponibile su questa pagina.",
+            de: "Ausfüllen auf dieser Seite nicht möglich.", pt: "Não é possível preencher nesta página.",
+          };
+          showToast(res?.error || failed[language] || failed.en);
         } else {
           await navigator.clipboard.writeText(item.totp);
           showToast("Aucun champ 2FA trouvé · Code copié");
@@ -2346,7 +2355,7 @@ async function saveTotpForItem(item, rawValue) {
   updateTotpBadge(item.id, true);
   let filled = false;
   if (res.totp && pageInfo.url) {
-    const fillRes = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
+    const fillRes = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp, itemId: item.id });
     filled = Boolean(fillRes && fillRes.filled);
   }
   showTotpSetup = false;
@@ -3102,7 +3111,7 @@ function renderCreatePane(right) {
     if (res && res.ok !== false) {
       clearCreateDraft();
       if (res.totp && pageInfo.url) {
-        await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
+        await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp, itemId: res.item_id });
       }
       showToast("Enregistré dans LocalVault");
       rightMode = "detail";
