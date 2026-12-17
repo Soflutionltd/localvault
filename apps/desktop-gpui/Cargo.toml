@@ -93,3 +93,7 @@ schemes = ["otpauth"]
 # Keep the development examples' unwind tables within the macOS linker's 16 MiB limit.
 [profile.dev.package.localvault-gpui]
 opt-level = 1
+
+# The test binary also links the desktop engine and exceeds the macOS unwind table limit.
+[profile.test.package.vault-desktop-engine]
+opt-level = 1
