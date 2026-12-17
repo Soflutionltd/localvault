@@ -171,6 +171,7 @@ async fn legacy_guard_requires_known_mac_signed_personal_membership_and_live_cod
     }
     let initial = mac.pairing_payload().unwrap();
     assert!(phone.legacy_guard(&initial).await.is_err());
+    assert!(phone.linked_guard().await.is_err());
     assert!(phone.store().lock().unwrap().can_start_account_totp().unwrap());
     phone.connect_with_pairing(&initial).await.unwrap();
     assert!(!phone.store().lock().unwrap().can_start_account_totp().unwrap());
@@ -185,14 +186,18 @@ async fn legacy_guard_requires_known_mac_signed_personal_membership_and_live_cod
     let mut tampered: serde_json::Value = serde_json::from_str(&qr).unwrap();
     tampered["ed25519"] = tampered["x25519"].clone();
     assert!(phone.legacy_guard(&tampered.to_string()).await.is_err());
-    let (source, sealed) = phone.legacy_guard(&qr).await.unwrap();
+    phone.store().lock().unwrap().set_device_id("test-device").unwrap();
+    let (scanned, manual) = phone.legacy_guard(&qr).await.unwrap();
+    let (source, sealed) = phone.linked_guard().await.unwrap();
+    assert_eq!(source.ed25519, scanned.ed25519);
+    assert_eq!(sealed.recipient_x25519, manual.recipient_x25519);
     {
         let mut store = phone.store().lock().unwrap();
-        store.set_device_id("test-device").unwrap();
         assert_eq!(store.other_own_device_count().unwrap(), 0);
         assert!(store.has_account_totp().unwrap().is_none());
         let mut altered = sealed.clone();
         altered.signature[0] ^= 1;
+        assert!(store.validate_legacy_guard(&source, &altered).is_err());
         assert!(store.recover_legacy_guard(&source, &altered, &code).is_err());
         assert!(!store.recover_legacy_guard(&source, &sealed, "invalid").unwrap());
         assert_eq!(store.other_own_device_count().unwrap(), 0);
@@ -204,6 +209,7 @@ async fn legacy_guard_requires_known_mac_signed_personal_membership_and_live_cod
         assert_eq!(store.list_vaults().unwrap().len(), 2);
         assert!(store.recover_legacy_guard(&source, &sealed, &code).is_err());
     }
+    assert!(phone.linked_guard().await.is_err());
     mac.shutdown().await;
     phone.shutdown().await;
 }

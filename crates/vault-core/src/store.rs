@@ -956,14 +956,20 @@ impl Store {
         )?)
     }
 
-    /// The caller pins a scanned, previously known device. Require the existing authenticator
-    /// as independent proof before trusting its signed state. Never issue or rotate a secret.
-    pub fn recover_legacy_guard(
-        &mut self,
+    /// Check a sealed response before prompting for a time-sensitive code.
+    pub fn validate_legacy_guard(
+        &self,
         source: &IdentityPublic,
         record: &AccountGuardRecord,
-        code: &str,
-    ) -> Result<bool> {
+    ) -> Result<()> {
+        self.legacy_guard_secret(source, record).map(drop)
+    }
+
+    fn legacy_guard_secret(
+        &self,
+        source: &IdentityPublic,
+        record: &AccountGuardRecord,
+    ) -> Result<Zeroizing<String>> {
         if self.device_tag.is_none() || !record.enabled || record.signer_ed25519 != source.ed25519
             || record.recipient_x25519 != self.x25519()? || !self.legacy_guard_source(source)?
         {
@@ -972,6 +978,17 @@ impl Store {
         let Some(Some(secret)) = self.open_account_guard(record)? else {
             return Err(Error::Corrupt);
         };
+        Ok(secret)
+    }
+
+    /// Recheck trust and require the existing authenticator before installing anything.
+    pub fn recover_legacy_guard(
+        &mut self,
+        source: &IdentityPublic,
+        record: &AccountGuardRecord,
+        code: &str,
+    ) -> Result<bool> {
+        let secret = self.legacy_guard_secret(source, record)?;
         let Some(step) = crate::totp::verify_totp_code(&secret, code, self.now() / 1000, None)? else {
             return Ok(false);
         };

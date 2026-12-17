@@ -59,10 +59,13 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
       }
       // A late background sync may deliver only the guard, with no item revision.
       _watch ??= Timer.periodic(const Duration(seconds: 3), (_) => _checkLateSync());
-      // A legacy link needs the Mac's QR. A full network search cannot
-      // authorize it and must not hide the scanner while peers are offline.
+      // Older phones can prove a previous pairing from the signed personal vault.
       if (account.otherDevices == 0 && !account.canCreate) {
         await _refreshProtection();
+        if (mounted && !_closed && ModalRoute.of(context)?.isCurrent == true &&
+            _context?.otherDevices == 0 && _context?.canCreate == false) {
+          await _verifyExisting(linked: !_synced);
+        }
       } else {
         await _syncFirst();
       }
@@ -183,7 +186,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     }
   }
 
-  Future<void> _verifyExisting({bool scan = false}) async {
+  Future<void> _verifyExisting({bool scan = false, bool linked = false}) async {
     if (_busy || _closed) return;
     setState(() {
       _busy = true;
@@ -191,6 +194,16 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     });
     try {
       String? qr;
+      String? recoveryId;
+      if (linked && !await accountTotpEnabled()) {
+        try {
+          recoveryId = await prepareLinkedTotp().timeout(const Duration(seconds: 10));
+        } catch (err) {
+          // A normal sync may have supplied the factor during the lookup.
+          if (!await accountTotpEnabled()) rethrow;
+        }
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
       if (scan && !await accountTotpEnabled()) {
         if (!mounted) return;
         qr = await Navigator.of(context).push<String>(MaterialPageRoute(
@@ -217,18 +230,19 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
         builder: (_) => const NewDeviceCodeDialog(recovering: true),
       );
       if (!mounted || code == null) return;
-      await confirmSyncedTotp(code: code, pairingQr: qr);
+      await confirmSyncedTotp(code: code, pairingQr: qr, recoveryId: recoveryId);
       if (mounted && await accountTotpReady()) _close();
     } catch (err) {
       if (!mounted) return;
-      final message = deviceUnlockError(err);
+      final message = err is TimeoutException ? 'SYNC_FAILED' : deviceUnlockError(err);
       setState(() => _error = switch (message) {
+        'RECOVERY_EXPIRED' => _text('Verification timed out. Try again.', 'Le délai de vérification a expiré. Réessayez.'),
         'INVALID_PAIRING_QR' => _text('Invalid or expired pairing QR code.', 'QR d’appairage invalide ou expiré.'),
         'NOT_LINKED' => _text(
           'Could not verify the previous link and two-factor setup. Check the Mac and account.',
           'Impossible de vérifier le lien antérieur et la double authentification. Vérifiez le Mac et le compte.',
         ),
-        'SYNC_FAILED' => _text('Could not sync. Unlock your Mac and retry.', 'Synchronisation impossible. Déverrouillez le Mac et réessayez.'),
+        'SYNC_FAILED' => _text('No response. Unlock LocalVault on your Mac and try again.', 'Aucune réponse. Déverrouillez LocalVault sur votre Mac et réessayez.'),
         'SESSION_CHANGED' => _text('The account changed. Unlock it again.', 'Le compte a changé. Déverrouillez-le à nouveau.'),
         _ => message,
       });
@@ -334,8 +348,8 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
     final accountContext = _context;
     final mustFetchFirst = _mustFetchFirst;
     final offerSetup = !_synced && accountContext?.canCreate == true;
-    final scanMac = !_synced && !offerSetup && accountContext?.otherDevices == 0;
-    final waiting = _busy || (_searching && !_synced && !scanMac);
+    final legacyLink = !_synced && !offerSetup && accountContext?.otherDevices == 0;
+    final waiting = _busy || (_searching && !_synced && !legacyLink);
     final accountName = accountContext?.accountName ?? '';
     final accountEmail = accountContext?.accountEmail ?? '';
     return PopScope(
@@ -406,27 +420,12 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                   'No active code was found on this phone. If you already have one, check the account shown above before creating a new code.',
                   'Aucun code actif trouvé sur ce téléphone. Si vous avez déjà un code, vérifiez le compte affiché avant d’en créer un autre.',
                 ))
-              else if (scanMac) ...[
-                Text(
-                  _text('Confirm this phone with your Mac', 'Confirmez ce téléphone avec votre Mac'),
-                  style: TextStyle(color: scheme.onSurface, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 12),
+              else if (legacyLink)
                 Text(_text(
-                  '1. On your Mac, open LocalVault and click your account at the top left.',
-                  '1. Sur le Mac, ouvrez LocalVault et cliquez sur votre compte en haut à gauche.',
-                )),
-                const SizedBox(height: 8),
-                Text(_text(
-                  '2. Choose “Set up another device…” and display the QR code.',
-                  '2. Choisissez « Configurer un autre appareil… » et affichez le QR code.',
-                )),
-                const SizedBox(height: 8),
-                Text(_text(
-                  '3. Scan it with this phone, then enter the current 6-digit code from your authenticator app.',
-                  '3. Scannez-le avec ce téléphone, puis saisissez le code à 6 chiffres de votre application d’authentification.',
-                )),
-              ] else
+                  'Keep LocalVault unlocked on your Mac while this phone retrieves your existing two-factor settings. Then enter your 6-digit code.',
+                  'Laissez LocalVault déverrouillé sur votre Mac pendant que ce téléphone récupère vos réglages de double authentification. Saisissez ensuite votre code à 6 chiffres.',
+                ))
+              else
                 Text(
                   _synced
                       ? _text('Enter the current 6-digit code from your authenticator app.',
@@ -445,22 +444,36 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                 FilledButton.icon(
                   onPressed: waiting
                       ? null
-                      : _synced || scanMac
-                          ? () => _verifyExisting(scan: scanMac)
+                      : legacyLink || _synced
+                          ? () => _verifyExisting(linked: legacyLink)
                           : _syncFirst,
-                  icon: waiting
+                  icon: waiting && ModalRoute.of(context)?.isCurrent == true
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(scanMac ? Icons.qr_code_scanner : _synced ? Icons.verified_user_outlined : Icons.sync_rounded, size: 18),
+                      : Icon(_synced ? Icons.verified_user_outlined : Icons.sync_rounded, size: 18),
                   label: Text(_busy
                       ? _text('Verifying…', 'Vérification en cours…')
-                      : scanMac
-                          ? _text('Scan the QR code on my Mac', 'Scanner le QR code du Mac')
-                          : _synced
-                              ? _text('Verify my code', 'Vérifier mon code')
-                              : _searching
-                                  ? _text('Connecting…', 'Connexion en cours…')
-                                  : _text('Try again', 'Réessayer')),
+                      : _synced
+                          ? _text('Verify my code', 'Vérifier mon code')
+                          : waiting
+                              ? _text('Connecting…', 'Connexion en cours…')
+                              : _text('Try again', 'Réessayer')),
                 ),
+              if (legacyLink && _error.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(_error, style: TextStyle(color: scheme.error)),
+              ],
+              if (legacyLink && !_busy) ...[
+                const SizedBox(height: 16),
+                Text(_text(
+                  'Optional: on your Mac, click your account in LocalVault and choose “Set up another device…” to display a QR code.',
+                  'Facultatif : dans LocalVault sur le Mac, cliquez sur votre compte puis sur « Configurer un autre appareil… » pour afficher un QR code.',
+                )),
+                OutlinedButton.icon(
+                  onPressed: () => _verifyExisting(scan: true),
+                  icon: const Icon(Icons.qr_code_scanner, size: 18),
+                  label: Text(_text('Scan the QR code on my Mac', 'Scanner le QR code du Mac')),
+                ),
+              ],
             ] else ...[
               if (!widget.replacing)
                 TextButton(
@@ -566,7 +579,7 @@ class _AccountTotpPageState extends State<AccountTotpPage> {
                 ),
               ],
             ],
-            if (_error.isNotEmpty) ...[
+            if (_error.isNotEmpty && !(mustFetchFirst && legacyLink)) ...[
               const SizedBox(height: 12),
               Text(_error, style: TextStyle(color: scheme.error)),
             ],

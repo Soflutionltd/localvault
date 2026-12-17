@@ -23,7 +23,16 @@ const MOBILE_USER_AGENT: &str = "LocalVault-Mobile/1.0";
 const PRIMARY_ACCOUNT_ID: &str = "primary";
 
 #[flutter_rust_bridge::frb(ignore)]
+struct PendingLinkedTotp {
+    id: String,
+    created: std::time::Instant,
+    source: vault_core::IdentityPublic,
+    sealed: vault_core::AccountGuardRecord,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
 struct AccountSession {
+    linked_totp: Mutex<Option<PendingLinkedTotp>>,
     node: Node,
     path: PathBuf,
 }
@@ -700,6 +709,7 @@ pub fn create_secondary_account(
     guard.sessions.insert(
         acc_id.clone(),
         AccountSession {
+            linked_totp: Mutex::new(None),
             node,
             path: db_path,
         },
@@ -833,6 +843,7 @@ pub fn join_secondary_account(
     guard.sessions.insert(
         acc_id.clone(),
         AccountSession {
+            linked_totp: Mutex::new(None),
             node,
             path: db_path,
         },
@@ -910,6 +921,7 @@ pub fn unlock_secondary_account(
     guard.sessions.insert(
         target_id.clone(),
         AccountSession {
+            linked_totp: Mutex::new(None),
             node,
             path: db_path,
         },
@@ -1165,6 +1177,7 @@ pub fn link_device_from_qr(
         guard.sessions.insert(
             PRIMARY_ACCOUNT_ID.to_string(),
             AccountSession {
+                linked_totp: Mutex::new(None),
                 node,
                 path: db_path.clone(),
             },
@@ -1298,6 +1311,7 @@ fn activate_session(
         guard.sessions.insert(
             PRIMARY_ACCOUNT_ID.to_string(),
             AccountSession {
+                linked_totp: Mutex::new(None),
                 node,
                 path: db_path.clone(),
             },
@@ -2028,9 +2042,45 @@ pub fn account_totp_ready() -> Result<bool, String> {
     with_store(|store, _| device_ready(store))
 }
 
+/// Fetch before asking for a short-lived code. Flutter only receives a
+/// single-use handle, bound to this unlocked session, never the sealed factor.
+pub fn prepare_linked_totp() -> Result<String, String> {
+    check_two_factor_rate_limit()?;
+    let (node, generation) = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let session = guard.active_session().ok_or("SESSION_CHANGED")?;
+        (session.node.clone(), guard.lock_generation)
+    };
+    let (source, sealed) = shared_runtime()?.block_on(node.linked_guard()).map_err(|err| match err {
+        vault_sync::SyncError::Untrusted => "NOT_LINKED",
+        _ => "SYNC_FAILED",
+    })?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("SESSION_CHANGED")?;
+    if generation != guard.lock_generation || !std::ptr::eq(active.node.store(), node.store()) {
+        return Err("SESSION_CHANGED".into());
+    }
+    let id = Uuid::new_v4().to_string();
+    let mut pending = active.linked_totp.lock().unwrap_or_else(|err| err.into_inner());
+    *pending = Some(PendingLinkedTotp {
+        id: id.clone(),
+        created: std::time::Instant::now(),
+        source,
+        sealed,
+    });
+    Ok(id)
+}
+
 /// Validate a synced factor or recover it from an already linked device. Do not
 /// hold the session lock across network I/O or confirm a different session.
-pub fn confirm_synced_totp(code: String, pairing_qr: Option<String>) -> Result<(), String> {
+pub fn confirm_synced_totp(
+    code: String,
+    pairing_qr: Option<String>,
+    recovery_id: Option<String>,
+) -> Result<(), String> {
+    if pairing_qr.is_some() && recovery_id.is_some() {
+        return Err("SESSION_CHANGED".into());
+    }
     let code = Zeroizing::new(code);
     let node = {
         let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -2052,6 +2102,16 @@ pub fn confirm_synced_totp(code: String, pairing_qr: Option<String>) -> Result<(
     if !std::ptr::eq(active.node.store(), node.store()) {
         return Err("SESSION_CHANGED".into());
     }
+    let recovery = if let Some(id) = recovery_id {
+        let mut pending = active.linked_totp.lock().unwrap_or_else(|err| err.into_inner());
+        let proof = pending.take_if(|proof| proof.id == id).ok_or("SESSION_CHANGED")?;
+        if proof.created.elapsed() >= Duration::from_secs(90) {
+            return Err("RECOVERY_EXPIRED".into());
+        }
+        Some((proof.source, proof.sealed))
+    } else {
+        recovery
+    };
     let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
     check_two_factor_rate_limit()?;
     let verified = if let Some((source, sealed)) = recovery {

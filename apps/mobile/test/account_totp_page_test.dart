@@ -14,6 +14,32 @@ class _Vault implements RustLibApi {
   int searches = 0;
   int otherDevices = 0;
   Completer<int>? pending;
+  Completer<String>? linked;
+  int preparations = 0;
+  bool ready = false;
+  String? confirmedId;
+  String? scannedQr;
+
+  @override
+  Future<String> crateApiVaultPrepareLinkedTotp() async {
+    preparations++;
+    if (linked == null) throw StateError('SYNC_FAILED');
+    return linked!.future;
+  }
+
+  @override
+  Future<void> crateApiVaultConfirmSyncedTotp({
+    required String code,
+    String? pairingQr,
+    String? recoveryId,
+  }) async {
+    confirmedId = recoveryId;
+    scannedQr = pairingQr;
+    if (code != '123456') {
+      throw StateError('Code 2FA incorrect ou déjà utilisé.');
+    }
+    ready = true;
+  }
 
   @override
   Future<MobileTotpContext> crateApiVaultAccountTotpContext() async =>
@@ -28,7 +54,7 @@ class _Vault implements RustLibApi {
   Future<bool> crateApiVaultAccountTotpEnabled() async => enabled;
 
   @override
-  Future<bool> crateApiVaultAccountTotpReady() async => false;
+  Future<bool> crateApiVaultAccountTotpReady() async => ready;
 
   @override
   Future<int> crateApiVaultSyncNow() async {
@@ -51,6 +77,11 @@ void main() {
   final vault = _Vault();
   setUpAll(() => RustLib.initMock(api: vault));
   setUp(() {
+    vault.linked = null;
+    vault.preparations = 0;
+    vault.confirmedId = null;
+    vault.scannedQr = null;
+    vault.ready = false;
     vault.enabled = false;
     vault.otherDevices = 0;
     vault.pending = null;
@@ -65,6 +96,80 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('a prior link asks directly for the code without a scan', (
+    tester,
+  ) async {
+    vault.canCreate = false;
+    vault.linked = Completer<String>()..complete('session');
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    final verified = navigator.push<bool>(
+      MaterialPageRoute(builder: (_) => const AccountTotpPage(mandatory: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('6-digit code'), findsOneWidget);
+    expect(find.byIcon(Icons.qr_code_scanner), findsNothing);
+    expect(vault.preparations, 1);
+    expect(vault.searches, 0);
+    expect(vault.ready, isFalse);
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(vault.confirmedId, 'session');
+    expect(vault.scannedQr, isNull);
+    expect(vault.ready, isTrue);
+    expect(find.byType(AccountTotpPage), findsNothing);
+    expect(await verified, isTrue);
+    expect(vault.setups, 0);
+  });
+
+  testWidgets(
+    'an offline link times out without consuming a code, then retries',
+    (tester) async {
+      vault.canCreate = false;
+      final late = Completer<String>();
+      vault.linked = late;
+      await tester.pumpWidget(
+        const MaterialApp(home: AccountTotpPage(mandatory: true)),
+      );
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('No response.'), findsOneWidget);
+      expect(vault.confirmedId, isNull);
+      expect(vault.setups, 0);
+      vault.linked = Completer<String>()..complete('fresh');
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      late.complete('expired');
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '000000');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(vault.confirmedId, 'fresh');
+      expect(vault.ready, isFalse);
+      expect(find.textContaining('Invalid, expired'), findsOneWidget);
+      expect(find.text('Set up a new code'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('a locally available factor never needs the linked Mac', (
+    tester,
+  ) async {
+    vault.canCreate = false;
+    vault.enabled = true;
+    await start(tester);
+    expect(vault.preparations, 0);
+    expect(vault.searches, 0);
+    expect(find.text('6-digit code'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(vault.ready, isFalse);
+    expect(find.text('Verify my code'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'a linked Mac can be scanned on the first frame without waiting for sync',

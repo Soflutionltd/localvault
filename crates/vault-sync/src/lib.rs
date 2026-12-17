@@ -577,6 +577,48 @@ impl Node {
         self.sync_with(addr).await
     }
 
+    /// Only the unique, already paired signer of our personal membership
+    /// can supply the missing factor. Never enroll a peer during recovery.
+    fn linked_source(&self) -> Result<(IdentityPublic, EndpointAddr)> {
+        let peers = lock_peers(&self.inner).list_peers()?;
+        let store = lock_store(&self.inner);
+        let mut selected = None;
+        for peer in peers {
+            let source = IdentityPublic { x25519: peer.x25519, ed25519: peer.ed25519 };
+            if peer.present_token.is_some() || !store.legacy_guard_source(&source)? {
+                continue;
+            }
+            if selected.is_some() || verify_optional_endpoint_sig(
+                &peer.ed25519,
+                &peer.x25519,
+                &peer.device_name,
+                &peer.endpoint_id,
+                peer.endpoint_signature.as_deref(),
+            ).is_none() {
+                return Err(Error::Untrusted);
+            }
+            selected = Some((source, build_endpoint_addr(&peer.endpoint_id, &peer.addrs)?));
+        }
+        selected.ok_or(Error::Untrusted)
+    }
+
+    pub async fn linked_guard(&self) -> Result<(IdentityPublic, AccountGuardRecord)> {
+        let (source, addr) = self.linked_source()?;
+        let (_, sealed) = tokio::time::timeout(
+            Duration::from_secs(8),
+            sync_one_unlocked(&self.inner, addr.clone()),
+        ).await.map_err(|_| net("Linked device did not respond"))??;
+        let guard = sealed.ok_or(Error::Untrusted)?;
+        let (current, endpoint) = self.linked_source()?;
+        if endpoint.id != addr.id || source.ed25519 != current.ed25519
+            || source.x25519 != current.x25519
+        {
+            return Err(Error::Untrusted);
+        }
+        lock_store(&self.inner).validate_legacy_guard(&source, &guard)?;
+        Ok((source, guard))
+    }
+
     /// Recover from an existing link only. Do not register the QR token, add a
     /// peer, send it to the other device for enrollment, or use QR-supplied routes.
     pub async fn legacy_guard(&self, qr: &str) -> Result<(IdentityPublic, AccountGuardRecord)> {

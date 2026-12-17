@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`, `PendingLinkedTotp`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
@@ -326,13 +326,22 @@ Future<bool> accountTotpEnabled() =>
 Future<bool> accountTotpReady() =>
     RustLib.instance.api.crateApiVaultAccountTotpReady();
 
+/// Fetch before asking for a short-lived code. Flutter only receives a
+/// single-use handle, bound to this unlocked session, never the sealed factor.
+Future<String> prepareLinkedTotp() =>
+    RustLib.instance.api.crateApiVaultPrepareLinkedTotp();
+
 /// Validate a synced factor or recover it from an already linked device. Do not
 /// hold the session lock across network I/O or confirm a different session.
-Future<void> confirmSyncedTotp({required String code, String? pairingQr}) =>
-    RustLib.instance.api.crateApiVaultConfirmSyncedTotp(
-      code: code,
-      pairingQr: pairingQr,
-    );
+Future<void> confirmSyncedTotp({
+  required String code,
+  String? pairingQr,
+  String? recoveryId,
+}) => RustLib.instance.api.crateApiVaultConfirmSyncedTotp(
+  code: code,
+  pairingQr: pairingQr,
+  recoveryId: recoveryId,
+);
 
 Future<MobileTotpContext> accountTotpContext() =>
     RustLib.instance.api.crateApiVaultAccountTotpContext();
