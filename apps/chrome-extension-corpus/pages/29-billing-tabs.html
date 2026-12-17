@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Mon espace</title>
+<style>
+  body { font: 16px system-ui; margin: 60px; }
+  input, button { padding: 8px; }
+  .connected #signin, body:not(.connected) #billing { display: none; }
+  #below:target { height: 110vh; }
+</style>
+<main>
+  <div id="below"></div>
+  <section id="signin">
+    <form>
+      <label>E-mail <input type="email" autocomplete="username" data-lv-group="login"></label>
+      <label>Mot de passe <input type="password" name="password" autocomplete="current-password" data-lv-group="login"></label>
+      <button>Connexion</button>
+    </form>
+  </section>
+  <section id="billing">
+    <nav><button>Abonnement</button><button>Se déconnecter</button></nav>
+    <h1>Abonnement</h1>
+    <button>Mensuel</button><button>Annuel</button>
+    <div hidden>
+      <input type="email" autocomplete="email">
+      <input type="password" autocomplete="current-password">
+      <input type="password" autocomplete="new-password">
+    </div>
+  </section>
+</main>
+</html>

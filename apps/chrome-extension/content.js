@@ -50,6 +50,9 @@ function isForeignFrame(rulesText = "") {
       popupHost.remove();
       badgesHost.remove();
       bannerHost.remove();
+      quickVisibilityObserver.disconnect();
+      quickIntersectionObserver?.disconnect();
+      quickAccountObserver.disconnect();
       quickHost.remove();
     } catch {}
   }
@@ -431,9 +434,10 @@ function isForeignFrame(rulesText = "") {
     return { detailedKind, group, controls };
   }
 
-  function hasLoginButton(root) {
+  function hasLoginButton(root, visibleOnly = false) {
     const buttons = root.querySelectorAll('button, input[type="submit"]');
     return Array.from(buttons).some(button =>
+      (!visibleOnly || isElementVisible(button)) &&
       /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
   }
 
@@ -5025,10 +5029,25 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  // The floating shortcut must have an editable target in the viewport.
+  // Inline suggestions can still be used elsewhere on a long page.
+  function inQuickViewport(rect) {
+    return Math.min(rect.right, innerWidth) - Math.max(rect.left, 0) >= 24 &&
+      Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0) >= 14;
+  }
+
   function detectLoginPageContext() {
     if (foreign) return null;
     const activeModal = findActivePasswordModal(currentField);
-    const controls = collectFormControls(activeModal || document);
+    const inputs = collectFormControls(activeModal || document)
+      .filter(control => control.element instanceof HTMLInputElement);
+    const controls = inputs.filter(control => inQuickViewport(control.rect));
+    // A login may start below the fold. Observe it without fetching accounts.
+    if (!quickTarget && controls.length !== inputs.length) {
+      const { login } = detect.pickStructuredFields(inputs);
+      const candidate = login.password || login.username;
+      if (candidate && !inQuickViewport(candidate.rect)) watchQuickTarget(candidate.element, false);
+    }
     if (!controls.length) return null;
     const structured = detect.pickStructuredFields(controls);
     const pw = structured.login.password?.element || null;
@@ -5040,7 +5059,7 @@ function isForeignFrame(rulesText = "") {
     const form = credentialForm(primaryField);
     const root = activeModal || form || document.body;
     // Keep an explicit sign-in challenge available inside an account area.
-    if (!activeModal && !(form && hasLoginButton(form)) && hasVisibleSignOut()) return null;
+    if (!activeModal && !(form && hasLoginButton(form, true)) && hasVisibleSignOut()) return null;
     const rootText = (root?.innerText || "").slice(0, 2000);
     if (pw && isNewPasswordContext(pw, detect.classifyDetailedField(describeElement(pw)), controls)) return null;
     if (!pw && detect.isSignup(rootText)) return null;
@@ -5064,12 +5083,62 @@ function isForeignFrame(rulesText = "") {
     }
   });
 
-  function closeQuickSignIn(rememberDismiss) {
+  // Tab panels often stay mounted. Watch only the current field and its
+  // ancestors, not every class or animation on a busy dashboard.
+  let quickTarget = null;
+  let quickTargetVisible = false;
+  function checkQuickTarget() {
+    if (!quickTarget || !isRuntimeAlive()) return;
+    if (!quickTarget.isConnected) {
+      closeQuickSignIn(false);
+      scheduleQuickSignInCheck();
+      return;
+    }
+    const visible = isFieldVisible(quickTarget) &&
+      inQuickViewport(quickTarget.getBoundingClientRect()) && !isApiInput(quickTarget);
+    if (visible === quickTargetVisible) return;
+    quickTargetVisible = visible;
+    // Keep observing a mounted field so scrolling back or reopening the tab
+    // can trigger a fresh lookup without retaining the old suggestions.
+    if (!visible) {
+      quickMatches = [];
+      closeQuickSignIn(false, true);
+    }
+    scheduleQuickSignInCheck();
+  }
+  const quickVisibilityObserver = new MutationObserver(checkQuickTarget);
+  const quickIntersectionObserver = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver(checkQuickTarget, { threshold: [0, 0.5, 1] }) : null;
+
+  // A class mutation happens at the start of a fade, before opacity changes.
+  function onQuickAnimationEnd(event) {
+    if (quickTarget && event.target instanceof Element && event.target.contains(quickTarget)) {
+      checkQuickTarget();
+    }
+  }
+
+  function watchQuickTarget(field, visible = true) {
+    if (quickTarget === field) return;
+    quickVisibilityObserver.disconnect();
+    quickIntersectionObserver?.disconnect();
+    quickTarget = field;
+    quickTargetVisible = Boolean(field) && visible;
+    if (!field) return;
+    quickIntersectionObserver?.observe(field);
+    for (let node = field; node; node = composedParent(node)) {
+      quickVisibilityObserver.observe(node, {
+        attributeFilter: ["class", "style", "hidden", "aria-hidden", "inert", "disabled", "readonly", "type"],
+      });
+    }
+  }
+
+  function closeQuickSignIn(rememberDismiss, keepTarget = false) {
     quickRequest++;
     clearTimeout(quickCheckTimer);
     quickCheckTimer = null;
     quickAccountObserver.disconnect();
     quickAccountField = null;
+    if (!keepTarget) watchQuickTarget(null);
     if (rememberDismiss) {
       quickDismissedKey = `${location.origin}${location.pathname}`;
       sendRuntimeMessage({ cmd: "clear-login-flow" });
@@ -5127,8 +5196,8 @@ function isForeignFrame(rulesText = "") {
     return wrap;
   }
 
-  function paintQuickSignIn() {
-    if (!quickMatches.length) {
+  function paintQuickSignIn(ctx = detectLoginPageContext()) {
+    if (!quickMatches.length || !ctx || ctx.primaryField !== quickTarget) {
       closeQuickSignIn(false);
       return;
     }
@@ -5157,8 +5226,7 @@ function isForeignFrame(rulesText = "") {
     ].join(";");
 
     const typed = quickTypedQuery.trim();
-    const ctx = detectLoginPageContext();
-    const refField = currentField || ctx?.passwordField || ctx?.primaryField || null;
+    const refField = currentField || ctx.passwordField || ctx.primaryField;
     const preferredUsername = !typed
       ? detectDisplayedPreferredUsername(refField, quickMatches)
       : "";
@@ -5547,21 +5615,29 @@ function isForeignFrame(rulesText = "") {
       const pageKey = `${location.origin}${location.pathname}`;
       const ctx = detectLoginPageContext();
       if (!ctx || quickDismissedKey === pageKey) {
-        if (quickHost.isConnected) closeQuickSignIn(false);
+        if (quickHost.isConnected) closeQuickSignIn(false, !ctx && quickTarget?.isConnected);
         quickMatches = [];
         return;
       }
       if (quickExpanded && quickHost.isConnected) return;
-      const nextTyped =
-        ctx.usernameField instanceof HTMLInputElement ? ctx.usernameField.value.trim() : "";
+      watchQuickTarget(ctx.primaryField);
       const lookupUrl = location.href;
       const render = (response) => {
         if (request !== quickRequest || pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) return;
-        if (!ctx.primaryField.isConnected || isApiInput(ctx.primaryField) || lookupUrl !== location.href || quickDismissedKey === pageKey ||
-            (quickExpanded && quickHost.isConnected)) return;
-        const email = ctx.passwordField ? detectDisplayedAccountEmail(ctx.passwordField) : "";
+        if (quickDismissedKey === pageKey || (quickExpanded && quickHost.isConnected)) return;
+        // A lookup can finish after the site has hidden its form without
+        // replacing any nodes. Never attach a result to the next screen.
+        const live = fieldResult ? ctx : detectLoginPageContext();
+        if (lookupUrl !== location.href || live?.primaryField !== ctx.primaryField) {
+          closeQuickSignIn(false, !live && ctx.primaryField.isConnected);
+          if (live) scheduleQuickSignInCheck();
+          return;
+        }
+        if (isApiInput(live.primaryField)) return closeQuickSignIn(false);
+        const nextTyped = live.usernameField?.value.trim() || "";
+        const email = live.passwordField ? detectDisplayedAccountEmail(live.passwordField) : "";
         quickAccountObserver.disconnect();
-        quickAccountField = ctx.passwordField;
+        quickAccountField = live.passwordField;
         quickAccountEmail = email;
         if (quickAccountField) quickAccountObserver.observe(accountPanel(quickAccountField), accountChanges);
         const list = Array.isArray(response?.matches)
@@ -5578,7 +5654,7 @@ function isForeignFrame(rulesText = "") {
           return;
         }
         quickOpeningRetries = 0;
-        const refField = currentField || ctx.passwordField || ctx.primaryField || null;
+        const refField = currentField || live.passwordField || live.primaryField;
         const nextPreferred = !nextTyped
           ? detectDisplayedPreferredUsername(refField, list)
           : "";
@@ -5591,7 +5667,7 @@ function isForeignFrame(rulesText = "") {
         quickMatches = list;
         quickTypedQuery = nextTyped;
         quickPreferredUsername = nextPreferred;
-        if (!same) paintQuickSignIn();
+        if (!same) paintQuickSignIn(live);
       };
       if (fieldResult) render(fieldResult);
       else sendRuntimeMessage({ cmd: "matches", url: lookupUrl }, render);
@@ -6406,15 +6482,30 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
+  document.addEventListener("transitionend", onQuickAnimationEnd, true);
+  document.addEventListener("animationend", onQuickAnimationEnd, true);
+  window.addEventListener("scrollend", checkQuickTarget, true);
+  window.addEventListener("resize", checkQuickTarget);
+
+  // Client-side routing can change just the query string without a DOM edit.
+  window.navigation?.addEventListener("currententrychange", (event) => {
+    if (!isRuntimeAlive() || event.from?.url === location.href) return;
+    closeQuickSignIn(false, quickTarget?.isConnected);
+    scheduleQuickSignInCheck();
+  });
+
   // Back on the page after unlocking LocalVault in the toolbar popup or the app.
   window.addEventListener("focus", () => {
-    if (!isRuntimeAlive() || quickHost.isConnected) return;
+    if (!isRuntimeAlive()) return;
+    checkQuickTarget();
+    if (quickHost.isConnected) return;
     quickOpeningRetries = 0;
     scheduleQuickSignInCheck();
   });
 
   domObserver = new MutationObserver((records) => {
     if (!isRuntimeAlive()) return;
+    if (quickTarget && !quickTarget.isConnected) closeQuickSignIn(false);
     scheduleScan();
     scheduleQrScan();
     scheduleRecoveryScan();

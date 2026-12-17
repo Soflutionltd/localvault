@@ -912,6 +912,86 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   }
 });
 
+test('quick sign-in follows the visible challenge when a dashboard hides its login in place', async () => {
+  const item = {account_id:'demo', vault_id:'v', id:'login', title:'Example', kind:'login',
+    username:'demo@example.org', has_password:true};
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}], vaults:[{id:'v',name:'Test',account_id:'demo'}], items:[item]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('29-billing-tabs.html#below');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  const banner = () => run('return fieldMenu.hasBanner()');
+  const expectBanner = async (visible, reason) => {
+    for (let i=0; i<50 && (await banner()) !== visible; i++) await wait(35);
+    assert.equal(await banner(), visible, reason);
+  };
+  try {
+    await wait(500);
+    assert.equal(await banner(), false, 'login below the fold');
+    await page.evaluate("document.getElementById('signin').scrollIntoView()");
+    await expectBanner(true, 'visible form');
+    await run('fieldMenu.expand()');
+    await page.evaluate("document.body.classList.add('connected')");
+    await expectBanner(false, 'CSS-only tab switch, expanded menu');
+    await wait(400);
+    assert.equal(await banner(), false);
+    await page.evaluate("document.body.classList.remove('connected')");
+    await expectBanner(true, 'CSS-only return');
+    await page.evaluate(`const panel = document.getElementById('signin');
+      panel.style.transition = 'opacity 200ms';
+      panel.getBoundingClientRect();
+      panel.style.opacity = '0';`);
+    await expectBanner(false, 'transparent parent after a fade');
+    await page.evaluate("document.getElementById('signin').style.opacity = '1'");
+    await expectBanner(true, 'fade in');
+    await page.evaluate("document.getElementById('signin').style.transform = 'translateX(120vw)'");
+    await expectBanner(false, 'offscreen panel');
+    await page.evaluate("document.getElementById('signin').removeAttribute('style')");
+    await expectBanner(true, 'visible panel');
+    await page.evaluate("document.getElementById('below').style.height = '0'; document.body.style.height = '300vh'; window.scrollTo(0,0)");
+    await wait(350);
+    await page.evaluate('window.scrollTo(0, innerHeight)');
+    await expectBanner(false, 'scrolled past the login');
+    await page.evaluate('window.scrollTo(0, 0)');
+    await expectBanner(true, 'scrolled back to the login');
+    await page.evaluate(`history.replaceState(null, '', '/dashboard/settings?tab=billing');
+      document.body.classList.add('connected');`);
+    await expectBanner(false, 'dashboard navigation');
+    await wait(400);
+    assert.equal(await banner(), false);
+    await page.evaluate("document.body.classList.remove('connected')");
+    await expectBanner(true, 'a visible login inside the dashboard is still allowed');
+    await page.evaluate("document.getElementById('signin').hidden = true");
+    await expectBanner(false, 'hidden form');
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a late match cannot reopen quick sign-in after the form is hidden', async () => {
+  const fixture = {matchDelay: 650, accounts:[], vaults:[], items:[
+    {id:'private', kind:'login', username:'member@example.org', has_password:true},
+  ]};
+  await control.evaluate("return chrome.storage.session.remove('reads')");
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('29-billing-tabs.html?slow');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    const started = () => control.evaluate("return chrome.storage.session.get('reads').then(entry => !!entry.reads)");
+    for (let i=0; i<80 && !await started(); i++) await wait(35);
+    assert.ok(await started(), 'lookup started');
+    assert.equal(await run('return fieldMenu.hasBanner()'), false);
+    await page.evaluate("document.body.classList.add('connected')");
+    await wait(1000);
+    assert.equal(await run('return fieldMenu.hasBanner()'), false);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate("return chrome.storage.session.remove('reads')");
+  }
+});
+
 test('quick sign-in leaves a signed-in workspace and never targets a masked API key', async () => {
   const items = ['person', 'other'].map(id => ({
     account_id:'demo', vault_id:'v', id, title:'Example', kind:'login',
