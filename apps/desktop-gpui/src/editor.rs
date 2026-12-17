@@ -373,9 +373,31 @@ enum FieldValue {
     },
 }
 
+// Template labels must not own a caret or participate in keyboard traversal.
+enum DraftName {
+    Label(SharedString),
+    Custom(Entity<InputState>),
+}
+
+impl DraftName {
+    fn value(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Label(name) => name.clone(),
+            Self::Custom(input) => input.read(cx).value(),
+        }
+    }
+
+    fn stored(&self, kept: &Kept, cx: &App) -> String {
+        match self {
+            Self::Label(name) => name.to_string(),
+            Self::Custom(input) => kept.text(input, cx),
+        }
+    }
+}
+
 struct FieldDraft {
     key: usize,
-    name: Entity<InputState>,
+    name: DraftName,
     value: FieldValue,
     kind: String,
     section: Option<usize>,
@@ -385,6 +407,7 @@ struct FieldDraft {
 /// What a field starts with.
 struct FieldSeed<'a> {
     name: &'a str,
+    fixed_name: bool,
     value: &'a str,
     kind: &'a str,
     placeholder: &'a str,
@@ -392,7 +415,7 @@ struct FieldSeed<'a> {
 
 struct SectionDraft {
     key: usize,
-    name: Entity<InputState>,
+    name: DraftName,
 }
 
 /// Which "add a field" menu is open: the one of the fields without section, or a section's.
@@ -651,7 +674,15 @@ impl ItemEditor {
                 window.focus(&editor.focus, cx);
                 for field in item.custom_fields.iter().filter(|field| field.kind != STRICT_KIND && field.kind != MARKER) {
                     let kind = if field.kind.is_empty() { "text" } else { field.kind.as_str() };
-                    let seed = FieldSeed { name: &field.name, value: &field.value, kind, placeholder: "" };
+                    // Saved fields have no template flag. Only the first matching slot is built in.
+                    let fixed_name = template == Template::Native(ItemKind::Identity)
+                        && (vault_desktop_engine::is_usual_password_field(field)
+                            || default_fields(ItemKind::Identity).iter().any(|&(name, _, ty, group, _)| {
+                                name == field.name && ty == kind && group == field.section
+                            }))
+                        && !editor.fields.iter().any(|row| matches!(&row.name,
+                            DraftName::Label(label) if label.as_ref() == field.name));
+                    let seed = FieldSeed { name: &field.name, fixed_name, value: &field.value, kind, placeholder: "" };
                     let section = editor.section_key(&field.section, window, cx);
                     editor.push_field(seed, section, window, cx);
                 }
@@ -659,7 +690,8 @@ impl ItemEditor {
             None => {
                 for (name, value, kind, section, placeholder) in default_fields(kind).iter().filter(|_| matches!(template, Template::Native(_))) {
                     let section = editor.section_key(section, window, cx);
-                    editor.push_field(FieldSeed { name, value, kind, placeholder }, section, window, cx);
+                    let fixed_name = editor.kind == ItemKind::Identity;
+                    editor.push_field(FieldSeed { name, fixed_name, value, kind, placeholder }, section, window, cx);
                 }
                 editor.title.update(cx, |state, cx| state.focus(window, cx));
             }
@@ -676,20 +708,20 @@ impl ItemEditor {
                     continue;
                 }
                 let section = editor.section_key(section_name, window, cx);
-                let seed = FieldSeed { name: crate::language::tr(key), value: "", kind: "text", placeholder: "" };
+                let seed = FieldSeed { name: crate::language::tr(key), fixed_name: false, value: "", kind: "text", placeholder: "" };
                 editor.push_field(seed, section, window, cx);
             }
         }
         if template == Template::Native(ItemKind::Identity)
             && !existing.is_some_and(|item| item.custom_fields.iter().any(vault_desktop_engine::is_usual_password_field))
         {
-            let seed = FieldSeed { name: "Mot de passe habituel", value: "", kind: "password", placeholder: "Facultatif" };
+            let seed = FieldSeed { name: "Mot de passe habituel", fixed_name: true, value: "", kind: "password", placeholder: "Facultatif" };
             editor.push_field(seed, None, window, cx);
         }
         // A sparse saved record still offers every empty slot when edited again.
         for (name, kind) in template.fields() {
             if existing.is_none_or(|item| !item.custom_fields.iter().any(|field| field.name == *name)) {
-                editor.push_field(FieldSeed { name, kind, value: "", placeholder: "" }, None, window, cx);
+                editor.push_field(FieldSeed { name, fixed_name: false, kind, value: "", placeholder: "" }, None, window, cx);
             }
         }
         if editor.urls.is_empty() {
@@ -722,17 +754,23 @@ impl ItemEditor {
         if name.is_empty() {
             return None;
         }
-        if let Some(found) = self.sections.iter().find(|section| section.name.read(cx).value().as_ref() == name) {
+        if let Some(found) = self.sections.iter().find(|section| section.name.value(cx).as_ref() == name) {
             return Some(found.key);
         }
         let key = self.key();
-        let name = self.kept.line(name, "Nom de la section", false, window, cx);
+        let name = if self.template == Template::Native(ItemKind::Identity)
+            && default_fields(self.kind).iter().any(|field| field.3 == name)
+        {
+            DraftName::Label(name.to_owned().into())
+        } else {
+            DraftName::Custom(self.kept.line(name, "Nom de la section", false, window, cx))
+        };
         self.sections.push(SectionDraft { key, name });
         Some(key)
     }
 
     fn push_field(&mut self, seed: FieldSeed, section: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let FieldSeed { name, value, kind, placeholder } = seed;
+        let FieldSeed { name, fixed_name, value, kind, placeholder } = seed;
         let key = self.key();
         let value = if kind == CODES_KIND {
             let codes = parse_recovery_codes(value);
@@ -749,7 +787,11 @@ impl ItemEditor {
             let placeholder = if placeholder.is_empty() { "Saisir une valeur" } else { placeholder };
             FieldValue::Line(self.kept.line(value, placeholder, is_secret(kind), window, cx))
         };
-        let name = self.kept.line(name, "Nom du champ", false, window, cx);
+        let name = if fixed_name {
+            DraftName::Label(name.to_owned().into())
+        } else {
+            DraftName::Custom(self.kept.line(name, "Nom du champ", false, window, cx))
+        };
         self.fields.push(FieldDraft {
             key,
             name,
@@ -778,11 +820,11 @@ impl ItemEditor {
                     format!("Section {}", self.created_sections)
                 };
                 let key = self.key();
-                self.sections.push(SectionDraft { key, name: line(&name, "Nom de la section", false, window, cx) });
-                let seed = FieldSeed { name: "Champ", value: "", kind: "text", placeholder: "" };
+                self.sections.push(SectionDraft { key, name: DraftName::Custom(line(&name, "Nom de la section", false, window, cx)) });
+                let seed = FieldSeed { name: "Champ", fixed_name: false, value: "", kind: "text", placeholder: "" };
                 self.push_field(seed, Some(key), window, cx);
             }
-            _ => self.push_field(FieldSeed { name, value: "", kind, placeholder }, section, window, cx),
+            _ => self.push_field(FieldSeed { name, fixed_name: false, value: "", kind, placeholder }, section, window, cx),
         }
         cx.notify();
     }
@@ -886,12 +928,12 @@ impl ItemEditor {
             if value.is_empty() {
                 continue;
             }
-            let name = text(&field.name);
+            let name = field.name.stored(&self.kept, cx);
             let section = field
                 .section
                 .and_then(|key| self.sections.iter().find(|section| section.key == key))
                 .map(|section| {
-                    let name = text(&section.name).trim().to_string();
+                    let name = section.name.stored(&self.kept, cx).trim().to_string();
                     if name.is_empty() { "Section".to_string() } else { name }
                 })
                 .unwrap_or_default();
@@ -1190,7 +1232,13 @@ impl ItemEditor {
 
     fn custom_row(&self, field: &FieldDraft, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = field.key;
-        let name = bare_input(&field.name, 11.5, 16.7).font_weight(FontWeight::SEMIBOLD).text_color(rgb(accent_color()));
+        let name = match &field.name {
+            DraftName::Label(label) => Self::field_name(label.clone())
+                .debug_selector(|| format!("editor-label-{key}"))
+                .into_any_element(),
+            DraftName::Custom(input) => bare_input(input, 11.5, 16.7)
+                .font_weight(FontWeight::SEMIBOLD).text_color(rgb(accent_color())).into_any_element(),
+        };
         let remove = Self::remove_button(("remove-field", key)).on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.fields.retain(|field| field.key != key);
@@ -1510,7 +1558,7 @@ impl ItemEditor {
                 .fields
                 .iter()
                 .find_map(|field| match &field.value {
-                    FieldValue::Line(state) if field.name.read(cx).value().as_ref() == name => Some(state.clone()),
+                    FieldValue::Line(state) if field.name.value(cx).as_ref() == name => Some(state.clone()),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("no field named {name}")),
@@ -1609,7 +1657,12 @@ impl Render for ItemEditor {
                             .border_b_1()
                             .border_color(neutral_tint(BORDER_ALPHA))
                             .child(div().flex_1().min_w_0().child(
-                                bare_input(&section.name, 13., 20.).font_weight(FontWeight::BOLD),
+                                match &section.name {
+                                    DraftName::Label(label) => div().text_size(px(13.)).line_height(px(20.))
+                                        .font_weight(FontWeight::BOLD).child(label.clone()).into_any_element(),
+                                    DraftName::Custom(input) => bare_input(input, 13., 20.)
+                                        .font_weight(FontWeight::BOLD).into_any_element(),
+                                },
                             ))
                             .child(Self::remove_button(("remove-section", key)).on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -1847,6 +1900,40 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{looks_like_a_site, parse_recovery_codes, recovery_codes_json};
+
+    #[gpui_kit::test]
+    fn identity_labels_route_clicks_and_tab_to_values(cx: &mut gpui_kit::TestAppContext) {
+        use super::{DraftName, ItemEditor, ItemKind, MenuOwner};
+        use gpui_kit::{AppContext as _, Modifiers, component::Root};
+
+        cx.update(gpui_kit::init);
+        let mut editor = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let form = cx.new(|cx| ItemEditor::new(
+                ItemKind::Identity.into(), None, Vec::new(), uuid::Uuid::new_v4(), window, cx,
+            ));
+            editor = Some(form.clone());
+            Root::new(form, window, cx)
+        });
+        let editor = editor.unwrap();
+        cx.run_until_parked();
+        let label = cx.debug_bounds("editor-label-2").expect("first name label");
+        cx.simulate_click(label.center(), Modifiers::none());
+        cx.simulate_input("Camille");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("Martin");
+        cx.run_until_parked();
+        editor.update_in(cx, |form, window, cx| {
+            let fields = form.request(cx).draft.custom_fields;
+            assert_eq!(fields.len(), 2);
+            assert_eq!((fields[0].name.as_str(), fields[0].value.as_str()), ("Prénom", "Camille"));
+            assert_eq!((fields[1].name.as_str(), fields[1].value.as_str()), ("Nom", "Martin"));
+            assert!(form.sections.iter().all(|section| matches!(section.name, DraftName::Label(_))));
+            let contact = form.sections[0].key;
+            form.add_from_menu(3, MenuOwner::Section(contact), window, cx);
+            assert!(matches!(form.fields.last().unwrap().name, DraftName::Custom(_)));
+        });
+    }
 
     #[test]
     fn card_address_fields_survive_language_changes_without_duplicates() {
