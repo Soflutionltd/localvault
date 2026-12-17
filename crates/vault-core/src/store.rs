@@ -27,6 +27,7 @@ use crate::import_cxf::{
     parse_cxf_json,
 };
 use crate::kdf::{KdfParams, zeroize_key};
+use crate::migration::{conflicting_fields, contains_key, find_item, unique_keys};
 use crate::model::{
     AccountGuardRecord, ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
@@ -3940,7 +3941,7 @@ impl Store {
         for draft in parsed.items {
             let draft_has_totp = draft.totp_uri.is_some();
             if let Some(match_idx) =
-                find_matching_1pux_item_index(&existing, &draft, Some(vault_id), false)
+                find_item(&existing, &draft, Some(vault_id), false)?
             {
                 let existing_id = existing[match_idx].id;
                 let current = self.get_item(existing_id)?;
@@ -4001,6 +4002,8 @@ impl Store {
         parsed: Parsed1Pux,
         mode: OnePuxImportMode,
     ) -> Result<OnePuxImportReport> {
+        let mut items_ambiguous = 0u64;
+        let mut items_conflicting = 0u64;
         let mut imported = 0u64;
         let mut items_updated = 0u64;
         let mut items_skipped = 0u64;
@@ -4028,12 +4031,25 @@ impl Store {
                 self.ensure_can_write_vault(target.id)?;
                 let mut all_existing = self.list_items(target.id)?;
                 all_existing.extend(archived_items.iter().filter(|item| item.vault_id == target.id).cloned());
-                for entry in vault.items {
-                    if let Some(match_idx) =
-                        find_matching_1pux_item_index(&all_existing, &entry.draft, Some(target.id), true)
-                    {
+                for mut entry in vault.items {
+                    unique_keys(&mut entry.draft)?;
+                    let matched = match find_item(&all_existing, &entry.draft, Some(target.id), true) {
+                        Err(Error::AmbiguousImport) => {
+                            items_ambiguous += 1;
+                            continue;
+                        }
+                        other => other?,
+                    };
+                    if let Some(match_idx) = matched {
                         let existing_id = all_existing[match_idx].id;
                         let current = self.get_item(existing_id)?;
+                        if current.kind == entry.draft.kind
+                            && conflicting_fields(&current, &entry.draft)
+                        {
+                            items_conflicting += 1;
+                            items_skipped += 1;
+                            continue;
+                        }
                         let (updated_item, changed, added_atts, added_pks) =
                             self.merge_missing_1pux_fields(current, entry.draft)?;
                         all_existing[match_idx] = updated_item;
@@ -4055,6 +4071,8 @@ impl Store {
                 imported,
                 items_updated,
                 items_skipped,
+                items_ambiguous,
+                items_conflicting,
                 archived,
                 vaults_created,
                 skipped_trashed: parsed.skipped_trashed,
@@ -4087,15 +4105,23 @@ impl Store {
                 }
             }
 
-            for entry in vault.items {
-                if let Some(match_idx) = find_matching_1pux_item_index(
-                    &existing_in_vault,
-                    &entry.draft,
-                    Some(target_vault_id),
-                    false,
-                ) {
+            for mut entry in vault.items {
+                unique_keys(&mut entry.draft)?;
+                let matched = match find_item(&existing_in_vault, &entry.draft, Some(target_vault_id), false) {
+                    Err(Error::AmbiguousImport) => {
+                        items_ambiguous += 1;
+                        continue;
+                    }
+                    other => other?,
+                };
+                if let Some(match_idx) = matched {
                     let existing_id = existing_in_vault[match_idx].id;
                     let current = self.get_item(existing_id)?;
+                    if conflicting_fields(&current, &entry.draft) {
+                        items_conflicting += 1;
+                        items_skipped += 1;
+                        continue;
+                    }
                     let (updated_item, changed, added_atts, added_pks) =
                         self.merge_missing_1pux_fields(current, entry.draft)?;
                     existing_in_vault[match_idx] = updated_item;
@@ -4128,6 +4154,8 @@ impl Store {
             imported,
             items_updated,
             items_skipped,
+            items_ambiguous,
+            items_conflicting,
             archived,
             vaults_created,
             skipped_trashed: parsed.skipped_trashed,
@@ -4150,11 +4178,18 @@ impl Store {
             let duplicate = current
                 .attachments
                 .iter()
-                .any(|a| a.name == att.name && a.size == att.size);
+                .any(|a| a.name == att.name && a.size == att.size && a.data_b64 == att.data_b64);
             if !duplicate {
                 current = self.add_attachment(current.id, att)?;
                 added_atts += 1;
             }
+        }
+
+        if current.kind != draft.kind || (!current.username.trim().is_empty()
+            && !draft.username.trim().is_empty()
+            && !current.username.trim().eq_ignore_ascii_case(draft.username.trim()))
+        {
+            return Ok((current, added_atts > 0, added_atts, 0));
         }
 
         if current.username.trim().is_empty() && !draft.username.trim().is_empty() {
@@ -4187,6 +4222,12 @@ impl Store {
             current.notes = draft.notes;
             updated_meta = true;
         }
+        for field in draft.custom_fields {
+            if !current.custom_fields.contains(&field) {
+                current.custom_fields.push(field);
+                updated_meta = true;
+            }
+        }
         for tag in draft.tags {
             let trimmed = tag.trim();
             if !trimmed.is_empty()
@@ -4200,13 +4241,7 @@ impl Store {
             }
         }
         for pk in draft.passkeys {
-            let dup = current.passkeys.iter().any(|epk| {
-                (!pk.credential_id.is_empty() && epk.credential_id == pk.credential_id)
-                    || (!pk.rp_id.is_empty()
-                        && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                        && epk.user_name.eq_ignore_ascii_case(&pk.user_name))
-            });
-            if !dup {
+            if !contains_key(&current.passkeys, &pk)? {
                 current.passkeys.push(pk);
                 added_pks += 1;
                 updated_meta = true;
@@ -4250,6 +4285,21 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
+        self.apply_parsed_cxf(parsed, target_vault_id)
+    }
+
+    /// Apple hands off a live credential. Check every key before writing the first entry.
+    pub fn import_apple_exchange(
+        &mut self,
+        payload: &str,
+        target_vault_id: Option<uuid::Uuid>,
+    ) -> Result<CxfImportReport> {
+        let parsed = parse_cxf_json(payload)?;
+        for entry in &parsed.items {
+            for key in &entry.draft.passkeys {
+                crate::passkey::validate_transferred_key(key)?;
+            }
+        }
         self.apply_parsed_cxf(parsed, target_vault_id)
     }
 
@@ -4303,11 +4353,10 @@ impl Store {
             .collect();
         if !writable_vaults.contains(&default_vault_id) { return Err(Error::AccessDenied) }
         let mut vaults_created = Vec::new();
-        let mut all_existing: Vec<Item> = self
-            .list_all_items()?
-            .into_iter()
-            .filter(|item| writable_vaults.contains(&item.vault_id) && target_vault_id.is_none_or(|id| id == item.vault_id))
-            .collect();
+        let mut all_existing = self.list_all_items()?;
+        all_existing.extend(self.list_archived_items()?);
+        all_existing.retain(|item| writable_vaults.contains(&item.vault_id)
+            && target_vault_id.is_none_or(|id| id == item.vault_id));
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
         let mut passkeys_imported = 0u64;
@@ -4315,7 +4364,9 @@ impl Store {
         let total_items = parsed.items.len() as u64;
 
         for entry in parsed.items {
-            let draft = entry.draft;
+            let mut draft = entry.draft;
+            passkeys_skipped += unique_keys(&mut draft)?;
+            let scoped = target_vault_id.is_some() || entry.collection_name.is_some();
             let resolved_vault_id = if let Some(vid) = target_vault_id {
                 vid
             } else if let Some(coll) = entry.collection_name.as_deref() {
@@ -4324,80 +4375,17 @@ impl Store {
                 default_vault_id
             };
 
-            // 1. Check if any incoming passkey already exists by credential_id
-            let mut matched_idx: Option<usize> = None;
-            for pk in &draft.passkeys {
-                if !pk.credential_id.is_empty()
-                    && let Some(idx) = all_existing.iter().position(|existing| {
-                        existing
-                            .passkeys
-                            .iter()
-                            .any(|epk| epk.credential_id == pk.credential_id)
-                    })
-                {
-                    matched_idx = Some(idx);
-                    break;
-                }
-            }
-
-            // 2. Otherwise match existing item in writable vault by (host + username) or (title + username)
-            if matched_idx.is_none() {
-                let candidate_hosts: Vec<String> = draft
-                    .urls
-                    .iter()
-                    .cloned()
-                    .chain(
-                        draft
-                            .passkeys
-                            .iter()
-                            .filter(|pk| !pk.rp_id.is_empty())
-                            .map(|pk| format!("https://{}", pk.rp_id)),
-                    )
-                    .collect();
-                let draft_user = draft.username.trim().to_ascii_lowercase();
-                let draft_title = draft.title.trim().to_ascii_lowercase();
-
-                matched_idx = all_existing.iter().position(|existing| {
-                    if existing.kind != draft.kind {
-                        return false;
-                    }
-                    let existing_user = existing.username.trim().to_ascii_lowercase();
-                    let user_matches = if !draft_user.is_empty() && !existing_user.is_empty() {
-                        draft_user == existing_user
-                    } else if !draft.passkeys.is_empty() {
-                        draft.passkeys.iter().any(|pk| {
-                            !pk.user_name.is_empty()
-                                && pk.user_name.trim().eq_ignore_ascii_case(&existing_user)
-                        }) || (draft_user.is_empty() && existing_user.is_empty())
-                    } else {
-                        draft_user == existing_user
-                    };
-                    if !user_matches {
-                        return false;
-                    }
-                    let host_matches = !candidate_hosts.is_empty()
-                        && existing.urls.iter().any(|u| {
-                            candidate_hosts.iter().any(|ch| hosts_match(u, ch))
-                        });
-                    let title_matches =
-                        !draft_title.is_empty() && existing.title.trim().to_ascii_lowercase() == draft_title;
-                    host_matches || title_matches
-                });
-            }
-
+            // A collection is a boundary. Without one, only a unique account may match.
+            let matched_idx = find_item(&all_existing, &draft, scoped.then_some(resolved_vault_id), false)?;
             if let Some(idx) = matched_idx {
+                if all_existing[idx].vault_id != resolved_vault_id {
+                    return Err(Error::AmbiguousImport);
+                }
                 let mut existing = all_existing[idx].clone();
                 let mut changed = false;
 
                 for pk in draft.passkeys {
-                    let already_present = existing.passkeys.iter().any(|epk| {
-                        (!pk.credential_id.is_empty() && epk.credential_id == pk.credential_id)
-                            || (!pk.rp_id.is_empty()
-                                && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                                && epk.user_name.eq_ignore_ascii_case(&pk.user_name)
-                                && epk.credential_id.is_empty() == pk.credential_id.is_empty())
-                    });
-                    if already_present {
+                    if contains_key(&existing.passkeys, &pk)? {
                         passkeys_skipped += 1;
                     } else {
                         existing.passkeys.push(pk);
@@ -4476,10 +4464,12 @@ impl Store {
             return self.ensure_personal_vault();
         }
         let existing = self.list_vaults()?;
-        if let Some(found) = existing
-            .iter()
-            .find(|vault| vault.name.trim().to_lowercase() == lower && vault.role.can_write())
-        {
+        let mut matches = existing.iter().filter(|vault| vault.name.trim().to_lowercase() == lower);
+        if let Some(found) = matches.next() {
+            if matches.next().is_some() {
+                return Err(Error::Message("Several vaults have this name. Select a destination before importing.".into()));
+            }
+            self.ensure_can_write_vault(found.id)?;
             return Ok(found.id);
         }
         let clean_name = if name.trim().is_empty() {
@@ -6934,90 +6924,6 @@ fn sql_i64(value: u64) -> i64 {
 fn sql_err(err: Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(err))
 }
-
-fn find_matching_1pux_item_index(
-    existing: &[Item],
-    draft: &ItemDraft,
-    preferred_vault_id: Option<uuid::Uuid>,
-    allow_cross_vault: bool,
-) -> Option<usize> {
-    let title_lower = draft.title.trim().to_lowercase();
-    let user_lower = draft.username.trim().to_lowercase();
-    let draft_hosts: Vec<String> = draft
-        .urls
-        .iter()
-        .filter_map(|u| crate::model::normalize_host(u))
-        .collect();
-
-    let kind_ok = |it: &Item| allow_cross_vault || it.kind == draft.kind;
-    let hosts_compatible = |it: &Item| {
-        if draft_hosts.is_empty() || it.urls.is_empty() {
-            return true;
-        }
-        it.urls
-            .iter()
-            .filter_map(|u| crate::model::normalize_host(u))
-            .any(|h| draft_hosts.iter().any(|dh| dh == &h))
-    };
-
-    // 1. Exact title + username match inside preferred vault
-    if !user_lower.is_empty() {
-        if let Some(idx) = existing.iter().position(|it| {
-            kind_ok(it)
-                && preferred_vault_id.is_none_or(|vid| it.vault_id == vid)
-                && it.title.trim().to_lowercase() == title_lower
-                && it.username.trim().to_lowercase() == user_lower
-        }) {
-            return Some(idx);
-        }
-        if allow_cross_vault
-            && let Some(idx) = existing.iter().position(|it| {
-                kind_ok(it)
-                    && it.title.trim().to_lowercase() == title_lower
-                    && it.username.trim().to_lowercase() == user_lower
-            })
-        {
-            return Some(idx);
-        }
-    }
-
-    // 2. Title match when at least one side has an empty username (backfilling missing username,
-    //    notes, attachments, or cards/documents without usernames). Never collide two items with
-    //    two different non-empty usernames.
-    let partial_match = |it: &Item| {
-        if !kind_ok(it) || it.title.trim().to_lowercase() != title_lower || !hosts_compatible(it) {
-            return false;
-        }
-        let ex_user = it.username.trim().to_lowercase();
-        ex_user.is_empty() || user_lower.is_empty()
-    };
-
-    if let Some(idx) = existing
-        .iter()
-        .position(|it| preferred_vault_id.is_none_or(|vid| it.vault_id == vid) && partial_match(it))
-    {
-        return Some(idx);
-    }
-
-    if allow_cross_vault {
-        if let Some(idx) = existing.iter().position(partial_match) {
-            return Some(idx);
-        }
-        // In AttachOnly mode, if there is a single unambiguous item with the exact same title
-        // (e.g. local item has a slightly different username than the 1Password export), match it;
-        // never guess when multiple accounts share the same title.
-        let mut title_matches = existing
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| it.title.trim().to_lowercase() == title_lower);
-        if let (Some((only_idx, _)), None) = (title_matches.next(), title_matches.next()) {
-            return Some(only_idx);
-        }
-    }
-
-    None
-}
-
 
 /// The keys of one vault, kept by the desktop app in the system keychain so AI agents can read
 /// that vault while the app is locked (see [`AgentVaultReader`]). Every key version is kept, so

@@ -43,6 +43,8 @@ pub struct OnePuxPreview {
     pub attachments_count: u64,
     #[serde(default)]
     pub passkeys_count: u64,
+    #[serde(default)]
+    pub logins_without_passkeys: u64,
     pub attachments_skipped: Vec<String>,
 }
 
@@ -55,6 +57,10 @@ pub struct OnePuxImportReport {
     pub items_updated: u64,
     #[serde(default)]
     pub items_skipped: u64,
+    #[serde(default)]
+    pub items_ambiguous: u64,
+    #[serde(default)]
+    pub items_conflicting: u64,
     pub archived: u64,
     pub vaults_created: Vec<String>,
     pub skipped_trashed: u64,
@@ -221,11 +227,16 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
     let mut total_items = 0u64;
     let mut total_archived = 0u64;
     let mut passkeys_count = 0u64;
+    let mut logins_without_passkeys = 0u64;
     for vault in &parsed.vaults {
         let archived_count = vault.items.iter().filter(|item| item.archived).count() as u64;
         let active_count = (vault.items.len() as u64).saturating_sub(archived_count);
         total_items += vault.items.len() as u64;
         total_archived += archived_count;
+        // Watchtower exclusions are preferences, not evidence that a key exists.
+        logins_without_passkeys += vault.items.iter().filter(|item| {
+            item.draft.kind == ItemKind::Login && item.draft.passkeys.is_empty()
+        }).count() as u64;
         passkeys_count += vault
             .items
             .iter()
@@ -246,6 +257,7 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
         skipped_trashed: parsed.skipped_trashed,
         attachments_count: parsed.attachments_count,
         passkeys_count,
+        logins_without_passkeys,
         attachments_skipped: parsed.attachments_skipped.clone(),
     }
 }

@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("Multiple matching entries. Select a single vault or resolve the duplicates before importing.")]
+    AmbiguousImport,
     #[error("mot de passe incorrect")]
     BadPassword,
     #[error("coffre verrouillé")]

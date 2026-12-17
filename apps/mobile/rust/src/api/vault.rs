@@ -1715,7 +1715,7 @@ pub fn import_cxf_json(
     };
     with_store_mut(|store| {
         let report = store
-            .import_cxf_json(&json_payload, target_vid)
+            .import_apple_exchange(&json_payload, target_vid)
             .map_err(|e| e.to_string())?;
         Ok(MobileCxfReport {
             exporter: report.exporter,

@@ -2946,6 +2946,9 @@ pub async fn dispatch(
             let mut source_deleted = false;
             let mut delete_error: Option<String> = None;
             if delete_source
+                && report["items_ambiguous"].as_u64() == Some(0)
+                && report["items_conflicting"].as_u64() == Some(0)
+                && report["attachments_skipped"].as_array().is_some_and(Vec::is_empty)
                 && file_path
                     .extension()
                     .and_then(|ext| ext.to_str())
@@ -8972,7 +8975,7 @@ fn scan_downloads_for_imports(downloads_dir: Option<&Path>, since_ms: Option<u64
                         "source_label": "1Password (.1pux)",
                         "total_items": prev.total_items,
                         "with_totp": 0,
-                        "passkeys_count": 0,
+                        "passkeys_count": prev.passkeys_count,
                     }));
                 }
             }

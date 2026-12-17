@@ -8,6 +8,7 @@ mod import_cxf;
 mod import_gauth;
 mod kdf;
 mod listing;
+mod migration;
 mod model;
 mod passkey;
 mod password;
