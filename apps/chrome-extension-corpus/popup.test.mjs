@@ -82,9 +82,9 @@ before(async () => {
         if (command.cmd === "autofill_profiles") {
           if (fixture.opening) {
             await chrome.storage.local.set({fixture:{...fixture,opening:false}});
-            return {ok:true,identities:[],cards:[],accounts_opening:true};
+            return {ok:true,identities:fixture.openingProfiles || [],cards:[],accounts_opening:true};
           }
-          return {ok:true, identities:fixture.profiles || [], cards:[]};
+          return {ok:true, identities:fixture.profiles || [], cards:[], ...fixture.profileStatus};
         }
         if (command.cmd === "save") {
           await chrome.storage.session.set({savedTest:{vault:command.vault_id,password:command.password}});
@@ -1585,7 +1585,7 @@ test('save popup never substitutes a recently filled login for a different signu
   });
 });
 
-async function withPasswordChoices(testBody) {
+async function withPasswordChoices(testBody, resetPage = false) {
   await popup('view.close()');
   await control.evaluate('return chrome.storage.session.clear()');
   const profile = {account_id:'one', vault_id:'v', id:'profile', kind:'identity', title:'Camille',
@@ -1599,7 +1599,7 @@ async function withPasswordChoices(testBody) {
   const set = () => control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)},
     mode:'open',lv_browser_enrolled:true,lv_browser_locked:false})`);
   await set();
-  const page = await session.open('22-admin-icon.html');
+  const page = await session.open(resetPage ? '32-new-password.html?quick-fr' : '22-admin-icon.html');
   const run = code => page.inExtension('LocalVault',code,8000);
   const values = () => page.evaluate("return [...document.querySelectorAll('input')].map(e=>e.value)");
   const openNew = async () => {
@@ -1612,7 +1612,7 @@ async function withPasswordChoices(testBody) {
     assert.fail('New password suggestions did not open');
   };
   try {
-    await page.evaluate(`document.querySelector('form').innerHTML =
+    if (!resetPage) await page.evaluate(`document.querySelector('form').innerHTML =
       '<input type="email" name="email" value="new@example.org">' +
       '<input type="password" autocomplete="current-password" value="old">' +
       '<label>New password<input type="password" id="new"></label>' +
@@ -1639,6 +1639,57 @@ test('new password offers generation first and only configured identity password
     assert.deepEqual(await values(), ['new@example.org','old',' Test secret 5 ',' Test secret 5 ']);
     assert.equal(await control.evaluate("return chrome.storage.session.get('profileRead').then(x=>x.profileRead)"),'profile');
   });
+});
+
+test('new password refreshes incomplete identity suggestions on a single-field reset', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    fixture.opening = true;
+    fixture.openingProfiles = [fixture.profiles[1]];
+    await set();
+    assert.match(await openNew(), /Générer un mot de passe fort.*Ouverture de vos comptes/);
+    let menu = '';
+    for (let attempt = 0; attempt < 60 && !menu.includes('Camille'); attempt++) {
+      await wait(50);
+      menu = await run('return fieldMenu.text()');
+    }
+    assert.match(menu, /Générer un mot de passe fort.*Utiliser le mot de passe habituel.*Camille/);
+    assert.doesNotMatch(menu, /Ouverture|No secret|Test secret/);
+    assert.deepEqual(await values(), ['']);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get('profileRead')"), {});
+    await run('fieldMenu.pickPassword(1)');
+    for (let attempt = 0; attempt < 60 && !(await values())[0]; attempt++) await wait(30);
+    assert.deepEqual(await values(), [' Test secret 5 ']);
+  }, true);
+});
+
+test('new password never reopens after choosing the generator while accounts open', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    fixture.opening = true;
+    await set();
+    assert.match(await openNew(), /Ouverture de vos comptes/);
+    await run('fieldMenu.pickPassword(0)');
+    await wait(800);
+    assert.equal(await run('return fieldMenu.text()'), '');
+    assert.equal((await values())[0].length, 20);
+  }, true);
+});
+
+test('new password distinguishes a locked account from unavailable or unconfigured identities', async () => {
+  await withPasswordChoices(async ({openNew,fixture,set}) => {
+    fixture.profiles = [fixture.profiles[1]];
+    for (const [status, message] of [
+      [{has_locked_accounts:true}, /Déverrouillez/],
+      [{profiles_unavailable:true}, /Réessayez/],
+      [{}, /Mot de passe habituel.*identité/],
+    ]) {
+      fixture.profileStatus = status;
+      await set();
+      const menu = await openNew();
+      assert.match(menu, /Générer un mot de passe fort/);
+      assert.match(menu, message);
+      assert.doesNotMatch(menu, /Utiliser le mot de passe habituel|No secret/);
+    }
+  }, true);
 });
 
 test('new password generation works with no usual password and leaves the current password intact', async () => {

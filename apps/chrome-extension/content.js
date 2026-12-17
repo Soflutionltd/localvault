@@ -898,6 +898,32 @@ function isForeignFrame(rulesText = "") {
       "↑ ↓ Navigieren  ·  ↵ Auswählen  ·  Esc Zuklappen", "↑ ↓ Navegar  ·  ↵ Selecionar  ·  Esc Recolher"],
   };
   const quickLabel = key => quickText[key][Math.max(0, cardLocale)];
+  const usualPasswordText = {
+    setup: [
+      "Set a usual password in a LocalVault identity to use it here.",
+      "Renseignez « Mot de passe habituel » dans une identité LocalVault pour l’utiliser ici.",
+      "Añade una contraseña habitual a una identidad de LocalVault para usarla aquí.",
+      "Imposta una password abituale in un’identità LocalVault per usarla qui.",
+      "Lege in einer LocalVault-Identität ein gewohntes Passwort fest, um es hier zu verwenden.",
+      "Defina uma palavra-passe habitual numa identidade do LocalVault para a usar aqui.",
+    ][Math.max(0, cardLocale)],
+    locked: [
+      "Unlock your other accounts in LocalVault to check for usual passwords.",
+      "Déverrouillez vos autres comptes dans LocalVault pour y rechercher un mot de passe habituel.",
+      "Desbloquea tus otras cuentas en LocalVault para buscar contraseñas habituales.",
+      "Sblocca gli altri account in LocalVault per cercare le password abituali.",
+      "Entsperre deine anderen Konten in LocalVault, um nach gewohnten Passwörtern zu suchen.",
+      "Desbloqueie as outras contas no LocalVault para procurar palavras-passe habituais.",
+    ][Math.max(0, cardLocale)],
+    unavailable: [
+      "Couldn’t check for usual passwords. Try again shortly.",
+      "Impossible de vérifier les mots de passe habituels. Réessayez dans un instant.",
+      "No se pudieron consultar las contraseñas habituales. Inténtalo de nuevo en un momento.",
+      "Impossibile verificare le password abituali. Riprova tra poco.",
+      "Gewohnte Passwörter konnten nicht abgerufen werden. Versuche es gleich noch einmal.",
+      "Não foi possível consultar as palavras-passe habituais. Tente novamente dentro de instantes.",
+    ][Math.max(0, cardLocale)],
+  };
   const accountText = {
     loading: [
       "Looking for accounts…", "Recherche de comptes…", "Buscando cuentas…",
@@ -1091,29 +1117,49 @@ function isForeignFrame(rulesText = "") {
       closePopup();
       // Only request profile metadata. Do not fetch a secret, or fall back to existing logins.
       if (hostStatus.browser_autofill_only) return closePopup();
-      askExtension({ cmd: "autofill_profiles" }, response => {
-        if (currentField !== target || !target.isConnected || !newPasswordMenu) return;
-        if (isLockedResponse(response)) return handleLockedFieldResponse();
-        if (hostStatus.browser_autofill_only) return closePopup();
-        const profiles = Array.isArray(response.identities) ? response.identities : [];
-        const usual = profiles
-          .filter(profile => profile.kind === "identity" && profile.has_usual_password === true)
-          .sort(detect.compareFavoritesFirstAlphabetically)
-          .map(profile => ({
-            _type: "usual-password", id: profile.id, vault_id: profile.vault_id,
-            title: "Utiliser le mot de passe habituel",
-            subtitle: [profile.title, profile.subtitle].filter(Boolean).join(" · ") || "Identité",
-          }));
-        suggestions = [
-          { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
-          ...usual,
-        ];
-        activeIndex = 0;
-        suggestionsError = "";
-        fieldTypedQuery = "";
-        placePopup(target);
-        paintPopup();
-      });
+      const request = loginRequest;
+      const generation = suggestionGeneration;
+      const url = location.href;
+      const active = () => request === loginRequest && generation === suggestionGeneration &&
+        currentField === target && newPasswordMenu && target.isConnected && isFieldVisible(target) &&
+        location.href === url && !pageExcluded && prefs.desktopIntegration;
+      const loadPasswords = (attempt) => {
+        if (!active()) return;
+        askExtension({ cmd: "autofill_profiles" }, response => {
+          if (!active()) return;
+          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          if (hostStatus.browser_autofill_only) return closePopup();
+          const failed = !Array.isArray(response.identities) || response.ok === false || response.offline;
+          const profiles = failed ? [] : response.identities.filter(profile => profile?.kind === "identity");
+          const usual = profiles
+            .filter(profile => profile.has_usual_password === true)
+            .sort(detect.compareFavoritesFirstAlphabetically)
+            .map(profile => ({
+              _type: "usual-password", id: profile.id, vault_id: profile.vault_id,
+              title: "Utiliser le mot de passe habituel",
+              subtitle: [profile.title, profile.subtitle].filter(Boolean).join(" · ") || "Identité",
+            }));
+          const opening = !failed && response.accounts_opening && attempt < 10;
+          const unavailable = failed || response.profiles_unavailable || response.accounts_opening ||
+            profiles.some(profile => typeof profile.has_usual_password !== "boolean");
+          const selected = suggestions[activeIndex];
+          suggestions = [
+            { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
+            ...usual,
+          ];
+          activeIndex = selected?._type === "usual-password" ? Math.max(0, suggestions.findIndex(entry =>
+            entry.id === selected.id && entry.vault_id === selected.vault_id)) : 0;
+          suggestionsError = opening ? accountText.opening : usual.length ? ""
+            : unavailable ? usualPasswordText.unavailable
+            : response.has_locked_accounts ? usualPasswordText.locked : usualPasswordText.setup;
+          if (popupViewMode === "list") {
+            placePopup(target);
+            paintPopup();
+          }
+          if (opening) setTimeout(() => loadPasswords(attempt + 1), 500);
+        });
+      };
+      loadPasswords(0);
       return;
     }
 
