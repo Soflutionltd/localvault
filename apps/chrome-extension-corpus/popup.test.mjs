@@ -1219,6 +1219,66 @@ test('a returned password field stops silently and still allows manual selection
   }
 });
 
+test('editing the identifier cancels the previous login before a password step is mounted', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items.push({id:'login',kind:'login',username:'old-alias',password:'example'});
+    await set();
+    await page.evaluate(`document.body.innerHTML = '<form><input autocomplete="username" name="username"><button>Continuer</button></form>'`);
+    await run('return fieldMenu.returnToPassword(false)');
+    await page.evaluate(`const user = document.querySelector('input');
+      user.value = 'new@example.org';
+      user.dispatchEvent(new Event('input',{bubbles:true}));
+      user.closest('form').innerHTML = '<p>new@example.org <a>Modifier</a></p><input type="password" id="password">';`);
+    await wait(550);
+    assert.equal(await page.evaluate('document.getElementById("password").value.length'),0);
+    assert.equal(await run('return fieldMenu.flowActive()'),false);
+  });
+});
+
+test('a late login reply cannot overwrite a manually corrected address or submit the form', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items.push({id:'login',kind:'login',username:'old-alias',password:'example'});
+    fixture.fillDelay = 350;
+    await set();
+    await page.evaluate(`document.body.innerHTML = '<form><input id="identifier" autocomplete="username"><button>Continuer</button></form>';
+      window.submitted = false;
+      document.querySelector('form').onsubmit = event => { event.preventDefault(); window.submitted = true; };`);
+    await run("fieldMenu.fillLogin('identifier',{startFlow:true,forceSubmit:true})");
+    await page.evaluate(`const user = document.getElementById('identifier');
+      user.value = 'new@example.org';
+      user.dispatchEvent(new Event('input',{bubbles:true}));`);
+    await wait(750);
+    assert.equal(await page.evaluate('document.getElementById("identifier").value'),'new@example.org');
+    assert.equal(await page.evaluate('window.submitted'),false);
+    assert.equal(await run('return fieldMenu.flowActive()'),false);
+  });
+});
+
+test('password continuation does not rewrite a selected username or use a conflicting one', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items.push({id:'login',kind:'login',username:'demo@example.org',password:'example'});
+    await set();
+    await page.evaluate(`document.body.innerHTML = '<form><input name="userId" autocomplete="username" value="new-alias"><input id="password" type="password"></form>';`);
+    await run('return fieldMenu.returnToPassword(false)');
+    await wait(550);
+    assert.equal(await page.evaluate('document.querySelector("input").value'),'new-alias');
+    assert.equal(await page.evaluate('document.getElementById("password").value.length'),0);
+    assert.equal(await run('return fieldMenu.flowActive()'),false);
+  });
+});
+
+test('a fixed account with an edit link blocks a different pending login', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items.push({id:'login',kind:'login',username:'demo@example.org',password:'example'});
+    await set();
+    await page.evaluate(`document.body.innerHTML = '<main><div>other-profile <button>Modifier</button></div><form><input id="password" type="password"></form></main>';`);
+    await run('return fieldMenu.returnToPassword(false)');
+    await wait(550);
+    assert.equal(await page.evaluate('document.getElementById("password").value.length'),0);
+    assert.equal(await run('return fieldMenu.flowActive()'),false);
+  });
+});
+
 test('a returned password field on the same path also ends a two-step attempt', async () => {
   const item = {id:'login', kind:'login', username:'demo@example.org', password:'example', has_password:true};
   const fixture = {accounts:[], vaults:[], items:[item], fillDelay:550};

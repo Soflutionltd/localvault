@@ -2645,8 +2645,13 @@ function isForeignFrame(rulesText = "") {
     if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
       if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
-      if (totpStep && (requestedAt !== inputRevision || !field?.isConnected ||
-          !["totp", "totp-digit"].includes(detect.classifyDetailedField(describeElement(field))))) return;
+      if (requestedAt !== inputRevision || !field?.isConnected) return;
+      if (totpStep && !["totp", "totp-digit"].includes(detect.classifyDetailedField(describeElement(field)))) return;
+      if (options.fromFlow && !totpStep && (field.type !== "password" || field.value ||
+          !isFieldVisible(field) || !canContinuePasswordStep(field, item?.username))) {
+        sendRuntimeMessage({ cmd: "clear-login-flow" });
+        return;
+      }
       if (!item || item.ok === false) {
         closePopup();
         showSaveToast(
@@ -2692,6 +2697,7 @@ function isForeignFrame(rulesText = "") {
         if (
           structured.login.username &&
           item.username &&
+          (!options.fromFlow || !structured.login.username.element.value) &&
           (!directPasswordField ||
             !directPasswordField.form ||
             structured.login.username.element.form === directPasswordField.form)
@@ -5067,6 +5073,7 @@ function isForeignFrame(rulesText = "") {
 
   function maybeSubmit(field, forceSubmit = false, submitRoot = null) {
     if (foreign) return;
+    const requestedAt = inputRevision;
     const form = field.form;
     if (form && form.action) {
       try {
@@ -5087,6 +5094,7 @@ function isForeignFrame(rulesText = "") {
       if (enabled !== true) return;
       // Give React/SPA controlled inputs one frame to commit filled values and enable the submit button.
       setTimeout(() => {
+        if (requestedAt !== inputRevision || !field.isConnected) return;
         const root = submitRoot || form || document;
         if (root instanceof Element && !root.isConnected) return;
         const text =
@@ -5807,12 +5815,43 @@ function isForeignFrame(rulesText = "") {
     showSaveToast(reason);
   }
 
+  // A password continuation belongs to the account already chosen on the site.
+  // Only an untouched empty identifier can be populated during continuation.
+  function canContinuePasswordStep(field, username) {
+    const { login, controls } = resolveLoginContext(field);
+    if (isNewPasswordContext(field, detect.classifyDetailedField(describeElement(field)), controls)) return false;
+    const identifier = login.username?.element;
+    if (identifier && manuallyEdited.has(identifier)) return false;
+    const expected = String(username || "").trim().toLowerCase();
+    if (identifier?.value.trim() && identifier.value.trim().toLowerCase() !== expected) return false;
+    const form = credentialForm(field);
+    const scope = accountPanel(field);
+    for (const change of scope.querySelectorAll('a, button, [role=button]')) {
+      const owner = credentialForm(change);
+      if ((owner && owner !== form) || change.closest("nav, footer, aside") ||
+          !(change.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      if (!renderedContext(change) || !/^(?:modifier|change|edit)$/i.test(change.innerText.trim())) continue;
+      const label = change.parentElement;
+      if (!label || label.contains(field) || label.querySelector("input")) continue;
+      const account = label.innerText.trim().replace(/(?:modifier|change|edit)$/i, "").trim();
+      if (/^[^\s]{2,160}$/.test(account) && account.toLowerCase() !== expected) return false;
+    }
+    for (const input of (form || scope).querySelectorAll('input')) {
+      if (credentialForm(input) !== form || !input.value.trim() || !renderedContext(input)) continue;
+      if (["username", "email"].includes(detect.classifyDetailedField(describeElement(input))) &&
+          input.value.trim().toLowerCase() !== expected) return false;
+    }
+    return true;
+  }
+
   function scheduleLoginFlowCheck() {
     if (foreign || pageExcluded || !prefs.desktopIntegration) return;
     if (flowCheckTimer) clearTimeout(flowCheckTimer);
     flowCheckTimer = setTimeout(() => {
       flowCheckTimer = null;
+      const requestedAt = inputRevision;
       sendRuntimeMessage({ cmd: "get-login-flow", url: location.href }, (res) => {
+        if (requestedAt !== inputRevision) return;
         const flow = res && res.flow ? res.flow : null;
         if (!flow || !flow.itemId) return;
 
@@ -5827,7 +5866,7 @@ function isForeignFrame(rulesText = "") {
           if (pendingPasswordFields.has(pwEl)) return;
           // A reset or remounted field is not evidence that the site rejected
           // this account. End the attempt without retrying or covering its own error.
-          if (flow.passwordDone) {
+          if (flow.passwordDone || !canContinuePasswordStep(pwEl, flow.username)) {
             sendRuntimeMessage({ cmd: "clear-login-flow" });
             return;
           }
@@ -5905,6 +5944,11 @@ function isForeignFrame(rulesText = "") {
       if (!isProgrammaticFill) {
         inputRevision++;
         manuallyEdited.add(target);
+        if (["username", "email"].includes(detect.classifyDetailedField(describeElement(target)))) {
+          remembered = null;
+          lastFilledLogin = null;
+          sendRuntimeMessage({ cmd: "clear-login-flow" });
+        }
         if (target === currentField) {
           fieldEdited = true;
           if (currentGroup === "totp") {
